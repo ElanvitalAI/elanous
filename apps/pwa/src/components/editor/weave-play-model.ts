@@ -431,6 +431,7 @@ export function playStatusLine(phase: PlayPhase): string {
 // ── session (lifted into GraphEditor · shared by the toolbar control and the result panel) ────────
 
 export interface WeavePlaySession {
+  readonly comparison?: readonly { set: string; response: PlayResponse }[];
   readonly graphId: string;
   /** Bumped every time the canvas opens a graph (A → B → A is three epochs) — a late answer from an older epoch is dropped. */
   readonly epoch: number;

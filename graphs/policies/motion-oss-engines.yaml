@@ -1,0 +1,33 @@
+# Renderer policy; perception/review and its spend meter belong to perceive.av.
+version: 1
+engines:
+  - id: manim
+    capability: motion-graphics
+    shot: diagram
+    license: MIT
+    licenseUrl: https://github.com/ManimCommunity/manim/blob/main/LICENSE
+    costUsd: 0
+    probe: { kind: cmd, value: manim }
+  - id: threejs
+    capability: 3d-render
+    shot: 3d
+    license: MIT
+    licenseUrl: https://github.com/mrdoob/three.js/blob/dev/LICENSE
+    costUsd: 0
+    probe: { kind: skill, value: hyperframes }
+    note: Three.js scenes run inside HyperFrames; check project dependencies before rendering.
+  - id: chatterbox
+    capability: tts
+    shot: voice
+    license: MIT
+    licenseUrl: https://github.com/resemble-ai/chatterbox/blob/master/LICENSE
+    costUsd: 0
+    probe: { kind: cmd, value: chatterbox }
+    note: Local TTS adapter; only owned or explicitly consenting voice content.
+deny:
+  - aliases: [remotion]
+    reason: 'Company license: Remotion requires company licensing; excluded from the free OSS rung.'
+  - aliases: [fish-speech, fishspeech]
+    reason: 'No license: Fish Speech has no approved commercial license in this policy.'
+  - aliases: [audiocraft, audiocraft-weights]
+    reason: 'Non-commercial weights: AudioCraft weights are excluded from commercial production.'

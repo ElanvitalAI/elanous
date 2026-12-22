@@ -19,6 +19,8 @@ import { existsSync, writeFileSync } from 'node:fs';
 import { tryAdvisoryFileLock } from '../../storage/advisory-file-lock.js';
 import { join } from 'node:path';
 import type { Adjustment } from './adapt.js';
+import { loadAuditPolicy } from '../../kit/landing-audit/index.js';
+import { waitDoors, waitOf, type WaitDoor, type WaitPolicy } from '../../kit/landing-audit/waits.js';
 import type { SelfLever } from '../../kit/elan-organ/self-breach-act.js';
 import { appendRxOnce, loadElanLedgerPolicy, rxPath, rxRow, type ElanLedgerPolicy } from '../../kit/elan-ledger/index.js';
 
@@ -36,6 +38,8 @@ export interface RefusalTable {
   /** code → ordered `key → known values` that refine it to `<code>:<value>` (`<code>:<key>-<value>` for keys other than reason) —
    *  only listed codes, only known values (an unknown value refines nothing · e.g. runner=fresh) */
   readonly refine: Readonly<Record<string, ReadonlyArray<{ readonly key: string; readonly values: readonly string[] }>>>;
+  /** LANDING-WAITS-NOT-REFUSALS: the landing audit's own rule for a wait (one classifier for both) */
+  readonly waits?: WaitPolicy;
   /** PR ids carried on an act (the organ's units) */
   readonly actPrsMax: number;
 }
@@ -68,7 +72,7 @@ export function parseRefusalTable(d: Record<string, unknown> | undefined | null)
     identityRepeatMax: n(d.identity_repeat_max, 'identity_repeat_max'),
     events: strs(count.events), skipActions: strs(count.skip_actions), verdicts: strs(count.verdicts),
     hostToken: typeof count.host_token === 'string' ? count.host_token : '', categories, crossCheck: strs(d.cross_check),
-    multiHostAtLeast: n(mh.at_least, 'multi_host.at_least'), multiHostCategory, actPrsMax: n(d.act_prs_max, 'act_prs_max'),
+    multiHostAtLeast: n(mh.at_least, 'multi_host.at_least'), multiHostCategory, waits: loadAuditPolicy().waits, actPrsMax: n(d.act_prs_max, 'act_prs_max'),
     topPatterns: n(d.top_patterns, 'top_patterns'),
     refine: Object.fromEntries(Object.entries((count.refine ?? {}) as Record<string, Record<string, unknown>>).map(([code, keys]) => [code, Object.entries(keys ?? {}).map(([key, values]) => ({ key, values: strs(values) }))])),
   };
@@ -110,7 +114,9 @@ export function codeOf(r: Row, t: RefusalTable): { code: string; host: string | 
 }
 
 export interface CodeCount { readonly code: string; readonly count: number; readonly prs: number; readonly hosts: readonly string[]; readonly prIds: readonly number[]; readonly sampleWhy?: string }
-export interface Window { readonly total: number; readonly top: readonly CodeCount[]; readonly identityRepeats: number }
+export interface Window { readonly total: number; readonly top: readonly CodeCount[]; readonly identityRepeats: number;
+  /** lines at a door (not refusals): count · oldest · the door's owner */
+  readonly waits: readonly WaitDoor[] }
 
 const atMs = (r: Row): number => (typeof r.at === 'string' ? Date.parse(r.at) : NaN);
 
@@ -136,7 +142,7 @@ export function refusalWindow(rows: readonly Row[], fromMs: number, toMs: number
     const ms = atMs(r);
     if (!Number.isFinite(ms) || ms < fromMs || ms >= toMs) continue;
     const c = codeOf(r, t);
-    if (!c) continue;
+    if (!c || waitOf(c.code, typeof r.why === 'string' ? r.why : '', t.waits)) continue;
     total++;
     const e = by.get(c.code) ?? { count: 0, prs: new Set<number>(), hosts: new Set<string>(), sampleWhy: null };
     e.count++;
@@ -157,7 +163,7 @@ export function refusalWindow(rows: readonly Row[], fromMs: number, toMs: number
   for (const k of ident.values()) if (k > t.identityRepeatMax) identityRepeats += k - t.identityRepeatMax;
   const top = [...by.entries()].map(([code, e]) => ({ code, count: e.count, prs: e.prs.size, hosts: [...e.hosts].sort(), prIds: [...e.prs].sort((a, b) => a - b), ...(e.sampleWhy ? { sampleWhy: e.sampleWhy } : {}) }))
     .sort((a, b) => b.count - a.count || a.code.localeCompare(b.code));
-  return { total, top, identityRepeats };
+  return { total, top, identityRepeats, waits: waitDoors(rows, toMs, toMs - fromMs, t.waits) };
 }
 
 /** The supervision memory, read back from the run ledger (`train.supervise` lines) — no state file. */

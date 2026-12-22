@@ -65,8 +65,11 @@ test('ordinary capacity shortage differs from avoidance and queued age does not 
     const report = dispatchOnce(store, kinds, deps([{ host: first, free: 0 }], (minutes + 1) * 60_000));
     expect(report.avoidOnlyRoom).toBeUndefined();
     expect(store.read(job.key)?.status).toBe('queued');
-    const resumed = dispatchOnce(store, kinds, deps([{ host: first, free: 1 }, { host: second, free: 1 }], (minutes + 1) * 60_000 + 1));
-    expect(resumed.launched[0]?.host).toBe(second);
+    // Give the preferred host more room so the choice does not depend on host name ordering.
+    const resumed = dispatchOnce(store, kinds, deps([{ host: first, free: 2 }, { host: second, free: 1 }], (minutes + 1) * 60_000 + 1));
+    const softAfter = kinds.desk.avoidSoftAfterMin;
+    const relaxed = typeof softAfter === 'number' && minutes + 1 >= softAfter;
+    expect(resumed.launched.map(({ key, host }) => [key, host])).toEqual([[job.key, relaxed ? first : second]]);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

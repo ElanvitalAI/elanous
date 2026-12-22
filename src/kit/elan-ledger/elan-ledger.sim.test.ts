@@ -106,7 +106,8 @@ describe('LEGACY', () => {
     ].join('\n') + '\n');
     expect(readRx(file).map(r => [r.id, r.elan, r.kpi, r.actor, r.door, r.status, r.succession.join('>')])).toEqual([
       ['doc-1', 'OP', 'pregate_waiting', 'GATE-DESK', 'drain pregate', 'assigned', ''],
-      ['cos-1', '?', '?', 'TRAIN-MANAGER', '?', 'handoff', 'JUDGE-BUTLER>OP'],
+      // Legacy deputy aliases are resolved to the current organ before routing.
+      ['cos-1', '?', '?', 'TRAIN-MANAGER', '?', 'handoff', 'REVIEW-LOOP>OP'],
       ['mk:MK-11@0.4.10@2026-12-09T06:00:00.000Z', 'mk', 'oldest_cell_wait_min', 'DSP', 'eln work next --seat MK', 'open', ''],
     ]);
     expect(sweepRx(readRx(file), at(5), reads({ pregate_waiting: 2 }), P).map(x => [x.id, x.to])).toEqual([['doc-1', 'verified']]);

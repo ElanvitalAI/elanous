@@ -79,6 +79,8 @@ sources:
   fleet_lead:   { kind: file, path: '{stateRoot}/loop-agents/fleet-lead/last-tick.json' }
   fleet_ready:  { kind: file, path: '{stateRoot}/loop-agents/fleet-conductor/ready.json' }
   stage_slots:  { kind: file, path: '{stateRoot}/loop-agents/guardian/stage-slots.json' }
+  dsp:          { kind: file, path: '{stateRoot}/loop-agents/dsp/last-tick.json' }
+  hand_leases:  { kind: jsonl, path: '{stateRoot}/nexus/cell-writer-leases.jsonl' }
 
 # Signals — one red reading each. measure: { source, path } (dotted · `[k=v]` picks an array row · an array/object reads its size ·
 # null/absent = unmeasured) | { source, count: { at?, where?, empty?, older_than_min?: { field, min }, window_min?: { field, min } } } |
@@ -131,14 +133,14 @@ signals:
   - id: idle_with_work
     stage: claim
     domain: 배정
-    all: [{ measure: { source: fed_kpi, path: idleWithWorkHands }, red: { at_least: 1 } }]
+    all: [{ measure: { source: dsp, path: kpi, freshness: { path: at, max_age_min: &fresh_min 90 } }, red: { at_least: 1 } }]
     action: Assign idle hands to ready work
   # 12-10 scene «impl 동결»: holders kept their cells with no push for hours
   # COUNCIL-STAGES-FLEET-RAIL-CAPACITY — 함대 (구현 공급 · A = FLEET-LEAD)
   - id: fleet_goals_done_per_hour
     stage: fleet
     domain: 구현-공급
-    all: [{ measure: { source: situation, path: fleetGoalsDonePerHour, freshness: &situation_fresh { path: at, max_age_min: &fresh_min 90 } }, red: { want: fleet_goals_done_per_hour } }]
+    all: [{ measure: { source: situation, path: fleetGoalsDonePerHour, freshness: &situation_fresh { path: at, max_age_min: *fresh_min } }, red: { want: fleet_goals_done_per_hour } }]
     action: Read the fleet conductor's drops (top_drops) and relaunch the fleet against the throughput target
   - id: fleet_fail_ratio
     stage: fleet
@@ -155,7 +157,7 @@ signals:
   - id: impl_freeze
     stage: impl
     domain: 손 정지
-    all: [{ measure: { source: fed_kpi, path: stalledHolders }, red: { at_least: 1 } }]
+    all: [{ measure: { source: hand_leases, count: { empty: [endedAt], older_than_min: { field: claimAt, min: 45 } } }, red: { at_least: 1 } }]   # min: work-pull.yaml writer.lease_min
     action: Diagnose the stalled holders, recover or release their cells (run doctor ladder)
   # PR 재고 (A = RUN-DOCTOR · numbers = the PR triage inventory on the situation board · wants = liaison-map kpi_tree)
   - id: open_pr_inventory

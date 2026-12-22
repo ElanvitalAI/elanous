@@ -4,6 +4,7 @@ import { join } from 'node:path';
 interface ExtPolicy { port: number; groupTitle: string; groupColor: string; refusedUrlPrefixes: string[]; cdpDeniedMethods: string[]; cdpDeniedDomains: string[] }
 interface ExtCompanion {
   connect(code?: string): Promise<void>;
+  disconnect(): void;
   share(tabId: number): Promise<{ ok: boolean; error?: string }>;
   stop(): Promise<void>;
   handleRequest(req: Record<string, unknown>): Promise<Record<string, unknown>>;

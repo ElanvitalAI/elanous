@@ -15,7 +15,7 @@ import { join } from 'node:path';
 import type { CellTrail, OwnCell } from '../land-graph/cell-link.js';
 import { bindingOf, type PrBindingPolicy } from '../land-graph/pr-binding.js';
 import { security4Hits, type PrFacts, type ReceiptFacts } from './done-when.js';
-import { diffScenesOf, loadSimEvidencePolicy, scenesInOwnDiff, scenesNamed, simSceneIndex, simTestsInReceipt, type SimEvidencePolicy } from '../kit/requirement-judge/sim-evidence.js';
+import { diffScenesOf, sceneDiffNames, loadSimEvidencePolicy, scenesInOwnDiff, scenesNamed, simSceneIndex, simTestsInReceipt, type SimEvidencePolicy } from '../kit/requirement-judge/sim-evidence.js';
 
 import { budget, tickHasTime, TickBudgetExpired, withTickBudget } from '../kit/tick-clock/index.js';
 import { writeTickRecord } from '../kit/tick-clock/progress.js';
@@ -28,7 +28,7 @@ export interface PrMeta { readonly head: string | null; readonly files: readonly
   /** SIM-SCENES-OWN-DIFF: the registered scene ids in the PR-own change lines of `ownScenesHead` (cached · a merged head never changes). */
   readonly ownScenes?: readonly string[]; readonly ownScenesHead?: string; readonly ownScenesScoped?: boolean;
   /** JUDGE-SCENE-FROM-PR-DIFF: the scenes the PR-own change registers under sim_evidence.scene_paths at `diffScenesHead` (cached). */
-  readonly diffScenes?: readonly string[]; readonly diffScenesHead?: string; readonly diffScenesScoped?: boolean;
+  readonly diffScenes?: readonly string[]; readonly diffScenesHead?: string; readonly diffScenesScoped?: boolean; readonly diffNames?: readonly string[];
   /** JUDGE-GREEN-ZERO-1209: the scene registry (`sceneIndexStamp`) the two cached scene sets were read against — a merged head
    *  never changes, but the registry does: a PR whose own pack row was not yet in the installed build's registry cached `[]`
    *  forever (#44562 · #44585 «PR diff 에 등록 장면 없음» for 14h while their scenes were registered). Absent = read again. */
@@ -44,6 +44,9 @@ export interface CollectorDeps {
   readonly merged: ReadonlyMap<number, string>;
   /** The head that landed per the land-graph ledger («landed» rows). */
   readonly landedHead: (pr: number) => string | null;
+  /** JUDGE-FACTS-LOCAL-BATCH: GitHub's head of a merged PR the ledger has no row for (the PR meta cache) · absent = ledger only.
+   *  It fills `landedHead` of the facts, never `ledgerHead`: rules that ask for a ledger landing keep asking for one. */
+  readonly mergedHead?: (pr: number) => string | null;
   /** A batch miss waits for the next window, including during the signing reread. */
   readonly deferMissingMeta?: boolean;
   readonly prMeta: (pr: number) => PrMeta | null;
@@ -244,10 +247,12 @@ export function collectPrFacts(prs: Iterable<number>, d: CollectorDeps, attempt?
       // JUDGE-SCENE-FROM-PR-DIFF (11-30 · GH-PROXY-LAYER-FU · HAND-NAME-GENERAL …): the body names no scene of its own → the scenes
       // the PR-own diff registers (pack row · expect key · scene code under sim_evidence.scene_paths) — read only by a sim criterion
       let diffScenes: readonly string[] = [];
+      let diffNames: readonly string[] | undefined;
       let diffReadFailed = false;
       if (!scenes.length && landedHead && d.ownChange) {
         const row = cache[String(pr)];
         let ds: readonly string[] | null = row?.diffScenesHead === landedHead && row.diffScenesScoped === true && row.diffScenesIndex === stamp && Array.isArray(row.diffScenes) ? row.diffScenes : null;
+        if (row?.diffScenesHead === landedHead) diffNames = row.diffNames; // the names of a merged head never change
         if (attempt?.reread) {
           ds = immutable.diff ?? null;
           diffReadFailed = immutable.diff === null;
@@ -255,7 +260,8 @@ export function collectPrFacts(prs: Iterable<number>, d: CollectorDeps, attempt?
           diffReads++;
           const text = envelope?.diffScenes === undefined ? readOwn(landedHead) : null;
           ds = envelope?.diffScenes ?? (text === null ? null : diffScenesOf(text, index, simPolicy));
-          if (ds && row) { cache[String(pr)] = { ...row, diffScenes: ds, diffScenesHead: landedHead, diffScenesScoped: true, diffScenesIndex: stamp }; dirty = true; }
+          if (text !== null) diffNames = sceneDiffNames(text, simPolicy);
+          if (ds && row) { cache[String(pr)] = { ...row, diffScenes: ds, diffNames, diffScenesHead: landedHead, diffScenesScoped: true, diffScenesIndex: stamp }; dirty = true; }
           else if (!ds) diffReadFailed = true;
         }
         if (!attempt?.reread && (ds || diffReadFailed)) immutable.diff = ds;
@@ -269,7 +275,7 @@ export function collectPrFacts(prs: Iterable<number>, d: CollectorDeps, attempt?
       check();
       const review = landedHead ? d.contractReview?.(pr, landedHead) : undefined;
       check();
-      const facts: PrFacts = { pr, merged: true, landedHead, ...(ledgerHead ? { ledgerHead } : {}), receipt, files: meta.files, securityFindings, ...review, binding: own, ...(terraVerdict ? { terraVerdict } : {}), ...(postLand ? { securityPostLand: true } : {}), ...(olderReceiptHead ? { olderReceiptHead } : {}), ...(receiptDelta ? { receiptDelta } : {}), ...(scenes.length ? { scenes } : {}), ...(diffScenes.length ? { diffScenes } : {}), ...(diffReadFailed ? { diffReadFailed: true } : {}), ...(simTests.length ? { simTests } : {}), ...(meta.body !== undefined ? { body: meta.body } : {}), ...(meta.headRef !== undefined ? { headRef: meta.headRef } : {}) };
+      const facts: PrFacts = { pr, merged: true, landedHead, ...(ledgerHead ? { ledgerHead } : {}), receipt, files: meta.files, securityFindings, ...review, binding: own, ...(terraVerdict ? { terraVerdict } : {}), ...(postLand ? { securityPostLand: true } : {}), ...(olderReceiptHead ? { olderReceiptHead } : {}), ...(receiptDelta ? { receiptDelta } : {}), ...(scenes.length ? { scenes } : {}), ...(diffScenes.length ? { diffScenes } : {}), ...(diffNames ? { diffNames } : {}), ...(diffReadFailed ? { diffReadFailed: true } : {}), ...(simTests.length ? { simTests } : {}), ...(meta.body !== undefined ? { body: meta.body } : {}), ...(meta.headRef !== undefined ? { headRef: meta.headRef } : {}) };
       out.set(pr, facts);
       // A quota-deferred diff is not a measured empty diff.
       publish?.(facts, !d.ownChange || scenes.length > 0 || immutable.diff !== undefined);

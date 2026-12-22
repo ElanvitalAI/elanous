@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/CAPSULE-KEPT-REASON-ONE-LINE": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Kept worktree reasons collapse whitespace and truncate at word boundaries while short reasons remain intact."
+    }
+  }
+}

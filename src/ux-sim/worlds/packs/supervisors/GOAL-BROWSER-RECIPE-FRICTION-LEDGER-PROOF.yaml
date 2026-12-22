@@ -1,0 +1,15 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-BROWSER-RECIPE-FRICTION-LEDGER-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-BROWSER-RECIPE-FRICTION-LEDGER-PROOF.ts
+    packages: [apps/desktop]
+  - id: GOAL-BROWSER-RECIPE-FRICTION-LEDGER-PROOF-DRIVER-LOSS
+    module: src/ux-sim/sim-world/supervisors/GOAL-BROWSER-RECIPE-FRICTION-LEDGER-PROOF.ts
+    packages: [apps/desktop]
+  - id: GOAL-BROWSER-RECIPE-FRICTION-LEDGER-PROOF-CONCURRENT-RUNS
+    module: src/ux-sim/sim-world/supervisors/GOAL-BROWSER-RECIPE-FRICTION-LEDGER-PROOF.ts
+    packages: [apps/desktop]
+  - id: GOAL-BROWSER-RECIPE-FRICTION-LEDGER-PROOF-LEDGER-UNAVAILABLE
+    module: src/ux-sim/sim-world/supervisors/GOAL-BROWSER-RECIPE-FRICTION-LEDGER-PROOF.ts
+    packages: [apps/desktop]

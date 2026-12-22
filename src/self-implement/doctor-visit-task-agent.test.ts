@@ -31,10 +31,12 @@ test('TA card transition writes a visit after the card update, then retries do n
   const fail = (current: typeof card | undefined) => current?.status === 'launched' ? ({ ...current, status: 'failed' as const,
     history: [...current.history, { at: transition.at, event: 'failed', detail: transition.reason, runId }] }) : undefined;
   updateTaskCard(path, card.id, fail, { doctorLedgerDir: dir });
-  expect(loadRunLedger(runId, dir)).toBeNull();
-  appendRunLedgerEntry({ runId, timestamp: transition.at, event: 'start', data: {} }, dir);
-  updateTaskCard(path, card.id, (current) => current && ({ ...current, status: 'launched' as const }), { doctorLedgerDir: dir });
+  // 2a705bf862: handTask creates the launch ledger before the launcher runs.
+  const firstVisit = loadRunLedger(runId, dir);
+  expect(firstVisit?.filter((row) => row.event === 'task-hand-launch-contract')).toHaveLength(1);
+  expect(firstVisit?.filter((row) => row.event === 'doctor-visit')).toEqual([
+    expect.objectContaining({ runId, data: expect.objectContaining({ cardId: card.id, evidence: transition.reason }) }),
+  ]);
   updateTaskCard(path, card.id, fail, { doctorLedgerDir: dir });
-  updateTaskCard(path, card.id, fail, { doctorLedgerDir: dir });
-  expect(loadRunLedger(runId, dir)?.filter((row) => row.event === 'doctor-visit')).toHaveLength(1);
+  expect(loadRunLedger(runId, dir)).toEqual(firstVisit);
 });

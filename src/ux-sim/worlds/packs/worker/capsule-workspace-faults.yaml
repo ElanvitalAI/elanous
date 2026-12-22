@@ -1,0 +1,7 @@
+schema: 1
+world: worker
+scenarios:
+  - id: GOAL-CAPSULE-WORKSPACE-FAULTS-DISK-FULL-PROOF
+    module: src/ux-sim/sim-world/worker/capsule-workspace-faults.ts
+  - id: CAPSULE-WORKSPACE-FAULTS-CLEANUP-DEATH
+    module: src/ux-sim/sim-world/worker/capsule-workspace-faults.ts

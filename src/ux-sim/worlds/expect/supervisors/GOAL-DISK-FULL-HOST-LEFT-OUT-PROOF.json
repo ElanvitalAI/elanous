@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-DISK-FULL-HOST-LEFT-OUT-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22 DISK-FULL-HOST-LEFT-OUT",
+      "reason": "The free space of a host is that of the fuller disk under its home and fleet-work folders, and a host below the disk floor is left out of placement without using up the one fixed place."
+    }
+  }
+}

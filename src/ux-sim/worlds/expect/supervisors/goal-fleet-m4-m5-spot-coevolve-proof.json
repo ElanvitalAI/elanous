@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FLEET-M4-M5-SPOT-COEVOLVE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Partial C1/U1: queue 200, no room holds placement; room 2 then 3 changes real fleet admission and persisted batches. Removing implementationCap consumption fails. Does not certify spot bursts/onboarding, M5 unions, joint KPI or landings. Process lifecycle edges are n/a: no process lifecycle implementation changes."
+    }
+  }
+}

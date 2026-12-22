@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FAIL-STRUCT-BD4828B3ACF1E576F60D-99": {
+      "expect": "green",
+      "greenSince": "2026-12-22 FAIL-STRUCT-BD4828B3ACF1E576F60D-99",
+      "reason": "fleet-impl stage slots include running fleet goals and conductor-aligned cooldown so free hosts place waiting goals above target."
+    }
+  }
+}

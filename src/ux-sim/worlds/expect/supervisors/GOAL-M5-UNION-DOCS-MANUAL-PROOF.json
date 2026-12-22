@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-M5-UNION-DOCS-MANUAL-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "The union operations manual keeps its sections, links, CLI flags and umbrella route, and the union entry point still enforces the member/host policy."
+    },
+    "supervisors/GOAL-M5-UNION-DOCS-MANUAL-PROOF-EDGE-STALE-FLAG": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A manual naming a flag the CLI does not parse is rejected."
+    },
+    "supervisors/GOAL-M5-UNION-DOCS-MANUAL-PROOF-EDGE-DROPPED-ROUTE": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A dropped section, dead link or missing umbrella route is rejected."
+    }
+  }
+}

@@ -1,6 +1,8 @@
+import { registerParallelsSnapshotDoor } from './parallels-snapshot-door.js';
 import { liveBoard as leadBoard } from '../ux-sim/elan-sim/sweep/board.js';
 import { leadAssignments, parkedHeads } from '../kit/pr-aging/lead-fleet.js';
 import { coreProofSettled, openCore, readReviewProof, reviewScenePass } from '../kit/review-loop/proof.js';
+import { gitMainLandReads } from '../land-graph/post-land-main.js';
 import { createLandedReader, gitAt as landedGitAt, liveLandedReadPolicy, mainMergedIndexPath, memoMainMergedIndex, snapshotOpenNumbers } from '../land-graph/landed-local.js';
 /**
  * `eln land …` — operator surface of the land graph (src/land-graph/land-graph.ts).
@@ -20,7 +22,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { liveGreenDir } from '../commitment/pregate-receipt-dir.js';
 import { getUserConfig } from '../user-config/reader.js';
 import {
@@ -32,7 +34,7 @@ import { resolveLandRepo, type LandRepo } from '../land-graph/land-repo.js';
 import { hotFileSets } from '../kit/smart-merge/registry-merge.js';
 import { getElanousConfigDir, getElanousConfigDirOverride } from '../elanous-config-dir.js';
 import { userConfigPath } from '../user-config.js';
-import { landingOwner, mayRunLandOps } from '../org/land-authority.js';
+import { landingOwner, mayRunLandOps, mayRunSmartMerge } from '../org/land-authority.js';
 import { focusedDisagreement } from '../land-graph/focused-disagreement.js';
 import { contentRed, defaultRetryHosts, nextHost, redVerdict, tscHostsFor } from '../land-graph/red-receipt.js';
 import { hostsFor, resourceFacts } from '../kit/resource-facts/index.js';
@@ -62,7 +64,7 @@ import { loadRefusalHealPolicy, pickRedLine } from '../land-graph/refusal-heal.j
 import { readIssueCommentRows, runGhCliWithResult } from '../git-fs/gh-cli.js';
 import { governorActor, graphRunActor, GhGovernorRefusal, liveGhGovernorPolicy, type GhGovernorPolicy } from '../kit/gh-governor/index.js';
 import {
-  countDuplicateWorkPairs, headAtOf, headCommitTimes, livePrAgingPolicy, livePrTriagePolicy, readyHoldOf, TRIAGE_DOMAIN, triageKpi, type PrTriagePolicy,
+  countDuplicateWorkPairs, headAtOf, headCommitTimes, livePrAgingPolicy, livePrTriagePolicy, prAgingPolicyPath, readyHoldOf, TRIAGE_DOMAIN, triageKpi, type PrTriagePolicy,
   type TriageEffects, type TriageJob, type TriageKpi, type TriagePr,
 } from '../kit/pr-aging/index.js';
 import {
@@ -73,6 +75,8 @@ import { loadReadinessPolicy } from '../kit/host-readiness/index.js';
 import { cleanupCell, cleanupOf, type Cleanup } from '../kit/pr-aging/cleanup.js';
 import { opsNumber } from '../kit/ops-values/reader.js';
 import { runTriageShards } from '../kit/pr-aging/triage-run.js';
+import { keptReview, parseTriageAnswersPolicy, rulesVersion, TriageAnswers, TriagePaused } from '../kit/pr-aging/triage-answers.js';
+import { landGateWaiverFile } from '../kit/review-loop/land-gate-waiver.js';
 import { livePrInventoryPolicy, prInventory, type PrInventory } from '../kit/pr-aging/inventory.js';
 import { liveStewardPolicy, runStewardTick } from '../kit/pr-steward/tick.js';
 import { droppedHeadOf, queueDropFile, queueDropReader } from '../land-graph/train/queue-drop.js';
@@ -81,7 +85,7 @@ import { coordinatorOf, fillFix, reconcileIncidents, resolveOwner } from '../lan
 import { resolveWriterSeat } from '../kit/writer-seat/index.js';
 import { liveWriterRules } from '../kit/writer-seat/live.js';
 import {
-  assessLocalGitLatest, invalidateOpenPrSnapshot, readOpenPrSnapshot, readOpenPrSnapshotFile, readPrFromLocalLatest, refreshLocalGitLatest, refreshLocalGitLatestAtTickStart, sleepSync, snapshotPath,
+  assessLocalGitLatest, readLocalGitLatestState, invalidateOpenPrSnapshot, readOpenPrSnapshot, readOpenPrSnapshotFile, readPrFromLocalLatest, refreshLocalGitLatest, refreshLocalGitLatestAtTickStart, sleepSync, snapshotPath,
   type LocalGitLatestState, type LocalGitRunner, type OpenPrRecord,
 } from '../kit/gh-governor/open-pr-snapshot.js';
 import {
@@ -94,7 +98,7 @@ import { isJudVerdictCandidate, parseJudVerdictFilename, readJudVerdictTrustRoot
 import { mainChangedFilesFromLog, redecideSinglePr, type IncrementalDecideDeps } from '../land-graph/incremental-decide.js';
 import { retryMergeRace, type MergeRaceIo, type MergeRacePolicy } from '../land-graph/merge-race.js';
 
-import { fetchReceiptSource, liveReceiptHostUnavailable, localFocusedRaw, parseFocused, readFocused } from '../land-graph/receipt-evidence.js';
+import { receiptEvidence, fetchReceiptSource, liveReceiptHostUnavailable, localFocusedRaw, parseFocused, readFocused } from '../land-graph/receipt-evidence.js';
 
 /** LAND-SINGLE-RESPECTS-HOLDS: one cached reader of the train queue's drops ledger per state root (re-read on size ⊕ mtime change). */
 const queueDropReaders = new Map<string, () => ReadonlyMap<number, import('../land-graph/train/queue-drop.js').QueueDrop>>();
@@ -176,12 +180,14 @@ function landInventory(repo: LandRepo, stateRoot: string, caller = 'land-graph')
   const policy = liveGhGovernorPolicy();
   if (!policy) throw new Error('gh-governor policy unreadable (graphs/policies/gh-governor.yaml)');
   return readOpenPrSnapshot({ slug: repo.slug, ...(repo.root ? { cwd: repo.root } : {}) }, {
-    stateRoot, now: Date.now, policy, sleep: sleepSync, timeoutMs: 60_000,
+    stateRoot, now: Date.now, policy, sleep: sleepSync, timeoutMs: 60_000, mergeHints: true,
+    // HEAD-MOVE-LOCAL-MERGE-HINTS: the synced local repo answers merge state when GraphQL cannot (API 0)
+    ...((r => r ? { localRepo: r } : {})(readLocalGitLatestState(stateRoot, { slug: repo.slug, ...(repo.root ? { cwd: repo.root } : {}) })?.repo)),
     run: (args, opts) => runGhCliWithResult(args, { ...opts, caller, bin: gh() }),
   });
 }
 
-interface GhPr { number: number; headRefOid: string; baseRefName: string; isDraft: boolean; state: string; title: string; author?: { login?: string }; files?: Array<{ path: string }>;
+interface GhPr { mergeable?: string; mergeStateStatus?: string; number: number; headRefOid: string; baseRefName: string; isDraft: boolean; state: string; title: string; author?: { login?: string }; files?: Array<{ path: string }>;
   headRefName?: string; isCrossRepository?: boolean; createdAt?: string; updatedAt?: string; body?: string; labels?: Array<{ name: string }> }
 
 // AUTHOR-RESOLVE: every seat pushes under one GitHub login, so `authors[login]` names nobody and every «author» card went to OP.
@@ -243,6 +249,8 @@ export function proposalBaseFromGh(pr: PrInfo, slug: string | null, json: (args:
 function toPr(p: GhPr, authors: Record<string, string>): PrInfo & { authorLogin: string } {
   const login = p.author?.login ?? '';
   return { number: p.number, head: p.headRefOid, base: p.baseRefName, draft: p.isDraft, state: p.state as PrInfo['state'], title: p.title,
+    ...(p.mergeable === 'CONFLICTING' || p.mergeStateStatus === 'DIRTY' ? { headMove: 'CONFLICTING' as const }
+      : p.mergeStateStatus === 'BEHIND' || p.mergeable === 'BEHIND' ? { headMove: 'BEHIND' as const } : p.mergeable === 'MERGEABLE' ? { mergeableNow: true } : {}),
     authorLogin: login, author: authors[login] ?? resolveWriterSeat({ pr: { body: p.body ?? null, headRef: p.headRefName ?? null } }, writerRulesNow()).seat, files: (p.files ?? []).map(f => f.path),
     ...(p.headRefName ? { headRef: p.headRefName } : {}), ...(p.isCrossRepository ? { crossRepo: true } : {}), ...(p.createdAt ? { createdAt: p.createdAt } : {}),
     ...(p.updatedAt ? { updatedAt: p.updatedAt } : {}),
@@ -269,6 +277,21 @@ export interface ResolveLandPrNowOpts {
   readonly snapshot?: { readonly fetchedAt: number; readonly prs: readonly OpenPrRecord[]; readonly source?: 'cache' | 'fresh' | 'stale' };
 }
 
+/** Shared CLI worker entry; simulations replace only its external PR read. */
+export async function finishHeadMoveJob(d: LandDeps, job: import('../kit/gate-desk/index.js').Job): Promise<void> {
+  const { runHeadMoveJob, executeHeadMove } = await import('../land-graph/smart-merge/head-move.js');
+  const { settleMerge } = await import('../land-graph/smart-merge/settle.js');
+  const want = finisherCandidates(job)[0]!.pr;
+  await runHeadMoveJob(d.stateRoot, want, Number(job.params.observed), () => d.now().getTime(),
+    n => d.prNow(n), p => !!vetoFor(d, readHolds(d.stateRoot), p), async pr => {
+    const old = d.receipt(pr.number, pr.head);
+    const green = !!old && !old.red && !old.disagreeingGreenHost;
+    await executeHeadMove(d.stateRoot, pr, Number(job.params.observed), () => d.now().getTime(),
+      () => runWarmSmartMerge(pr.number, pr.head, { pr, green }),
+      after => settleMerge(d.stateRoot, landTarget().root ?? process.cwd(), pr, after, green));
+  });
+}
+
 /**
  * LATEST-LOCAL-GIT-SOURCE: resolve one PR's latest state (`prNow`) without calling `gh pr view` (0 calls).
  * Uses synced local git refs + shared open-PR snapshot when local-git-latest exists (fail-closed on fetch failure / stale);
@@ -284,7 +307,8 @@ export function resolveLandPrNow(prNumber: number, opts: ResolveLandPrNowOpts): 
     if (opts.snapshot) return opts.snapshot;
     noRepo(opts.repo);
     return readOpenPrSnapshot(target, {
-      stateRoot: opts.stateRoot, now, policy, sleep: sleepSync, timeoutMs: 60_000, // Source: matches openPrsFromSnapshot timeout.
+      stateRoot: opts.stateRoot, now, policy, sleep: sleepSync, timeoutMs: 60_000, mergeHints: true, // Source: matches openPrsFromSnapshot timeout.
+      ...((r => r ? { localRepo: r } : {})(readLocalGitLatestState(opts.stateRoot, target)?.repo)),
       run: (args, o) => runGhCliWithResult(args, { ...o, caller: 'land-graph', bin: gh() }),
     });
   };
@@ -763,16 +787,21 @@ export function readLandTickSnapshot(
   stateRoot: string,
   cfg = readConfig(),
   target = landTarget(cfg),
-  devices: { caller?: string; readPrs?: typeof openPrsFromSnapshot; git?: LocalGitRunner; now?: () => number } = {},
+  devices: { cachedOnly?: boolean; caller?: string; readPrs?: typeof openPrsFromSnapshot; git?: LocalGitRunner; now?: () => number } = {},
 ) {
   const authors = (cfg.authors && typeof cfg.authors === 'object' ? cfg.authors : {}) as Record<string, string>;
-  const snapshot = devices.readPrs ? null : landInventory(target, stateRoot, devices.caller);
-  const openPrs = snapshot ? snapshot.prs : devices.readPrs!(target, stateRoot, devices.caller);
   const policy = liveGhGovernorPolicy();
+  const cached = devices.cachedOnly ? readOpenPrSnapshotFile(stateRoot, target) : null;
+  if (devices.cachedOnly && !cached) throw new Error('Shared open-PR snapshot unavailable');
+  const age = cached ? (devices.now ?? Date.now)() - cached.fetchedAt : 0;
+  if (devices.cachedOnly && (!policy || age < 0 || age > policy.snapshot.staleMaxSec * 1000)) throw new Error('Shared open-PR snapshot expired');
+  const snapshot = devices.cachedOnly ? { ...cached!, source: age > policy!.snapshot.ttlSec * 1000 ? 'stale' : 'cache' } : devices.readPrs ? null : landInventory(target, stateRoot, devices.caller);
+  const openPrs = snapshot ? snapshot.prs : devices.readPrs!(target, stateRoot, devices.caller);
   const complete = !snapshot || (snapshot.prs.length < (policy?.snapshot.listLimit ?? 0) && snapshot.source !== 'stale' && !snapshot.skipped?.length);
   const prs = (openPrs as unknown as GhPr[]).map(p => toPr(p, authors));
+  if (snapshot?.source === 'stale') for (const pr of prs) { delete pr.headMove; delete pr.mergeableNow; }
   let gitSnapshot: LocalGitLatestState | null = null;
-  if (policy && target.root && existsSync(target.root)) {
+  if (!devices.cachedOnly && policy && target.root && existsSync(target.root)) {
     const now = devices.now ?? Date.now;
     try {
       refreshLocalGitLatestAtTickStart({ slug: target.slug, cwd: target.root }, {
@@ -957,9 +986,10 @@ export function defaultLandDeps(over: Partial<LandDeps> = {}): LandDeps {
       proposalHistory = policy ? proposalHistoryReader(prs, policy.snapshot.filesBatch, queryHistory) : undefined;
       return prs;
     },
-    async prNow(n) {
+    openSnapshot() { return readOpenPrSnapshotFile(this.stateRoot, { slug: target.slug, ...(target.root ? { cwd: target.root } : {}) }); },
+    async prNow(n, snapshot) {
       // LATEST-LOCAL-GIT-SOURCE: local git refs + shared open-PR snapshot (0 `gh pr view` calls).
-      return resolveLandPrNow(n, { repo: target, stateRoot: this.stateRoot, authors });
+      return resolveLandPrNow(n, { repo: target, stateRoot: this.stateRoot, authors, ...(snapshot ? { snapshot } : {}) });
     },
     ...landReadDeps(target, repoCwd, over.stateRoot ?? effectiveInstanceRoot(), authors),
     receipt(pr, head) {
@@ -1006,6 +1036,7 @@ export function defaultLandDeps(over: Partial<LandDeps> = {}): LandDeps {
     },
     // TEMP-HQ-SECURITY-ADVISORY (graphs/policies/security-review.yaml): the switch ⊕ the post-land security review queue.
     securityReview: now => secReview.liveSecurityReviewState(now),
+    mainLands: gitMainLandReads(landedGitAt(repoCwd)),
     postLandPolicy: { ...secPolicy.postLand, receiptLine: secPolicy.receiptLine },
     postLandReadback: (pr, head) => readTerraReview(reviewDir, pr, head, true),
     postLandReview(pr, head, scope) {
@@ -1391,7 +1422,7 @@ export function liveLandDeskDeps(
     const store = gd.liveDeskStore(stateRoot);
     const kinds = gd.loadJobKinds();
     out.desk = landDesk(store, kinds, Date.now, undefined, staleMin !== null ? { staleMin, lastDispatchMs } : undefined);
-    out.finisherDesk = finisherDesk(store, kinds);
+    out.finisherDesk = finisherDesk(store, kinds, Date.now, stateRoot);
     if (opts.includeFactsDesk) {
       try {
         const { parseLandTrainPolicy } = require('../land-graph/train/plan.js') as typeof import('../land-graph/train/plan.js');
@@ -1468,7 +1499,7 @@ export function pickLandPregateReceipt(pr: number, head: string, repoCwd: string
     (old, rec) => id.carries(pr, 'pregate-green', old, head, rec), record ? id.carried : undefined, pr, eligible);
   const candidates = rs.length ? rs : [carry(all, true)].filter((r): r is Receipt => !!r);
   const { conflict, recovered } = focusedDisagreement(candidates, reds, red =>
-    candidates.length ? carry(all.filter(g => g.host && g.host !== red.host))?.host : undefined);
+    candidates.length ? carry(all.filter(g => g.host && g.host !== red.host && (!g.base || !red.base || g.base === red.base)))?.host : undefined);
   if (conflict) return conflict;
   const eligibleGreens = recovered.length ? recovered : candidates;
   const green = pickSameHeadReceipt(eligibleGreens, r => localFocusedRaw(r) !== null, r => readFocused(r));
@@ -2001,15 +2032,25 @@ export function synthPrs(): { prs: PrInfo[]; receipts: Record<number, Receipt>; 
 // folders read once, the land ledger and holds, the current board's cells. Observation = <stateRoot>/land-graph/pr-triage.json.
 
 const triageFile = (stateRoot: string): string => join(landHome(stateRoot), 'pr-triage.json');
-interface TriageFileBody { at: string; phase: 'count' | 'run'; kpi: TriageKpi; inventory?: PrInventory | null; duplicate_work_pairs?: number; duplicate_groups?: readonly unknown[]; jobs: Record<string, TriageJob>; rows?: Awaited<ReturnType<typeof runTriageShards>>['ledger']; acts?: Awaited<ReturnType<typeof runTriageShards>>['ledger']; incidents?: { opened: readonly string[]; open: number } | null }
+interface TriageFileBody { at: string; counting?: { at: string; done: number; total: number }; phase: 'count' | 'run'; kpi: TriageKpi; inventory?: PrInventory | null; duplicate_work_pairs?: number; duplicate_groups?: readonly unknown[]; jobs: Record<string, TriageJob>; rows?: Awaited<ReturnType<typeof runTriageShards>>['ledger']; acts?: Awaited<ReturnType<typeof runTriageShards>>['ledger']; incidents?: { opened: readonly string[]; open: number } | null }
 const watchPass = (root: string) => join(root, 'loop-agents/fed-auditor/catch/triage.json');
 /** The triage count node (`eln land triage count`): the KPI ⊕ duplicate pairs ⊕ the PR inventory (PR-INVENTORY-KPI) over the open set,
  *  written to land-graph/pr-triage.json. `src` = where receipts / cells / review come from (absent = live · a sim world passes its own). */
 export async function triageCountOnce(d: Pick<LandDeps, 'listPrs' | 'headTimes' | 'stateRoot' | 'basePrState' | 'now'> & Partial<Pick<LandDeps, 'receipt'>>, pol: PrTriagePolicy,
   src?: Parameters<typeof triageInputs>[1] & { board?: readonly ChecklistItem[] | null }): Promise<{ outcome: 'due' | 'idle'; kpi: TriageKpi; dup: ReturnType<typeof countDuplicateWorkPairs>; inventory: PrInventory | null }> {
   const now = d.now();
-  const source = src ?? liveTriageSrc(d.stateRoot);
-  const { prs, inputs } = await triageInputs(d, source);
+  const source = src ?? liveTriageSrc(d.stateRoot, true);
+  let seen: Awaited<ReturnType<typeof triageInputs>>;
+  try { seen = await triageInputs(d, source); } catch (e) {
+    // the last whole count stands (its own `at`) with how far this one got
+    if (e instanceof TriagePaused) {
+      let last: Partial<TriageFileBody> = {}; // no whole count yet: only how far this one got, no numbers
+      try { last = JSON.parse(readFileSync(triageFile(d.stateRoot), 'utf8')) as TriageFileBody; } catch { /* absent or broken */ }
+      writeTriageFile(d.stateRoot, { ...last, counting: { at: now.toISOString(), done: e.done, total: e.total } });
+    }
+    throw e;
+  }
+  const { prs, inputs } = seen;
   const kpi = triageKpi(inputs, pol, now.getTime());
   const dup = countDuplicateWorkPairs(inputs, { keepLabels: pol.keepLabels, minFileOverlap: pol.duplicate.minFileOverlap });
   const inventory = triageInventory(inputs, now);
@@ -2081,7 +2122,7 @@ export function triageRunInventory(inputs: readonly TriagePr[], acts: readonly {
 function readTriageJobs(stateRoot: string): Record<string, TriageJob> {
   try { const j = JSON.parse(readFileSync(triageFile(stateRoot), 'utf8')) as Partial<TriageFileBody>; return j.jobs && typeof j.jobs === 'object' ? j.jobs : {}; } catch { return {}; }
 }
-function writeTriageFile(stateRoot: string, body: TriageFileBody): void {
+function writeTriageFile(stateRoot: string, body: TriageFileBody | (Partial<TriageFileBody> & Required<Pick<TriageFileBody, 'counting'>>)): void {
   mkdirSync(landHome(stateRoot), { recursive: true });
   const f = triageFile(stateRoot); const tmp = `${f}.${process.pid}.tmp`;
   writeFileSync(tmp, JSON.stringify(body)); renameSync(tmp, f); // atomic: a reader never sees half a file
@@ -2124,14 +2165,15 @@ export function liveTriageReviewMust(stateRoot: string): (p: PrInfo) => string |
 }
 /** The live review reader of one triage run: `must` (C9 · above) ⊕ `fail` (PR-INVENTORY-KPI: the head's admission is a review FAIL ·
  *  an unreadable gate = null: unknown, the inventory reads unmeasured) — one gate, one admission per PR@head. */
-export function liveTriageReview(stateRoot: string): { must: (p: PrInfo) => string | null; fail: (p: PrInfo) => boolean | null } {
+export function liveTriageReview(stateRoot: string): { must: (p: PrInfo) => string | null; fail: (p: PrInfo) => boolean | null; rests: (p: PrInfo) => unknown } {
   let gate: LiveReviewHold | null = null;
   const seen = new Map<string, ReturnType<LiveReviewHold['admission']> | Error>();
+  const live = () => gate ??= liveReviewHoldFor(stateRoot, getElanousConfigDir(), landTarget(readConfig()).root ?? process.cwd());
   const admit = (p: PrInfo) => {
     const k = `${p.number}@${p.head}`;
     if (!seen.has(k)) {
       try {
-        gate ??= liveReviewHoldFor(stateRoot, getElanousConfigDir(), landTarget(readConfig()).root ?? process.cwd());
+        const gate = live();
         seen.set(k, gate.admission({ number: p.number, head: p.head, title: p.title, labels: p.labels ?? [], files: p.files }, null, null));
       } catch (e) { seen.set(k, e instanceof Error ? e : new Error(String(e))); }
     }
@@ -2140,20 +2182,27 @@ export function liveTriageReview(stateRoot: string): { must: (p: PrInfo) => stri
   return {
     must: p => { const a = admit(p); return a instanceof Error ? `review gate unreadable (${String(a).slice(0, 100)}) — fail closed` : openReviewMust(a); },
     fail: p => { const a = admit(p); return a instanceof Error ? null : !a.admit && a.cls === 'review-fail'; },
+    // everything the admission reads but git and main: the review ledgers' fingerprint ⊕ the PR ⊕ the head's gate waiver ⊕ the security switch
+    rests: p => [p.head, p.base, p.title, p.labels ?? [], p.files, live().fp(p),
+      (require('../land-graph/security-review-policy.js') as typeof import('../land-graph/security-review-policy.js')).liveSecurityReviewState(new Date()).advisory,
+      existsSync(join(getElanousConfigDir(), 'review-results', landGateWaiverFile(p.number, p.head)))],
   };
 }
 
-function liveTriageSrc(stateRoot: string): { board: readonly ChecklistItem[] | null; seatRoot: string; cellOf: TriageCellOf; reviewMust: (p: PrInfo) => string | null; reviewFail: (p: PrInfo) => boolean | null } {
+function liveTriageSrc(stateRoot: string, budgeted = false): { board: readonly ChecklistItem[] | null } & Parameters<typeof triageInputs>[1] {
   const review = liveTriageReview(stateRoot);
   const board = triageBoard();
-  return { board, seatRoot: seatState(), cellOf: triageCellsFrom(board), reviewMust: review.must, reviewFail: review.fail };
+  const pol = parseTriageAnswersPolicy(readFileSync(prAgingPolicyPath(), 'utf8'));
+  const answers = new TriageAnswers(join(landHome(stateRoot), 'pr-triage-answers.json'), { rules: rulesVersion(resolve(import.meta.dir, '..', '..'), pol.rules), now: Date.now(),
+    maxAgeHours: pol.maxAgeHours, ...(budgeted ? { spent: () => performance.now() > pol.budgetMs } : {}) });
+  return { board, seatRoot: seatState(), cellOf: triageCellsFrom(board), ...keptReview(review, answers), answers }; // a `ready` still re-reads the live gate before it acts (triageEffects)
 }
 
 /** Every open PR (drafts included) as the triage reads it. Throws when the open set is unreadable (the run fails · retried).
  *  `src` = where receipts and cells come from (production: the seat-state receipts and the current board · a sim world: its own) ·
  *  `reviewMust` (C9) = the open review must of a draft that could be readied (same-head GREEN or a smart-merge signal) · absent = none. */
 export async function triageInputs(d: Pick<LandDeps, 'listPrs' | 'headTimes' | 'stateRoot' | 'basePrState'> & Partial<Pick<LandDeps, 'receipt'>>,
-  src: { seatRoot: string; cellOf: TriageCellOf; reviewMust?: (p: PrInfo) => string | null; reviewFail?: (p: PrInfo) => boolean | null } = liveTriageSrc(d.stateRoot),
+  src: { seatRoot: string; cellOf: TriageCellOf; reviewMust?: (p: PrInfo) => string | null; reviewFail?: (p: PrInfo) => boolean | null; answers?: TriageAnswers } = liveTriageSrc(d.stateRoot),
   cachedReceipt?: (p: PrInfo) => Pick<TriagePr, 'green' | 'olderReceipt' | 'redSteps'> | undefined): Promise<{ prs: PrInfo[]; inputs: TriagePr[] }> {
   const prs = [...new Map((await d.listPrs('pr-triage')).filter(p => p.state === 'OPEN').map(p => [p.number, p])).values()];
   const times = (() => { try { return d.headTimes ? d.headTimes(prs.map(p => p.head)) : new Map<string, number>(); } catch { return new Map<string, number>(); } })();
@@ -2188,16 +2237,20 @@ export async function triageInputs(d: Pick<LandDeps, 'listPrs' | 'headTimes' | '
     reds ??= receiptIndex(src.seatRoot, 'PREGATE-RED');
     const g = greens.get(p.number) ?? [];
     const sameHeadReds = redReceipts(reds.get(p.number) ?? [], p.head, p.number);
-    const carriedRed = !sameHeadReds.length && reds.has(p.number) ? d.receipt?.(p.number, p.head) : null;
+    const older = !sameHeadReds.length && reds.has(p.number);
+    const carried = (): { reusedFrom?: string; red?: Receipt['red'] } | null => { const r = d.receipt?.(p.number, p.head); return r?.reusedFrom && r.red ? { reusedFrom: r.reusedFrom, red: r.red } : null; };
+    const carriedRed = !older ? null : !src.answers ? carried()
+      : src.answers.of(p.number, 'carried-red', [p.head, receiptEvidence([...g, ...reds.get(p.number)!])], carried);
     const green = greenStatusOf(g, p.number, p.head);
-    const used = carriedRed?.reusedFrom && carriedRed.red ? [carriedRed] : sameHeadReds;
+    const used = carriedRed ? [carriedRed] : sameHeadReds;
     const redSteps = [...new Set(used.flatMap(r => (r.red?.failed ?? []).map(f => f.name)))];
     // PR-INVENTORY-KPI: only a RED taken on THIS head counts (a RED carried from an older head is not «no commit since») ·
     // its newest receipt time (receipt.json mtime) · none readable = null (unknown)
     const redTimes = sameHeadReds.flatMap(r => { const m = (r as Receipt & { mtimeMs?: number }).mtimeMs; return typeof m === 'number' && Number.isFinite(m) ? [m] : []; });
     return { green, redSteps, sameHeadRed: sameHeadReds.length > 0, redAt: redTimes.length ? Math.max(...redTimes) : null, olderReceipt: g.some(x => !x.split('/').pop()!.startsWith(`${p.number}-${p.head.slice(0, 12)}-`)) };
   };
-  const inputs = prs.map((p): TriagePr => {
+  const inputs = prs.map((p, i): TriagePr => {
+    if (src.answers?.spent) { src.answers.save(false); throw new TriagePaused(i, prs.length); }
     const baseInfo = resolveTriageBase(p);
     const rec: Pick<TriagePr, 'green' | 'olderReceipt' | 'redSteps' | 'redAt' | 'sameHeadRed'> = cachedReceipt?.(p) ?? readReceipts(p);
     const { green, olderReceipt, redSteps } = rec;
@@ -2226,6 +2279,7 @@ export async function triageInputs(d: Pick<LandDeps, 'listPrs' | 'headTimes' | '
       ...baseInfo,
     };
   });
+  src.answers?.save(true);
   return { prs, inputs };
 }
 
@@ -2497,7 +2551,7 @@ export async function triageFleetStep(d: Pick<LandDeps, 'stateRoot'>, prs: reado
           mkdirSync(dir, { recursive: true });
           writeFileSync(out + '.prompt.md', prompt);
           const { spawnElanousSync } = require('../instance/spawn-elanous.js') as typeof import('../instance/spawn-elanous.js');
-          const result = spawnElanousSync(['mission', 'run', '--agent', pol.judge.agent, '--prompt-file', out + '.prompt.md', '--out', out, '--json'],
+          const result = spawnElanousSync(['mission', 'run', '--agent', pol.judge.agent, '--deliverable', 'document', '--prompt-file', out + '.prompt.md', '--out', out, '--json'],
             { encoding: 'utf8', timeout: pol.runBudgetMs - (Date.now() - started) });
           const { missionId } = JSON.parse(String(result.stdout));
           return { ok: !!missionId, missionId };
@@ -2552,14 +2606,49 @@ function handle(fn: () => Promise<void> | void): Promise<void> {
 
 export function registerWinReceiptCommands(land: Command, target?: { root: string; repo: string }, emit: (json: string) => void = console.log) {
   const win = land.command('win-receipt');
+  registerParallelsSnapshotDoor(win);
   const receipts = () => {
     const root = target?.root ?? effectiveInstanceRoot();
     const repo = target?.repo ?? landTarget().root ?? process.cwd();
     return winStore(root, head => landReceiptIdentity(root, repo).patchId(head), undefined, repo);
   };
+  land.command('carrier').command('prepare <host>').requiredOption('--bundle <zip>', 'Elanous Windows app-folder ZIP: bun, runtime, node_modules')
+    .requiredOption('--by <actor>', 'registry writer identity (audited)')
+    .action((host, o) => handle(async () => {
+      const { prepareCarrier } = await import('../land-graph/win-carrier-prepare.js');
+      const result = await prepareCarrier({ host, bundle: o.bundle, by: o.by });
+      emit(JSON.stringify(result));
+      if (!['applied', 'noop'].includes(result.result)) process.exitCode = 1;
+    }));
+  land.command('win-real-machine').requiredOption('--merged <prs...>', 're-check landed PR heads on Windows')
+    .action(o => handle(async () => {
+      const root = target?.root ?? effectiveInstanceRoot();
+      const repo = landTarget();
+      const prs = o.merged.map((value: string) => {
+        if (!/^[1-9][0-9]*$/.test(value)) throw Error('Invalid PR number');
+        const pr = landedPrFromGh(Number(value), args => ghJson(args, repo), {}, true);
+        if (!pr || pr.state !== 'MERGED') throw Error('Expected a merged PR: ' + value);
+        return pr;
+      });
+      const { runMerged } = await import('../land-graph/win-receipt-runner.js');
+      const results = await runMerged({ root, repo: target?.repo ?? repo.root ?? process.cwd(), store: receipts(), open: () => [] }, prs);
+      emit(JSON.stringify(results));
+      if (results.some(r => !['pass', 'already-recorded'].includes(r.reason))) process.exitCode = 1;
+    }));
   const prl = (c: Command) => c.option('--prl-host <host>', 'Parallels host (ssh alias or local) — explicit target, not the world ledger')
     .option('--prl-vm <name>', 'Parallels VM name or UUID').option('--prl-snapshot <id>', 'snapshot restored before and after the run');
+  win.command('rehearsal <pr>').requiredOption('--head <sha>').requiredOption('--scenario <name>')
+    .option('--dry-run').option('--capture').option('--installer <name>', 'signed installer policy key', 'atelier')
+    .description('Run three serial rounds on the dedicated Azure x64 lane (one shared instance root)')
+    .action((pr, o) => handle(async () => {
+      const { runRehearsal } = await import('../land-graph/rtcu-rehearsal-lane.js');
+      const result = await runRehearsal({ root: target?.root ?? effectiveInstanceRoot(), store: receipts(),
+        pr: Number(pr), head: o.head, scenario: o.scenario, dryRun: o.dryRun, capture: o.capture, installer: o.installer });
+      emit(JSON.stringify(result));
+      if (result.result !== 'pass' && result.result !== 'dry-run') process.exitCode = 1;
+    }));
   prl(win.command('scenario <pr>').requiredOption('--head <sha>').requiredOption('--scenario <name>').option('--dry-run')
+    .option('--consecutive', 'require consecutive live pass receipts (policy count; ledger hosts only)')
     .option('--capture').option('--installer <name>', 'signed installer (policy scenario.installers key)', 'atelier')
     .option('--skip <step=reason>', 'skip a step without a receipt', (value: string, prior: string[]) => [...prior, value], []))
     .action((pr, o) => handle(async () => {
@@ -2567,6 +2656,14 @@ export function registerWinReceiptCommands(land: Command, target?: { root: strin
       const base = { root: target?.root ?? effectiveInstanceRoot(), store: receipts(),
         pr: Number(pr), head: o.head, scenario: o.scenario, dryRun: o.dryRun,
         capture: o.capture, installer: o.installer, skip: o.skip };
+      if (o.consecutive) {
+        if (o.prlHost || o.prlVm || o.prlSnapshot) throw Error('Consecutive runs require a ledger host');
+        const { runConsecutiveScenario } = await import('../land-graph/win-scenario-consecutive.js');
+        const out = await runConsecutiveScenario(base);
+        emit(JSON.stringify(out));
+        if (out.result !== 'pass') process.exitCode = 1;
+        return;
+      }
       if (!o.prlHost && !o.prlVm && !o.prlSnapshot) return emit(JSON.stringify(await runScenario(base)));
       const t = await import('../land-graph/win-scenario-prlctl-transport.js');
       const { runnerPolicy, prlTransportOptions } = await import('../land-graph/win-receipt-runner.js');
@@ -2703,9 +2800,9 @@ export function registerWinReceiptCommands(land: Command, target?: { root: strin
   win.command('show <pr>').action(pr => { emit(JSON.stringify(receipts().show(Number(pr)))); });
 }
 
-export async function runWarmSmartMerge(pr: number, expectedHead?: string) {
+export async function runWarmSmartMerge(pr: number, expectedHead?: string, move?: { pr: PrInfo; green: boolean }) {
   const seat = process.env.ELANOUS_TRACK ?? landingOwner();
-  if (!mayRunLandOps(seat)) throw new Error(`seat ${seat} may not run land ops (smart-merge-graph pushes to PR branches)`);
+  if (!mayRunSmartMerge(seat)) throw new Error(`seat ${seat} may not run land ops (smart-merge-graph pushes to PR branches)`);
   const cfg = readConfig(); const target = landTarget(cfg); const repo = target.root ?? process.cwd();
   const stateRoot = effectiveInstanceRoot();
   const snapTarget = { slug: target.slug, ...(target.root ? { cwd: target.root } : {}) };
@@ -2715,6 +2812,7 @@ export async function runWarmSmartMerge(pr: number, expectedHead?: string) {
   const rl = require('../kit/smart-merge/repair-lane.js') as typeof import('../kit/smart-merge/repair-lane.js');
   const focusedHosts = repairFocusedHosts(rl.loadRepairPolicy()?.focusedRoute ?? 'test-run');
   const b = sm.liveBoundaries({ repo, stateRoot, by: seat, focusedHosts, resolvePr: async (n) => {
+    if (move) return { ok: true, pr: n, branch: move.pr.headRef!, head: move.pr.head, body: move.pr.body ?? '' };
     const resolved = resolveSmartMergePrTarget({ repo, pr: n, stateRoot, caller: 'smart-merge-graph',
       snapshotLookup: () => resolveLandPrNow(n, { repo: target, stateRoot }),
       staleHint: () => {
@@ -2727,7 +2825,14 @@ export async function runWarmSmartMerge(pr: number, expectedHead?: string) {
     const body = readOpenPrSnapshotFile(stateRoot, snapTarget)?.prs.find(p => p.number === n)?.body ?? '';
     return { ok: true, pr: n, head: resolved.head, branch: resolved.branch, body };
   } }, policy);
-  const r = await runSmartMergeGraph(Number(pr), sm.liveEnv(repo, stateRoot), b, policy);
+  const env = sm.liveEnv(repo, stateRoot);
+  if (move) {
+    const p = move.pr;
+    env.expectedHead = p.head;
+    env.deltaChecks = move.green;
+    env.reworkOwner = sm.prCell(pr, p.head, p.headRef!, p.body ?? '', p.files, p.title)?.owner || p.author || policy.card.ownerFallback;
+  }
+  const r = await runSmartMergeGraph(Number(pr), env, b, policy);
   if (r.headAfter && r.headAfter !== r.headBefore) { try { invalidateOpenPrSnapshot(stateRoot, { slug: target.slug }); } catch { /* next tick */ } }
   return r;
 }
@@ -2874,6 +2979,11 @@ export function registerLandCommands(program: Command, deps: () => LandDeps = ()
       if (d.mode !== 'live' || !d.finisher || job?.kind !== FINISHER_KIND || job.by !== FINISHER_BY
         || job.status !== 'running' || String(job.attempt) !== attempt) throw new Error('No active finisher desk reservation');
       const book = readBook(d.stateRoot);
+      if (job.params.observed) {
+        await finishHeadMoveJob(d, job);
+        console.log(JSON.stringify({ result: { jobs: {}, outcomes: [] } }));
+        return;
+      }
       const batch = await admitFinishBatch(d, book, finisherCandidates(job));
       const result = executeFinisherBatch(book, batch, { ...d.finisher, stateRoot: d.stateRoot, now: d.now, hasReceipt: () => null });
       console.log(JSON.stringify({ result }));
@@ -2911,7 +3021,9 @@ export function registerLandCommands(program: Command, deps: () => LandDeps = ()
     const pol = livePrTriagePolicy();
     if (!pol) throw new Error('pr-triage policy unreadable (graphs/policies/pr-aging.yaml triage:)');
     const d = deps();
-    const { kpi, dup, outcome } = await triageCountOnce(d, pol);
+    const counted = await triageCountOnce(d, pol).catch(e => { if (e instanceof TriagePaused) return e; throw e; });
+    if (counted instanceof TriagePaused) return emit({ outcome: 'idle', counting: { done: counted.done, total: counted.total } }, !!o.json, () => counted.message);
+    const { kpi, dup, outcome } = counted;
     emit({ outcome, kpi, duplicate_work_pairs: dup.pairs, duplicate_groups: dup.groups }, !!o.json, () => `triage count · ${outcome} · green drafts ${kpi.green_draft_prs} · inactive ${kpi.inactive_prs} · open ${kpi.open_prs} · dup pairs ${dup.pairs}${kpi.breaches.length ? ` · breach ${kpi.breaches.join(', ')}` : ''}`);
   }));
   triage.command('run').description('classify open PRs in shards and queue, submit pregate, hand back, close or keep').option('--json').option('--no-fleet', 'skip the fleet step').option('--fleet-now', 'run the fleet step even when not due').action((o: { json?: boolean; fleet?: boolean; fleetNow?: boolean }) => handle(async () => {
@@ -3296,7 +3408,9 @@ export function registerLandCommands(program: Command, deps: () => LandDeps = ()
       const d = deps();
       const { runReviewWaiverTick } = await import('../land-graph/review-waiver-tick.js');
       const { channelPort } = await import('../land-steward/cli.js');
-      const { result, row } = await runReviewWaiverTick(liveReviewWaiverPorts(d), { channel: channelPort(d.stateRoot) });
+      // The idle brain worker would keep this process up after its report (12-22: 146 s of a 360 s run · its schedule slot held).
+      const { result, row } = await runReviewWaiverTick(liveReviewWaiverPorts(d), { channel: channelPort(d.stateRoot) })
+        .finally(async () => (await import('../llm/acp-llm/route.js')).disposeAcpBrainPools().catch(() => { /* the exit hook reaps it */ }));
       // Existing review-waiver trigger. A bounded one-shot child keeps SSH off the review clock.
       if (d.mode === 'live' && !d.synthetic && process.argv[1] &&
           ((await import('../land-graph/machine-bundles.js')).bundlesPending(d.stateRoot) ||
@@ -3351,6 +3465,22 @@ export function registerLandCommands(program: Command, deps: () => LandDeps = ()
       if (!a) throw new Error('Receipt review information could not be verified');
       console.log(o.json ? JSON.stringify({ pr: pr.number, head: pr.head, ...a }) : `REVIEW-GATE #${pr.number}@${pr.head.slice(0, 12)} ${a.admit ? 'ADMIT' : `REFUSE ${a.cls}`} · ${a.why}`);
       if (!a.admit) process.exitCode = 3;
+    }));
+  const goalLine = (r: import('../land-graph/goal-flow/live.js').ShadowResult, json?: boolean) => {
+    console.log(json ? JSON.stringify(r) : `GOAL-TO-MAIN #${r.pr}@${r.head.slice(0, 12)} ${r.green ? 'GREEN' : `RED ${r.code}`} · ${r.why}\n${r.steps.map(x => `  ${x.node} ${x.outcome} ${x.sec}s${x.code ? ` · ${x.code}` : ''}`).join('\n')}`);
+    if (!r.green) process.exitCode = 3;
+  };
+  land.command('goal-shadow <pr>').description('Walk one PR through every landing gate as a graph; repairs nothing, merges nothing')
+    .option('--replay <file>', 'judge a past head again from its cheap-check row {head, main, failures}').option('--json')
+    .action((n: string, o: { replay?: string; json?: boolean }) => handle(async () => {
+      const { shadowGoal } = await import('../land-graph/goal-flow/live.js');
+      goalLine(await shadowGoal(deps().stateRoot, process.cwd(), Number(n), o.replay ? JSON.parse(readFileSync(o.replay, 'utf8')) : undefined), o.json);
+    }));
+  land.command('goal-run').description('Take one goal from the fleet to main as a graph; the landing itself stays with the train or a person')
+    .option('--goal <file>', 'goal text; the fleet picks host and body').option('--pr <n>', 'start from this open PR').option('--repair', 'let a refusal start a repair body').option('--json')
+    .action((o: { goal?: string; pr?: string; repair?: boolean; json?: boolean }) => handle(async () => {
+      const { runGoal } = await import('../land-graph/goal-flow/live.js');
+      goalLine(await runGoal(deps().stateRoot, process.cwd(), { ...(o.goal ? { goal: readFileSync(o.goal, 'utf8') } : {}), ...(o.pr ? { pr: Number(o.pr) } : {}) }, !!o.repair), o.json);
     }));
   land.command('unhold <pr>').action((pr: string) => handle(() => {
     // CLAUDE-OP-PROXY-IDENTITY — ELANOUS_TRACK=CLAUDE-OP: only the verified proxy session, audited ⊕ noticed to OP, and
@@ -3541,7 +3671,8 @@ export function liveReviewWaiverPorts(d: LandDeps): import('../land-graph/review
     // REVIEW-REJECT-AUTO-REPAIR-OWNER: a core-returned PR whose author is gone → a repair owner (fleet batch door · PR card row).
     repairOwner: (require('../land-graph/review-reject-owner-live.js') as typeof import('../land-graph/review-reject-owner-live.js')).liveRepairOwnerPorts({
       stateRoot: d.stateRoot, repoCwd, slug: target.slug ?? null,
-      ownDiffId: (head) => landReceiptIdentity(d.stateRoot, repoCwd).ownDiffId(head),
+      // The card row is keyed by the patch id the receipt rows carry. The door's key is `lines:<sha256>`, which no card accepts.
+      ownDiffId: (head) => landReceiptIdentity(d.stateRoot, repoCwd).patchId(head),
       post: (to, text, correlationId) => d.post(to, text, { kind: 'event', correlationId }),
       reviews: (pr) => reviewIndex(pr),
     }),

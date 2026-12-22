@@ -19,6 +19,7 @@ import { homeTestInstanceRoot, prodInstanceRoot } from '../instance/resolve.js';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { REMOTE_MIRROR_LOCK_ACQUIRE, REMOTE_MIRROR_LOCK_RELEASE } from '../task-agent/parent-host.js';
 import { withFileLockSync } from '../storage/file-lock.js';
+import { defaultSpotHost } from './static-lease.js';
 import { decodeJWTPayload } from '../oauth/jwt.js';
 import { CODEX_LEASE_REMOTE_DIR } from './codex-cli-mirror.js';
 import { emitSecretEvent, readCodexLeaseMarker, type CodexLeaseMarker } from './codex-lease-guard.js';
@@ -69,7 +70,7 @@ export function defaultCodexLeaseRoots(home: string = homedir(), env: NodeJS.Pro
 // ── Errors ───────────────────────────────────────────────────────────────────────────────────────
 
 export type CodexLeaseRefusal =
-  | 'not-owner-host' | 'target-not-allowed' | 'target-is-owner-store' | 'target-symlink' | 'target-holds-refresh'
+  | 'not-owner-host' | 'target-not-allowed' | 'spot-host' | 'target-is-owner-store' | 'target-symlink' | 'target-holds-refresh'
   | 'no-source' | 'no-refresh-token' | 'not-chatgpt' | 'access-expiring' | 'owner-refresh-failed' | 'bad-account'
   | 'no-lease' | 'transport-failed' | 'lease-mismatch' | 'bad-ttl';
 
@@ -97,6 +98,8 @@ export interface CodexLeaseDeps {
   readonly stateRoot: () => string;
   readonly allowedRoots: () => readonly string[];
   readonly allowedHosts: () => readonly string[];
+  /** Is this host rented as a spot? Default = the spot fleet ledger, the same reader as the static-key door. */
+  readonly spotHost?: (host: string) => boolean;
   /** Existing owner refresh path for a named account. Must throw on failure; never returns token values. */
   readonly refreshOwnerAccount: (account: string) => Promise<void>;
   readonly ssh: LeaseSshRunner;
@@ -368,6 +371,12 @@ export async function issueCodexLease(
   try { target = parseLeaseTarget(rawTarget, deps); }
   catch (error) { refuse(rawTarget, error instanceof CodexLeaseRefusedError ? error.reason : 'target-not-allowed', error); }
   const targetKey = leaseTargetKey(target);
+  if (target.kind === 'host') {
+    // SPOT-NO-CODEX-LEASE: a subscription login never sits on a spot. Every issue and renewal passes here; revoking stays open.
+    let spot = true;
+    try { spot = (deps.spotHost ?? defaultSpotHost)(target.host); } catch { /* an unreadable fleet cannot clear a host */ }
+    if (spot) refuse(targetKey, 'spot-host', new CodexLeaseRefusedError('spot-host', 'a spot host receives no Codex login'));
+  }
   const ledger = secretLeaseStorePath(deps.stateRoot());
   const owner = deps.ownerHost();
   const now = deps.now();
@@ -504,7 +513,7 @@ export async function defaultCodexLeaseDeps(): Promise<CodexLeaseDeps> {
     ownerStorePath: () => store.authStorePath(),
     stateRoot: () => configDir.getElanousConfigDir(),
     allowedRoots: () => defaultCodexLeaseRoots(),
-    // GUARDIAN-SPOT-WORKERS (CEO 12-04): the mirror targets are the world registry's worker hosts (spot hosts included) — no host list.
+    // GUARDIAN-SPOT-WORKERS (CEO 12-04): the mirror targets are the world registry's worker hosts — no host list. Spots are refused at issue.
     allowedHosts: () => workerHosts(),
     refreshOwnerAccount: async (account) => {
       const result = await codex.refreshCodexAccountHome(account);

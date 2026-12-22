@@ -1,0 +1,8 @@
+# Only literal text-reading requests can bypass visual reasoning.
+text_requests:
+  - read the screen text
+  - read the text on this screen
+  - 화면 텍스트 읽어줘
+min_confidence: 85
+budget_ms: 1500
+language: eng+kor

@@ -1,5 +1,5 @@
 import { readOpenPrSnapshotFile } from '../../kit/gh-governor/open-pr-snapshot.js';
-import { authorFields, authorRatioLine, authorSource, reviewAuthors } from '../../kit/review-mix/author.js';
+import { authorRatioLine, readAuthorSource, reviewAuthors, type authorSource } from '../../kit/review-mix/author.js';
 import { liveGhGovernorPolicy } from '../../kit/gh-governor/index.js';
 import { indexPregateReceiptDirs } from '../../kit/receipt/index.js';
 import { livePullPolicy, readRoster, rosterRank } from '../../kit/work-pull/index.js';
@@ -38,7 +38,7 @@ import { appendJournal } from '../journal.js';
 import { pn } from '../policy-context.js';
 import type { ReviewDecision, Reviewer } from '../../kit/review-mix/index.js';
 import {
-  chargeReviewStall, stallBudgetSpent, chargeSameHeadRun, countsReviewRetry, sameHeadSpent, countsSameHeadRun, failureReasonFromLog, rekeyStaleWaits, lastReviewPlacementFromLog, refusalFromLog, refusalWantsFull, judgeRequestWaits, mergeWaits, trainRequestWaits, overloadedNow, pickReviewer, planReviewTick, prioritizeWaits, proactiveGreenWaits, readReviewLoopState, reviewLoopPolicy, reviewWaitSplit, reviewWaitsFromLedger, runKey, runState, triageReview,
+  chargeReviewStall, stallBudgetSpent, chargeSameHeadRun, returnUnreadRuns, countsReviewRetry, sameHeadSpent, countsSameHeadRun, failureReasonFromLog, rekeyStaleWaits, onCurrentHeads, lastReviewPlacementFromLog, refusalFromLog, refusalWantsFull, judgeRequestWaits, mergeWaits, trainRequestWaits, overloadedNow, pickReviewer, planReviewTick, prioritizeWaits, proactiveGreenWaits, readReviewLoopState, reviewLoopPolicy, reviewWaitSplit, reviewWaitsFromLedger, runKey, runState, triageReview,
   verdictClears, withReviewLoopStateLock, writeReviewLoopState, type ReviewLoopState, type ReviewResultView, type ReviewWait, type RunRow, type RunState, type Step, type VerdictRow,
 } from '../../kit/review-loop/index.js';
 import {
@@ -138,6 +138,11 @@ export interface ReviewLoopDeps {
   authorFamilies?(pr: number, head: string, trainRepo?: string, timeoutMs?: number): readonly string[] | null;
   /** Free review slots now (cap − occupied) · null = cap unknown. A tick asks for a read-only count. */
   freeSlots(reclaimStale?: boolean): number | null;
+  /** Review bodies the hosts can take now, by the same rule the started review uses to pick its host · 0 = every start would end with
+   *  «no host» · null = not limited by hosts (this host runs them itself) or not readable · absent = not read (old deps). */
+  hostRoom?(): number | null;
+  /** The head each PR has now, read in one call · null = unreadable (the waits keep their heads) · absent = not read (old deps). */
+  currentHeads?(prs: readonly number[]): ReadonlyMap<number, string> | null;
   /** Reclaim stuck/orphan review slots (running=0 & free=0 deadlock) returning reclaimed count and updated free slots. */
   reclaimSlots?(activeTokens: ReadonlySet<string>): { readonly reclaimed: number; readonly free: number | null; readonly detail?: string } | null;
   /** The saved completed review of this exact head · null = none yet. */
@@ -163,15 +168,21 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
   let fleet: ReturnType<typeof reviewFleet>;
   const scale = () => fleet?.needsAct ? [{ action: 'fleet-scale', target: 'queues', why: fleet.why }] : [];
   let directionsDue = false;
+  let hostRoom: number | null = null;
   let actionLimit = 0;
   let attempted = 0;
   let wall: TickBudget<string[]> = tickBudget('budget_sec', {});
   let phaseMs = { observe: 0, budgetWaits: 0, plan: 0, start: 0, reclaim: 0 };
   let startMin = 0;
-  let fleetStarts = 0;
+  let unusedHosts: string[] = [];
   let started = 0;
   let settleMin = 0;
   let settleRoomMs = 0;
+  let settleReserveMs = 0;
+  let settleClock: TickBudget | null = null;
+  // Dead runs hold review slots, so freeing them never waits for time the brain already spent (settle_reserve_ms).
+  const settleBudget = () => wall.hasTime(settleRoomMs) || !settleReserveMs ? wall
+    : settleClock ??= tickBudget('budget_sec', { budget_sec: settleReserveMs / 1000 }, { clock: nowMs });
   const checkpointKey = 'review-loop:maintenance';
   const deferredMaintenance = new Set<string>();
   let st: ReviewLoopState = readReviewLoopState(home);
@@ -206,7 +217,7 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
     actionLimit = limit.count;
     attempted = 0;
     phaseMs = { observe: 0, budgetWaits: 0, plan: 0, start: 0, reclaim: 0 };
-    fleetStarts = 0;
+    unusedHosts = [];
     started = 0;
     deferredMaintenance.clear();
     let tickPolicy: TickBudgetPolicy;
@@ -228,6 +239,8 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
     startMin = Math.min(actionLimit, tickPolicy.startMinPerTick ?? 0);
     settleMin = tickPolicy.settleMinPerTick ?? 0;
     settleRoomMs = tickPolicy.settleMinRemainingMs ?? 0;
+    settleReserveMs = tickPolicy.settleReserveMs ?? 0;
+    settleClock = null;
     const startReserveMs = tickPolicy.startReserveMs ?? 0;
     const preStart = wall.slice(Infinity, startReserveMs);
     const policy = reviewLoopPolicy(pn);
@@ -263,21 +276,44 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
     // REVIEW-POOL-NO-VERDICT (12-13 measured: #45628 — the land train kept asking for d5d6 after a stale-head run had seen the PR at
     //   f9e6 · only the land-graph waits were re-keyed, so the train ask was dispatched every tick: 77 terra runs on one head in 24h)
     //   → every wait source is re-keyed by the same map.
-    const rekeyed = rekeyStaleWaits(rows ? reviewWaitsFromLedger(rows as Parameters<typeof reviewWaitsFromLedger>[0]) : [], st.headNow);
-    const landWaits = rekeyed.waits;
-    const rekeyedJudge = rekeyStaleWaits(judgeWaits, st.headNow); judgeWaits = rekeyedJudge.waits;
-    const rekeyedTrain = rekeyStaleWaits(trainWaits, st.headNow); trainWaits = rekeyedTrain.waits;
-    const rekeyedP0 = rekeyStaleWaits(p0Waits, st.headNow); p0Waits = rekeyedP0.waits;
+    // REVIEW-WAIT-FOR-HOST-ROOM: the map above learns of a push only from a run that was already wasted on the old head.
+    const landRowWaits = rows ? reviewWaitsFromLedger(rows as Parameters<typeof reviewWaitsFromLedger>[0]) : [];
+    const waitingPrs = [...new Set([...landRowWaits, ...judgeWaits, ...trainWaits, ...p0Waits, ...green].filter(w => !w.trainRepo).map(w => w.pr))];
+    let heads: ReadonlyMap<number, string> | null = null;
+    if (waitingPrs.length) try { heads = deps.currentHeads?.(waitingPrs) ?? null; } catch { /* the waits keep their heads */ }
+    const onItsHead = (w: ReviewWait) => !!w.trainRepo || (heads?.get(w.pr) ?? w.head).startsWith(w.head);
+    const rekeyed = rekeyStaleWaits(landRowWaits, st.headNow);
+    const landWaits = onCurrentHeads(rekeyed.waits, heads);
+    // A judgment of a landed PR stays on the landed head, whatever head the PR branch has now. Any other judge wait may be settled by a
+    // review that already exists for the new head; it never starts one there. A GREEN ends with its head: the new head needs its own receipt.
+    const settledAt = (w: ReviewWait, moved: ReviewWait) => moved.head !== w.head && resultOf(moved.pr, moved.head) !== null;
+    const rekeyedJudge = rekeyStaleWaits(judgeWaits, st.headNow); judgeWaits = judgeWaits.map((w, i) => !w.postLand && settledAt(w, rekeyedJudge.waits[i]!) ? rekeyedJudge.waits[i]! : w);
+    // This ask's own run found the head replaced: no run can read it any more, so it is not started again until the judge asks for another head.
+    judgeWaits = judgeWaits.filter(w => !st.askedHeadGone?.includes(`${w.pr}@${w.head}`) || resultOf(w.pr, w.head) !== null);
+    const rekeyedTrain = rekeyStaleWaits(trainWaits, st.headNow); trainWaits = onCurrentHeads(rekeyedTrain.waits, heads);
+    const rekeyedP0 = rekeyStaleWaits(p0Waits, st.headNow); p0Waits = p0Waits.filter((w, i) => rekeyedP0.waits[i]!.head === w.head && onItsHead(w));
     const current = rekeyStaleWaits(green, st.headNow);
     if (rows) st.headNow = { ...current.keep, ...rekeyedJudge.keep, ...rekeyedTrain.keep, ...rekeyedP0.keep, ...rekeyed.keep };
     waits = mergeWaits(mergeWaits(mergeWaits(landWaits, judgeWaits, memo.warm.sameIdentity), trainWaits, memo.warm.sameIdentity), p0Waits, memo.warm.sameIdentity);
     // Never transfer a GREEN to a newer head without its own receipt. Explicit waits win.
     const explicit = new Set(waits.map(w => w.pr));
-    waits.push(...green.filter((w, i) => !explicit.has(w.pr) && current.waits[i]?.head === w.head && !resultOf(w.pr, w.head)));
+    waits.push(...green.filter((w, i) => !explicit.has(w.pr) && current.waits[i]?.head === w.head && onItsHead(w) && !resultOf(w.pr, w.head)));
     // Judge and train asks already come from the stage ledger. Queue land and P0 receipt
     // waits on the head selected by the merge before asking the seat's reviewer policy.
     const queueFailures = new Map<ReviewWait, string>();
     const rio = liveReviewIo(env.stateRoot);
+    if (rio && !st.unreadRunsReturned) {
+      const ledger = rio.store.read();
+      if (ledger.ok) try {
+        const rows = ledger.rows.map(r => ({ at: r.at, ...(r.meta as { pr?: number; head?: string; via?: string; refused?: string; reviewed?: boolean } | undefined) }));
+        withReviewLoopStateLock(home, () => {
+          const fresh = readReviewLoopState(home);
+          returnUnreadRuns(fresh, rows, pn('same_head_run_max'));
+          if (!writeReviewLoopState(home, fresh)) return;
+          st.headRuns = fresh.headRuns; st.incidents = fresh.incidents; st.unreadRunsReturned = true;
+        });
+      } catch { /* state busy: the next tick returns them */ }
+    }
     for (const w of waits) {
       if (w.proactive || w.postLand || w.trainAskedAt) continue;
       try {
@@ -299,6 +335,11 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
       ? `Review production zero · pregate supply depleted · 0 results/h and 0 GREEN receipts/h over ${minutes} min` : undefined;
     const free = deps.freeSlots(false);
     for (const w of waits) resultOf(w.pr, w.head);
+    // REVIEW-WAIT-FOR-HOST-ROOM (12-22 measured: 201 of 295 runs in 24 h ended «no host» and the same heads started again next tick):
+    // a slot ticket is this loop's own count · the body also needs a host. No host room → the waits stay, nothing starts or is charged.
+    hostRoom = null;
+    if (free && waits.some(w => resultOf(w.pr, w.head) === null)) try { hostRoom = deps.hostRoom?.() ?? null; } catch { /* the started run decides */ }
+    const startable = free === null ? null : Math.min(free, hostRoom ?? free);
     const badResult = waits.filter(w => unreadableResults.has(runKey(w.pr, w.head)));
     // Author independence gates new starts. Adopting an existing result needs no author lookup.
     const needsAuthor = (w: ReviewWait) => Boolean(deps.authorFamilies) && !badResult.includes(w) && resultOf(w.pr, w.head) === null;
@@ -322,8 +363,28 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
     const families = (w: Pick<ReviewWait, 'pr' | 'head' | 'trainRepo'>) => deps.authorFamilies ? memo.families(w, plannedAt) ?? undefined : undefined;
     const unread = budget.ready.filter(w => needsAuthor(w) && memo.families(w, plannedAt) === null);
     const deferredWaits = budget.deferred.filter(w => !badResult.includes(w));
+    // Read room once. A refused lease can occupy every slot in the prefix chosen by
+    // requestReviewBodies, even when another host has room further down the list.
+    const recent = st.fleetRefusals?.filter(r => r.until > ctx.now.getTime()) ?? [];
+    const refusedHosts = (w: { pr: number; head: string }) =>
+      new Set(recent.filter(r => r.pr === w.pr && r.head === w.head).map(r => r.host));
+    let snapshot: ReturnType<typeof liveFleetRoom> | undefined;
+    let roomError: unknown;
+    if (recent.length && deps.fleetRoom) {
+      try { snapshot = deps.fleetRoom(env.stateRoot, ctx.now.getTime()); }
+      catch (error) { roomError = error; }
+    }
+    const cooling = new Set<ReviewWait>();
     const eligible = budget.ready.filter(w => {
       if (unread.includes(w) || badResult.includes(w)) return false;
+      if (!w.scope && recent.length && !resultOf(w.pr, w.head)) {
+        const excluded = refusedHosts(w);
+        if (excluded.size && !snapshot?.review.some(h => !excluded.has(h))) {
+          cooling.add(w);
+          deferredWaits.push(w);
+          return false;
+        }
+      }
       if (!queueFailures.has(w) || resultOf(w.pr, w.head)) return true;
       deferredWaits.push(w);
       return false;
@@ -338,7 +399,7 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
     });
     const overCapWaits: { pr: number; head: string; why: string }[] = [];
     const blockedWaits: Array<{ pr: number; head: string; trainRepo?: string; why: string }> = [];
-    const plan = planReviewTick({ waits: planWaits, now: ctx.now, state: st, runStates, hasResult: (pr, head) => resultOf(pr, head) !== null, free, sameIdentity: ids.sameIdentity, identityKey: ids.identityKey,
+    const plan = planReviewTick({ waits: planWaits, now: ctx.now, state: st, runStates, hasResult: (pr, head) => resultOf(pr, head) !== null, free: startable, sameIdentity: ids.sameIdentity, identityKey: ids.identityKey,
       decide: (pr, wait) => {
         const pick = pickReviewer(deps.decide(pr, families(wait)), overloaded);
         if (!pick.reviewer && !wait.proactive) blockedWaits.push({ pr, head: wait.head, ...(wait.trainRepo ? { trainRepo: wait.trainRepo } : {}), why: pick.line });
@@ -381,9 +442,23 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
     const reclaimNeeded = free === 0 && running === 0 && baseWaiting > 0 && Boolean(deps.reclaimSlots);
     const waiting = waits.filter(w => !st.runs.some(r => r.pr === w.pr && r.head === w.head) && !results.get(runKey(w.pr, w.head)));
     if (deps.fleetRoom) {
-      const starts = plan.steps.filter(s => s.action === 'review').slice(0, Math.min(actionLimit, free ?? 0));
-      fleet = reviewFleet(env.stateRoot, ctx.now.getTime(), waiting.filter(w => !w.scope), blockedWaits.length,
-        deps.fleetRoom, starts.filter(s => !s.scope).length);
+      const starts = plan.steps.filter(s => s.action === 'review').slice(0, Math.min(actionLimit, startable ?? 0));
+      const unscoped = starts.filter(s => !s.scope);
+      const room: typeof liveFleetRoom = (root, now) => {
+        if (roomError) throw roomError;
+        if (!snapshot) return deps.fleetRoom!(root, now);
+        const remaining = [...snapshot.review], preferred: string[] = [];
+        for (const step of unscoped) {
+          const excluded = refusedHosts(step);
+          const index = remaining.findIndex(h => !excluded.has(h));
+          if (index >= 0) preferred.push(...remaining.splice(index, 1));
+        }
+        return { ...snapshot, review: [...preferred, ...remaining] };
+      };
+      if (cooling.size) plan.lines.push('Review fleet placement cooling: ' + [...cooling].map(w => '#' + w.pr).join(', '));
+      fleet = reviewFleet(env.stateRoot, ctx.now.getTime(), waiting.filter(w => !w.scope && !cooling.has(w)), blockedWaits.length,
+        room, unscoped.length);
+      unusedHosts = [...(fleet?.reviewHosts ?? [])];
     }
     if (fleet?.r1) startMin = Math.max(startMin, Math.min(actionLimit - settleMin - 1, fleet.reviewHosts.length));
     const stepLimit = actionLimit - Number(reclaimNeeded);
@@ -391,7 +466,7 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
     // FU-RECOVERY-98F7731B2FC7D707F353-20: a hot queue starts on fleet bodies only while the fleet has room — with none, the failure
     // is reported by fleet-scale and local free slots still start reviews (holding them all let the wait grow past 100 min).
     let bodies = fleet?.overdue && fleet.reviewHosts.length ? fleet.reviewHosts.length : Infinity;
-    const availableStarts = new Set(plan.steps.filter(s => s.action === 'review' && (s.scope || bodies-- > 0)).slice(0, free ?? 0));
+    const availableStarts = new Set(plan.steps.filter(s => s.action === 'review' && (s.scope || bodies-- > 0)).slice(0, startable ?? 0));
     const reserved: Step[] = [...availableStarts].slice(0, startMin);
     const reservedSettles: Step[] = plan.steps.filter(s => s.action === 'settle')
       .slice(0, Math.min(settleMin, Math.max(0, stepLimit - reserved.length)));
@@ -414,7 +489,7 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
     const reviewWaiting = baseWaiting + deferredStarts.length;
     // REVIEW-WAIT-COUNT-MISMATCH: the ONE wait split the guardian's stage signal reads (supply = reviewable · blocked = held by this loop)
     const split = reviewWaitSplit(plan, [...deferredWaits, ...deferredStarts, ...badResult, ...unread]);
-    const kpi = { ...production, review_queue_depth: waiting.length, review_wait_p50_min: pressure(waiting, ctx.now.getTime()), review_waiting: reviewWaiting, review_dead_rows: deadWaiting, review_stuck: stuckWaiting, running, cap: free === null ? null : free + running, at: ctx.now.toISOString(), split };
+    const kpi = { ...production, review_queue_depth: waiting.length, review_wait_p50_min: pressure(waiting, ctx.now.getTime()), review_waiting: reviewWaiting, review_dead_rows: deadWaiting, review_stuck: stuckWaiting, running, ...(hostRoom === null ? {} : { host_room: hostRoom }), cap: free === null ? null : free + running, at: ctx.now.toISOString(), split };
     // REVIEW-LOOP-OBSERVE-NO-LOST-UPDATE (12-09 measured: observe ran 20–38 min, then wrote back the WHOLE state it read at its start —
     // the runs another tick had recorded in between (10 reviews started 09:36) vanished, their slots stayed held by a dead pid, and
     // nothing could settle or release them). Observe writes only what it decided (KPI · new incidents · retry resets) onto a fresh read.
@@ -508,7 +583,7 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
         }
       }
     }
-    if (!steps.some(s => s.action === 'review') && (reviewWaiting > 0 || plan.held.length > 0)) {
+    if (hostRoom !== 0 && !steps.some(s => s.action === 'review') && (reviewWaiting > 0 || plan.held.length > 0)) {
       const heldByTarget = new Map(plan.held.map(h => [h.target, h.why] as const));
       // REVIEW-POOL-NO-VERDICT: a key held at the same-head cap is never an organ candidate (only a new diff re-opens it)
       const headRunMax = policy.sameHeadRunMax;
@@ -551,6 +626,7 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
         ? '리뷰 슬롯 cap 을 읽지 못함'
         : free <= 0
           ? `no free review slots (running=${running} · waiting=${reviewWaiting})`
+          : hostRoom === 0 ? `no host room for a review body (free slots=${free} · waiting=${reviewWaiting})`
           : !waits.length
             ? 'no review-required waits'
             : plan.held[0]?.why ?? '착수 가능한 대기 PR 없음';
@@ -574,7 +650,7 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
       kpi: production === null && !reviewWaiting ? null : reviewWaiting, subjects, elan, phaseMs,
       ...(breach ? { kpiBreach: breach } : {}),
       facts: [
-        `review-required ${waits.length}${waits.some(w => w.scope) ? ` (판정 집사 보안 판정 ${waits.filter(w => w.scope).length})` : ''}${trainWaits.length ? ` (착지 열차 요청 ${trainWaits.length})` : ''} · 진행 ${running} · 빈 슬롯 ${free ?? '모름'} · 대기 ${reviewWaiting}${stuckWaiting ? ` · 새 diff·사람 대기 ${stuckWaiting}` : ''} · 재시도 소진 ${deadWaiting}${overloaded.size ? ` · 과부하 제외 ${[...overloaded].join(',')}` : ''}`,
+        `review-required ${waits.length}${waits.some(w => w.scope) ? ` (판정 집사 보안 판정 ${waits.filter(w => w.scope).length})` : ''}${trainWaits.length ? ` (착지 열차 요청 ${trainWaits.length})` : ''} · 진행 ${running} · 빈 슬롯 ${free ?? '모름'}${hostRoom === null ? '' : ` · 호스트 자리 ${hostRoom}`} · 대기 ${reviewWaiting}${stuckWaiting ? ` · 새 diff·사람 대기 ${stuckWaiting}` : ''} · 재시도 소진 ${deadWaiting}${overloaded.size ? ` · 과부하 제외 ${[...overloaded].join(',')}` : ''}`,
         ...(breach ? [breach] : production === null ? ['Review production unavailable · check review-results and pregate GREEN access'] : []),
         ...(greenError ? [`GREEN 선제 요청 보류 · 다음 틱 재시도: ${greenError}`] : []),
         ...(green.length ? [`GREEN 선제 후보 ${waits.filter(w => w.proactive).length} · 슬롯·리뷰어 확인 후 요청`] : []),
@@ -727,10 +803,15 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
             if (ask.deduped && (ask.entry.reviewed || ['running', 'assigned', 'consumed'].includes(ask.entry.state)))
               return { held: `#${cand.pr} review already ${ask.entry.state}` };
           }
+          if (hostRoom !== null && hostRoom <= 0) return { held: `#${cand.pr} 리뷰 시작 안 함 — 호스트 자리 0 (다음 틱)` };
           mkdirSync(join(home, 'runs'), { recursive: true });
           const log = join(home, 'runs', `${target.replace('@', '-')}-${ctx.now.getTime()}.log`);
           const full = (st.fullNext ?? []).includes(target);
-          const fleetHost = !cand.scope ? fleet?.reviewHosts[fleetStarts] : undefined;
+          // Recheck under the state lock, including starts requested outside the normal plan.
+          const excluded = new Set(st.fleetRefusals?.filter(row => row.pr === cand.pr && row.head === cand.head
+            && row.until > ctx.now.getTime()).map(row => row.host));
+          const fleetHost = !cand.scope ? unusedHosts.find(host => !excluded.has(host)) : undefined;
+          if (!cand.scope && excluded.size && !fleetHost) return { held: 'Review fleet placement cooling for #' + cand.pr };
           if (!cand.scope && fleet?.overdue && fleet.reviewHosts.length && !fleetHost) return { held: 'Fleet capacity exhausted' };
           const r = deps.start(cand.pr, cand.head, reviewer, log, { fleetHost, ...(cand.trainRepo ? { trainRepo: cand.trainRepo } : {}), ...(cand.scope ? { scope: cand.scope } : {}), ...(fams !== undefined ? { authorFamilies: fams } : {}), ...(full ? { full: true } : {}) });
           if (!r.ok) return s ? { held: `#${cand.pr} 리뷰 시작 안 함 — ${r.why} (다음 틱)` } : null;
@@ -739,8 +820,9 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
             if (st.retryFailedAt) delete st.retryFailedAt[target];
           }
           const attempt = (st.retryFailedAt?.[target] ? st.retries[target] ?? 0 : 0) + 1;
-          if (fleetHost) fleetStarts++;
-          st.runs.push({ ...(fleetHost ? { fleet: true } : {}), pr: cand.pr, head: cand.head, runKey: target, reviewer, token: r.token, pid: r.pid, startedAt: at, attempt, log, ...(cand.scope ? { scope: cand.scope } : {}), ...(cand.trainRepo ? { trainRepo: cand.trainRepo } : {}), ...(full ? { full: true } : {}) });
+          if (hostRoom !== null) hostRoom -= 1;
+          if (fleetHost) unusedHosts.splice(unusedHosts.indexOf(fleetHost), 1);
+          st.runs.push({ ...(fleetHost ? { fleet: true, fleetHost } : {}), pr: cand.pr, head: cand.head, runKey: target, reviewer, token: r.token, pid: r.pid, startedAt: at, attempt, log, ...(cand.scope ? { scope: cand.scope } : {}), ...(cand.trainRepo ? { trainRepo: cand.trainRepo } : {}), ...(full ? { full: true } : {}) });
           st.picks.push({ at, pr: cand.pr, reviewer });
           writeReviewLoopState(home, st);
           return { r, attempt };
@@ -779,7 +861,7 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
         const s = stepOf('settle', target) ?? organSettles.get(target);
         if (!s) return { ok: false, line: `${target}: 방금 판정의 정리가 아니다` };
         return locked(() => {
-        if (!wall.hasTime(settleRoomMs)) return { ok: false, deferred: true, line: `settle:${target} · 리뷰 정리 예산 소진 — 다음 틱` };
+        if (!settleBudget().hasTime(settleRoomMs)) return { ok: false, deferred: true, line: `settle:${target} · 리뷰 정리 예산 소진 — 다음 틱` };
         st = readReviewLoopState(home);
         const at = ctx.now.toISOString();
         // REVIEW-LOOP-CLEAR-STALE: a same-head result no run of this loop owns — settle from the result file alone (idempotent: a
@@ -824,13 +906,22 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
           const tail = s.state === 'failed' ? deps.logTail(run.log) : '';
           const routed = lastReviewPlacementFromLog(tail);
           const refused = s.state === 'failed' ? refusalFromLog(tail) ?? staleHeadFromLog(tail, run.head) : null;
-          const movedTo = refused?.startsWith('stale-head:') ? reviewedHeadFromLog(tail, run.head) : null;
+          if (run.fleetHost && refused === 'review-placement-unavailable') {
+            const now = ctx.now.getTime();
+            st.fleetRefusals = (st.fleetRefusals ?? []).filter(row => row.until > now);
+            st.fleetRefusals.push({ pr: run.pr, head: run.head, host: run.fleetHost,
+              until: now + reviewLoopPolicy(pn).overloadCoolMin * 60_000 });
+          }
+          const movedTo = refused?.startsWith('stale-head:') || refused === 'reviewer-mix-head-changed' ? reviewedHeadFromLog(tail, run.head) : null;
           if (movedTo) (st.headNow ??= {})[String(run.pr)] = { old: run.head, now: movedTo, at };
+          if (movedTo && run.scope) st.askedHeadGone = [...(st.askedHeadGone ?? []).filter(k => k !== `${run.pr}@${run.head}`), `${run.pr}@${run.head}`].slice(-200);
           const cause = failureReasonFromLog(tail);
           const charged = !['waiver-needed', 'stale-head'].includes(refused?.split(':', 1)[0] ?? '') && countsReviewRetry(cause);
           // REVIEW-POOL-NO-VERDICT: every run of this key that ended with no result counts toward the same-head cap (refused · failed ·
           //   stalled) — the reviewer-health split above does not stop a key from being dispatched forever.
-          if (s.state !== 'stalled' && countsSameHeadRun(refused)) chargeSameHeadRun(st, target, at, reviewLoopPolicy(pn).sameHeadRunMax);
+          // A run that only learned the PR's current head read nothing: the key is shared by equal diffs, so charging it would hold the new
+          // head. A judgment ask stays on its asked head: it is set aside (askedHeadGone), so it does not start again.
+          if (s.state !== 'stalled' && !movedTo && countsSameHeadRun(refused)) chargeSameHeadRun(st, target, at, reviewLoopPolicy(pn).sameHeadRunMax);
           if (charged) {
             st.retries[target] = (st.retryFailedAt?.[target] ? st.retries[target] ?? 0 : 0) + 1;
             (st.retryFailedAt ??= {})[target] = at;
@@ -953,7 +1044,8 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
         else if (!deferredMaintenance.delete(key)) return;
         wall.checkpoint([...deferredMaintenance]);
       };
-      if (!wall.hasTime(name === 'settle' ? settleRoomMs : 0) && !(plannedStart && started < startMin)) {
+      const spends = name === 'settle' ? settleBudget() : wall;
+      if (!spends.hasTime(name === 'settle' ? settleRoomMs : 0) && !(plannedStart && started < startMin)) {
         if (maintenance) checkpoint(true);
         const phase = name === 'review' ? '시작' : '정리';
         return { ok: false, deferred: true, line: `${name}:${target} · 리뷰 ${phase} 예산 소진 — 다음 틱` };
@@ -966,7 +1058,7 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
       const t0 = nowMs();
       try {
         // A guaranteed start still goes through the usual slot, identity and same-head admission checks.
-        const result = plannedStart ? await action.run(target, ctx) : await withTickBudget(wall, () => action.run(target, ctx));
+        const result = plannedStart ? await action.run(target, ctx) : await withTickBudget(spends, () => action.run(target, ctx));
         if (maintenance) checkpoint(result.deferred === true);
         return result;
       } finally {
@@ -1078,6 +1170,7 @@ export function reviewerChildEnv(reviewer: string, decision: { readonly env: Rea
 }
 
 export function liveReviewLoopDeps(env: BodyEnv, io: ReviewLoopLiveIo = {}): ReviewLoopDeps {
+  const staged = !!(io.reviewCap || io.spawnReview); // an injected cap or review process stands in for the real hosts and remote
   const { getElanousConfigDir } = require('../../elanous-config-dir.js') as typeof import('../../elanous-config-dir.js');
   const { homedir } = require('node:os') as typeof import('node:os');
   const { ReviewSlotLedger } = require('../../agent-substrate/review-runner-guard.js') as typeof import('../../agent-substrate/review-runner-guard.js');
@@ -1307,20 +1400,16 @@ export function liveReviewLoopDeps(env: BodyEnv, io: ReviewLoopLiveIo = {}): Rev
       if (!src?.cells) {
         const { ghInvocation } = require('../../cli/land-graph-cli.js') as typeof import('../../cli/land-graph-cli.js');
         const repo = resolveRepo(trainRepo);
-        const inv = ghInvocation(['pr', 'view', String(pr), '--json', authorFields], repo);
+        const { cwd } = ghInvocation([], repo);
         const ghOpts = {
-          ...(inv.cwd ? { cwd: inv.cwd } : {}),
+          ...(cwd ? { cwd } : {}),
           ...(timeoutMs === undefined ? {} : { timeoutMs }),
           ...(repo.slug ? { env: { ...process.env, GH_REPO: repo.slug } } : {}),
         };
-        const r = io.runGh
-          ? io.runGh(inv.args, ghOpts)
-          : (require('../../git-fs/gh-cli.js') as typeof import('../../git-fs/gh-cli.js')).runGhCliWithResult(inv.args, ghOpts);
-        if (!r.ok) return null;
-        try {
-          src = authorSource(String(r.stdout ?? ''));
-          src.head = head;
-        } catch { return null; }
+        const runGh = io.runGh ?? (require('../../git-fs/gh-cli.js') as typeof import('../../git-fs/gh-cli.js')).runGhCliWithResult;
+        const read = readAuthorSource(pr, args => runGh(args[0] === 'pr' && repo.slug ? [...args, '--repo', repo.slug] : args, ghOpts));
+        if (!read) return null;
+        src = { ...read, head };
         cache[key] = src;
         try {
           mkdirSync(home, { recursive: true }); const tmp = `${cacheFile}.${process.pid}.tmp`;
@@ -1347,6 +1436,20 @@ export function liveReviewLoopDeps(env: BodyEnv, io: ReviewLoopLiveIo = {}): Rev
         }).length;
       } catch { occupied = 0; }
       return Math.max(0, cap - occupied);
+    },
+    hostRoom() {
+      if (staged) return null;
+      const { livePlacementDeps, placementRoom } = require('../../agent-substrate/review-placement.js') as typeof import('../../agent-substrate/review-placement.js');
+      const placement = livePlacementDeps(env.stateRoot, { loopRoute: 'review' });
+      return placementRoom({ localHost: placement.localHost, hosts: placement.hosts().hosts });
+    },
+    currentHeads(prs) {
+      if (staged && !io.resolveRepo) return null;
+      const repo = resolveRepo().root;
+      if (!repo || !prs.length) return null;
+      const r = gitAt(repo, { timeoutMs: 15_000 })(['ls-remote', 'origin', ...prs.map(pr => `refs/pull/${pr}/head`)], { env: { GIT_TERMINAL_PROMPT: '0' } });
+      if (r.status !== 0) return null;
+      return new Map([...r.stdout.matchAll(/^([0-9a-f]{40})\trefs\/pull\/(\d+)\/head$/gmu)].map(m => [Number(m[2]), m[1]!]));
     },
     reclaimSlots(activeTokens) {
       const r = ledger().reclaimOrphaned(activeTokens);

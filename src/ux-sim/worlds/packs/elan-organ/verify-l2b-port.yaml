@@ -1,0 +1,15 @@
+schema: 1
+world: elan-organ
+scenarios:
+  - id: VERIFY-L2B-PORT-PASS
+    module: src/ux-sim/sim-world/elan-organ/verify-l2b-port.ts
+  - id: VERIFY-L2B-PORT-TEST-CRASH
+    module: src/ux-sim/sim-world/elan-organ/verify-l2b-port.ts
+  - id: VERIFY-L2B-PORT-FLAKY
+    module: src/ux-sim/sim-world/elan-organ/verify-l2b-port.ts
+  - id: VERIFY-L2B-PORT-PERSISTENT-FLAKY
+    module: src/ux-sim/sim-world/elan-organ/verify-l2b-port.ts
+  - id: VERIFY-L2B-PORT-CLEANUP-FAILURE
+    module: src/ux-sim/sim-world/elan-organ/verify-l2b-port.ts
+  - id: VERIFY-L2B-PORT-MISSING
+    module: src/ux-sim/sim-world/elan-organ/verify-l2b-port.ts

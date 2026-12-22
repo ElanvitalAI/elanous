@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-BROWSER-RUN-RESULT-CARD-THREE-DOORS-PROOF": {
+      "expect": "green",
+      "reason": "Completed browser receipts produce one chat card; real clicks persist recipe, Weave and video drafts once. Incomplete, failed and cross-actor completion cannot unlock the doors.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

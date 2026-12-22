@@ -1,0 +1,5 @@
+{"schema":1,"entries":{
+  "supervisors/GOAL-SUBAGENT-LANDING-PARITY-PROOF":{"expect":"green","greenSince":"SUBAGENT-LANDING-PARITY","reason":"Both producers use the real train graph, verified receipt and checks; landing samples retain body."},
+  "supervisors/SUBAGENT-LANDING-REVIEW-FAIL":{"expect":"green","greenSince":"SUBAGENT-LANDING-PARITY","reason":"Review FAIL parks the exact head and contributes one negative sample across repeated windows."},
+  "supervisors/SUBAGENT-LANDING-REVIEW-UNAVAILABLE":{"expect":"green","greenSince":"SUBAGENT-LANDING-PARITY","reason":"Reviewer timeout is attributed transport evidence, not a producer failure."}
+}}

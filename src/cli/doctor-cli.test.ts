@@ -3358,6 +3358,7 @@ test('self-runtime accepts pinned Bun off PATH and still detects a missing runti
 });
 
 test('doctor displays the Git Bash recovery message when an install cannot start', async () => {
+  const { nodeInstallResultLine, runNodeInstall } = await import('./doctor-node-lts.js');
   const command = 'node --version';
   const result = await runNodeInstall(command, {
     platform: 'win32', env: { PATH: '', ELANOUS_LANG: 'en' },

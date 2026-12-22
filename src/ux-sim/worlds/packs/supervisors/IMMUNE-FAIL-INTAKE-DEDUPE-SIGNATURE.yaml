@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: IMMUNE-FAIL-INTAKE-DEDUPE-SIGNATURE, module: src/ux-sim/sim-world/supervisors/IMMUNE-FAIL-INTAKE-DEDUPE-SIGNATURE.ts }

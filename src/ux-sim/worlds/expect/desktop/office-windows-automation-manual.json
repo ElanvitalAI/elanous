@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/GOAL-OFFICE-WINDOWS-AUTOMATION-MANUAL-PROOF": {
+      "expect": "green",
+      "reason": "Checked-in operator manual passes safety, real doctor CLI parsing, local links and entry-map checks.",
+      "greenSince": "2026-12-21"
+    },
+    "desktop/OFFICE-WINDOWS-MANUAL-CLI-DRIFT": {
+      "expect": "green",
+      "reason": "L2 synthetic unknown CLI option reaches the documentation gate and is rejected as cli-drift.",
+      "greenSince": "2026-12-21"
+    },
+    "desktop/OFFICE-WINDOWS-MANUAL-HOST-LITERAL": {
+      "expect": "green",
+      "reason": "L2 synthetic remote host literal reaches the documentation gate and is rejected as host-literal.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

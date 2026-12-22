@@ -1,0 +1,9 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-BROWSER-RECIPE-MARKET-PUBLISH-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-BROWSER-RECIPE-MARKET-PUBLISH-PROOF.ts
+  - id: BROWSER-RECIPE-MARKET-EMPTY-INPUT
+    module: src/ux-sim/sim-world/supervisors/GOAL-BROWSER-RECIPE-MARKET-PUBLISH-PROOF.ts
+  - id: BROWSER-RECIPE-MARKET-EXISTING-RECIPE
+    module: src/ux-sim/sim-world/supervisors/GOAL-BROWSER-RECIPE-MARKET-PUBLISH-PROOF.ts

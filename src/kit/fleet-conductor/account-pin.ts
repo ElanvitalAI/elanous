@@ -1,109 +1,58 @@
 import type { FleetConductorPolicy } from './index.js';
+import type { MissionBrain } from './mission-brain.js';
 
 const SAFE = /^[A-Za-z0-9._-]+$/;
 
-/** FLEET-CAPSULE-MIX: the brain a batch ran on (catalog route ⊕ usage payer) — harvest reports each capsule's result to the host's brain door. */
-export interface CapsuleBrain { route: string; payer: string }
+/** The brain a batch ran on (catalog route ⊕ usage payer) — harvest reports each capsule's result to the host's brain door ·
+ *  `relay` = HQ's session thought, so the worker host's record says nothing about it. */
+export interface CapsuleBrain { route: string; payer: string; model?: string; account?: string; relay?: true }
+/** Subscriptions that think for the code subagents already out: `busy` are taken last, `full` not at all. */
+export interface BrainSpread { readonly busy: readonly string[]; readonly full: readonly string[] }
+export const brainKey = (payer: string, account?: string | null): string => account ? `${payer}:${account}` : payer;
+export interface CapsulePin { account: string | null; why: string; env?: Record<string, string>; brain?: CapsuleBrain; pace?: number | null;
+  /** the routes the worker may try, in the door's order (its ladder) */ ladder?: readonly string[];
+  /** nobody can think there now, with every reason — the goals stay queued */ wait?: string }
 
-type PinPick = { verdict: string; provider: string | null; account: string | null; model: string | null; why: string; runtimeProvider?: string | null; alias?: string | null };
-/** FLEET-CAPSULE-MIX: the live draw for one host — payers in the order the mix.yaml row (base × pace rubric) drew them, and the brain
- *  door's answer for a picked non-codex brain on that host (null = it can think there · a reason = skip it on this host). */
-export interface CapsuleDraw { readonly order: readonly string[]; readonly hostRefusal: (payer: string, pick: PinPick) => string | null }
+type PinPick = { verdict: string; provider: string | null; account: string | null; model: string | null; why: string; runtimeProvider?: string | null };
 
-/** SPOT-IMPLEMENT-ROLE ⊕ FLEET-CAPSULE-MIX (pure): the placement pin of one host — a preemptible host (resource fact) asks the
- *  llm-accounts route for the `preemptible.provider` and launches with its brain env. For a permanent host, the serving HQ relay
- *  gets first choice when the body policy allows it. Otherwise placement walks the drawn payers (`draw.order` ∩ `mix.payers`): codex = the account pin · another payer = its brain env when the route picks
- *  it (window open) and the host's brain door lets it think there · every one refused = the codex pin (the reasons say why). */
+/** SPOT-IMPLEMENT-ROLE ⊕ CAPSULE-BRAIN-BY-DOOR: the placement pin of one host. A preemptible host (resource fact) thinks with an HQ
+ *  relay session, else the `preemptible` provider's brain env. A permanent host carries the brain door's answer (`brain` · the same
+ *  `implement` ask as a mission): an HQ relay session · a named codex account · any other route as the env the brain-supply receipt
+ *  uses · nobody = `wait`, never codex by default. `brain` absent = a world without the door (sims): the policy account. */
 export function accountPinFor(preemptible: boolean, acc: FleetConductorPolicy['placement']['account'],
-  pick: (provider: string) => PinPick, draw?: CapsuleDraw, relay?: RelayPinFacts): { account: string | null; why: string; env?: Record<string, string>; brain?: CapsuleBrain } {
-  if (preemptible && acc.preemptible.provider === ACP_HQ_RELAY) return relayPin(acc.preemptible, pick, relay);
+  pick: (provider: string) => PinPick, relay?: RelayPinFacts, brain?: MissionBrain | { readonly wait: string }): CapsulePin {
+  const said = brain && !('wait' in brain) ? { brain: { route: brain.route!, payer: brain.payer!, ...(brain.model ? { model: brain.model } : {}), ...(brain.account ? { account: brain.account } : {}),
+    ...(brain.door === 'relay' ? { relay: true as const } : {}) }, pace: brain.pace } : {};
+  if (preemptible && acc.preemptible.provider === ACP_HQ_RELAY) {
+    const pin = relayPin(acc.preemptible, pick, relay);
+    return pin.env?.ELANOUS_BRAIN_RELAY_URL ? { ...pin, ...said } : pin;
+  }
   if (preemptible) return preemptiblePin(pick(acc.preemptible.provider), acc.preemptible);
-  let relaySkipped: string | undefined;
-  const withRelaySkip = (why: string): string => relaySkipped ? `${why} | skipped: hq-relay: ${relaySkipped}` : why;
-  if (relay) {
-    if (relay.url && relay.backend) {
-      const pin = relayPin(acc.preemptible, pick, relay);
-      if (pin.env?.ELANOUS_BRAIN_RELAY_URL) {
-        return { ...pin, why: `relay fleet-capsule → ${relay.backend} · ${relay.why}` };
-      }
-      relaySkipped = 'invalid relay facts';
-    } else {
-      relaySkipped = relay.why;
-    }
-  }
-  const codexPin = (): { account: string | null; why: string } => {
+  if (!brain) {
     const p = pick(acc.provider);
-    return p.verdict !== 'refused' && p.account && SAFE.test(p.account) ? { account: p.account, why: p.why } : { account: null, why: p.why };
-  };
-  const mix = acc.mix;
-  if (!mix || !draw) {
-    const pin = codexPin();
-    return { ...pin, why: withRelaySkip(pin.why) };
+    return { account: p.verdict !== 'refused' && p.account && SAFE.test(p.account) ? p.account : null, why: p.why };
   }
-  const skipped: string[] = [];
-  for (const payer of draw.order) {
-    if (!mix.payers.includes(payer)) continue;
-    if (payer === acc.provider) {
-      const pin = codexPin();
-      if (pin.account) return { account: pin.account, why: withRelaySkip(`mix ${mix.use} → ${payer} · ${pin.why}`) };
-      skipped.push(`${payer}: ${pin.why}`); continue;
-    }
-    const p = pick(payer);
-    const runtime = p.runtimeProvider ?? p.provider;
-    if (p.verdict === 'refused' || !p.model || !runtime || !/^[A-Za-z0-9._:/-]+$/.test(p.model) || !SAFE.test(runtime)) { skipped.push(`${payer}: ${p.why}`); continue; }
-    const held = draw.hostRefusal(payer, p);
-    if (held) { skipped.push(`${payer}: ${held}`); continue; }
-    return { account: null, why: withRelaySkip(`mix ${mix.use} → ${payer} ${p.model} · ${p.why}`), env: { [mix.providerEnv]: runtime, [mix.modelEnv]: p.model }, brain: { route: p.alias ?? runtime, payer } };
+  if ('wait' in brain) return { account: null, why: brain.wait, wait: brain.wait };
+  const ladder = brain.next ?? [];
+  if (brain.door === 'relay') {
+    const pin = relayPin(acc.preemptible, pick, { url: brain.relayUrl ?? null, backend: brain.agent, why: brain.why });
+    return pin.env?.ELANOUS_BRAIN_RELAY_URL ? { ...pin, why: brain.why, ladder, ...said } : { account: null, why: pin.why, wait: pin.why };
   }
-  const pin = codexPin();
-  return { ...pin, why: withRelaySkip(skipped.length ? `${skipped.join(' · ')} → ${pin.why}` : pin.why) };
-}
-
-/** FLEET-CAPSULE-MIX (live): the mix.yaml row drawn for this host now (seeded by host ⊕ minute — two hosts in one tick may differ) →
- *  payers in order (mix.yaml payers · first appearance) · the brain door asked for the picked route on this host. Never throws:
- *  no mix.yaml / no row = the codex payer only. */
-export function liveCapsuleDraw(acc: FleetConductorPolicy['placement']['account'], host: string): CapsuleDraw | undefined {
-  const mixCfg = acc.mix;
-  if (!mixCfg) return undefined;
-  let order: string[] = [acc.provider];
-  try {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const m = require('../resource-facts/llm-mix.js') as typeof import('../resource-facts/llm-mix.js');
-    const { policy } = m.loadMix();
-    const weights = (m.MIX_USES as readonly string[]).includes(mixCfg.use) ? m.liveMixWeights(mixCfg.use as import('../resource-facts/llm-mix.js').MixUse) : null;
-    if (policy && weights) {
-      const members = Object.keys(weights);
-      const drawn = m.mixedOrder(members, x => x, weights, `${host}:${new Date().toISOString().slice(0, 16)}`).order;
-      order = [...new Set(drawn.filter(x => (weights[x] ?? 0) > 0).map(x => policy.payers[x] ?? x))];
-    }
-  } catch { order = [acc.provider]; }
-  return {
-    order,
-    hostRefusal: (_payer, p) => {
-      try {
-        /* eslint-disable @typescript-eslint/no-require-imports */
-        const live = require('../brain-door/live.js') as typeof import('../brain-door/live.js');
-        /* eslint-enable @typescript-eslint/no-require-imports */
-        const door = live.liveBrainDoor();
-        const { policy } = door.policy();
-        const c = policy && p.alias ? live.catalogCandidate(policy, p.alias) : null;
-        if (!policy || !c) return null;   // no catalog route to ask about — the capsule's result reports back (brainReport)
-        // the codex brain rides along as the door's fallback: a held GLM is a skip, never an «all out» card (codex is still there)
-        const fallback = door.candidatesFor(mixCfg.brainRole).filter(x => x.id !== c.id);
-        const choice = door.ask({ role: mixCfg.brainRole, host, candidates: [c, ...fallback] });
-        if (choice.ok && choice.id === c.id) return null;
-        return (choice.skipped.find(x => x.id === c.id)?.why ?? (choice.ok ? `${c.id} not chosen on ${host}` : choice.refused)).slice(0, 200);
-      } catch { return null; }
-    },
-  };
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { resolveBrain, seedBrainEnv } = require('../brain-supply/live.js') as typeof import('../brain-supply/live.js');
+  const entry = resolveBrain(brain.route!);
+  // A named account keeps its pin beside the route: the worker refuses a production capsule whose brain it cannot name (#49850).
+  if (brain.account) return { account: brain.account, why: brain.why, ...(entry ? { env: { [acc.env]: brain.account, ...seedBrainEnv(entry) } } : {}), ladder: [brain.route!, ...ladder], ...said };
+  if (!entry || !/^[A-Za-z0-9._:/-]+$/.test(entry.model)) { const wait = `${brain.route}: no capsule brain env for this route`; return { account: null, why: wait, wait }; }
+  return { account: null, why: brain.why, env: seedBrainEnv(entry), ladder: [brain.route!, ...ladder], ...said };
 }
 
 /** SPOT-IMPLEMENT-ROLE (pure): the pin of a preemptible host — the provider/model the llm-accounts route picked, as the capsule's brain
  *  env · a refused pick (or a model id outside the safe charset) = no env and no codex pin (the launch still names why). */
-export function preemptiblePin(pick: { verdict: string; provider: string | null; model: string | null; why: string },
+export function preemptiblePin(pick: { verdict: string; provider: string | null; model: string | null; why: string; runtimeProvider?: string | null },
   pe: { provider: string; providerEnv: string; modelEnv: string }): { account: null; why: string; env?: Record<string, string> } {
   if (pick.verdict === 'refused' || !pick.model || !/^[A-Za-z0-9._:/-]+$/.test(pick.model)) return { account: null, why: `preemptible host · ${pe.provider}: ${pick.why}` };
-  return { account: null, why: `preemptible host · ${pe.provider} ${pick.model} · ${pick.why}`, env: { [pe.providerEnv]: pe.provider, [pe.modelEnv]: pick.model } };
+  return { account: null, why: `preemptible host · ${pe.provider} ${pick.model} · ${pick.why}`, env: { [pe.providerEnv]: pick.runtimeProvider ?? pe.provider, [pe.modelEnv]: pick.model } };
 }
 
 /** HQ-ACP-RELAY: the `preemptible.provider` that means «brain = a session HQ holds, tools here» (WORKER-UNIFY §20). */

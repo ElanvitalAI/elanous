@@ -1,0 +1,13 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: REVIEW-WAIT-FOR-HOST-ROOM
+    module: src/ux-sim/sim-world/supervisors/review-wait-for-host-room.ts
+  - id: REVIEW-WAIT-CURRENT-HEAD
+    module: src/ux-sim/sim-world/supervisors/review-wait-for-host-room.ts
+  - id: REVIEW-WAIT-KEEPS-BOUND-HEAD
+    module: src/ux-sim/sim-world/supervisors/review-wait-for-host-room.ts
+  - id: REVIEW-UNREAD-RUN-NOT-CHARGED
+    module: src/ux-sim/sim-world/supervisors/review-wait-for-host-room.ts
+  - id: REVIEW-UNREAD-RUN-RETURNED
+    module: src/ux-sim/sim-world/supervisors/review-wait-for-host-room.ts

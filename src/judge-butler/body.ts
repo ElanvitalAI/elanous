@@ -14,7 +14,7 @@ import { withFileLockSync } from '../storage/file-lock.js';
 import { parse } from 'yaml';
 import { isDeepStrictEqual } from 'node:util';
 import { notSignedFingerprint } from '../kit/requirement-judge/binding-fingerprint.js';
-import { assessContractScenes, contractEvidence, contractSceneRegistrationKey, contractSecurityClear, contractUnregisteredScenes, type SceneWorlds } from '../kit/requirement-judge/contract-evidence.js';
+import { assessContractScenes, bindPlannedScenes, contractEvidence, contractSceneRegistrationKey, contractSecurityClear, contractUnregisteredScenes, type SceneWorlds } from '../kit/requirement-judge/contract-evidence.js';
 import { settledFromContract, settlementGaps } from '../kit/goal-contract/index.js';
 import { appendRefusalCache, baselineFingerprint, changedParts, emptyRefusalCacheStats, readRefusalCache, refusalDecision, refusalKey, refusalRank, scenesByPr, type RefusalCacheRow, type RefusalCacheStats, type RefusalDecision, type RefusalKey } from '../kit/judge-refusal-cache/index.js';
 // 판정 집사 (judge-butler) — body (L1 · LLM 0). First instance of the loop-agent v2 skeleton (내부 문서 `LOOP-AGENT`):
@@ -33,13 +33,15 @@ import { appendRefusalCache, baselineFingerprint, changedParts, emptyRefusalCach
 // `eln loop butler status` · 판단 근거 = judgeCell() (done-when) ⊕ hold-ledger covers/frozenBy ⊕ the goal card KPI ·
 // 수복과 인계 = a failed verify / security-4 / judgment it cannot make → one card to JUD (L0); 30-min digest to OP.
 import type { BoardJudgmentInput, CriterionDecomposition, SplitJudgment } from '../kit/requirement-judge/index.js';
+import { liveProofState, type LiveProofWait } from '../kit/requirement-judge/live-proof.js';
 import { assessCriterionForSign, loadJudgingSignPolicy } from '../kit/requirement-judge/sign-decision.js';
 import { requiredSimRuns } from '../kit/requirement-judge/sim-link.js';
 import { assessSimEvidence, currentSimE4Receipts, loadSimEvidencePolicy, mainBaselineHead, scenesNamed, simSceneIndex, type MainRedScene, type SceneSourceAt, type SimCarry, type SimSummaryIn } from '../kit/requirement-judge/sim-evidence.js';
-import { selfRunKey } from '../kit/requirement-judge/sim-run.js';
+import { remeasureToken, selfRunKey } from '../kit/requirement-judge/sim-run.js';
 import { boundPrs } from '../land-graph/pr-binding.js';
 import type { ExpireRow, Hold, HoldBlock } from '../hold-ledger/hold-ledger.js';
 import { frozenBy, holdsCovering } from '../hold-ledger/hold-ledger.js';
+import { postLandReviewAsks, supplyPostLandReviews, type PostLandReviewPort } from '../kit/review-loop/postland-supply.js';
 import { GREEN_RULES, isE4Cell, judgeCell, RULES_VERSION, signWithoutE4, simEvidenceLine, type CellIn, type PrFacts, type Verdict } from './done-when.js';
 import { scenePath } from '../kit/jud-loop-e4/scene-missing.js';
 import { evidenceCommandOf, evidenceCommandResolution, evidenceFallbackNote, type ChecklistItem } from '../release-loop/checklist.js';
@@ -120,6 +122,8 @@ export interface ButlerView {
   readonly signDeadlineMs?: number | null;
   readonly workDeadlineMs?: number | null;
   readonly reportDeadlineMs?: number | null;
+  /** Withheld from voice and judgment until every merged PR is ready. */
+  readonly factsWaiting?: readonly CellIn[];
   readonly landingPrs?: ReadonlySet<number>;
 }
 
@@ -128,7 +132,7 @@ export type Action =
   /** NO-AUTO-PAPER-CELLS: Attach evidence to an unsigned own-E4 cell or a green cell waiting for E4. */
   | { kind: 'e4-attach'; cell: string }
   /** GATE-DESK-PREGATE-LIGHT-KIND: yellow cell whose bound merged PR lacks a same-head receipt → auto-submit pregate-light to the desk. */
-  | { kind: 'pregate-light'; cell: string; pr: number; head: string; why: string }
+  | { kind: 'pregate-light'; cell: string; pr: number; head: string; why: string; regate?: string }
   | { kind: 'escalate-cell'; cell: string; why: string; key: string }
   | { kind: 'policy-review'; cell: string; why: string; key: string }
   | { kind: 'withdraw-escalation'; cell: string; key: string; verdict: Verdict }
@@ -271,13 +275,16 @@ export function planTick(view: ButlerView, state: ButlerState, evidenceStd: Evid
       for (const f of cited) {
         if (pregatePlanned >= pregateCap) break;
         if (!split.bound.includes(f.pr) || !f.landedHead) continue;
-        if (f.receipt && f.receipt.head === f.landedHead) continue;
         const prHead = `${f.pr}:${f.landedHead.slice(0, 12)}`;
         if (seenPrHead.has(prHead)) continue;
+        // JUDGE-LANDED-RED-REMEASURE: a landed head's receipt with a failure was final — nobody measured it again, although the red was
+        // often main's own (12-22: 45 PRs · 49 cells). Each such receipt is measured once more, a few times per head at most.
+        const regate = f.receipt?.head === f.landedHead ? remeasureToken(f.receipt, prHead, state.sent, pv('receipt_remeasure_max', 3)) : undefined;
+        if (f.receipt?.head === f.landedHead && !regate) continue;
         const at = state.sent[selfRunKey('pregate-light', prHead, view.build)];
         if (at && nowMs - Date.parse(at) < retryWindowMs) continue;
         seenPrHead.add(prHead);
-        actions.push({ kind: 'pregate-light', cell: c.id, pr: f.pr, head: f.landedHead, why: v.why });
+        actions.push({ kind: 'pregate-light', cell: c.id, pr: f.pr, head: f.landedHead, why: v.why, ...(regate ? { regate } : {}) });
         pregatePlanned++;
       }
     }
@@ -416,7 +423,7 @@ function loadSignParallelPolicy(): SignParallelPolicy {
 }
 
 export interface ButlerPorts {
-  stageInputs?(): Omit<JudgeStageInputs, 'waitingCells'>;
+  stageInputs?(): Omit<JudgeStageInputs, 'waitingCells'> & { waitingCells?: number };
   readonly signOrders?: ReturnType<typeof signOrders>;
   readonly memory: ButlerMemory;
   /** JUDGE-REFUSAL-KEY-SCENE-REGISTRY test seam — the scene registry the refusal key and door fingerprint read (absent = the
@@ -432,6 +439,9 @@ export interface ButlerPorts {
   readonly writerRules?: WriterRules;
   /** CELL-WRITER-LEASE-LEDGER — active nexus lease seat for a cell, checked before checklist/owner fallback. */
   readonly leaseOf?: (cellId: string) => string | undefined;
+  /** An idle desk permits a bounded inline retry after all cached decisions. */
+  retryIdleFacts?(cell: CellIn): ReadonlyMap<number, PrFacts>;
+  enqueueFacts?(prs: ReadonlySet<number>): void;
   pendingFacts?(pr: number): boolean;
   /** Fresh PR facts (receipt · focused · files/security-4 · Terra) for a cell's cited PRs — read immediately before signing. */
   freshFacts(cell: CellIn, previous?: ReadonlyMap<number, PrFacts>): ReadonlyMap<number, PrFacts>;
@@ -498,6 +508,8 @@ export interface ButlerPorts {
   /** JUD-KINGDOM-LOOP-TAKEOVER: request a security-only judgment of a landed head from the review loop (the ONE review ledger ·
    *  via judge · scope) → the ledger id, or null (the door failed → the author's review mail) · absent = the author's review mail. */
   requestSecurityReview?(input: { pr: number; head: string; cell: string; scope: string }): string | null;
+  /** JUDGE-POSTLAND-REVIEW-SUPPLY: the review ledger's door for the reviews waiting cells never had · absent = none is asked. */
+  readonly postLandReviews?: PostLandReviewPort;
   /** Voice for a judgment ✋ — returns the outcome or null (off · over budget · LLM failure) → escalate. */
   voiceHand?(hand: HandIn, facts: string): Promise<{ action: 'resolve'; text: string; owner: string; deadline: string } | { action: 'escalate'; text: string } | null>;
   readonly merged: ReadonlySet<number>;
@@ -529,8 +541,14 @@ export interface TickReport {
   readonly signed: string[];
   /** `carriedMin` = JUDGE-SIGN-BUDGET-REFUSAL-CACHE: not judged this tick — the refusal of this age stands on unchanged inputs. */
   readonly signRefused: Array<{ cell: string; why: string; carriedMin?: number; wait?: 'review' }>;
+  readonly factsMissDeferred?: number;
+  /** JUDGE-POSTLAND-REVIEW-SUPPLY: landed PRs of waiting cells with no review ⊕ open judge requests (null = unreadable) ⊕ asked now. */
+  readonly postLandReviews?: ReturnType<typeof supplyPostLandReviews>;
   /** BUTLER-SIGN-MERGED-PATCHID: yellow cells with a merged PR that the butler did not sign this tick, with the one-line reason. */
-  readonly notSigned: Array<{ cell: string; why: string }>;
+  /** `waitsOn` = the merged PRs whose facts the cell waits for — the judge demand joins it to their queued pr-facts jobs. */
+  readonly notSigned: Array<{ cell: string; why: string; waitsOn?: readonly number[] }>;
+  /** JUDGE-LIVE-PROOF-DECLARED: synthetic proof passed; the contract's real run is still owed (`live-proof`) or undeclared (`live-unknown`). */
+  readonly liveProof?: Array<{ cell: string; wait: LiveProofWait; kinds: readonly string[] }>;
   readonly expired: string[];
   readonly proposed: string[];
   readonly escalated: string[];
@@ -555,7 +573,7 @@ export interface TickReport {
   readonly fleetGoals?: import('../kit/review-loop/fleet.js').Goal[];
   readonly deviceTopics?: string[];
   readonly scaleQueue?: Array<QueueRow & { pr?: number; head?: string; evidenceCommandPresent?: true; scenePath?: string }>;
-  readonly capsuleEvidence?: { candidates: number; withCommand: number; blocked: number };
+  readonly capsuleEvidence?: { candidates: number; withCommand: number; blocked: number; landed?: number };
   /** JUD-LOOP-SIGN: queue size per lane ⊕ wait age (judge_queue_median_wait) ⊕ human judge wakes this tick. */
   readonly queueKpi?: QueueKpi;
   readonly woke?: string[];
@@ -684,22 +702,42 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
   let deferredSigns = 0; // JUDGE-TICK-COMPLETE: sign actions left for the next tick (view.signDeadlineMs passed)
   /** May an own run start now? No → counted, the run waits for the next tick (its retry mark is NOT set). */
   const runAllowed = (): boolean => { if (roomMs() >= floorMs) return true; deferredRuns++; return false; };
-  const empty: TickReport = { level, at: now.toISOString(), signed: [], signRefused: [], notSigned: [], expired: [], proposed: [], escalated: [], answered: [], freed: [], frozenHands: 0, planned: 0, digest: null, e4: { tried: 0, ok: 0, fail: 0, waiting: 0, noCommand: 0, cooldown: 0, cap: 0 }, doorBlocked: [], doorHeld: [] };
+  const empty: TickReport = { level, at: now.toISOString(), signed: [], signRefused: [], notSigned: [], expired: [], proposed: [], escalated: [], answered: [], freed: [], frozenHands: 0, planned: 0, digest: null, e4: { tried: 0, ok: 0, fail: 0, waiting: 0, noCommand: 0, cooldown: 0, cap: 0 }, doorBlocked: [], doorHeld: [], liveProof: [] };
   if (level === 'off') return empty;
   if (view.actable === false) { // TARGET-VERSION: never judge/sign/run on a published or non-target release
     const key = `off-target:${view.version ?? '?'}`;
     if (!state.sent[key]) { state.sent[key] = now.toISOString(); mem.appendCase(kase('off-target', view.version ?? '?', view.targetWhy ?? 'not the target release', now)); persist(); }
     return empty;
   }
+  // Keep partial evidence out of planning, including a cached PR paired with a missing one.
+  const misses = new Set<number>();
+  const deferredFacts = new Map<string, CellIn>();
+  const missing = (cell: CellIn, facts: ReadonlyMap<number, PrFacts>) =>
+    evidencePrRefs(cell.evidence ?? '').filter(pr => ports.merged.has(pr) &&
+      (!facts.has(pr) || facts.get(pr)?.carried || ports.pendingFacts?.(pr)));
+  if (ports.enqueueFacts) {
+    const ready = (cell: CellIn) => {
+      const prs = missing(cell, view.prFacts);
+      if (!prs.length) return true;
+      for (const pr of prs) misses.add(pr);
+      if (cell.status === 'yellow' && (!opts.signOnly || opts.signOnly === cell.id)) deferredFacts.set(cell.id, cell);
+      return false;
+    };
+    view.factsWaiting?.forEach(ready);
+    view = { ...view, cells: view.cells.filter(c => c.status !== 'yellow' || ready(c)) };
+  }
   // JUD-LOOP-STANDARDS: the JUD coordinator tab's judgments = graphs/policies/judge-standards.yaml · every «올림» goes to its L0
   let std: JudgeStandardsPolicy | null = null; let stdErr = '';
   try { std = loadJudgeStandards(); } catch (e) { stdErr = (e instanceof Error ? e.message : String(e)).slice(0, 160); }
   let sceneIndex: ReadonlyMap<number, readonly string[]> | undefined;
   let mainBaseline: string | undefined;
+  /** The cell's contract with planned scene names read as the scenes that shipped (CONTRACT-SCENE-PLANNED-NAME) — for judging only;
+   *  the signature is checked against the stored contract. */
+  const contractOf = (c: CellIn) => c.contract ? bindPlannedScenes(c.contract, c.id, ports.sceneWorlds) : undefined;
   /** JUDGE-REFUSAL-KEY-SCENE-REGISTRY (12-18 초록 0: 14 칸이 설치본에 이미 등록된 장면을 «계약 장면 미등록» 으로 최대 180분 carry):
    *  the judging-rules part of the refusal key and the door fingerprint ⊕ which contract scenes the running build has not registered. */
   const rulesFor = (c: CellIn): string => {
-    const reg = contractSceneRegistrationKey(c.contract, ports.sceneWorlds);
+    const reg = contractSceneRegistrationKey(c.contract, ports.sceneWorlds, c.id);
     const rules = reg ? `${RULES_VERSION}|unreg:${reg}` : RULES_VERSION;
     // Both refusal and door checks precede selfRun. Scope them to its build for runnable cells.
     if (!view.build) return rules;
@@ -747,7 +785,8 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
     const deps = { summaries: [...(ports.simSummaries?.() ?? []), ...extra],
       ...(ports.simCarries ? { carries: ports.simCarries } : {}), ...(ports.simMainIndependent ? { mainIndependent: (m: string, pr: number, h: string) => ports.simMainIndependent!(m, pr, h) } : {}),
       ...(ports.simSourceAt ? { sourceAt: ports.simSourceAt } : {}) };
-    return cell.contract ? assessContractScenes(cell.contract, input, deps, ports.sceneWorlds) : assessSimEvidence(input, deps);
+    const contract = contractOf(cell);
+    return contract ? assessContractScenes(contract, input, deps, ports.sceneWorlds) : assessSimEvidence(input, deps);
   };
   const readiness = (c: CellIn): QueueReason => {
     const mine = boundPrs(c.id, evidencePrRefs(c.evidence ?? '').filter(pr => view.prFacts.get(pr)?.merged), pr => view.prFacts.get(pr)?.binding ?? null, GREEN_RULES.prBinding).bound;
@@ -756,9 +795,10 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
       diffReadFailed: f.diffReadFailed, simTests: f.simTests ?? [], files: f.files }));
     const sim = assessSim(c.id, c, prs);
     if (sim.need === 'missing') return 'missing';
-    if (c.contract) {
+    const contract = contractOf(c);
+    if (contract) {
       const events = (c.evidence ?? '').split(/\r?\n/).flatMap(line => simEvidenceLine({ ...c, evidence: line }) ?? []);
-      const settled = settledFromContract(c.contract, contractEvidence(c.contract, {
+      const settled = settledFromContract(contract, contractEvidence(contract, {
         sim, focusedTests: facts.flatMap(f => f.receipt?.focusedExit === 0 ? f.receipt.focusedList ?? [] : []), eventReceipts: events,
         paths: facts.every(f => f.files !== null) ? facts.flatMap(f => f.files ?? []) : null,
         reviewCoreClear: facts.length > 0 && facts.every(f => f.reviewCoreClear === true), securityClear: contractSecurityClear(facts),
@@ -836,14 +876,18 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
     const next: RefusalCacheRow = { cell: cellId, key: key.key, parts: key.parts, why, wait, at: now.toISOString() };
     if (appendRefusalCache(mem.root, next)) { refusals.set(cellId, next); rcStats.written++; }
   };
+  const waitForLiveProof = (cell: string, why: string, wait: LiveProofWait, kinds: readonly string[]): void => {
+    r.notSigned.push({ cell, why });
+    r.liveProof!.push({ cell, wait, kinds });
+  };
   const pendingWork: string[] = [];
   const signCarry: string[] = [];
   const deferSign = (cell: string) => { deferredSigns++; signCarry.push(cell); };
-  const r = { ...empty, notSigned: [] as Array<{ cell: string; why: string }>, gone: [] as string[], planned: plan.actions.length, frozenHands: plan.frozen.size, e4: { ...empty.e4, noCommand: plan.e4.noCommand, cooldown: plan.e4.cooldown, cap: plan.e4.cap } };
+  const r = { ...empty, notSigned: [] as Array<{ cell: string; why: string; waitsOn?: readonly number[] }>, gone: [] as string[], planned: plan.actions.length, frozenHands: plan.frozen.size, e4: { ...empty.e4, noCommand: plan.e4.noCommand, cooldown: plan.e4.cooldown, cap: plan.e4.cap } };
   if (level === 'shadow') return r;
   const shardDemand = new Set(view.cells.filter(c => c.status === 'yellow' && (!opts.signOnly || opts.signOnly === c.id)).map(c => c.id));
-  const stageDecision = decideJudgeStage({ waitingCells: shardDemand.size,
-    ...(ports.stageInputs?.() ?? { evidenceBacklog: 0, cacheHitRatio: null, availableBodies: 0, busyBodies: 0, costLastHour: null }) }, now.toISOString(), readJudgeStage(mem.root, now.getTime())?.decision.conversion.desired ?? 0);
+  const stageInputs = ports.stageInputs?.() ?? { evidenceBacklog: 0, cacheHitRatio: null, availableBodies: 0, busyBodies: 0, costLastHour: null };
+  const stageDecision = decideJudgeStage({ ...stageInputs, waitingCells: Math.max(new Set([...shardDemand, ...deferredFacts.keys(), ...(view.factsWaiting ?? []).map(c => c.id)]).size, stageInputs.waitingCells ?? 0) }, now.toISOString(), readJudgeStage(mem.root, now.getTime())?.decision.conversion.desired ?? 0);
   recordJudgeStage(mem.root, stageDecision);
   // Ask GUARDIAN only from measured inputs and only when the requested fixed-VM count changes (no mail every tick).
   if (ports.stageInputs && stageDecision.conversion.desired !== stageDecision.previousFixedRequest) {
@@ -1220,6 +1264,39 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
     const id = ports.post(cardKey, pol.cardTo, `[판정 집사 · 시뮬 인프라] ${cellId}: ${sim.why}. 재시도 ${tried}/${pol.retryMax} 뒤에도 측정 없음 — 칸 거절 아님(노랑 유지). 실행 호스트 ${hosts.join('·') || '?'} 의 시뮬 러너(OS 네트워크 격리 unshare/bwrap 등)를 고치거나 방을 바꿔 주세요. 재실행: ${sim.request}`, 'request');
     if (id !== null) { state.sent[cardKey] = now.toISOString(); mem.appendCase(kase('infra-card', cellId, `${pol.cardTo} · ${sim.why}`.slice(0, 300), now, [`msg:${id}`, `cell:${cellId}`])); }
   };
+  // Charge synchronous reads only. Waiting for a criterion or another shard costs no facts time.
+  let factsMs = Math.max(0, Math.min(pv('tick_sign_facts_sec', Infinity) * 1000, signs.remainingMs()));
+  class FactsWait extends Error {}
+  const boundedFacts = (read: () => ReadonlyMap<number, PrFacts>) => {
+    const slice = signs.slice(factsMs);
+    if (!slice.hasTime()) throw new FactsWait();
+    const start = clock();
+    try {
+      const result = withTickBudget(slice, read);
+      if (!slice.hasTime()) throw new FactsWait();
+      return result;
+    } catch (error) {
+      if (error instanceof TickBudgetExpired && !slice.hasTime()) throw new FactsWait();
+      throw error;
+    } finally { factsMs -= Math.max(0, clock() - start); }
+  };
+  const signFacts: ButlerPorts['freshFacts'] = (cell, previous) => {
+    if (!ports.enqueueFacts) return withTickBudget(signs, () => ports.freshFacts(cell, previous));
+    let absent = missing(cell, view.prFacts);
+    try {
+      if (absent.length) throw new FactsWait();
+      const result = boundedFacts(() => ports.freshFacts(cell, previous));
+      absent = missing(cell, result);
+      if (absent.length) throw new FactsWait();
+      return result;
+    } catch (error) {
+      if (error instanceof FactsWait) {
+        for (const pr of absent) misses.add(pr);
+        deferredFacts.set(cell.id, cell);
+      }
+      throw error;
+    }
+  };
   /** SAFETY (Terra r1): re-read the cell and re-judge on fresh receipt ⊕ PR facts (incl. security-4) immediately before signing. */
   const trySign = async (cellId: string, doneByHint: string | null, e4Tried: boolean, turn: Promise<void>, grant: CellGrant,
     checked?: { cell: JudgeEvidenceCell; pre: ReturnType<typeof resolveFactsWithDoorPrecheck<CellIn, PrFacts>> }): Promise<boolean> => {
@@ -1235,7 +1312,7 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
             nowMs: now.getTime(),
             doorHoldMs,
           },
-          ports.freshFacts,
+          signFacts,
         )
       : { facts: new Map<number, PrFacts>(), doorFp: null, doorHeld: null, freshCalled: false });
     if (!signs.hasTime()) throw new TickBudgetExpired();
@@ -1243,7 +1320,7 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
     const waiting = [...facts.keys()].find(pr => ports.pendingFacts?.(pr));
     if (waiting !== undefined) {
       await turn;
-      r.notSigned.push({ cell: cellId, why: `Waiting for fleet PR facts #${waiting}` });
+      r.notSigned.push({ cell: cellId, why: `Waiting for fleet PR facts #${waiting}`, waitsOn: [waiting] });
       return false;
     }
     const doorFp = prechecked.doorFp;
@@ -1352,9 +1429,10 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
     const scene = boundFacts.some(f => f.simTests?.length) || events.some(e => e.startsWith('E4 sim ')) || (sim.need === 'met' && sim.rows.some(r => r.id.startsWith('SIM-')));
     const synthetic = events.some(e => !e.startsWith('E4 sim '));
     const grade = scene && synthetic ? 'hybrid' : scene ? 'sim' : synthetic ? 'test' : null;
-    const settlement = fresh.contract && {
-      contract: fresh.contract,
-      evidence: contractEvidence(fresh.contract, {
+    const contract = contractOf(fresh);
+    const settlement = contract && {
+      contract,
+      evidence: contractEvidence(contract, {
         sim,
         focusedTests: boundFacts.flatMap(fact => fact.receipt?.focusedExit === 0 ? fact.receipt.focusedList ?? [] : []),
         eventReceipts: events,
@@ -1423,12 +1501,19 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
       r.notSigned.push({ cell: cellId, why: 'Waiting for a SimKit or synthetic universe receipt' });
       return false;
     }
+    // Last, so «합성 통과» is true: every other requirement of this cell has just been met.
+    const live = liveProofState({ ...fresh, contract: fresh.contract ?? undefined });
+    if (live.state === 'wait') {
+      waitForLiveProof(cellId, live.why, live.wait, live.kinds);
+      rememberRefusal(cellId, fresh, live.why, live.wait);
+      return false;
+    }
     const notes = decision.notes.map(n => n.line);
     const semanticEvidence = `${grade ? ' · grade=' + grade : ''} · ${decision.semantic}${sim.need === 'met' ? ` · ${sim.note}` : ''}${notes.length ? ` · ${notes.join(' · ')}` : ''}`;
     const current = ports.readCell(cellId);
     if (!current || current.status !== fresh.status || current.title !== fresh.title || current.evidence !== fresh.evidence || current.doneCriterion !== fresh.doneCriterion || !isDeepStrictEqual(current.contract, fresh.contract) ||
       !isDeepStrictEqual(current.doneProof, fresh.doneProof) ||
-        JSON.stringify([...ports.freshFacts(current, facts).entries()]) !== JSON.stringify([...facts.entries()])) return refuse('판단 중 칸 또는 PR 근거 변경', true);
+        JSON.stringify([...signFacts(current, facts).entries()]) !== JSON.stringify([...facts.entries()])) return refuse('판단 중 칸 또는 PR 근거 변경', true);
     const doneBy = fresh.owner ? fresh.owner.split('/')[0]! : doneByHint;
     const expected = { title: fresh.title ?? '', status: fresh.status, evidence: fresh.evidence ?? '', doneCriterion: fresh.doneCriterion, contract: fresh.contract, doneProof: fresh.doneProof };
     const line = `🟢 판정 집사 서명 ${now.toISOString().slice(0, 16)}Z — ${v.why}${semanticEvidence} · decidedBy judge-butler · supervisedBy ${BUTLER_SUPERVISOR}`;
@@ -1550,7 +1635,11 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
     if (a.kind === 'sign' && rcStats && decided.get(a.cell) === 'carry') {
       const row = refusals.get(a.cell)!;
       const ageMin = Math.max(0, Math.floor((now.getTime() - Date.parse(row.at)) / 60_000)); // not-policy: unit conversion
-      r.signRefused.push({ cell: a.cell, why: row.why, ...(row.wait ? { wait: row.wait } : {}), carriedMin: ageMin });
+      if (row.wait === 'live-proof' || row.wait === 'live-unknown') {
+        const cell = ports.readCell(a.cell);
+        const live = cell ? liveProofState({ ...cell, contract: cell.contract ?? undefined }) : null;
+        waitForLiveProof(a.cell, row.why, row.wait, live?.state === 'wait' ? live.kinds : []);
+      } else r.signRefused.push({ cell: a.cell, why: row.why, ...(row.wait ? { wait: row.wait } : {}), carriedMin: ageMin });
       rcStats.carried++; rcStats.oldestCarriedMin = Math.max(rcStats.oldestCarriedMin ?? 0, ageMin);
       continue;
     }
@@ -1603,7 +1692,7 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
           if (!current) { r.gone.push(a.cell); break; }
           // OP-PHASE RECOVERY: a cell (or a PR) of the cause in force waits — no sign, no E4 submit · the hold lifts with the phase
           const hold = view.recovery ?? null;
-          const held = hold ? recoveryCovers(hold, a.cell, hold.prs.size && current ? [...ports.freshFacts(current).keys()] : []) : null;
+          const held = hold ? recoveryCovers(hold, a.cell, hold.prs.size && current ? evidencePrRefs(current.evidence ?? '') : []) : null;
           if (held) { r.notSigned.push({ cell: a.cell, why: `${held} — 서명 보류` }); break; }
           // OP-PHASE sign_every_min (MAINT · BUDGET-TIGHT): the sign pass runs at most this often (0 = every tick · the shipped NORMAL)
           const gapMin = pv('sign_every_min', 0);
@@ -1622,7 +1711,7 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
                 nowMs: now.getTime(),
                 doorHoldMs,
               },
-              cell => withTickBudget(signs, () => ports.freshFacts(cell)),
+              signFacts,
             );
             if (!signs.hasTime()) throw new TickBudgetExpired();
             // No intervening await or evidence write. The post-judgment revalidation still runs.
@@ -1655,6 +1744,7 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
           pending.push(withTickBudget(signs, () => trySign(a.cell, a.doneBy, e4Ran, turn, grant, checked)).then(ok => {
             if (ok) shards.report.workers[index]!.signed++;
           }, async e => {
+            if (e instanceof FactsWait) return;
             if (e instanceof TickBudgetExpired) { deferSign(a.cell); return; }
             await turn;
             mem.appendCase(kase('verify-failed', a.cell, e instanceof Error ? e.message : String(e), now));
@@ -1681,10 +1771,11 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
         case 'pregate-light': { // GATE-DESK-PREGATE-LIGHT-KIND: missing same-head receipt on a bound merged PR → auto-submit to desk
           if (!ports.desk) break;
           const prHead = `${a.pr}:${a.head.slice(0, 12)}`;
-          const note = deskSubmit('pregate-light', { pr: String(a.pr), head: a.head, cell: a.cell, merged: 'true' });
+          const note = deskSubmit('pregate-light', { pr: String(a.pr), head: a.head, cell: a.cell, merged: 'true', ...(a.regate ? { regate: a.regate } : {}) });
           if (note !== null) {
             state.sent[selfRunKey('pregate-light', prHead, view.build)] = now.toISOString();
-            mem.appendCase(kase('pregate-light', a.cell, `같은 head 영수 없음 #${a.pr}@${a.head.slice(0, 12)} → ${note}`, now, [`cell:${a.cell}`, `pr:${a.pr}`]));
+            if (a.regate) state.sent[`remeasure:${prHead}:${a.regate}`] = now.toISOString();
+            mem.appendCase(kase('pregate-light', a.cell, `같은 head 영수 ${a.regate ? '빨강 — 다시 잼' : '없음'} #${a.pr}@${a.head.slice(0, 12)} → ${note}`, now, [`cell:${a.cell}`, `pr:${a.pr}`]));
           }
           break;
         }
@@ -1780,6 +1871,7 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
         }
       }
     } catch (e) {
+      if (e instanceof FactsWait) continue;
       if (e instanceof TickBudgetExpired) {
         partial = true;
         if (a.kind === 'sign') deferSign(a.cell);
@@ -1791,7 +1883,29 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
   }
   await flushSigns();
   }, a => plan.values.get(actionCell(a) ?? '')?.tier);
-  Object.assign(r, { shards: shards.report });
+  // An idle lane may pick up a publication that raced the sweep. Never sign a late result
+  // in this pass. The desk still owns any unresolved PR (including a timed-out retry).
+  const retry = ports.retryIdleFacts;
+  if (retry) {
+    for (const cell of deferredFacts.values()) {
+      if (factsMs <= 0 || !signs.hasTime()) break;
+      try {
+        for (const [pr, row] of boundedFacts(() => retry(cell))) if (!row.carried) misses.delete(pr);
+      } catch (error) {
+        if (!(error instanceof FactsWait)) mem.appendCase(kase('verify-failed', cell.id, String(error), now));
+        break;
+      }
+    }
+  }
+  for (const [cell, c] of deferredFacts) r.notSigned.push({ cell, why: 'Waiting for PR facts',
+    waitsOn: evidencePrRefs(c.evidence ?? '').filter(pr => misses.has(pr)) });
+  Object.assign(r, { shards: shards.report, factsMissDeferred: deferredFacts.size });
+  const reviews = ports.postLandReviews;
+  if (reviews && !opts.eventDemand && !opts.signOnly) try {
+    Object.assign(r, { postLandReviews: pc.time('reviews.request', () => supplyPostLandReviews(reviews, postLandReviewAsks(view.cells, view.prFacts))) });
+  } catch (error) { mem.appendCase(kase('verify-failed', 'post-land-reviews', String(error), now)); }
+  const enqueue = ports.enqueueFacts;
+  if (enqueue) pc.time('facts.submit', () => enqueue(misses));
   if (opts.eventDemand) { persist(); return r; }
   const reportStarted = clock();
   pc.add('actions', reportStarted - actionsStarted);
@@ -1807,7 +1921,7 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
     // a cell that left the not-signed state (signed · refused · signable · supply) forgets its last fingerprint, so the same
     // not-signed verdict coming back records again (JUDGE-C0-BUILD-SIM-DEVICE-UNSETTLEABLE review r3 — a transition, not a repeat)
     const forget = (): void => { if (state.sent[`not-signed:${c.id}`]) delete state.sent[`not-signed:${c.id}`]; };
-    if (c.status !== 'yellow' || signed.has(c.id) || refusedByCell.has(c.id)) { forget(); continue; }
+    if (deferredFacts.has(c.id) || c.status !== 'yellow' || signed.has(c.id) || refusedByCell.has(c.id)) { forget(); continue; }
     const v = plan.verdicts.get(c.id);
     if (!v || (v.kind === 'missing' && v.missing.length === 1 && v.missing[0] === 'merged PR')) { forget(); continue; } // supply, not judging
     const why = notSignedWhy(c.id, v, view, state);
@@ -1901,7 +2015,7 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
     if (wake) wakeLedger[id] = wake;
   }
   state.judgeQueue = { since: queueSince, wake: wakeLedger };
-  const capsuleEvidence = { candidates: 0, withCommand: 0, blocked: 0 };
+  const capsuleEvidence = { candidates: 0, withCommand: 0, blocked: 0, landed: 0 };
   // Only bound, unsigned cells. The desk publishes evidence and the fenced sign pass re-reads it.
   const fleetGoals: import('../kit/review-loop/fleet.js').Goal[] = [], deviceTopics: string[] = [];
   const { proofRows, sceneRef } = require('../kit/goal-contract/settled.js') as typeof import('../kit/goal-contract/settled.js');
@@ -1915,7 +2029,7 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
       return head ? [{ pr, head }] : [];
     });
     if (row.lane !== 'jud' && cell && bound.length) {
-      const contract = cell.contract;
+      const contract = contractOf(cell);
       if (/real[- ]device|physical device|실기기/iu.test([cell.title, cell.doneCriterion].join(' '))) deviceTopics.push(cell.id);
       else if (contract?.universe?.length) {
         const proofs = proofRows(contract).map(r => r.proof);
@@ -1935,8 +2049,14 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
     let path: string | undefined;
     // Bound sign rows use pregate; unbound sign rows need a cell evidence command.
     if (row.reason === 'missing' || (row.reason === 'signable' && !bound.length)) {
-      capsuleEvidence.candidates++;
       const command = cell && evidenceCommandOf(cell);
+      // JUDGE-LANDED-CELL-NO-COMMAND-MAIL: the work of a cell with a landed PR is done — it waits for receipts and a signature, which the
+      // judge collects itself (12-22: 36 requests in a day, 18 of the 19 cells had landed).
+      if (!command && prs.length) {
+        capsuleEvidence.landed++;
+        return [];
+      }
+      capsuleEvidence.candidates++;
       if (!command) {
         capsuleEvidence.blocked++;
         const owner = cell?.owner?.split('/')[0]?.trim().toUpperCase();

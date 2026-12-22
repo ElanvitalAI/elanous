@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/GOAL-OFFICE-RELAY-CROSS-PC-HANDOFF-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Verified grant artifact starts the dependent unit exactly once."
+    },
+    "desktop/OFFICE-RELAY-HASH-MISMATCH": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Corrupt artifact produces a red row and zero starts."
+    },
+    "desktop/OFFICE-RELAY-OFFLINE-TTL": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Offline receiver parks with persistent TTL and expires without dispatch."
+    }
+  }
+}

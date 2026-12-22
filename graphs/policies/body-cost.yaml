@@ -1,0 +1,26 @@
+# BODY-COST-MEASURED-LEDGER: conservative reservations until enough fresh complete samples exist.
+version: 1
+probe_timeout_ms: 5000
+window_ms: 604800000
+fresh_ms: 86400000
+min_samples: 20
+margin: 1.25
+max_samples: 256
+fallback:
+  subagent: { gib: 1, cores: 1 }
+  child-harness: { gib: 8, cores: 2 }
+  codex: { gib: 8, cores: 2 }
+  agy: { gib: 8, cores: 2 }
+  claude: { gib: 8, cores: 2 }
+  review: { gib: 8, cores: 2 }
+  pregate-light: { gib: 8, cores: 2 }
+  tsc-shard: { gib: 16, cores: 4 }
+  judge: { gib: 8, cores: 2 }
+  hand: { gib: 8, cores: 2 }
+  ta: { gib: 8, cores: 2 }
+waste:
+  used_ratio: 0.3
+  duration_ms: 600000
+  max_gap_ms: 120000
+  step: 1
+  binding_key: stage-slots.yaml#stages.fleet-impl.ceiling

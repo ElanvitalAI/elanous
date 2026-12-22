@@ -9,6 +9,7 @@
 // `placement` (zone chat|dashboard · size · refresh) and each kind declares the views it can draw (tile · sparkline · bar ·
 // table · chips). The renderer for the dashboard zone consumes dashboard placements independently of director selection.
 
+import { rolloutSummaryValid } from './office-rollout-card';
 import policyText from './chat-card.policy.yaml' with { type: 'text' };
 import { parse as parseYaml } from 'yaml';
 import { viewOpenErrors, type ViewOpen } from './view-contract';
@@ -94,6 +95,28 @@ const STAGE_STATES: readonly PrStageState[] = ['pass', 'fail', 'pending', 'block
 
 // ── i18n ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
 export const CHAT_CARD_STRINGS = {
+  'rollout.title': { en: 'Office rollout', ko: 'Office rollout' },
+  'rollout.targets': { en: 'Targets', ko: 'Targets' },
+  'rollout.unreachable': { en: 'Unreachable targets', ko: 'Unreachable targets' },
+  'rollout.minutes': { en: 'Expected minutes', ko: 'Expected minutes' },
+  'rollout.human': { en: 'Human steps', ko: 'Human steps' },
+  'rollout.none': { en: 'None', ko: 'None' },
+  'rollout.empty': { en: 'Nothing to do', ko: 'Nothing to do' },
+  'rollout.install': { en: 'Install', ko: 'Install' },
+  'rollout.doctor': { en: 'Doctor', ko: 'Doctor' },
+  'rollout.login': { en: 'Sign in', ko: 'Sign in' },
+  'rollout.code': { en: 'Apply benefit code', ko: 'Apply benefit code' },
+  'rollout.first-screen': { en: 'First screen', ko: 'First screen' },
+  'rollout.receipt': { en: 'Receipt', ko: 'Receipt' },
+  'rollout.secure-desktop': { en: 'UAC / secure desktop: needs human', ko: 'UAC / secure desktop: needs human' },
+  'rollout.start': { en: 'Start rollout', ko: 'Start rollout' },
+  'rollout.continue': { en: 'Continue with unreachable targets', ko: 'Continue with unreachable targets' },
+  'rollout.abort': { en: 'Abort', ko: 'Abort' },
+  'rollout.started': { en: 'Rollout started', ko: 'Rollout started' },
+  'rollout.aborted': { en: 'Rollout aborted', ko: 'Rollout aborted' },
+  'rollout.failed': { en: 'Start could not be confirmed. Reopen the plan to check its receipt.', ko: 'Start could not be confirmed. Reopen the plan to check its receipt.' },
+  'rollout.unavailable': { en: 'Rollout service unavailable', ko: 'Rollout service unavailable' },
+
   'card.decision.title': { en: 'Decision', ko: '결정' },
   'card.harness.title': { en: 'Harness run', ko: '하니스 실행' },
   'card.sheet.title': { en: 'Table', ko: '표' },
@@ -142,6 +165,28 @@ export const CHAT_CARD_STRINGS = {
   'field.target': { en: 'Target', ko: '목표' },
   'field.series': { en: 'Trend', ko: '추이' },
   'widget.release-run.title': { en: 'Current release', ko: '현재 발행' },
+  'view.rtcu-replay.title': { en: 'View process', ko: 'View process' },
+  'view.fleet.title': { en: 'Fleet', ko: '함대' },
+  'view.fleet.output': { en: 'Usable output / GB·h', ko: '유효 산출물 / GB·h' },
+  'view.fleet.memory': { en: 'Memory', ko: '메모리' },
+  'view.fleet.disk': { en: 'Disk', ko: '디스크' },
+  'view.fleet.share': { en: 'Subagent job share', ko: '서브에이전트 작업 비율' },
+  'view.fleet.landings': { en: 'Landings / h', ko: '시간당 착지' },
+  'view.fleet.empty': { en: 'No live capsules', ko: '실행 중인 캡슐이 없습니다' },
+  'view.fleet.capsule': { en: 'Capsule', ko: '캡슐' },
+  'view.fleet.level': { en: 'Level', ko: '격리 수준' },
+  'view.fleet.body': { en: 'Body', ko: '실행체' },
+  'view.fleet.host': { en: 'Host', ko: '호스트' },
+  'view.fleet.verb': { en: 'Verb', ko: '동작' },
+  'view.fleet.elapsed': { en: 'Elapsed', ko: '경과' },
+  'view.fleet.online': { en: 'Online', ko: '온라인' },
+  'view.fleet.offline': { en: 'Offline', ko: '오프라인' },
+  'view.fleet.unknown': { en: 'Unobserved', ko: '미관측' },
+  'view.fleet.observed': { en: 'Observed', ko: '관측 시각' },
+  'view.fleet.unmeasured': { en: 'Not measured', ko: '미측정' },
+  'view.fleet.refresh': { en: 'Refresh', ko: '새로고침' },
+  'view.fleet.unavailable': { en: 'Fleet unavailable. Retry with Refresh.', ko: '함대를 불러올 수 없습니다. 새로고침으로 다시 시도하세요.' },
+  'view.fleet.loading': { en: 'Loading fleet…', ko: '함대를 불러오는 중…' },
   'view.graph-run.title': { en: 'Graph run', ko: '그래프 런' },
   'view.browser.title': { en: 'Browser', ko: '브라우저' },
   'view.feed.title': { en: 'News', ko: '뉴스' },
@@ -170,6 +215,9 @@ export function chatCardLabel(key: string, locale: string = 'en'): string {
 // ── registry ─────────────────────────────────────────────────────────────────────────────────────────────────────────
 /** Every chat card declares itself here — the existing ones by the way an answer already reaches them, plus pr-status. */
 export const CHAT_CARD_REGISTRY: readonly ChatCardKindDecl[] = [
+  { kind: 'office-rollout', version: 1, title: 'rollout.title', entry: { fence: [CHAT_CARD_FENCE] },
+    sources: ['office-rollout-plan'], actions: ['decide'], views: ['card'],
+    fields: [{ key: 'targetCount', type: 'number', label: 'rollout.targets', required: true }] },
   { kind: 'decision', version: 1, title: 'card.decision.title', entry: { fence: ['decision'] }, sources: ['decisions-ledger'], actions: ['decide'], views: ['card'],
     fields: [{ key: 'title', type: 'text', label: 'field.title', required: true }, { key: 'options', type: 'options', label: 'field.options', required: true },
       { key: 'deadline', type: 'time', label: 'field.deadline', required: true }] },
@@ -247,7 +295,7 @@ export const DASHBOARD_PRESETS: Readonly<Record<'personal' | 'hq-director', { la
     { kind: 'merge-rate', placement: { zone: 'dashboard', size: 'm', view: 'sparkline', refreshSec: 60 }, opens: { view: 'graph-run', params: { graph: 'land', run: 'latest' } } },
     { kind: 'release-run', placement: { zone: 'dashboard', size: 's', view: 'number-tile', refreshSec: 60 }, opens: { view: 'graph-run', params: { graph: 'release', run: 'current' } } },
     { kind: 'pipeline-flow', placement: { zone: 'dashboard', size: 'wide', view: 'funnel', refreshSec: 60 } },
-    { kind: 'fleet', placement: { zone: 'dashboard', size: 'm', view: 'status-chips', refreshSec: 60 } },
+    { kind: 'fleet', opens: { view: 'fleet', params: {} }, placement: { zone: 'dashboard', size: 'm', view: 'status-chips', refreshSec: 60 } },
     { kind: 'hands', placement: { zone: 'dashboard', size: 's', view: 'status-chips', refreshSec: 60 } },
     { kind: 'subscription-usage', placement: { zone: 'dashboard', size: 'm', view: 'bar', refreshSec: 300 } },
     { kind: 'app-version', placement: { zone: 'dashboard', size: 's', view: 'number-tile', refreshSec: 600 } },
@@ -290,7 +338,7 @@ function placementErrors(p: unknown, decl: ChatCardKindDecl | undefined): string
   return e;
 }
 
-const DATA_CHECKS: Record<string, (data: unknown) => string[]> = { 'pr-status': prStatusErrors };
+const DATA_CHECKS: Record<string, (data: unknown) => string[]> = { 'pr-status': prStatusErrors, 'office-rollout': d => rolloutSummaryValid(d) ? [] : ['data.rollout'] };
 
 export function validateChatCard(value: unknown, registry: readonly ChatCardKindDecl[] = CHAT_CARD_REGISTRY): { ok: true; card: ChatCard } | { ok: false; errors: string[] } {
   if (!isObj(value)) return { ok: false, errors: ['not an object'] };

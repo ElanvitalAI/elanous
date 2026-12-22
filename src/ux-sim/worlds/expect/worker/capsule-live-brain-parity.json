@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "worker/GOAL-CAPSULE-LIVE-BRAIN-PARITY-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Mix credentials and relay pin survive real capsule boot."
+    },
+    "worker/GOAL-CAPSULE-LIVE-BRAIN-PARITY-PROOF-LOGIN-LOSS": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Lost worker login falls to the next fit route."
+    },
+    "worker/GOAL-CAPSULE-LIVE-BRAIN-PARITY-PROOF-NO-CREDENTIAL": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Missing credentials and fake mode refuse with brain class."
+    }
+  }
+}

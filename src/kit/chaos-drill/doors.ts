@@ -1,3 +1,4 @@
+import { cardOwnerless } from './card-ownerless.js';
 // CHAOS-ARMY-HARNESS — the doors: one injector ⊕ one reader of the REAL healer per door (never a re-implementation of the healer).
 // A door writes its fault into the universe state root the way the world would (stale contract mtimes · a hung lock holder ·
 // a map with a silent seat · a stale world guide · an overloaded probe), runs the shipped healer code against that root on the
@@ -5,8 +6,9 @@
 // Per-door TS only (no per-monkey TS): the monkey's params come from graphs/policies/chaos-monkeys.yaml `inject`.
 // 세 얼굴: 관측 = the healer's own outputs (organ moves · lock result · reroute · watcher verdicts · fire receipts · reap plan) ·
 // 판단 근거 = the monkey's expect.detect_by/heal_by · 수복과 인계 = rollback() undoes every injection (auto-rollback).
-import { existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, utimesSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { batchBrainDoor } from './batch-brain-door.js';
 import type { ChaosDoor } from './catalog.js';
 
 export interface DoorObs {
@@ -122,15 +124,23 @@ const liaison: DoorFactory = async (root, inject) => {
   const actorLine = (a: string) => new RegExp(`^  ${a.replace(/[-]/g, '\\-')}:\\s*\\{.*$`, 'mu');
   if (typeof inject.silence === 'string') text = text.replace(actorLine(inject.silence), l => l.replace(/answerable:\s*(true|budget)/u, 'answerable: false'));
   if (typeof inject.delete_actor === 'string') text = text.replace(actorLine(inject.delete_actor), '');
-  if (inject.blank_stage_owner === true) text = text.replace(/(key: slots,\s+label: 슬롯,\s+)owner: GUARDIAN,/u, '$1owner: "",');
+  const blankOwner = (t: string) => t.replace(/(key: slots,\s+label: 슬롯,\s+)owner: GUARDIAN,/u, '$1owner: "",');
+  if (inject.blank_stage_owner === true) text = blankOwner(text);
   const copy = join(root, 'chaos', 'liaison-map.yaml');
   mkdirSync(join(root, 'chaos'), { recursive: true });
+  // The map imports sibling leaves (board · stages · events, HOT-FILE-SPLIT-LIAISON-MAP): copy them beside the injected
+  // map so the injection reaches the board wherever it lives, and the parser reads the copy, never the repo leaves.
+  const { policiesDir } = await import('../ops-values/reader.js');
+  for (const leaf of readdirSync(policiesDir()).filter(f => /^liaison-[\w-]+\.yaml$/u.test(f) && f !== 'liaison-map.yaml')) {
+    const leafText = readFileSync(join(policiesDir(), leaf), 'utf8');
+    writeFileSync(join(root, 'chaos', leaf), inject.blank_stage_owner === true ? blankOwner(leafText) : leafText);
+  }
   writeFileSync(copy, text);
   const ask = String(inject.ask ?? 'OP');
   return {
     memoryFiles: [],
     async tick() {
-      const { map, errors } = parseLiaisonMap(readFileSync(copy, 'utf8'));
+      const { map, errors } = parseLiaisonMap(readFileSync(copy, 'utf8'), copy);
       if (!map) return { detected: 'LIAISON', healed: null, note: `map unreadable (${errors.length} errors: ${errors[0] ?? ''}) — readers fall back to null` };
       const main = mainAddress(map, ask);
       const known = map.actors.has(main);
@@ -165,6 +175,7 @@ const heartbeat: DoorFactory = async (root, inject, t0) => {
 };
 
 // ── guardian-pulse: the REAL guardian pulse (runResidentPulse on the shipped agent.yaml) in the universe ─────────────────────
+const SPARE_HOSTS = ['host-spare', 'host-spare-2'] as const;
 const guardianPulse: DoorFactory = async (root, inject) => {
   const { runResidentPulse } = await import('../../guardian-agent/pulse.js');
   const { fileMemory } = await import('../../judge-butler/memory.js');
@@ -187,7 +198,16 @@ const guardianPulse: DoorFactory = async (root, inject) => {
   const state = root; const home = loopHome(state, 'guardian');
   mkdirSync(home, { recursive: true });
   const resRoot = join(state, 'res'); mkdirSync(resRoot, { recursive: true });
-  if (!existsSync(join(resRoot, 'host-catalog.json'))) writeFileSync(join(resRoot, 'host-catalog.json'), JSON.stringify([{ host: 'host-spare', kind: 'cloud', ramGiB: 128, cpu: 16, ratePerHourUsd: 0.1, source: 'discovered' }]));
+  if (!existsSync(join(resRoot, 'host-catalog.json'))) writeFileSync(join(resRoot, 'host-catalog.json'), JSON.stringify(SPARE_HOSTS.map(host => ({ host, kind: 'cloud', ramGiB: 128, cpu: 16, ratePerHourUsd: 0.1, source: 'discovered' }))));
+  // HOSTNAME-LITERALS-GHOST-HOSTS (#45499): the spare cloud hosts need approved burst rows in this universe's world ledger. Two spares:
+  // #45499 also retired the built-in default cloud host that used to serve the reinjection's second burst.
+  const worldFacts = { ledgerPath: join(resRoot, 'world.jsonl'), policyFile: join(resRoot, 'facts.json') };
+  if (!existsSync(worldFacts.ledgerPath)) {
+    const { recordWorldEvents } = await import('../../resource-ledger/resource-ledger.js');
+    recordWorldEvents(SPARE_HOSTS.map(host => ({ event: 'world-actor' as const, at: new Date(0).toISOString(), by: 'chaos-drill',
+      actor: { id: `vm:${host}`, kind: 'vm' as const, mode: 'owner' as const, registered: true, host,
+        meta: { roles: ['burst'], health: 'healthy', paid: true, paidApproved: true } } })), worldFacts.ledgerPath);
+  }
   if (!existsSync(join(resRoot, 'leases.json'))) writeFileSync(join(resRoot, 'leases.json'), '[]');
   const posts: Array<{ key: string; to: string }> = [];
   const spawns: string[] = [];
@@ -210,9 +230,9 @@ const guardianPulse: DoorFactory = async (root, inject) => {
         scanSecrets: () => (exposure && !relieved ? [{ store: String(exposure.store ?? 'logs'), rowId: 'chaos-1', kind: String(exposure.kind ?? 'key'), prefix: String(exposure.prefix ?? ''), length: numOr(exposure.length, 40) }] : []),
         supervisors: () => [], post,
         heavy: () => ({ view: { now, probes: [probe], procs: new Map(), registry: new Map(), ready: null, hands: null }, ports: { memory, kill: () => ({ killed: [], skipped: [] }), writeRoute: () => {}, post, audit: () => {} }, close: () => {} }) as never,
-        beat: () => {}, resRoot: () => resRoot, cloudStates: () => new Map([['host-spare', 'stopped']]), census: () => null,
+        beat: () => {}, resRoot: () => resRoot, cloudStates: () => new Map(SPARE_HOSTS.map(host => [host, 'stopped' as const])), census: () => null,
         spawnElan: (template) => { spawns.push(template); return { ok: true, line: `pid ${9000 + spawns.length}` }; },
-        stageCap: () => 4,
+        stageCap: () => 4, worldFacts,
       });
       const fresh = receipts().slice(before);
       const fires = fresh.filter(r => r.threshold !== undefined || r.cause !== undefined);
@@ -372,6 +392,8 @@ const triggerRetry: DoorFactory = async (root, inject, t0) => {
 };
 
 export const DOORS: Readonly<Record<ChaosDoor, DoorFactory>> = {
-  'trigger-retry': triggerRetry, 'op-organ': opOrgan, 'trigger-tick-lock': triggerTickLock, liaison, heartbeat, 'guardian-pulse': guardianPulse, reap,
-  'immune-memory': immuneMemory, 'guardian-world': guardianWorld, extinction, none: noneDoor,
+  'spot-oscillation': async (root, inject, now) => (await import('./spot-oscillation.js')).spotOscillationDoor(root, inject, now),
+  'card-ownerless': cardOwnerless, 'trigger-retry': triggerRetry, 'op-organ': opOrgan, 'trigger-tick-lock': triggerTickLock, liaison, heartbeat, 'guardian-pulse': guardianPulse, reap,
+  'trigger-cap-starvation': async (root, inject, now) => (await import('../../ux-sim/sim-world/supervisors/GOAL-IMMUNE-HEALER-SUPERVISOR-STARVED-PROOF.js')).capStarvationDoor(root, inject, now),
+  'batch-brain': batchBrainDoor, 'immune-memory': immuneMemory, 'guardian-world': guardianWorld, extinction, none: noneDoor,
 };

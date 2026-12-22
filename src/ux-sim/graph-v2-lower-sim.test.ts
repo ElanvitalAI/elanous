@@ -499,18 +499,31 @@ terminal: [done]
 });
 
 test('GRAPH-V2-LOWER sim: unsupported execution restrictions fail closed', () => {
-  const restricted = [
-    kaistGraph.replace('entry: collect', 'cap: L1\nentry: collect'),
-    kaistGraph.replace('    type: store', '    type: store\n    cap: L0'),
-    kaistGraph.replace('sims: [sims/absorb-demo-world.yaml]', 'allow: { skills: [absorb/*] }\nsims: [sims/absorb-demo-world.yaml]'),
-    kaistGraph.replace('sims: [sims/absorb-demo-world.yaml]', 'policy:\n  hitl: [approve-suggestion]\nsims: [sims/absorb-demo-world.yaml]'),
-    kaistGraph.replace('sims: [sims/absorb-demo-world.yaml]', 'policy:\n  forbid_recipes: [hq-repo-write]\nsims: [sims/absorb-demo-world.yaml]'),
-  ];
-  expect(lowerGraphV2(restricted[0]!).errors.some(issue => /강제되지 않아 안전 거부/.test(issue.message))).toBe(true);
-  expect(lowerGraphV2(restricted[1]!).errors.some(issue => /강제되지 않아 안전 거부/.test(issue.message))).toBe(true);
-  expect(lowerGraphV2(restricted[2]!).errors.some(issue => /강제되지 않아 안전 거부/.test(issue.message))).toBe(true);
-  expect(lowerGraphV2(restricted[3]!).errors.some(issue => /policy.hitl/.test(issue.message))).toBe(true);
-  expect(lowerGraphV2(restricted[4]!).errors.some(issue => /강제되지 않아 안전 거부/.test(issue.message))).toBe(true);
+  const supported = kaistGraph.replace('entry: collect', 'cap: L1\nentry: collect')
+    .replace('    type: store', '    type: store\n    cap: L0')
+    .replace('sims:', 'allow: { skills: [absorb/*] }\npolicy: { forbid_recipes: [hq-repo-write] }\nsims:');
+  const lowered = lowerGraphV2(supported);
+  expect(lowered.errors).toEqual([]);
+  expect(lowered.template?.v2?.cap).toBe('L1');
+  expect(lowered.template?.nodes.find(node => node.nodeId === 'collect')?.cap).toBe('L0');
+  expect(lowered.manifest?.allow.skills).toEqual(['absorb/*']);
+  expect(lowered.manifest?.forbid?.recipes).toEqual(['hq-repo-write']);
+
+  for (const [source, path] of [
+    [supported.replace('cap: L1', 'cap: L4'), '/cap'],
+    [supported.replace('cap: L0', 'cap: L4'), '/nodes/0/cap'],
+    [supported.replace('[absorb/*]', '[absorb/*, absorb/*]'), '/allow/skills'],
+    [supported.replace('policy: {', 'policy: { hitl: [approve-suggestion],'), '/policy/hitl'],
+    [supported.replace('[hq-repo-write]', '[hq-repo-write, hq-repo-write]'), '/policy/forbid_recipes'],
+    [supported.replace('policy: {', 'policy: { unknown: true,'), '/policy'],
+  ] as const) {
+    const rejected = lowerGraphV2(source);
+    const issue = rejected.errors.find(issue => issue.path.endsWith(path));
+    expect(issue, path).toBeDefined();
+    if (path === '/policy') expect(issue?.message).toContain('강제되지 않아 안전 거부');
+    if (path === '/policy/hitl') expect(issue?.message).toContain('policy.hitl');
+    expect(rejected.template).toBeUndefined();
+  }
   const collision = kaistGraph.replace('with: { op: list', 'with: { type: overwritten, op: list');
   expect(lowerGraphV2(collision).errors.some(issue => issue.path.endsWith('/with/type'))).toBe(true);
 });

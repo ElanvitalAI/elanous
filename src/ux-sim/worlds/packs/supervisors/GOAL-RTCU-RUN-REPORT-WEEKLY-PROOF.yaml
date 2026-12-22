@@ -1,0 +1,9 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-RTCU-RUN-REPORT-WEEKLY-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-RTCU-RUN-REPORT-WEEKLY-PROOF.ts
+  - id: RTCU-RUN-REPORT-WEEKLY-EMPTY
+    module: src/ux-sim/sim-world/supervisors/GOAL-RTCU-RUN-REPORT-WEEKLY-PROOF.ts
+  - id: RTCU-RUN-REPORT-WEEKLY-PARTIAL
+    module: src/ux-sim/sim-world/supervisors/GOAL-RTCU-RUN-REPORT-WEEKLY-PROOF.ts

@@ -78,6 +78,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       || Number(loads) !== 2 || uipi.outcome !== 'failed' || edges.reactions().at(-1)?.outcome !== 'failed'
       || !isDeepStrictEqual(ledger.rows.map(r => r.phase), ['begin', 'applied', 'begin', 'failed', 'begin', 'unknown']))
       return simWorldFailure(JSON.stringify(ledger.rows), 'Approval, fingerprint or ignored input did not fail closed');
+    ctx.recorder.event('recipe.receipts', { first, denied, second, mismatch, uipi, rejectedRows: edges.reactions() });
     return { ok: true };
   },
 }];

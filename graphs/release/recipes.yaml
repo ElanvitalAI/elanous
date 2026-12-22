@@ -224,5 +224,8 @@ desktop-feed-publish:
 desktop-win-sign:
   command: 'bun scripts/release-loop/desktop-win-sign-node.ts'
   timeout_ms: 3600000
+desktop-win-verdict:
+  command: 'bun scripts/release-loop/desktop-win-sign-node.ts'
+  timeout_ms: 30000
 win-signed-upload:
-  approval: 'v{{input.version}} Windows Authenticode 서명 설치본 공개 업로드 — desktop-win-sign 검증 영수(valid · timestamped · sha256)를 확인한 뒤 승인하세요. 거부·시간 초과 시 서명 없는 설치본으로 업로드를 계속합니다.'
+  approval: 'v{{input.version}} Windows Authenticode 서명 설치본 공개 업로드 — desktop-win-sign 검증 영수(valid · timestamped · sha256)를 확인한 뒤 승인하세요. 거부·시간 초과 시 Windows 설치본은 올리지 않고 Mac 자산과 나머지 발행만 계속합니다.'

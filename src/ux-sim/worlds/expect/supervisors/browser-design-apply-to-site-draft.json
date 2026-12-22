@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-BROWSER-DESIGN-APPLY-TO-SITE-DRAFT-PROOF": {
+      "expect": "green",
+      "reason": "One draft follows the rendered canvas style; leaving restores the site.",
+      "greenSince": "2026-12-21"
+    },
+    "supervisors/BROWSER-DESIGN-APPLY-TO-SITE-DRAFT-MISSING": {
+      "expect": "green",
+      "reason": "Missing page element refuses the draft with a recovery message.",
+      "greenSince": "2026-12-21"
+    },
+    "supervisors/BROWSER-DESIGN-APPLY-TO-SITE-DRAFT-STALE": {
+      "expect": "green",
+      "reason": "An edit during browser execution invalidates the pending draft.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

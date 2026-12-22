@@ -129,8 +129,8 @@ test('TRIED-ON-START: only a unit whose Elan started is tried on its head — a 
   expect([...readTried(root, 'land-repair')]).toEqual([`101@${H('a')}`]);
 });
 
-test('WALL-TICKS: the drive\'s tick limit follows the organ\'s wall budget (180 min ÷ 15 s ⊕ 1) unless one is given', () => {
-  expect([organMaxTicks(shipped(), 15_000, null), organMaxTicks(shipped(), 15_000, 40), organMaxTicks(shipped(), 15_000, Number.NaN)]).toEqual([721, 40, 721]);
+test('WALL-TICKS: the drive\'s tick limit follows the organ\'s wall budget plus formation, strict expiry and six early wakes unless one is given', () => {
+  expect([organMaxTicks(shipped(), 15_000, null), organMaxTicks(shipped(), 15_000, 40), organMaxTicks(shipped(), 15_000, Number.NaN)]).toEqual([728, 40, 728]);
 });
 
 test('BUDGET: more repairable units than elan_runs_max → the oldest elan_runs_max are formed, the rest wait for the next run', async () => {

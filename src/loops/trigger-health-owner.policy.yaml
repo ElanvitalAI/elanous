@@ -4,8 +4,24 @@ consecutive_exceptions: 2
 unresolved_minutes: 360
 response_deadline_minutes: 120
 delivery_lease_minutes: 5
+# Past the response deadline an episode is filed once in the failure inbox (a repair cell), at most this many per hour.
+repairs_per_hour: 2
 responsible: RUN-DOCTOR
 inform: OP
 completion_max_exceptions: 2
 completion_median_minutes: 120
+# TRIGGER-WINDOW-LATENESS: loops on a slower clock than the floor are judged from their scheduled time · one incident for the host opens
+# at `late_open_at` late loops (or one missed period) and clears below `late_clear_below`.
+late_cadence_floor_minutes: 30
+late_open_at: 5
+late_clear_below: 3
+# TRIGGER-CADENCE-FITS (12-22: 81 of 127 loops ran more than twice as slowly as their clock and nobody was told): a loop of any clock that
+# answered fewer than 1/ratio of its windows in the last hours is named with its clock, its real interval and the length of one run.
+# Registration warns when a clock is shorter than ratio x the median of the last runs.
+stretch_ratio: 2
+stretch_hours: 6
+stretch_min_windows: 3
+stretch_last_runs: 10
+stretch_open_at: 10
+stretch_clear_below: 5
 owners: {}

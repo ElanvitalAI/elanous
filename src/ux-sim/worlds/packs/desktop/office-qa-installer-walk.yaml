@@ -1,0 +1,13 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: GOAL-OFFICE-QA-INSTALLER-WALK-PROOF
+    module: src/ux-sim/sim-world/desktop/office-qa-installer-walk.ts
+  - id: OFFICE-QA-INSTALLER-UI-CHANGED
+    module: src/ux-sim/sim-world/desktop/office-qa-installer-walk.ts
+  - id: OFFICE-QA-UPDATE-FEED-SLOW
+    module: src/ux-sim/sim-world/desktop/office-qa-installer-walk.ts
+  - id: OFFICE-QA-SECURE-DESKTOP
+    module: src/ux-sim/sim-world/desktop/office-qa-installer-walk.ts
+  - id: OFFICE-QA-STOP-LATCH
+    module: src/ux-sim/sim-world/desktop/office-qa-installer-walk.ts

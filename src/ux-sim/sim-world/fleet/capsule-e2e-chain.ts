@@ -25,7 +25,7 @@ const cases = {
   implement: ['S10','ok','LAVCSP'], repair: ['S10','ok','LAVC'],
   mismatch: ['S2','host/workrepo-mismatch',''], symlink: ['S10','ok','LAVCSP'],
   shell: ['S2','host/shell-env-missing',''], repo: ['S2','host/workrepo-missing',''],
-  entrance: ['S3','launch/entrance-missing','L'], relay: ['S4','brain/relay-unreachable','L'],
+  entrance: ['S3','launch/entrance-missing','L'], relay: ['S4','brain/relay-unreachable',''],
   heap: ['S6','verify/tsc-crash','LAV'], unchanged: ['S5','implement/tool-budget-no-change','LAA'],
   killed: ['S10','harvest/connection-closed',''], freeze: ['S1','place/claim-freeze',''],
   unknown: ['S1','place/brain-unresolved',''], pty: ['S10','ok','LAVC'],

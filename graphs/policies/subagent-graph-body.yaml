@@ -11,5 +11,19 @@ template: graphs/subagent/subagent-body.yaml
 min_step_lines: 3
 # … or when it declares outputs under one of these line markers (case-insensitive; the marker starts the line)
 output_markers: ['outputs:', 'deliverables:', 'done when:', 'done-when:', '산출:', '산출물:', '완료선:']
+# the markers above that state a completion condition: a sentence under one is not checked word for word against the answer
+# (12-22 host trial: a committed cell was reported failed because its answer did not repeat the condition sentence)
+condition_markers: ['done when:', 'done-when:', '완료선:']
 # how many times the verify node may send the work back for missing declared outputs
 max_reworks: 2
+# SUBAGENT-CODE-BODY-ARG: a subagent whose host checks a delivery (AgentSpawnOpts.delivery) walks this graph instead
+code_template: graphs/subagent/code-body.yaml
+# the first call of one of these tools moves the walk from research to make (a label only: verify reads the delivery itself)
+edit_tools: [Edit, Write, Delete, NotebookEdit]
+# an asked make step or the ARG repair node is stopped after this long without a word, a tool call or a tool result; while it moves on
+# it is not cut (how many nodes: arg-node-adjustment.yaml max_added_nodes)
+idle_ms: 900000
+# a started tool that has not answered counts as progress this long: the longest single command a body may run
+tool_ms: 7200000
+# a stopped step gets this long to stop; past it the body returns and its session and folder take no more work
+stop_grace_ms: 60000

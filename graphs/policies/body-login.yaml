@@ -73,6 +73,8 @@ bodies:
     binary_glob: '/opt/homebrew/Caskroom/antigravity-cli/*/antigravity'
   claude:
     bin: claude
+    # A launchd service's PATH has no ~/.local/bin (12-18 → 12-22: such a service read every login as unknown).
+    bin_candidates: ['~/.local/bin/claude', '/opt/homebrew/bin/claude', '/usr/local/bin/claude']
     door: cli
     login_command: 'claude auth login --claudeai'
     # The sign-in URL must be on one of these hosts before the CEO's browser opens it (a bad host never reaches the browser).

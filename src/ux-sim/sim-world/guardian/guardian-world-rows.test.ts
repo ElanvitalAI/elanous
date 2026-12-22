@@ -1,11 +1,11 @@
 import { expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { closeSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { isInsideOpsRoot } from '../../../instance/test-write-guard.js';
 import { runSimWorldPackInProcess, SIM_WORLD_PACK_ROOT } from '../kernel.js';
 import { HYPS, POLICY, SCENES, runScene } from './guardian-world-rows.js';
-import { cwdInside, judgeWorktree, parsePorcelain } from '../../../kit/reap/worktree-reclaim.js';
+import { commandPaths, cwdInside, judgeWorktree, processCwds, parsePorcelain } from '../../../kit/reap/worktree-reclaim.js';
 import { judgeBody } from '../../../kit/res-organs/body-receipt.js';
 import * as rq from '../../../kit/res-organs/requisition.js';
 import { guardianWorldDoor } from '../../../kit/res-organs/world-chaos.js';
@@ -81,6 +81,32 @@ test('worktree reclaim: only idle · clean · merged · old · unlocked · not a
     .toEqual([{ path: '/r/a', head: 'abc', branch: 'refs/heads/x', locked: false }, { path: '/r/b', head: 'def', branch: null, locked: true }]);
   expect(cwdInside(['/r/a/src'], '/r/a')).toBe(true);
   expect(cwdInside(['/r/ab'], '/r/a')).toBe(false);
+  // a process that runs a file of the tree from another cwd uses the tree (12-22: nine orphans of scratch/* trees were seen by path only)
+  expect(cwdInside(commandPaths('/opt/bun /r/a/src/live.ts probe /tmp/x\nnode --config=/r/b/c.json'), '/r/a')).toBe(true);
+  expect(cwdInside(commandPaths('/opt/bun /r/a/src/live.ts\nnode --config=/r/b/c.json'), '/r/b')).toBe(true);
+  expect(cwdInside(commandPaths('/opt/bun /r/ab/src/live.ts'), '/r/a')).toBe(false);
+});
+
+test('worktree reclaim: a live process whose cwd is elsewhere is found by the file it runs', async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'reclaim-run-from-')));
+  const file = join(dir, 'wait.ts');
+  writeFileSync(file, "console.log('up'); setInterval(() => {}, 1000);\n");
+  const child = Bun.spawn([process.execPath, file], { cwd: '/', stdout: 'pipe', stderr: 'ignore' });
+  try {
+    await child.stdout.getReader().read();
+    const seen = processCwds();
+    expect(seen).not.toBeNull();
+    expect(cwdInside(seen!, dir)).toBe(true);
+  } finally { child.kill(); await child.exited; rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('worktree reclaim: a file of the tree held open by this process counts as use', () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'reclaim-open-file-')));
+  const fd = openSync(join(dir, 'held.log'), 'w');
+  try { expect(cwdInside(processCwds() ?? [], dir)).toBe(true); }
+  finally { closeSync(fd); }
+  try { expect(cwdInside(processCwds() ?? [dir], dir)).toBe(false); }
+  finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('LAUNCH-ON-LIVE-SUPPLY body receipt: live host → receipt · offline / stopped lease / un-onboarded spot / slots full → antigen', () => {

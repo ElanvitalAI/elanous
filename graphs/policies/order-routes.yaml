@@ -1,0 +1,18 @@
+# ORDER-REACHES-WHO-CAN: who acts on a symptom when OP orders it.
+# S: an order names an owner in words. The mail door accepts an order for an organ only with the act it should run (`act:<id>`).
+# C: OP's orders carried none, so the door refused them every tick (12-21 to 12-22: RUN-DOCTOR 13, GATE-DESK 6) and nobody acted.
+# Q: which order reaches someone who can act, and what happens to the rest?
+# A: `act` = the act that ends the symptom. The order goes to whoever owns it (coordinator-authority.yaml), whatever owner it named.
+#    List an act only when a mail with that ref runs it; an accepted mail that nothing executes is the same silence.
+#    `cell` = nobody can act yet: the cell that builds the missing door. A symptom not listed here is sent as written, and a refusal
+#    opens the cell NO-DOOR-<OWNER>-<SYMPTOM>.
+# Observed: `routed` on each row of <state>/elan/organs/op/ceo-ticks.jsonl.
+schema: order-routes@1
+# Accountable for a new cell unless its line names someone else. A cell is P0 on the release being built, and that release is its deadline.
+default_owner: TC
+symptoms:
+  hand-tuis:    { act: stuck-hand-reap }
+  ssh-fallback: { cell: HQ-REMOTE-HANDS-403-SSH-FALLBACK }
+  file-watch:   { cell: GUARDIAN-FILE-WATCH-RESTART, owner: GUARDIAN }
+  tests-gates:  { cell: HQ-LOCAL-CHECKS-MOVE-OFF }
+  unobserved:   { cell: HQ-OVERLOAD-CAUSE-UNKNOWN }

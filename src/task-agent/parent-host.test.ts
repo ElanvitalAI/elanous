@@ -15,6 +15,9 @@ import {
 } from './parent-host.js';
 import { handTask, shellQuote } from './task-hand.js';
 import { resetElanousConfigDir, setElanousConfigDir } from '../elanous-config-dir.js';
+import { knownGithubCaller } from '../../test/known-github-caller.js';
+
+knownGithubCaller();
 
 const TARGET: ParentHostConfig = { host: 'msb1', cwd: '/Users/me/source/elanous' };
 const GOOD_FACTS = 'version=0.2.20-dev.0\nconfig=1\npodPool=1\nrepo=1\nkubectl=1\ngrokCli=1\ncodexCli=1\n';

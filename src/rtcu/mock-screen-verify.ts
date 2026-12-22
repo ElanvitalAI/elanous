@@ -17,7 +17,7 @@ export interface MockScreenRecipe {
 export async function verifyMockScreen(recipe: MockScreenRecipe, runId: string, store: DesignStore,
   target: { mode: 'external-design' } | {
     mode: 'canvas-api';
-    driver: PlaytestDriver<PlaytestView & { capture: LayoutCapture }>;
+    driver: PlaytestDriver<PlaytestView & { capture: LayoutCapture; screenshot?: string }>;
     scope: PlaytestScope;
   }) {
   if (target.mode === 'external-design') return { mode: 'guide' } as const;
@@ -29,7 +29,8 @@ export async function verifyMockScreen(recipe: MockScreenRecipe, runId: string, 
   if ('refused' in replay || 'capped' in replay) return replay;
   if (!replay.holds) return { refused: 'Unexpected screen' };
   const cards = capturedLayoutDifferences(conditions, replay.view.capture);
-  const verification = { runId, recipeId: recipe.id, cards, outside: conditions.outside };
+  const verification = { runId, recipeId: recipe.id, cards, outside: conditions.outside,
+    ...(replay.view.screenshot ? { screenshot: replay.view.screenshot } : {}) };
   // Never overwrite edits made while the browser was navigating.
   const current = store.loadBoard(board.id);
   if (!current || JSON.stringify(current.frames.find(f => f.id === frame.id)) !== JSON.stringify(frame)) {
@@ -40,12 +41,12 @@ export async function verifyMockScreen(recipe: MockScreenRecipe, runId: string, 
 }
 
 /** The desktop browser bridge calls the renderer driver uses (src/tool-runtime/desktop-browser-runtimes.ts callDesktopBrowser). */
-export type ScreenBridgeTool = 'desktop_browser_open' | 'desktop_browser_click' | 'desktop_browser_type' | 'desktop_browser_evaluate';
+export type ScreenBridgeTool = 'desktop_browser_open' | 'desktop_browser_click' | 'desktop_browser_type' | 'desktop_browser_evaluate' | 'desktop_browser_screenshot';
 export type ScreenBridgeCall = (tool: ScreenBridgeTool, args: Record<string, unknown>) => Promise<Record<string, unknown>>;
 
 /** COEVO-DESIGN-MOCK-SCREEN-VERIFY — the renderer driver over the desktop's in-app browser: steps are the pane's own agent
- *  actions and the view is one read-only evaluate of captureLayoutView in the page (URL and boxes in the same turn). */
-export function bridgeLayoutDriver(call: ScreenBridgeCall): PlaytestDriver<PlaytestView & { capture: LayoutCapture }> {
+ *  actions. On the expected page, bracket a PNG capture with matching URL/layout reads before attaching evidence. */
+export function bridgeLayoutDriver(call: ScreenBridgeCall, expectedUrl: string): PlaytestDriver<PlaytestView & { capture: LayoutCapture; screenshot?: string }> {
   const must = async (tool: ScreenBridgeTool, args: Record<string, unknown>) => {
     const reply = await call(tool, args);
     if (reply.ok !== true) throw new Error(String(reply.error ?? reply.code ?? `${tool} failed`));
@@ -62,7 +63,15 @@ export function bridgeLayoutDriver(call: ScreenBridgeCall): PlaytestDriver<Playt
     async view() {
       const reply = await must('desktop_browser_evaluate', { expression: `(${captureLayoutView.toString()})(document)` });
       if (reply.truncated === true || typeof reply.value !== 'string') throw new Error('layout capture did not come back whole');
-      return JSON.parse(reply.value) as PlaytestView & { capture: LayoutCapture };
+      const view = JSON.parse(reply.value) as PlaytestView & { capture: LayoutCapture };
+      if (view.url !== expectedUrl) return view;
+      const shot = await must('desktop_browser_screenshot', {});
+      if (shot.mediaType !== 'image/png' || typeof shot.dataB64 !== 'string'
+        || !/^[A-Za-z0-9+/]+={0,2}$/.test(shot.dataB64)) throw new Error('Screen capture unavailable');
+      // Refuse navigation/layout changes between measurement and pixels instead of attaching unrelated evidence.
+      const after = await must('desktop_browser_evaluate', { expression: `(${captureLayoutView.toString()})(document)` });
+      if (after.truncated === true || after.value !== reply.value) throw new Error('Screen changed during capture; retry');
+      return { ...view, screenshot: `data:image/png;base64,${shot.dataB64}` };
     },
   };
 }

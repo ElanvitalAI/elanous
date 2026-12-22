@@ -1,0 +1,7 @@
+# Daily representatives of FEDERATION-IMMUNE-LIVE §7; injectors and healer taxonomy stay in chaos-monkeys.yaml.
+levels:
+  - { level: L1, monkey: trigger.stale-marker }
+  - { level: L2, monkey: trigger.retry-wait-storm }
+  - { level: L3, monkey: trigger.cap-starvation }
+  - { level: L4, monkey: chaos.extinction.guardian-only }
+  - { level: L5, monkey: memory.wrong-lesson-discarded }

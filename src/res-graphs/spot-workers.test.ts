@@ -27,9 +27,9 @@ const r8gOnly = (p: ReturnType<typeof loadSpotPolicy>) => ({ ...p, offers: p.off
 const at3m = <T extends { budget: { monthlyKrw: number } }>(p: T): T => ({ ...p, budget: { ...p.budget, monthlyKrw: 3000000 } });
 test('policy: the checked-in file parses · a missing number throws (never launches on a guess)', () => {
   const p = loadSpotPolicy();
-  expect([p.fleet.maxWorkers, p.budget.monthlyKrw, p.offers.length, p.drillOffer.type, p.onboard.registerRoles]).toEqual([20, 5600000, 25, 'r8g.xlarge', ['gate', 'test', 'hand']]);
+  expect([p.fleet.maxWorkers, p.budget.monthlyKrw, p.offers.length, p.drillOffer.type, p.onboard.registerRoles]).toEqual([20, 5600000, 27, 'r8g.xlarge', ['gate', 'test', 'hand']]);
   expect(() => parseSpotPolicy(POLICY.replace('  horizon_h: 4', '  horizon_h: four'))).toThrow('budget.horizon_h must be a non-negative number');
-  expect(() => parseSpotPolicy(POLICY.replace('provider: gcp, market: spot', 'provider: azure, market: spot'))).toThrow('provider must be aws|gcp');
+  expect(() => parseSpotPolicy(POLICY.replace('provider: gcp, market: spot', 'provider: invalid, market: spot'))).toThrow('provider must be aws|gcp|azure');
 });
 
 test('rankOffers: cap · spike · gcp unpriced · budget · mass hold · spot before on-demand', () => {
@@ -383,7 +383,7 @@ test('SPOT-CATCHUP-TO-HQ: catch-up moves an old golden-image eln to the HQ commi
     const state = join(home, 'ver');
     writeFileSync(state, '0.4.1-dev.0 261130_0742 ca0edd9d644ec5faea0991c0c54837edd2dfc2bb');
     // fake ssh: «eln --version» answers the state file; the update command flips it to the wanted commit and logs itself
-    writeFileSync(join(bin, 'ssh'), `#!/bin/bash\ncmd="\${@: -1}"\nif [[ $cmd == "eln --version" ]]; then cat "${state}"; elif [[ $cmd == "unshare -rn true"* ]]; then echo "$cmd" >> "${home}/userns.log"; else echo "$cmd" >> "${home}/ssh.log"; echo "0.4.6-dev.0 x ${sha}" > "${state}"; fi\n`);
+    writeFileSync(join(bin, 'ssh'), `#!/bin/bash\ncmd="\${@: -1}"\nif [[ $cmd == "eln --version" ]]; then cat "${state}"; elif [[ $cmd == *spot/packages-missing* ]]; then :; elif [[ $cmd == "unshare -rn true"* ]]; then echo "$cmd" >> "${home}/userns.log"; else echo "$cmd" >> "${home}/ssh.log"; echo "0.4.6-dev.0 x ${sha}" > "${state}"; fi\n`);
     spawnSync('chmod', ['+x', join(bin, 'ssh')]);
     const act = join(import.meta.dir, '..', '..', 'scripts', 'res', 'spot-actuator.sh');
     const r = spawnSync('bash', [act, 'version', 'spot-aws-x', JSON.stringify({ wantSha: sha, sourceDir: 'source/elanous-ready' })], { encoding: 'utf8', env: { ...process.env, HOME: home } });
@@ -410,7 +410,7 @@ test('SPOT-CATCHUP-NO-ACTOR: the remote self-update names an actor (ACTOR → TR
     const reset = () => writeFileSync(state, '0.4.1-dev.0 261130_0742 ca0edd9d644ec5faea0991c0c54837edd2dfc2bb');
     // fake ssh: «eln --version» answers the state file · the catch-up command is logged; it «installs» only when it carries an actor
     // (the rail ledger's rule), else it prints the live 12-14 refusal and fails
-    writeFileSync(join(bin, 'ssh'), `#!/bin/bash\ncmd="\${@: -1}"\nif [[ $cmd == "eln --version" ]]; then cat "${state}"; elif [[ $cmd == "unshare -rn true"* ]]; then :; else echo "$cmd" >> "${home}/ssh.log"; if [[ $cmd == *"ELANOUS_ACTOR="* ]]; then echo "0.4.6-dev.0 x ${sha}" > "${state}"; else echo "self-update: rail ledger refused: no actor"; exit 1; fi; fi\n`);
+    writeFileSync(join(bin, 'ssh'), `#!/bin/bash\ncmd="\${@: -1}"\nif [[ $cmd == "eln --version" ]]; then cat "${state}"; elif [[ $cmd == "unshare -rn true"* || $cmd == *spot/packages-missing* ]]; then :; else echo "$cmd" >> "${home}/ssh.log"; if [[ $cmd == *"ELANOUS_ACTOR="* ]]; then echo "0.4.6-dev.0 x ${sha}" > "${state}"; else echo "self-update: rail ledger refused: no actor"; exit 1; fi; fi\n`);
     chmodSync(join(bin, 'ssh'), 0o755);
     const act = join(import.meta.dir, '..', '..', 'scripts', 'res', 'spot-actuator.sh');
     const offer = JSON.stringify({ wantSha: sha, sourceDir: 'source/elanous-ready' });
@@ -429,7 +429,7 @@ test('SPOT-CATCHUP-NO-ACTOR: the remote self-update names an actor (ACTOR → TR
     expect(readFileSync(join(home, 'ssh.log'), 'utf8')).toContain('ELANOUS_ACTOR=guardian-spot eln self-update');
     expect(readFileSync(join(home, 'ssh.log'), 'utf8')).not.toContain('rm -rf');
     // a refusal on the worker surfaces its reason in the failure (12-14: the bare «catch-up … failed» hid «no actor» for hours)
-    writeFileSync(join(bin, 'ssh'), `#!/bin/bash\ncmd="\${@: -1}"\nif [[ $cmd == "eln --version" ]]; then cat "${state}"; else echo "self-update: rail ledger refused: no actor"; exit 1; fi\n`);
+    writeFileSync(join(bin, 'ssh'), `#!/bin/bash\ncmd="\${@: -1}"\nif [[ $cmd == "eln --version" ]]; then cat "${state}"; elif [[ $cmd == *spot/packages-missing* ]]; then :; else echo "self-update: rail ledger refused: no actor"; exit 1; fi\n`);
     const refused = run(base);
     expect(refused.status).toBe(1);
     expect(refused.stdout).toContain('rail ledger refused: no actor');
@@ -527,7 +527,7 @@ cmd="\${@: -1}"
 case "$cmd" in
   "dpkg -s "*|"unshare -rn "*) exit 0 ;;
 esac
-bun() { [ "$1" = install ] && return 0; "$REAL_BUN" "$1" "$2" "$3" "$HOME/addon"; }
+bun() { [ "$1" = install ] && return 0; "$REAL_BUN" "$1" "$2" "$3" "$HOME/addon" || return; for p in "\${@:4}"; do mkdir -p "node_modules/\${p%@*}" && : > "node_modules/\${p%@*}/index.js"; done; }
 export -f bun
 exec bash -c "$cmd"
 `, { mode: 0o700 });
@@ -1595,4 +1595,23 @@ esac
   expect(JSON.parse(a2[a2.indexOf('--block-device-mappings') + 1]!).map((b: { Ebs: { VolumeSize: number } }) => b.Ebs.VolumeSize)).toEqual([100, 300]);
   const bad = spawnSync('bash', ['scripts/res/spot-actuator.sh', 'launch', 'fixed-aws-od3', offer({ rootGb: '1;rm' })], { encoding: 'utf8', env });
   expect(bad.status).toBe(2);
+});
+
+// SPOT-DECIDE-LAUNCH-FIRST (12-22 16:10): one idle spot to retire and 27 checks waiting split the answer 0.69 against 0.70, and neither happened.
+test('SPOT-DECIDE-LAUNCH-FIRST: an unsure answer between two allowed actions launches; one allowed action still waits', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'spot-launch-first-'));
+  try {
+    mkdirSync(join(root, 'spot-workers'), { recursive: true });
+    const now = new Date('2026-12-22T07:10:45Z');
+    const retire = { action: 'retire', host: 'spot-a', allowed: true, why: 'idle' }, launch = { action: 'launch', host: null, allowed: true, why: 'want 9' };
+    const decide = async (candidates: unknown[], probabilities: Record<string, number>) => {
+      writeFileSync(join(root, 'spot-workers', 'candidates.json'), JSON.stringify({ ts: now.toISOString(), candidates }));
+      const deps = { root, now, policy: loadSpotPolicy(), jev: async () => ({ ok: true, probabilities, threshold: 0.7, model: 'sim' }) } as unknown as SpotDeps;
+      return await runSpotNode('decide', deps);
+    };
+    expect(await decide([retire, launch], { retire: 0.69, launch: 0.31 })).toMatchObject({ outcome: 'launch', decidedBy: 'launch-first' });
+    expect(await decide([retire, launch], { retire: 0.96 })).toMatchObject({ outcome: 'retire', decidedBy: 'jev' });
+    expect(await decide([retire], { retire: 0.69 })).toMatchObject({ outcome: 'keep', decidedBy: 'jev-low-confidence' });
+    expect(await decide([retire, { ...launch, allowed: false }], { retire: 0.69 })).toMatchObject({ outcome: 'keep' });
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

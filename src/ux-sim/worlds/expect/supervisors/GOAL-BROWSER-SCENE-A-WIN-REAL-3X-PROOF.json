@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-BROWSER-SCENE-A-WIN-REAL-3X-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22 BROWSER-SCENE-A-WIN-REAL-3X",
+      "reason": "Synthetic Windows receipts must span a restart on the connected build."
+    }
+  }
+}

@@ -145,12 +145,22 @@ export function hotAreaWip(map: Pick<OverlapMap, 'nodes'>, ops: OverlapOpsPolicy
   return out;
 }
 
+/** One count per overlap map and policy: a pull asks for every candidate cell over the same map. */
+const wipOfMap = new WeakMap<object, WeakMap<object, Map<string, HotAreaStatus>>>();
+function sharedHotAreaWip(map: Pick<OverlapMap, 'nodes'>, ops: OverlapOpsPolicy): Map<string, HotAreaStatus> {
+  let byOps = wipOfMap.get(map.nodes);
+  if (!byOps) { byOps = new WeakMap(); wipOfMap.set(map.nodes, byOps); }
+  let wip = byOps.get(ops);
+  if (!wip) { wip = hotAreaWip(map, ops); byOps.set(ops, wip); }
+  return wip;
+}
+
 /** Evaluate hot-area WIP pressure for a candidate cell's files. Returns the most congested area if any. */
 export function assessHotArea(files: readonly string[], map: Pick<OverlapMap, 'nodes'>, ops: OverlapOpsPolicy): {
   readonly hotArea: HotAreaStatus | null;
   readonly pullScoreFactor: number;
 } {
-  const wip = hotAreaWip(map, ops);
+  const wip = sharedHotAreaWip(map, ops);
   const areas = [...new Set(files.map((f) => areaKeyOf(f, ops.hotAreaDepth)).filter((a): a is string => !!a))].sort();
   let worst: HotAreaStatus | null = null;
   for (const area of areas) {

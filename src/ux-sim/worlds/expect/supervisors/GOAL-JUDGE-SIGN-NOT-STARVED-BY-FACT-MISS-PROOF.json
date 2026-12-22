@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-JUDGE-SIGN-NOT-STARVED-BY-FACT-MISS-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Five cached cells sign before the desk receives 200 misses. A moved head waits for new facts."
+    }
+  }
+}

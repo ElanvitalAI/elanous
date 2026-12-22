@@ -47,7 +47,7 @@ test('weekly release uses earliest cutoff not passed, including cutoff equality,
     addItem('0.2.15', { id: 'NEXT', title: '이번 컷' });
     addItem('0.2.16', { id: 'LATER', title: '다음 컷' });
     setItem('0.2.15', 'NEXT', { status: 'red' }, 'TC');
-    setItem('0.2.16', 'LATER', { status: 'green' }, 'TC');
+    setItem('0.2.16', 'LATER', { status: 'green' }, 'JUD-3');
     const { release: _fake, ...deps } = fixtures(root);
     const result = await main(['--dry-run', '--json'], { ...deps, print: () => {}, log: () => {} });
     if (!result || !('markdown' in result)) throw new Error('report missing');

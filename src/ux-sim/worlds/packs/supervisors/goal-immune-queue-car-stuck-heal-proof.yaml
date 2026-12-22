@@ -1,0 +1,6 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-IMMUNE-QUEUE-CAR-STUCK-HEAL-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-IMMUNE-QUEUE-CAR-STUCK-HEAL-PROOF.ts }
+  - { id: GOAL-IMMUNE-QUEUE-CAR-STUCK-HEAL-PROOF-STALE-HEAD, module: src/ux-sim/sim-world/supervisors/GOAL-IMMUNE-QUEUE-CAR-STUCK-HEAL-PROOF.ts }
+  - { id: GOAL-IMMUNE-QUEUE-CAR-STUCK-HEAL-PROOF-CONCURRENT-WRITER, module: src/ux-sim/sim-world/supervisors/GOAL-IMMUNE-QUEUE-CAR-STUCK-HEAL-PROOF.ts }

@@ -1,7 +1,10 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { liveWriteRows } from '../../../kit/host-readiness/live.js';
+import { recordWorldEvents } from '../../../resource-ledger/resource-ledger.js';
 import { resourceFacts } from '../../../kit/resource-facts/facts.js';
-import { livePaths, livePorts, loadLandTrainPolicyFile } from '../../../land-graph/train/live.js';
+import { livePaths, livePorts, loadLandTrainPolicyFile, runShard } from '../../../land-graph/train/live.js';
+import { loadLandChecksPolicy } from '../../../land-graph/land-checks-remote.js';
 import { parseLandTrainPolicy } from '../../../land-graph/train/plan.js';
 import { editFactsPolicy, emptyFleet, loadSpotPolicy, nodeHand, nodeOnboard, retagFactsRow, saveFleet, syncSpotRowTags, type SpotWorker } from '../../../res-graphs/spot-workers.js';
 import { spotWorld } from '../fleet/guardian-spot-workers.js';
@@ -75,12 +78,39 @@ export async function replaySpotGateRam(universe: string) {
     // The local device answers the remote command. The actual train dispatch chooses the host and writes train.jsonl.
     mkdirSync(bin, { recursive: true });
     writeFileSync(join(bin, 'zsh'), '#!/bin/sh\n[ "${1##*/}" = enqueue-tsc-preflight.sh ] && [ -n "$LAND_TSC_HOSTS" ]\n', { mode: 0o755 });
+    // HOST-READINESS-GATE: onboarding alone no longer admits a new relay host.
+    // This RAM scene supplies a fresh successful synthetic readiness sweep.
+    const readyAt = new Date();
+    // PLACEMENT-BY-ACTION also requires measured capacity at dispatch time.
+    recordWorldEvents(hosts.map(({ host, ramGiB }) => ({
+      event: 'world-actor' as const, at: readyAt.toISOString(), by: 'loop:guardian',
+      actor: { id: `vm:${host}`, kind: 'vm' as const, mode: 'owner' as const, host,
+        meta: { load1: 0, ncpu: 8, memAvailGb: ramGiB, factsAt: readyAt.toISOString() } },
+    })), ledgerPath);
+    liveWriteRows(resourceFacts({ fresh: true }).hosts.filter(row => hosts.some(host => host.host === row.host)).map(row => ({
+      host: row.host,
+      row: { at: readyAt.toISOString(), verdict: 'ready' as const, failed: [],
+        passed: ['base', 'gate_runtime', 'root_disk', 'data_disk', 'tailnet_name', 'unheld',
+          'gate_role', 'gate_mirror', 'pty_spawn', 'impl_role', 'worker_identity'],
+        probeHealthRevision: row.registryHealthRevision },
+    })), ledgerPath, readyAt);
     const ledgerFile = join(stateRoot, 'land-graph', 'train.jsonl');
-    const ports = livePorts(parseLandTrainPolicy(loadLandTrainPolicyFile()), { ...livePaths(), stateRoot, tools, ledgerFile });
+    const trainPolicy = parseLandTrainPolicy(loadLandTrainPolicyFile());
+    const paths = { ...livePaths(), stateRoot, tools, ledgerFile };
+    const ports = livePorts(trainPolicy, paths);
     const shards = ports.shards!;
     const spotHosts = new Set(hosts.map(row => row.host));
     const pool = (await shards.pool()).filter(row => spotHosts.has(row.host));
-    const results = await Promise.all(pool.map(async row => (await shards.run('tsc', row, 'test-merge', 'test-main', [])).verdict));
+    // Exercise each admitted boundary in a single-host snapshot. The live lane
+    // allocator shares a lone gate; with both visible it reserves one for main.
+    // Both distinct host attempts below remain required, including the RAM floor.
+    const facts = resourceFacts({ fresh: true }).hosts;
+    const slots = loadLandChecksPolicy().slots ?? null;
+    const results = await Promise.all(pool.map(async row => (await runShard(paths, trainPolicy, 'tsc', row,
+      'test-merge', 'test-main', [], undefined, undefined, {
+        excluded: new Set(pool.filter(other => other.host !== row.host).map(other => other.host)),
+        resources: { facts: facts.filter(fact => fact.host === row.host), ranked: [row.host], slots },
+      })).verdict));
     const attempts = readFileSync(ledgerFile, 'utf8').trim().split('\n').map(line => JSON.parse(line) as { event: string; shard: string; host: string })
       .filter(row => row.event === 'train.shard-attempt' && row.shard === 'tsc').map(row => row.host).sort();
     return { onboard: onboard.outcome, onboardRoles, reconciledRoles, handProof: handProof.outcome, c8gHandRoles, results, attempts };
@@ -94,10 +124,10 @@ export async function replaySpotGateRam(universe: string) {
 
 export const expectedSpotGateRam: Awaited<ReturnType<typeof replaySpotGateRam>> = {
   onboard: 'ok',
-  onboardRoles: [['test'], ['test'], ['gate', 'test'], ['gate', 'test']],
-  reconciledRoles: [['test'], ['test'], ['gate', 'test'], ['gate', 'test']],
+  onboardRoles: [['test'], ['test'], ['gate', 'test', 'test-shard'], ['gate', 'test', 'test-shard']],
+  reconciledRoles: [['test'], ['test'], ['gate', 'test', 'test-shard'], ['gate', 'test', 'test-shard']],
   handProof: 'ok',
-  c8gHandRoles: ['test', 'hand'],
+  c8gHandRoles: ['hand', 'test'],
   results: ['green', 'green'],
   attempts: ['spot-floor-29', 'spot-r7g-64'],
 };

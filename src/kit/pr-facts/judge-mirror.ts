@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { gitAt } from '../../git-fs/smart-run.js';
 import { resolveGateRemoteSettings } from '../../self-implement/gate-remote.js';
 import { getUserConfig } from '../../user-config/reader.js';
-import { ownChangeLines, prDelta, receiptDeltaFacts, SHA40 } from '../smart-merge/delta.js';
+import { ownChangeLines, receiptDeltaFacts, SHA40 } from '../smart-merge/delta.js';
 
 function gatePath() {
   const path = resolveGateRemoteSettings(getUserConfig().gateRemote).mirror;
@@ -30,6 +30,8 @@ export function judgeMirror(repo: string, prs: number[], path = gatePath()) {
     return heads;
   }
   return {
+    /** GitHub's pull ref after this batch's fetch · null = absent. */
+    head: (pr: number) => prepare().get(pr) ?? null,
     paths(base: string, head: string) {
       if (!SHA40.test(base) || !SHA40.test(head)) return null;
       prepare();
@@ -38,8 +40,9 @@ export function judgeMirror(repo: string, prs: number[], path = gatePath()) {
     },
     ownChange(pr: number, head: string) {
       if (prepare().get(pr) !== head) return null;
-      const d = prDelta(git, head, main);
-      return 'error' in d ? null : ownChangeLines(d.diff);
+      // One git call: `main...head` is the diff from their merge base (prDelta spends six on a patch-id nobody reads here).
+      const d = git(['diff', '--no-ext-diff', '--no-color', '--binary', `${main}...${head}`]);
+      return d.status === 0 ? ownChangeLines(d.stdout) : null;
     },
     delta(pr: number, old: string, head: string) {
       return prepare().get(pr) === head ? receiptDeltaFacts(git, old, head, main) : null;

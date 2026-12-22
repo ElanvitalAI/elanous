@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/IMMUNE-DECISION-CARD-AUTOCLOSE": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Existing landed recovery assertions moved into the registered real-entry scene; five seeds, both engines."
+    }
+  }
+}

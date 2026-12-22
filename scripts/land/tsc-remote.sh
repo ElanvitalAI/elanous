@@ -14,6 +14,9 @@ fi
 C=$HOME/.cache/op-enqueue-tsc; mkdir -p "$C"
 WT=$C/wt-$PR-${HEAD:0:12}-${MAIN:0:12}-$$; BT=$C/base-wt-${MAIN:0:12}-$$; TMP=$C/tmp-$$
 mkdir -p "$TMP"
+# On a partial clone `git cat-file -e` of a commit that is not here walks every pack (12-22 msb1: 6+ min of a full core for each PR,
+# eight at once). This answers at once and never fetches.
+has_commit(){ [ "$(git rev-list --missing=print --no-walk "$1" 2>/dev/null)" = "$(printf %s "$1" | tr A-F a-f)" ]; } # git answers in lower case
 unm(){ echo "TSC_PREFLIGHT result=unmeasured reason=$* src=$SRC"; exit 2; }
 cleanup(){ git -C "$SRC" worktree remove --force "$WT" >/dev/null 2>&1; git -C "$SRC" worktree remove --force "$BT" >/dev/null 2>&1; rm -rf "$TMP" "$WT" "$BT"; [ "$BUNDLE" != - ] && rm -f "$BUNDLE"; git -C "$SRC" worktree prune >/dev/null 2>&1; }
 trap cleanup EXIT
@@ -23,13 +26,15 @@ cd "$SRC" || unm "no-source-tree:$SRC"
 MIR=$(git remote get-url origin 2>/dev/null); [ -d "$MIR" ] && timeout 120 git -C "$MIR" fetch -q origin "+refs/heads/main:refs/heads/main" 2>/dev/null || true
 git fetch -q origin main 2>/dev/null || true
 # The bundle carries the PR head AND the land's main (a host's origin can be a lagging mirror) — import it before judging.
-if [ "$BUNDLE" != - ] && { ! git cat-file -e "${MAIN}^{commit}" 2>/dev/null || ! git cat-file -e "${HEAD}^{commit}" 2>/dev/null; }; then
+if [ "$BUNDLE" != - ] && { ! has_commit "$MAIN" || ! has_commit "$HEAD"; }; then
+  # unbundle only adds the objects. A fetch then checks them against every pack of a partial clone (12-22 msb1: 5+ min each, 0 s here).
+  git bundle unbundle "$BUNDLE" >/dev/null 2>&1; has_commit "$MAIN" && has_commit "$HEAD" ||
   git fetch -q "$BUNDLE" "+refs/land-checks/*:refs/land-checks/*" 2>/dev/null || git fetch -q "$BUNDLE" 2>/dev/null || true
 fi
-git cat-file -e "${MAIN}^{commit}" 2>/dev/null || unm "main-missing:${MAIN:0:12}"
-if ! git cat-file -e "${HEAD}^{commit}" 2>/dev/null; then
-  git cat-file -e "${HEAD}^{commit}" 2>/dev/null || git fetch -q origin "pull/$PR/head" 2>/dev/null
-  git cat-file -e "${HEAD}^{commit}" 2>/dev/null || unm "head-missing:${HEAD:0:12}"
+has_commit "$MAIN" || unm "main-missing:${MAIN:0:12}"
+if ! has_commit "$HEAD"; then
+  git fetch -q origin "pull/$PR/head" 2>/dev/null
+  has_commit "$HEAD" || unm "head-missing:${HEAD:0:12}"
 fi
 git worktree add -q --detach "$WT" "$MAIN" >/dev/null 2>&1 || unm worktree-add-failed
 cd "$WT" || unm worktree-cd
@@ -66,32 +71,31 @@ if [ "${5:-}" = fast ]; then
   # run on bare $MAIN (the merged tree's node_modules linked · same bun.lock only); only names main does not share fail. An unreadable or
   # incomplete main run keeps the failure (never a guessed pass).
   focused_vs_main(){
-    local base="$BT-focused" n
-    grep -Eq '^ *[0-9]+ errors?$' "$TMP/fast.log" && return 1
-    grep '^(fail) ' "$TMP/fast.log" | sed -E 's/ \[[0-9.]+ ?m?s\]$//' | LC_ALL=C sort -u >"$TMP/focused.mine"
-    [ -s "$TMP/focused.mine" ] && [ -s "$TMP/focused.list" ] || return 1
+    local rc=$? base="$BT-focused" base_rc=0
+    [ "$rc" = 1 ] && [ -s "$TMP/focused.list" ] || return 1
+    cp "$TMP/fast.log" "$TMP/focused.log"
     git -C "$SRC" worktree add -q --detach "$base" "$MAIN" >/dev/null 2>&1 || return 1
     local tests=()
     while IFS= read -r t || [ -n "$t" ]; do [ -n "$t" ] && [ -f "$base/$t" ] && tests+=("$t"); done <"$TMP/focused.list"
     if [ "${#tests[@]}" -gt 0 ] && cmp -s bun.lock "$base/bun.lock"; then
+      printf '%s\n' "${tests[@]}" >"$TMP/focused-main.list"
       ln -s "$WT/node_modules" "$base/node_modules"
-      (cd "$base" && bun test "${tests[@]}") >"$TMP/focused.base.log" 2>&1
+      (cd "$base" && bun test --reporter=junit --reporter-outfile="$TMP/focused-main.xml" "${tests[@]}") >"$TMP/focused-main.log" 2>&1 || base_rc=$?
     fi
     git -C "$SRC" worktree remove --force "$base" >/dev/null 2>&1
-    grep -Eq '^Ran [0-9]+ tests? across' "$TMP/focused.base.log" 2>/dev/null || return 1
-    grep -Eq '^ *[0-9]+ errors?$' "$TMP/focused.base.log" && return 1
-    grep '^(fail) ' "$TMP/focused.base.log" | sed -E 's/ \[[0-9.]+ ?m?s\]$//' | LC_ALL=C sort -u >"$TMP/focused.base"
-    n=$(LC_ALL=C comm -23 "$TMP/focused.mine" "$TMP/focused.base" | wc -l | tr -d ' ')
-    [ "$n" = 0 ] || { LC_ALL=C comm -23 "$TMP/focused.mine" "$TMP/focused.base" | sed 's/^/TSC_ERR FOCUSED_NEW /'; return 1; }
-    echo "TSC_NOTE focused preexisting-only: $(wc -l <"$TMP/focused.mine" | tr -d ' ') failure(s) also on main ${MAIN:0:12}"
+    [ "$base_rc" -le 1 ] || return 1
+    # by file and test name, from the junit files bun writes at the end of its own run: a run that was cut on either side has none
+    bun scripts/land/compare-failures.ts "$TMP/focused" "$TMP/focused-main" >"$TMP/focused.compare" ||
+      { sed -nE 's/^(NEW|UNKNOWN) /TSC_ERR FOCUSED_\1 /p' "$TMP/focused.compare"; return 1; }
+    echo "TSC_NOTE focused preexisting-only: $(grep -c '^PREEXISTING ' "$TMP/focused.compare") failure(s) also on main ${MAIN:0:12}"
   }
   git diff --name-only -z --no-renames "$MAIN" "$INTEG" >"$TMP/files" || unm diff
-  FOCUSED_LIST="$TMP/focused.list" bun -e '
+  FOCUSED_LIST="$TMP/focused.list" FOCUSED_XML="$TMP/focused.xml" bun -e '
     import { focusedTests } from "./src/kit/smart-merge/repair-lane.ts";
     const files = (await Bun.stdin.text()).split("\0").filter(Boolean);
     const tests = focusedTests(process.cwd(), files).map(t => "./" + t);
     await Bun.write(process.env.FOCUSED_LIST, tests.map(t => t.slice(2)).join("\n"));
-    if (tests.length) process.exit(Bun.spawnSync(["bun","test",...tests], {stdout:"inherit",stderr:"inherit"}).exitCode);
+    if (tests.length) process.exit(Bun.spawnSync(["bun","test","--reporter=junit","--reporter-outfile="+process.env.FOCUSED_XML,...tests], {stdout:"inherit",stderr:"inherit"}).exitCode ?? 137);
   ' <"$TMP/files" >"$TMP/fast.log" 2>&1 || focused_vs_main || fail_fast focused
   bun build src/index.ts --target=bun --external ffmpeg-static --outdir "$TMP/smoke" >"$TMP/fast.log" 2>&1 || fail_fast build-smoke
   bun scripts/land/tsc-radius.ts check --main "$MAIN" --head "$HEAD" --src "$SRC" >"$TMP/radius.log" 2>&1 ||

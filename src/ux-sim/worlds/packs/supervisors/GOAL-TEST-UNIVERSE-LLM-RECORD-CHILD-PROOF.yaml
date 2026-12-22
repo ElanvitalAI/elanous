@@ -1,0 +1,13 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-TEST-UNIVERSE-LLM-RECORD-CHILD-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-TEST-UNIVERSE-LLM-RECORD-CHILD-PROOF.ts
+  - id: GOAL-TEST-UNIVERSE-LLM-RECORD-CHILD-PROOF-SIBLINGS
+    module: src/ux-sim/sim-world/supervisors/GOAL-TEST-UNIVERSE-LLM-RECORD-CHILD-PROOF.ts
+  - id: GOAL-TEST-UNIVERSE-LLM-RECORD-CHILD-PROOF-SECRET
+    module: src/ux-sim/sim-world/supervisors/GOAL-TEST-UNIVERSE-LLM-RECORD-CHILD-PROOF.ts
+  - id: GOAL-TEST-UNIVERSE-LLM-RECORD-CHILD-PROOF-MISSING-REF
+    module: src/ux-sim/sim-world/supervisors/GOAL-TEST-UNIVERSE-LLM-RECORD-CHILD-PROOF.ts
+  - id: GOAL-TEST-UNIVERSE-LLM-RECORD-CHILD-PROOF-DEADLINE
+    module: src/ux-sim/sim-world/supervisors/GOAL-TEST-UNIVERSE-LLM-RECORD-CHILD-PROOF.ts

@@ -95,6 +95,14 @@ export async function readSources(policy: CouncilPolicy, root: string, now: numb
       if (!existsSync(path)) return [id, { ok: false, error: 'missing' }] as const;
       if (s.kind === 'mtime') return [id, { ok: true, ageMin: (now - statSync(path).mtimeMs) / 60_000 }] as const;
       if (s.kind === 'file') return [id, { ok: true, value: JSON.parse(readFileSync(path, 'utf8')) }] as const;
+      if (s.kind === 'jsonl' && path.endsWith('/cell-writer-leases.jsonl')) {
+        const { fileLeaseStore, foldLeases } = await import('../../nexus/cell-writer-lease.js');
+        const rows = [...foldLeases(fileLeaseStore(path).read()).values()].map(row => ({
+          ...row,
+          claimAt: row.lastReceiptAt ?? row.startedAt,
+        }));
+        return [id, { ok: true, rows }] as const;
+      }
       const rows = tailRows(path, policy.meeting.tail_bytes);
       return [id, s.kind === 'last' ? { ok: rows.length > 0, value: rows.at(-1) } : { ok: true, rows }] as const;
     } catch (e) { return [id, { ok: false, error: String(e).slice(0, 160) }] as const; }

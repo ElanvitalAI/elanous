@@ -3,14 +3,15 @@
 // the YAML as written). Split from live.ts for review size (r1e · no behaviour change); live.ts re-exports both halves.
 import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join } from 'node:path';
 import { parse, stringify } from 'yaml';
+import { runtimeRoot } from '../../instance/cli-bin.js';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import { logDiagnostic } from '../../mss/logging/diagnostic-sink.js';
 import { requiresMoneyApproval, getPath, applyOverlay, cacheChecksum, parseOpsRegistry, rowLive, type OpsCache, type OpsRegistry, type OpsValueRow } from './index.js';
 import { opsLedgerPath, OpsValueStore } from './store.js';
 
-export const repoRoot = (): string => resolve(import.meta.dir, '../../..');
+export const repoRoot = runtimeRoot;
 export const policiesDir = (root = repoRoot()): string => join(root, 'graphs', 'policies');
 export const opsRegistryPath = (root = repoRoot()): string => join(policiesDir(root), 'ops-values.yaml');
 export const opsCacheDir = (stateRoot = elanousStateRoot()): string => join(stateRoot, 'ops-values');
@@ -111,7 +112,7 @@ function recordReader(stateRoot: string, file: string, rev: number, applied: num
  * THE reader hook: the parsed YAML document of `file` (path under graphs/policies, e.g. `burst-actuators.yaml` · `llm/hands.yaml`)
  * with every live ledger value of that file on top. No registry / no ledger = `doc` unchanged (the YAML default). Never throws.
  */
-export function withOpsValues(file: string, doc: unknown, opts: { stateRoot?: string; registryPath?: string; now?: Date; requiredKey?: string; readonly?: boolean } = {}): unknown {
+export function withOpsValues(file: string, doc: unknown, opts: { stateRoot?: string; registryPath?: string; now?: Date | number; requiredKey?: string; readonly?: boolean } = {}): unknown {
   const { reg } = loadOpsRegistry(opts.registryPath);
   // Strict readers must distinguish a missing overlay from an explicit YAML default.
   if (opts.requiredKey && !reg?.keys.some(k => k.pattern === opts.requiredKey)) return undefined;
@@ -120,7 +121,7 @@ export function withOpsValues(file: string, doc: unknown, opts: { stateRoot?: st
   const r = resolveOpsValues(stateRoot);
   if (opts.requiredKey && r.unreadable) return undefined;
   if (!r.rows.length && !reg.keys.some(k => k.file === file && requiresMoneyApproval(k))) return doc;
-  const out = applyOverlay(reg, file, doc, r.rows, (opts.now ?? new Date()).getTime());
+  const out = applyOverlay(reg, file, doc, r.rows, (opts.now == null ? Date.now() : typeof opts.now === 'number' ? opts.now : opts.now.getTime()));
   if (out.notes.length) { try { logDiagnostic('ops-values', 'overlay-skipped', { file, notes: out.notes.slice(0, 5) }, { level: 'warn' }); } catch { /* */ } }
   if (r.rows.length && !opts.readonly) recordReader(stateRoot, file, r.rev, out.applied.length);
   if (opts.requiredKey && out.notes.some(note => note.startsWith(opts.requiredKey!))) return undefined;

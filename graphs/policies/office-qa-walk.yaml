@@ -1,0 +1,9 @@
+# Recipe intent only; clone identities and capture storage belong to the caller's scope.
+recipes:
+  installer: Install the application and verify completion
+  onboarding: Complete first-run onboarding and verify readiness
+  auto-update: Apply the available update and verify readiness
+feed:
+  timeoutMs: 30000
+  pollMs: 1000
+  maxPolls: 30

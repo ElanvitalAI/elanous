@@ -12,14 +12,18 @@ export function canaryPolicy(source?: string) {
   const p = (source === undefined ? withOpsValues('fleet-canary.yaml', raw) : raw) as typeof raw;
   const goals: Template[] = p.goals.slice(0, 3);
   const gates = goals.map((_, i) => i).filter(i => p.bulk_open?.gates?.['p' + (i + 1)] === true);
-  const required = p.bulk_open?.required;
+  const required = p.bulk_open?.required, observeMin = p.observe_min, prWaitMin = p.pr_wait_min;
   if (goals.map(g => g.kind).join() !== 'implement,repair,repair' || goals.some(g => !g.task?.trim()) ||
       !Number.isInteger(required) || required < 0 || required > gates.length ||
-      typeof p.file !== 'string' || !/^\.fleet-canary\/[a-z0-9-]+\.txt$/.test(p.file) ||
+      !(typeof observeMin === 'number' && observeMin > 0) || !(typeof prWaitMin === 'number' && prWaitMin >= 0) || typeof p.file !== 'string' || !/^\.fleet-canary\/[a-z0-9-]+\.txt$/.test(p.file) ||
       typeof p.branch_prefix !== 'string' || !/^canary\/(?:[a-z0-9-]+\/)?$/.test(p.branch_prefix) ||
       p.pass.stage !== 'S10' || p.pass.reason !== 'ok') throw Error('Invalid fleet canary policy');
-  return { regressions: new Set<string>(p.regression_reasons), goals, gates, required: required as number, file: p.file as string, prefix: p.branch_prefix as string, pass: p.pass,
-    minSpot: Math.min(goals.length, Math.max(1, Math.trunc(p.min_spot) || 1)) };
+  return { regressions: new Set<string>(p.regression_reasons), goals, gates, required: required as number, observeMin: observeMin as number, prWaitMin: prWaitMin as number, file: p.file as string, prefix: p.branch_prefix as string, pass: p.pass,
+    minSpot: Math.min(goals.length, Math.max(1, Math.trunc(p.min_spot) || 1)),
+    trial: { goalsMax: Math.max(1, Math.trunc(p.trial?.goals_max) || 1), failMax: Math.max(1, Math.trunc(p.trial?.fail_max) || 1), files: (p.trial?.files ?? []) as string[],
+      waitMin: Math.max(1, Number(p.trial?.wait_min) || 1), tell: (p.trial?.tell ?? []) as string[],
+      notVersion: { classes: new Set<string>(p.trial?.not_version?.classes ?? []), reason: new RegExp(p.trial?.not_version?.reason ?? '(?!)', 'i') },
+      oldest: (now: Date) => new Date(+now - Math.max(1, Math.trunc(p.trial?.fallback_days) || 1) * 86_400_000).toISOString() } };
 }
 
 // Private HQ publish context. CLI flags, titles and environment variables cannot supply it.

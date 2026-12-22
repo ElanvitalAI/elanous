@@ -26,12 +26,14 @@ export function isSafeSelector(v: unknown): v is string {
 }
 
 export type DesignPageToMain =
+  | { readonly kind: 'preview'; readonly id: number; readonly selector: string | null; readonly properties: Record<string, string>; readonly url?: string }
   | { readonly kind: 'hello' }
   | { readonly kind: 'bye' }
   | { readonly kind: 'highlight'; readonly selector: string | null; readonly url?: string };
 
 export type DesignMainToPage =
-  | { readonly kind: 'ready'; readonly browserOpen: boolean }
+  | { readonly kind: 'previewed'; readonly id: number; readonly ok: boolean }
+  | { readonly kind: 'ready'; readonly browserOpen: boolean; readonly stylePreview?: boolean }
   | { readonly kind: 'gone' }
   | { readonly kind: 'selected'; readonly selector: string; readonly dataEl: string | null; readonly url: string; readonly matches?: readonly string[] };
 
@@ -46,6 +48,11 @@ export function parseDesignPageLine(line: string): DesignPageToMain | null {
   try { v = JSON.parse(line.slice(DESIGN_BROWSER_LINE.length)); } catch { return null; }
   if (!v || typeof v !== 'object') return null;
   const r = v as Record<string, unknown>;
+  if (r.kind === 'preview' && Number.isSafeInteger(r.id) && (r.selector === null || isSafeSelector(r.selector))
+    && (r.url === undefined || isWebUrl(r.url)) && r.properties && typeof r.properties === 'object'
+    && !Array.isArray(r.properties) && Object.values(r.properties).every(v => typeof v === 'string')) {
+    return { kind: 'preview', id: r.id as number, selector: r.selector as string | null, properties: r.properties as Record<string, string>, ...(typeof r.url === 'string' ? { url: r.url } : {}) };
+  }
   if (r.kind === 'hello') return { kind: 'hello' };
   if (r.kind === 'bye') return { kind: 'bye' };
   if (r.kind === 'highlight') {
@@ -65,7 +72,8 @@ const isWebUrl = (v: unknown): v is string => {
 export function parseDesignMainDetail(detail: unknown): DesignMainToPage | null {
   if (!detail || typeof detail !== 'object') return null;
   const r = detail as Record<string, unknown>;
-  if (r.kind === 'ready') return { kind: 'ready', browserOpen: r.browserOpen === true };
+  if (r.kind === 'previewed' && Number.isSafeInteger(r.id) && typeof r.ok === 'boolean') return { kind: 'previewed', id: r.id as number, ok: r.ok };
+  if (r.kind === 'ready') return { kind: 'ready', browserOpen: r.browserOpen === true, ...(r.stylePreview === true ? { stylePreview: true } : {}) };
   if (r.kind === 'gone') return { kind: 'gone' };
   if (r.kind === 'selected') {
     if (!isSafeSelector(r.selector) || !isWebUrl(r.url)) return null;

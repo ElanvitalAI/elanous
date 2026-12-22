@@ -400,7 +400,7 @@ export function readLlmPolicyEvents(now = Date.now()): ReturnType<typeof readLoc
   const hq = remoteHandHqEln();
   if (!hq) return local;
   const remote = readHqGuardianState(hq);
-  const events = local.events.filter(e => e.event !== 'llm-state');
+  const events = [...local.events.filter(e => e.event !== 'llm-state'), ...(remote.overrides ?? [])];
   return {
     events: remote.state ? [...events, remote.state] : events,
     warning: [local.warning, remote.warning].filter(Boolean).join(' · ') || null,

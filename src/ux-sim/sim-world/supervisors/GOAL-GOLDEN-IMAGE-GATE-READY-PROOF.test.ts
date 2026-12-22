@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { verifyWorker, workerProbe, workerSetup } from '../../../../scripts/dr/golden-worker.js';
+import { compilerSetup, verifyWorker, workerProbe, workerSetup } from '../../../../scripts/dr/golden-worker.js';
 import { workerFixture } from '../../../../scripts/dr/hq-golden-bake.test-fixture.js';
 import { DEFAULT_HQ_REPO_SEGMENTS, DEFAULT_SEAT_STATE_SEGMENTS } from '../../../kit/resource-facts/defaults.js';
 
@@ -47,4 +47,20 @@ test('GOLDEN-IMAGE-GATE-READY: fresh worker clears four lanes, removing the offi
     expect(bad.status).toBe(1);
     expect(() => verify(bad.stdout)).toThrow(/pregate: gate_runtime/);
   } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test('GOLDEN-WORKER-COMPILER: an image without make gets the compiler packages before the modules are built, an image with one is left alone', () => {
+  const bin = mkdtempSync(join(tmpdir(), 'worker-compiler-'));
+  const stub = (name: string, body: string) => writeFileSync(join(bin, name), '#!/bin/sh\n' + body + '\n', { mode: 0o755 });
+  const run = () => spawnSync('/bin/bash', ['-c', compilerSetup()], { env: { PATH: bin }, encoding: 'utf8' });
+  try {
+    stub('sudo', 'echo "$@"');
+    stub('g++', 'true');
+    stub('python3', 'true');
+    expect(run().stdout).toContain('build-essential');
+    stub('make', 'true');
+    expect(run().stdout).toBe('');
+    const setup = workerSetup.toString();
+    expect(setup.indexOf('compilerSetup()')).toBeLessThan(setup.indexOf('bun install --frozen-lockfile'));
+  } finally { rmSync(bin, { recursive: true, force: true }); }
 });

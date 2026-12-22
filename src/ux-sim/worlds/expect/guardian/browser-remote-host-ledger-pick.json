@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/BROWSER-REMOTE-HOST-LEDGER-PICK": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Real browser CLI changes SSH destination after ledger-only browser/health changes; unknown hosts are refused and routing host literal search has zero matches."
+    }
+  }
+}

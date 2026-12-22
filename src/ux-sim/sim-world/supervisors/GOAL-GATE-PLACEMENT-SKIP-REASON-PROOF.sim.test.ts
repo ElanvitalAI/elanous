@@ -32,14 +32,16 @@ test.each(['room-0', 'overloaded'] as const)('placement retains %s and readiness
     expect(report.launched.map(j => j.host)).toEqual(['available']);
     const row = readFileSync(join(root, 'gate-desk/events.jsonl'), 'utf8').trim().split('\n')
       .map(line => JSON.parse(line)).find(e => e.ev === 'placement' && e.key === job.key);
-    expect(row.skipped).toEqual({ full: reason, offline: 'not-ready' });
-    expect(row.skipReasonCounts).toEqual({ [reason]: 1, 'not-ready': 1 });
+    // A capacity row exhausted by held slots is reported as lease-held (TEST-RUN-ROOM-UNDER-HAND-LEASES).
+    const skipReason = reason === 'room-0' ? 'lease-held' : reason;
+    expect(row.skipped).toEqual({ full: skipReason, offline: 'not-ready' });
+    expect(row.skipReasonCounts).toEqual({ [skipReason]: 1, 'not-ready': 1 });
 
     const events: Record<string, unknown>[] = [];
     const place = gatePlacement(now, { event: event => events.push(event) });
     const candidates = [{ host: 'full' }, { host: 'available' }];
     expect(place({ kind: 'heavy-remote', purpose: 'full-gate', candidates })).toEqual(['available']);
-    expect(events[0]).toMatchObject({ skipped: row.skipped, skipReasonCounts: row.skipReasonCounts });
+    expect(events[0]).toMatchObject({ skipped: { full: reason, offline: 'not-ready' }, skipReasonCounts: { [reason]: 1, 'not-ready': 1 } });
     expect(place({ kind: 'pregate-light', purpose: 'pregate', candidates, allows: () => false })).toEqual([]);
     expect(events[1]?.skipReasonCounts).toEqual({ 'tag-mismatch': 2 });
   } finally {

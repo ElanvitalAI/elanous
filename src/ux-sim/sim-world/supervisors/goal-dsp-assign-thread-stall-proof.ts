@@ -2,7 +2,7 @@
 // Drives the REAL DSP tick (tickAgent + createBody from src/loop-agent/bodies/hand-steward.ts) against fake devices
 // inside ctx.universeRoot:
 // - C1 · U1: slow observe spending the whole tick budget still runs the first assign item (progress floor; assign.done >= 1).
-// - E1: idle hand without `since`, ready cell first observed this tick, and budget spent with 2+ pairs (first runs, second defers).
+// - E1: idle hand without `since`, ready cell first observed this tick, and first assignment spends its act budget with 2+ pairs (first runs, second defers).
 // - C2 · U1: assign lag = pairing lag = min(oldest ready wait, oldest idle eligible hand wait); 0 when 0 idle hands across
 //   6 ticks with ready cells (no thread-over:assign, no loop-thread-backlog:dsp:assign incident).
 import { mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
@@ -50,6 +50,7 @@ function createHarness(
     hands: Hand[];
     cells: Cell[];
     slowObserveSec: number;
+    slowAssignSec?: number;
   },
 ) {
   const stateRoot = makeRoot(ctx, label);
@@ -108,6 +109,7 @@ function createHarness(
     },
     wake: (seat, cell, mailId) => {
       wakes.push({ seat, cell, mailId });
+      clockMs += (opts.slowAssignSec ?? 0) * 1000;
       return 'wake typed';
     },
     readCensus: (now) => buildWorkerCensus({
@@ -172,12 +174,14 @@ async function c1SlowObserveRunsFirstAssign(ctx: SimWorldScenarioContext | undef
   return { ok: true };
 }
 
-/** E1: idle hand without `since`, ready cell first observed this tick, budget spent with 2+ pairs (first runs, second defers). */
+/** E1: idle hand without `since`, ready cell first observed this tick, first assignment spends its act budget with 2+ pairs (first runs, second defers). */
 async function e1EdgesAndSecondPairDefers(ctx: SimWorldScenarioContext | undefined): Promise<SimWorldScenarioOutcome> {
   const startMs = Date.parse('2026-12-09T07:00:00Z');
   const h = createHarness(ctx, 'e1', {
     startMs,
     slowObserveSec: 84.5,
+    // c145f4f03b: observation no longer consumes the act budget; spend it in the first assignment.
+    slowAssignSec: Number(loadCard('dsp').policies?.thread_assign_budget_sec),
     hands: [
       { seat: 'HAND-01', state: 'idle' },
       { seat: 'HAND-02', state: 'idle', since: startMs - 10 * 60_000 },

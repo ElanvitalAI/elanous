@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SUBAGENT-NO-STALL": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Slow folder work of one subagent does not hold the event loop its neighbours share."
+    },
+    "fleet/SUBAGENT-NO-STALL-THREAD-DIES": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A lost folder thread ends its goals by name; the batch does not hang."
+    },
+    "fleet/SUBAGENT-NO-STALL-PUSH-REPAIR": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A refused push reaches the same session across the thread boundary."
+    },
+    "fleet/SUBAGENT-NO-STALL-LATE-COLLECT": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A goal cleaned before the batch's next look still reports how it ended."
+    }
+  }
+}

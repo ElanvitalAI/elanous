@@ -1,0 +1,17 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-RUN-DOCTOR-OBSERVE-BOUNDED-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-RUN-DOCTOR-OBSERVE-BOUNDED-PROOF.ts
+  - id: RUN-DOCTOR-LEDGER-CURSOR
+    module: src/ux-sim/sim-world/supervisors/GOAL-RUN-DOCTOR-OBSERVE-BOUNDED-PROOF.ts
+  - id: RUN-DOCTOR-TAIL-BOUND
+    module: src/ux-sim/sim-world/supervisors/GOAL-RUN-DOCTOR-OBSERVE-BOUNDED-PROOF.ts
+  - id: RUN-DOCTOR-MISSING-HEAD
+    module: src/ux-sim/sim-world/supervisors/GOAL-RUN-DOCTOR-OBSERVE-BOUNDED-PROOF.ts
+  - id: RUN-DOCTOR-BUDGET-RED
+    module: src/ux-sim/sim-world/supervisors/GOAL-RUN-DOCTOR-OBSERVE-BOUNDED-PROOF.ts
+  - id: RUN-DOCTOR-RULES-ACT-WHEN-LATE
+    module: src/ux-sim/sim-world/supervisors/GOAL-RUN-DOCTOR-OBSERVE-BOUNDED-PROOF.ts
+  - id: RUN-DOCTOR-ACT-SHARE-ENDS
+    module: src/ux-sim/sim-world/supervisors/GOAL-RUN-DOCTOR-OBSERVE-BOUNDED-PROOF.ts

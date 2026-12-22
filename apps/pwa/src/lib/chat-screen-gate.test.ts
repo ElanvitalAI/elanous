@@ -32,5 +32,6 @@ describe('ChatInput · screen gate wiring', () => {
   test('submit hands screen tasks to the gate and Esc goes to the gate while a run is active', () => {
     expect(source).toContain('screenGate.submit({ text: trimmed');
     expect(source).toContain("e.key === 'Escape' && screenGate?.running()");
+    expect(source).toContain('await submitDictatedScreenTask(screenGate, text, valueRef.current)');
   });
 });

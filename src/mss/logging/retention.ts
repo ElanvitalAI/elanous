@@ -1,8 +1,8 @@
 // ── Log retention (MSS M2.3) ──
 //
 // Age + size bounded cleanup for the `<cwd>/log/` directory owned by the
-// `FileSink` in `src/debug/log.ts`. Runs once per process start via a
-// `setImmediate` detach so startup is never blocked by the fs scan.
+// `FileSink` in `src/debug/log.ts`. A process start runs it only when it
+// claims the directory's period (`claimLogCleanup`).
 //
 // Policy order: age filter first (delete anything older than `maxAgeDays`),
 // then size filter (if the remaining footprint still exceeds
@@ -23,7 +23,7 @@
 //   • Non-matching files (README.md, editor swap files) are ignored by
 //     the default pattern.
 
-import { readdirSync, statSync, unlinkSync, type Stats } from 'fs';
+import { readdirSync, statSync, unlinkSync, writeFileSync, type Stats } from 'fs';
 import { join } from 'path';
 
 export interface RetentionPolicy {
@@ -51,6 +51,19 @@ export interface RetentionResult {
 
 const DEFAULT_PATTERN = /^debug-.*\.log$/;
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
+
+const CLEAN_EVERY_MS = MS_PER_DAY / 4; // not-policy: how often a directory is swept, far inside the 30-day age limit
+const CLAIM = /^retention-\d+\.log$/;
+
+/** CLI-START-LOG-SCAN: every CLI start listed the whole directory (12-22 HQ: 254k names). Now one process per period sweeps it: the
+ *  period's marker is created exclusively, so of many simultaneous starts exactly one wins and the rest go on after one failed open.
+ *  An unwritable directory is never swept. */
+export function claimLogCleanup(dir: string, nowMs = Date.now()): boolean {
+  const mine = `retention-${Math.floor(nowMs / CLEAN_EVERY_MS)}.log`;
+  try { writeFileSync(join(dir, mine), `${new Date(nowMs).toISOString()} pid ${process.pid}\n`, { flag: 'wx' }); } catch { return false; }
+  try { for (const n of readdirSync(dir)) if (CLAIM.test(n) && n !== mine) unlinkSync(join(dir, n)); } catch { /* an old marker does no harm */ }
+  return true;
+}
 
 interface Entry {
   path: string;

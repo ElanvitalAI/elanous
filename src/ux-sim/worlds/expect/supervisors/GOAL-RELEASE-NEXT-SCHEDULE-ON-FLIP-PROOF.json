@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-RELEASE-NEXT-SCHEDULE-ON-FLIP-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22 RELEASE-NEXT-SCHEDULE-ON-FLIP",
+      "reason": "Daily flip and cut"
+    },
+    "supervisors/GOAL-RELEASE-NEXT-SCHEDULE-ON-FLIP-PROOF-ROLLBACK": {
+      "expect": "green",
+      "greenSince": "2026-12-22 RELEASE-NEXT-SCHEDULE-ON-FLIP",
+      "reason": "Retry after failed writes"
+    },
+    "supervisors/GOAL-RELEASE-NEXT-SCHEDULE-ON-FLIP-PROOF-PLANNED": {
+      "expect": "green",
+      "greenSince": "2026-12-22 RELEASE-NEXT-SCHEDULE-ON-FLIP",
+      "reason": "Manual January schedule preserved"
+    },
+    "supervisors/GOAL-RELEASE-NEXT-SCHEDULE-ON-FLIP-PROOF-MISSING": {
+      "expect": "green",
+      "greenSince": "2026-12-22 RELEASE-NEXT-SCHEDULE-ON-FLIP",
+      "reason": "Escalation and recovery"
+    }
+  }
+}

@@ -1,0 +1,1 @@
+{"schema": 1, "entries": {"supervisors/GH-SECOND-REST-BUCKET": {"expect": "green", "greenSince": "2026-12-22 GH-SECOND-REST-BUCKET", "reason": "The real door over a fake gh with two REST counters: the empty one holds only its own calls until its true reset, and the rest keep going."}}}

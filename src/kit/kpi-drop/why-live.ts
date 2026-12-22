@@ -4,7 +4,7 @@
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { parse } from 'yaml';
-import { kpiDropOpen, liveKpiDropPolicy, liveTargets, readTpRows } from './live.js';
+import { kpiDropOpen, liveKpiDropPolicy, liveTargets, tpRowsNow } from './live.js';
 import { kpiDropVerdict, type KpiDropPolicy, type Targets, type TpRow } from './index.js';
 import { KPI_WHY_UPSTREAM_PREFIX, opEscalationBody, parseKpiWhyPolicy, parseWhyAnswer, upstreamDraft, whyAddressee, whyCardBody, whyCardKey, whyLoopKpiLine, whyLoopKpis, type KpiWhyPolicy, type WhyCardRow } from './why.js';
 import { REPO_ROOT, SITUATION_FILE, loadLiaisonMap, type LiaisonMap, type Situation } from '../liaison/index.js';
@@ -163,7 +163,7 @@ export function syncKpiWhy(stateRoot: string, now: Date, deps: {
     const kpiOpen = deps.kpiOpen === undefined ? kpiDropOpen(stateRoot) : deps.kpiOpen;
     const targets = deps.targets === undefined ? liveTargets() : deps.targets;
     if (kpiOpen?.open && kpiOpen.since && targets && !cards.some((c) => c.incident === kpiOpen.since)) {
-      const rows = deps.rows ?? readTpRows(stateRoot, Math.max(dropPolicy.consecutive * 4, 8));
+      const rows = deps.rows ?? tpRowsNow(stateRoot, Math.max(dropPolicy.consecutive * 4, 8), now.getTime());
       const v = kpiDropVerdict(rows, targets, dropPolicy);
       if (v.open && v.dropped.length) {
         const map = deps.map === undefined ? loadLiaisonMap() : deps.map;

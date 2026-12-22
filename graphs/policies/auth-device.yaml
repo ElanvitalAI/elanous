@@ -41,3 +41,14 @@ providers:
   claude:
     # No documented CLI device-code door; never substitute a different authentication flow.
     allowed_origins: ['https://claude.ai', 'https://claude.com']
+
+# HEAL maps measured capabilities to the same private authentication recipes.
+readiness:
+  owner: OP
+  # A login whose reply was lost counts as running for this long. Never below two device timeouts.
+  pending_expiry_ms: 600000
+  checks:
+    gh_auth: gh
+    brain_login: codex
+    brain_login:grok: grok
+    brain_login:claude: claude

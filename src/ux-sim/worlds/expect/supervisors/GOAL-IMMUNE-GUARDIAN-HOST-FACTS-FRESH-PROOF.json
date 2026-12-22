@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-IMMUNE-GUARDIAN-HOST-FACTS-FRESH-PROOF": {
+      "expect": "green",
+      "reason": "Stale, invalid and future host facts refresh exactly once; duplicate probes write nothing and reservation ownership survives.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

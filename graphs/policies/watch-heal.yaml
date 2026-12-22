@@ -1,0 +1,18 @@
+# WATCH orders; existing owners act. No receipt substitutes for a fresh signal.
+wait_min: 5
+failed_rungs: 2
+heal_stale_min: 10
+window_min: 60
+sender: FED-AUDITOR
+lead: OP
+fallback_owner: RUN-DOCTOR
+heal_tick: loop-agents/heal/last-tick.json
+recipes:
+  Organ tick stale: { owner: GUARDIAN, actions: [restart-tick, hand-duty-to-deputy] }
+  Main RED: { owner: RUN-DOCTOR, actions: [recovery, owner-repair] }
+  Main status stale: { owner: RUN-DOCTOR, actions: [recovery, owner-repair] }
+  Train stalled: { owner: RUN-DOCTOR, actions: [recovery, owner-repair] }
+  Landing rate below target: { owner: TRAIN-MANAGER, actions: [owner-repair] }
+  Gate capacity low: { owner: GUARDIAN, actions: [capacity-review], approval: true }
+  Fleet placement below target: { owner: HEAL, actions: [recovery, owner-repair] }
+  Fleet canary below target: { owner: RUN-DOCTOR, actions: [recovery, owner-repair] }

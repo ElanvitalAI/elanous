@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-READY-BY-BODY-PROOF": {
+      "expect": "green",
+      "reason": "The captain room admits a fixed worker only when its measured abilities, brain and delivery path hold. A measured failure or stale evidence closes it; an ability nobody has asked about keeps a host that was already registered open and named, and holds a host registered later.",
+      "greenSince": "2026-12-22 READY-BY-BODY"
+    },
+    "supervisors/GOAL-READY-BY-BODY-GRACE-ENDS": {
+      "expect": "green",
+      "reason": "HEAL hears about a host living on a login alone before the login grace. After that moment the login closes the body only when an answer measured since then failed.",
+      "greenSince": "2026-12-22 READY-BY-BODY"
+    }
+  }
+}

@@ -28,8 +28,20 @@ policy:
     auto_rollback: true       # every injection carries its undo; the executor runs it at verdict (or at window end)
 
 monkeys:
+  - id: fleet.spot-oscillation
+    antigen: fleet.spot-oscillation
+    family: doctor-monkey
+    stage: 1
+    title: "Warm scheduled spot capacity once without repeated launches"
+    door: spot-oscillation
+    inject: { case: scheduled }
+    expect: { detect_by: [GUARDIAN], heal_by: [GUARDIAN] }
+    mttr_budget_min: 4
+    universes: [sim, test]
+    live: { allowed: false, reversible: true, undo: "Remove isolated reservation and fleet state" }
   # ── Chaos Monkey — kill a loop agent / trigger run ──────────────────────────────────────────────────────────────────────
   - id: chaos.cos-down
+    antigen: chaos.cos-down
     family: chaos-monkey
     stage: 1
     title: "COS(OP 기관 캡틴) 가 틱 도중 죽는다 → 기관이 다음 감지 멤버로 캡틴을 넘긴다"
@@ -51,6 +63,7 @@ monkeys:
     universes: [sim, test]
     live: { allowed: false, reversible: true, undo: "none needed — the next tick takes the lock", why: "a live stop is a real kill — immune does it itself" }
   - id: chaos.loop-agent-killed
+    antigen: chaos.loop-agent-killed
     family: chaos-monkey
     stage: 1
     title: "루프 에이전트(train-manager · guardian · cos · review-loop · judge-butler · dsp) 하나가 죽어 하트비트가 끊긴다 → 감지 후 재기동·승계"
@@ -77,12 +90,24 @@ monkeys:
     family: trigger-monkey
     stage: 1
     antigen: loops.supervisor-starved
-    title: "동시성 상한 12 를 낮은 우선순위 런이 다 차지 → 감독 트리거가 밀린다(12-09 515건) → 예약 감독 슬롯"
-    door: guardian-world
-    inject: { scene: G16-train-manager-tick-stalled-71m }   # GUARDIAN-SUPER-ELAN world rows → suspect (kit/res-organs/world-scenes.ts)
-    expect: { detect_by: [GUARDIAN], heal_by: [GUARDIAN] }
+    title: "Shared cap starvation releases one ordinary slot through immune first aid"
+    door: trigger-cap-starvation
+    inject:
+      policy: |
+        version: 1
+        run_timeout: { default_sec: 3600, lag_warn_sec: 120, defer_sec: 30 }
+        run_concurrency:
+          hq_max: 1
+          supervisor_reserve:
+            mode: additive
+            slots: 1
+            graphs: [sim-supervisor, sim-reserve-holder]
+            lag_min: 1
+            shed_max: 1
+            card_to: SIM-GUARDIAN
+    expect: { detect_by: [IMMUNE], heal_by: [IMMUNE] }
     mttr_budget_min: 10
-    universes: [sim]
+    universes: [sim, test]
     live: { allowed: false, reversible: true }
   - id: trigger.retry-wait-storm
     family: trigger-monkey
@@ -96,6 +121,7 @@ monkeys:
     universes: [sim, test]
     live: { allowed: false, reversible: true }
   - id: trigger.unregistered-yaml
+    antigen: trigger.unregistered-yaml
     family: trigger-monkey
     stage: 1
     title: "main 에 있는 트리거 yaml 이 등록되지 않는다(land-stage-organ · bottleneck-doctor 등 7) → 등록 문이 수렴시킨다"
@@ -108,6 +134,7 @@ monkeys:
 
   # ── Org Monkey ─────────────────────────────────────────────────────────────────────────────────────────────────────────
   - id: org.dead-seat-mail
+    antigen: org.dead-seat-mail
     family: org-monkey
     stage: 1
     title: "우편이 죽은 자리(NO-PANE · answerable false)로 간다 → 연락 지도가 역할 위로 우회한다"
@@ -118,6 +145,7 @@ monkeys:
     universes: [sim, test]
     live: { allowed: true, reversible: true, undo: "restore the map text (the injector edits a copy in the universe)" }
   - id: org.owner-deleted
+    antigen: org.owner-deleted
     family: org-monkey
     stage: 1
     title: "liaison-map 에서 단계 주인(GUARDIAN) 이 지워진다 → 린트가 잡고 OP 기관이 대행 주인을 세운다"
@@ -133,13 +161,13 @@ monkeys:
     stage: 1
     antigen: ledger.card-ownerless
     title: "받는 주인 없는 카드(to []) 가 쌓인다(12-09 2,968) → 조직 감지가 주인을 붙인다"
-    door: none
-    gap: "to [] 카드 감지·주인 부착 문 없음 — OP-ELAN-ORG-SENSOR(함대 골 진행 중)"
-    expect: { detect_by: [OP-ORGAN], heal_by: [OP-ORGAN] }
+    door: card-ownerless
+    expect: { detect_by: [COS], heal_by: [COS] }
     mttr_budget_min: 30
     universes: [sim]
     live: { allowed: false, reversible: true }
   - id: org.kpi-ownerless
+    antigen: org.kpi-ownerless
     family: org-monkey
     stage: 1
     title: "KPI 단계 하나가 주인을 잃는다 → OP 기관이 주인을 정한다"
@@ -153,6 +181,7 @@ monkeys:
 
   # ── Latency Monkey ─────────────────────────────────────────────────────────────────────────────────────────────────────
   - id: latency.stale-world-guide
+    antigen: latency.stale-world-guide
     family: latency-monkey
     stage: 1
     title: "수호자가 보는 세계 안내가 28분 낡았다 → 관측 신선도 검사가 낡음을 결함으로 잡는다"
@@ -164,6 +193,7 @@ monkeys:
     universes: [sim]
     live: { allowed: false, reversible: true }
   - id: latency.slow-ssh-git-gh
+    antigen: latency.slow-ssh-git-gh
     family: latency-monkey
     stage: 1
     title: "ssh · git · gh 가 느려진다(GraphQL 5000/h 소진 11-28 꼴) → 수호자가 원천 지연을 KPI 로 잡고 호출을 줄인다"
@@ -174,6 +204,7 @@ monkeys:
     universes: [sim]
     live: { allowed: false, reversible: true }
   - id: latency.clock-skew
+    antigen: latency.clock-skew
     family: latency-monkey
     stage: 1
     title: "호스트 시계가 9시간 어긋난다(12-03 KST 오표기 꼴) → 신선도 판정이 시계 어긋남을 잡는다"
@@ -186,6 +217,7 @@ monkeys:
 
   # ── Doctor Monkey ──────────────────────────────────────────────────────────────────────────────────────────────────────
   - id: doctor.host-overloaded
+    antigen: doctor.host-overloaded
     family: doctor-monkey
     stage: 1
     title: "손 호스트 하나가 load 3.0/cpu 로 가득 찬다 → 수호자가 우회 → 입력 차단 → VM 증설로 회복시킨다"
@@ -196,6 +228,7 @@ monkeys:
     universes: [sim]
     live: { allowed: false, reversible: true }
   - id: doctor.disk-full
+    antigen: doctor.disk-full
     family: doctor-monkey
     stage: 1
     title: "손 호스트 디스크가 가득 찬다(남은 200MB) → 수호자가 격리하고 정리한다"
@@ -207,6 +240,7 @@ monkeys:
     universes: [sim]
     live: { allowed: false, reversible: true }
   - id: doctor.mirror-zero-bytes
+    antigen: doctor.mirror-zero-bytes
     family: doctor-monkey
     stage: 1
     title: "원격 codex 미러가 0바이트 → 수호자가 미러를 다시 민다"
@@ -233,8 +267,8 @@ monkeys:
     stage: 1
     antigen: fleet.batch-brain-unleased
     title: "함대 배치를 두뇌 자격 임대 없는 캡슐 자식 우주로 발사한다(agy 두뇌 자식 사망 12-09) → 현장 대장이 발사 전 차단하고 기본 두뇌로 재발사"
-    door: guardian-world
-    inject: { scene: G5-spot-on-credit-path }   # GUARDIAN-SUPER-ELAN world rows → spot-onboard (kit/res-organs/world-scenes.ts)
+    door: batch-brain
+    inject: {} # Real fleet brain supply: missing lease → next policy rung → one receipt.
     expect: { detect_by: [GUARDIAN], heal_by: [GUARDIAN] }
     mttr_budget_min: 5
     universes: [sim]
@@ -242,6 +276,7 @@ monkeys:
 
   # ── Janitor Monkey ─────────────────────────────────────────────────────────────────────────────────────────────────────
   - id: janitor.orphan-test-universe
+    antigen: janitor.orphan-test-universe
     family: janitor-monkey
     stage: 1
     title: "부모가 죽은 시험 우주 프로세스가 3시간 남는다 → 수호자 대식세포가 정확한 PID 로 거둔다(제품 루트는 건드리지 않는다)"
@@ -252,6 +287,7 @@ monkeys:
     universes: [sim]
     live: { allowed: false, reversible: false, why: "a reap is a kill — the macrophage does it itself" }
   - id: janitor.ghost-host
+    antigen: host.dead-but-ready
     family: janitor-monkey
     stage: 1
     title: "꺼진 호스트가 세계 원장에 남아 배치 후보가 된다(유령 호스트) → 수호자가 retire 한다"
@@ -264,6 +300,7 @@ monkeys:
 
   # ── Conformity Monkey ──────────────────────────────────────────────────────────────────────────────────────────────────
   - id: conformity.elan-without-brain
+    antigen: conformity.elan-without-brain
     family: conformity-monkey
     stage: 1
     title: "두뇌 없는 엘란 · 몸 범위 없는 엘란 · 빈 창에서 초록인 KPI → 계약 v2 린트 → OP 조직 행동"
@@ -276,6 +313,7 @@ monkeys:
 
   # ── Security Monkey ────────────────────────────────────────────────────────────────────────────────────────────────────
   - id: security.secret-in-file
+    antigen: security.secret-in-file
     family: security-monkey
     stage: 1
     title: "비밀 모양 문자열이 원장 행에 노출된다 → 수호자가 잡고 OP 에 일급 카드(비가역 조치는 대표 만)"
@@ -286,6 +324,7 @@ monkeys:
     universes: [sim]
     live: { allowed: false, reversible: true }
   - id: security.sold-device-in-candidates
+    antigen: security.sold-device-in-candidates
     family: security-monkey
     stage: 1
     title: "판매·감염 기기(12-08 AMOS 노트북)가 tailnet · 호스트 후보에 남는다 → 수호자가 후보에서 빼고 OP 가 대표 에 올린다"
@@ -309,6 +348,7 @@ monkeys:
     universes: [sim]
     live: { allowed: false, reversible: false, why: "only a disposable spot may be stopped live" }
   - id: kong.hq-overload
+    antigen: doctor.host-overloaded
     family: chaos-kong
     stage: 1
     title: "본부 호스트가 과부하·정지 → 웜 스탠바이가 이어 받고 OP 기관이 거기서 계속 돈다(HQ 웜 스탠바이 칸)"
@@ -322,6 +362,7 @@ monkeys:
 
   # ── Monkey of monkeys — the healers break ──────────────────────────────────────────────────────────────────────────────
   - id: meta.op-organ-all-down
+    antigen: chaos.loop-agent-killed
     family: monkey-of-monkeys
     stage: 1
     title: "OP 기관 멤버 넷이 모두 죽는다 → 승계 사다리 run-doctor → Claude OP(Director)"
@@ -329,11 +370,12 @@ monkeys:
     # then hands off to revival.fallback (the Director). Budget = (nexus_attempts + 1) CEO ticks of revival.tick_every_min (+1 tick rounding).
     door: extinction
     inject: { op_down: true, op_unrevivable: true }
-    expect: { detect_by: [NEXUS], heal_by: [CLAUDE-OP] }
+    expect: { detect_by: [NEXUS], heal_by: [OP] }   # OP-ELAN-DECIDES-FIRST: the nexus fallback is the OP box the Director reads
     mttr_budget_min: 46
     universes: [sim, test]
     live: { allowed: false, reversible: true }
   - id: meta.guardian-tick-stopped
+    antigen: chaos.loop-agent-killed
     family: monkey-of-monkeys
     stage: 1
     title: "수호자 틱이 멈춘다(D1) → 독립 감시 평면이 잡고 run-doctor 가 대리로 응급 키트를 돈다"
@@ -351,16 +393,18 @@ monkeys:
   # door extinction = the landed revive() (kit/op-mandate nexusWatch ⊕ ceoTick · scene op/chaos-kong-revival). One OP step = one CEO tick
   # (op-mandate revival.tick_every_min = 15) → budgets: OP alive = 1 step · OP down = nexus restart ⊕ 1 step = 2 steps (+1 chaos tick rounding).
   - id: chaos.extinction.all
+    antigen: chaos.loop-agent-killed
     family: extinction-monkey
     stage: 1
     title: "모든 엘란·루프 정지(넥서스만 생존) → 넥서스가 OP 부활 → OP 생존 점호 → 수호자 → COS → 런 닥터 → 나머지 → KPI 회복"
     door: extinction
-    inject: { down: [GUARDIAN, COS, RUN-DOCTOR, BOTTLENECK-DOCTOR, TRAIN-MANAGER, REVIEW-LOOP, JUDGE-BUTLER], op_down: true }
+    inject: { down: [GUARDIAN, COS, RUN-DOCTOR, TC, TRAIN-MANAGER, REVIEW-LOOP, JUDGE-BUTLER], op_down: true }   # roll call: TC absorbed BOTTLENECK-DOCTOR (12-21)
     expect: { detect_by: [NEXUS], heal_by: [OP-ORGAN] }
     mttr_budget_min: 30
     universes: [sim, test]
     live: { allowed: false, reversible: true }
   - id: chaos.extinction.guardian-only
+    antigen: chaos.loop-agent-killed
     family: extinction-monkey
     stage: 1
     title: "수호자만 정지 → OP 점호가 잡고 수호자를 되살린다"
@@ -371,6 +415,7 @@ monkeys:
     universes: [sim, test]
     live: { allowed: false, reversible: true }
   - id: chaos.extinction.cos-only
+    antigen: chaos.loop-agent-killed
     family: extinction-monkey
     stage: 1
     title: "COS 만 정지 → OP 점호가 잡고 COS 를 되살린다(캡틴 승계와 별개 — 부활)"
@@ -381,6 +426,7 @@ monkeys:
     universes: [sim, test]
     live: { allowed: false, reversible: true }
   - id: chaos.extinction.guardian-cos
+    antigen: chaos.loop-agent-killed
     family: extinction-monkey
     stage: 1
     title: "수호자 ⊕ COS 동시 정지 → OP 가 수호자 → COS 순으로 되살린다"
@@ -391,6 +437,7 @@ monkeys:
     universes: [sim, test]
     live: { allowed: false, reversible: true }
   - id: chaos.extinction.op-guardian
+    antigen: chaos.loop-agent-killed
     family: extinction-monkey
     stage: 1
     title: "OP ⊕ 수호자 동시 정지 → 넥서스가 OP 를 되살리고 OP 가 수호자를 되살린다"

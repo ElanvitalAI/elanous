@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVIEW-AUTHORS-REST-FALLBACK": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Both review doors read a PR's authors over REST while GraphQL is rate limited, and still refuse to guess when REST fails too."
+    }
+  }
+}

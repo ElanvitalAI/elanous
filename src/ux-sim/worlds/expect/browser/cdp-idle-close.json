@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "browser/CDP-IDLE-CLOSE": {
+      "expect": "green",
+      "greenSince": "2026-12-22 CDP-IDLE-CLOSE",
+      "reason": "A stand-in Chrome that ignores SIGTERM is closed when unused, kept while used, and abandoned profile folders are removed."
+    }
+  }
+}

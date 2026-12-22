@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/ORG-CODE-BATCH-ISSUE-APPLY": {
+      "expect": "green",
+      "reason": "Issue four through the relay, apply three with signed-in member sessions, redact receipts.",
+      "greenSince": "2026-12-22"
+    },
+    "desktop/ORG-CODE-BATCH-REUSE-REVOKED": {
+      "expect": "green",
+      "reason": "Released tickets remain consumed; revoked tickets produce a localized refusal card.",
+      "greenSince": "2026-12-22"
+    },
+    "desktop/ORG-CODE-BATCH-AUTH-CONCURRENT": {
+      "expect": "green",
+      "reason": "Wrong members cannot redeem; concurrent redemption is single-use; conflicting batch rolls back.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

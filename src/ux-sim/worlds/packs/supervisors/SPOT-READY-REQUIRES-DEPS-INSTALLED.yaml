@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: SPOT-READY-REQUIRES-DEPS-INSTALLED, module: src/ux-sim/sim-world/supervisors/SPOT-READY-REQUIRES-DEPS-INSTALLED.ts }

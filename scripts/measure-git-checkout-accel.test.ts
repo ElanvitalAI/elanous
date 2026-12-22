@@ -11,7 +11,7 @@ import {
   main,
   measureCheckoutAcceleration,
   type CheckoutProbe,
-} from './measure-git-checkout-accel.ts';
+} from './measure-git-checkout-accel.js';
 
 const CUT = 'a'.repeat(40);
 

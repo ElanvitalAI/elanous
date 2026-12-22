@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-BROWSER-OAUTH-CONSENT-FLOW-PROOF": {
+      "expect": "green",
+      "reason": "Real BrowserPane OAuth entry: allowed client consents once; undeclared client and wider scope produce persisted manual cards without clicks. Caller overrides cannot grant permission. Mutation: removing the consent policy guard makes the outside-app assertion red. Process lifecycle edges are n/a: no process spawning is changed.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

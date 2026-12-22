@@ -5,6 +5,6 @@ export const signatureKey = (s: AntigenSignature): string => `${s.zone}:${s.anti
 export interface Evidence { observedAt: string; door: string; line: string; }
 export type TreatmentGrade = 'auto' | 'owner-confirm' | 'signal-only';
 export interface Treatment { action: string; target: string; undo: string; grade: TreatmentGrade; }
-export type MemoryKind = 't-memory' | 'b-memory' | 'treg-rule' | 'hitl-answer';
+export type MemoryKind = 't-memory' | 't-prune' | 'b-memory' | 'treg-rule' | 'hitl-answer';
 export interface MemoryRow { kind: MemoryKind; key: string; at: string; body: Record<string, unknown>; }
 export interface TregVerdict { allow: boolean; reason: string; }

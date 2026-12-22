@@ -96,7 +96,7 @@ test('sim: fleet child-harness goal persists a real si-pipeline graph run and no
       expect(argv.slice(argv.indexOf('self'), argv.indexOf('self') + 2)).toEqual(['self', 'implement']);
       // a code child receives the goal plus the policy verify_how block — the same brief the driver writes
       expect(readFileSync(argv[argv.indexOf('--feature-file') + 1]!, 'utf8').trim()).toBe(
-        buildWorkerBrief({ goal: 'one graph goal' }, resolveBriefPolicy()).trim());
+        buildWorkerBrief({ goal: 'one graph goal', owner: 'sim' }, resolveBriefPolicy()).trim());
       graphRoot = env.ELANOUS_STATE_DIR!;
       const child = new EventEmitter() as EventEmitter & { stdout: EventEmitter; stderr: EventEmitter; kill: () => boolean };
       child.stdout = new EventEmitter(); child.stderr = new EventEmitter(); child.kill = () => true;
@@ -106,7 +106,7 @@ test('sim: fleet child-harness goal persists a real si-pipeline graph run and no
         gateStep: async () => 'review', reviewStep: async () => 'land',
         enterLandPhase: () => ({ mainSyncStep: async () => 'open-pr', regateStep: async () => 'open-pr',
           openPrStep: async () => 'pr-opened', mergeStep: async () => 'merged',
-          getLandResult: () => ({ stage: 'pr-opened', ok: true, prUrl: 'https://github.com/o/r/pull/42', prNumber: 42 }) }),
+          getLandResult: () => ({ stage: 'pr-opened', outcome: 'completed', node: 'open-pr', ok: true, prUrl: 'https://github.com/o/r/pull/42', prNumber: 42 }) }),
         getIterationResult: () => undefined,
       }).then(result => {
         child.stdout.emit('data', Buffer.from(JSON.stringify({ ...result, runId: 'fleet-sim' }) + '\n'));

@@ -1,0 +1,11 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: GOAL-REPAIR-HISTORY-DEEPEN-PROOF
+    module: src/ux-sim/sim-world/fleet/GOAL-REPAIR-HISTORY-DEEPEN-PROOF.ts
+  - id: GOAL-REPAIR-HISTORY-DEEPEN-PROOF-RECENT-PR
+    module: src/ux-sim/sim-world/fleet/GOAL-REPAIR-HISTORY-DEEPEN-PROOF.ts
+  - id: GOAL-REPAIR-HISTORY-DEEPEN-PROOF-OLDER-THAN-WINDOW
+    module: src/ux-sim/sim-world/fleet/GOAL-REPAIR-HISTORY-DEEPEN-PROOF.ts
+  - id: GOAL-REPAIR-HISTORY-DEEPEN-PROOF-FULL-HISTORY
+    module: src/ux-sim/sim-world/fleet/GOAL-REPAIR-HISTORY-DEEPEN-PROOF.ts

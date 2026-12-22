@@ -8,6 +8,7 @@ import { liveAvailabilityPolicy } from '../../../kit/resource-facts/availability
 import { resolveFacts, resourceFacts } from '../../../kit/resource-facts/facts';
 import { decideHostClaim, loadHostClaimsPolicy } from '../../../kit/resource-facts/host-claims';
 import { hostsFor } from '../../../kit/resource-facts/route';
+import { loadCapacityPolicy } from '../../../kit/resource-facts/capacity';
 import type { HostFact } from '../../../kit/resource-facts/types';
 
 const now = new Date('2026-12-20T12:00:00Z');
@@ -35,7 +36,9 @@ test('guardian lease load wins by measurement time in either actor order, changi
     const facts = scene(events, reverse);
     const row = facts.hosts.find(f => f.host === h)!;
     expect(room(row).room).toBe(15);
-    expect(hostsFor('tsc', { facts, nowMs: now.getTime() })).toEqual([h, 'other']);
+    // Isolate measurement ordering from the live local-first cost bonus.
+    const capacity = { ...loadCapacityPolicy(), localBonusCores: 0 };
+    expect(hostsFor('tsc', { facts, capacity, nowMs: now.getTime() })).toEqual([h, 'other']);
     expect(row).toMatchObject({ load1: 0.5, loadAt: ago(0) });
   }
 });

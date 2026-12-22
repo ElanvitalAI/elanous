@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-49005-PROOF": {
+      "expect": "green",
+      "reason": "Only a fresh readiness probe admits the repaired host and train intake reads the full matching head.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

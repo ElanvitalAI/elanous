@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/GOAL-SUBAGENT-FLEET-UNION-MEMBER-PROOF": {
+      "expect": "green",
+      "reason": "Captain union member placement, receipts and recovery through fleet-pool.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

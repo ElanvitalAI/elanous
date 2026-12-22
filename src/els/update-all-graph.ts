@@ -285,7 +285,7 @@ export async function runUpdateAllStep(step: UpdateAllStep, p: UpdateAllGraphPor
       const classOf = new Map([...world].map(([h, c]) => [h.toLowerCase(), c]));
       // r1b m1: the herdr panes of this machine are not a world host (updateRemoteHost skips them by contract) — never a ghost.
       // r1b should: a host this wave already caught up is never re-classed.
-      const skipped = hosts.filter(h => h.name !== HERDR_HOST_NAME && w.remote[h.name]?.result !== 'updated')
+      const skipped = hosts.filter(h => h.reach === 'up' && h.name !== HERDR_HOST_NAME && w.remote[h.name]?.result !== 'updated')
         .map(h => ({ host: h, cls: classOf.get(h.name.toLowerCase()) })).filter(x => x.cls !== 'eligible');
       for (const { host, cls } of skipped) {
         const ghost = cls === undefined;
@@ -327,11 +327,16 @@ export async function runUpdateAllStep(step: UpdateAllStep, p: UpdateAllGraphPor
     await Promise.all(hosts.map(async host => {
       if (w.remote[host.name]?.result === 'updated') return;
       const panes = listing.panes.filter(pane => pane.host === host.name);
-      const out = await updateRemoteHost(deps, host, panes, w.desired!);
       const attempts = (w.remote[host.name]?.attempts ?? 0) + 1;
-      w.remote[host.name] = { result: out.rows.find(r => r.tab === `${host.name}:*`)?.result ?? 'skipped', rows: out.rows,
-        ...(out.requested !== undefined ? { requested: out.requested } : {}), attempts };
-      p.wave.write(touch(w, p));
+      const previous = w.remote[host.name]?.rows ?? [];
+      const save = (out: { rows: UpdateResultRow[]; requested?: number }) => {
+        const rows = [...out.rows, ...previous.filter(r => !r.tab.endsWith(':*') && r.result === 'updated' && !out.rows.some(n => n.tab === r.tab))];
+        if (rows.some(r => r.result === 'waiting')) w.phase = 'waiting';
+        w.remote[host.name] = { result: out.rows.find(r => r.tab === `${host.name}:*`)?.result ?? 'skipped', rows,
+          ...(out.requested !== undefined ? { requested: out.requested } : {}), attempts };
+        p.wave.write(touch(w, p));
+      };
+      save(await updateRemoteHost(deps, host, panes, w.desired!, save, previous));
     }));
     const failed = hosts.filter(h => w.remote[h.name]?.result === 'failed').map(h => h.name);
     p.wave.write(touch(w, p));
@@ -392,10 +397,11 @@ function hasFailedRows(rows: readonly UpdateResultRow[]): boolean {
 /** Keep the raw remote receipts for retries. Only the reported wave and its rail verdict use the final registry snapshot. */
 function classifyUpdateRows(w: UpdateWave, p: UpdateAllGraphPorts): void {
   const unreachable = new Set<string>();
+  const retiredHosts = new Set<string>();
   const health = loadUpdateAllPolicy().unreachableHostHealth;
   try {
     const facts = p.registry?.();
-    for (const h of facts?.retiredHosts ?? []) unreachable.add(h.host.toLowerCase());
+    for (const h of facts?.retiredHosts ?? []) { unreachable.add(h.host.toLowerCase()); retiredHosts.add(h.host.toLowerCase()); }
     for (const h of facts?.hosts ?? []) {
       if (h.source !== 'default' && h.registryHealth && health.includes(h.registryHealth)) unreachable.add(h.host.toLowerCase());
     }
@@ -410,6 +416,7 @@ function classifyUpdateRows(w: UpdateWave, p: UpdateAllGraphPorts): void {
     const offline = unreachable.has(host.toLowerCase());
     const deferred = row.cause === GHOST_HOST_CAUSE || row.cause === DEFERRED_HOST_CAUSE;
     if (row.result !== 'failed' && row.result !== 'waiting' && !(offline && deferred)) return row;
+    if (row.result === 'failed' && !deferred && !retiredHosts.has(host.toLowerCase()) && !retired.has(row.seat.toUpperCase())) return row;
     if (!offline && !retired.has(row.seat.toUpperCase())) return row;
     if (w.waits[row.seat]?.tab === row.tab) delete w.waits[row.seat];
     if (!offline && Object.hasOwn(w.remote, host)) retiredPaneHosts.add(host);
@@ -431,7 +438,8 @@ function report(w: UpdateWave, p: UpdateAllGraphPorts): StepResult {
   const ownerOf = p.ownerOf ?? updateAllIncidentOwner;
   const now = p.now();
   classifyUpdateRows(w, p);
-  const waiting = Object.keys(w.waits).length;
+  const waiting = Object.keys(w.waits).length + w.rows.filter(r => r.result === 'waiting' && !r.tab.endsWith(':*') && Object.hasOwn(w.remote, hostOfTab(r.tab))).length;
+  const remotePending = Object.values(w.remote).some(h => h.result === 'waiting');
   const lines: string[] = [];
   const failedRows = hasFailedRows(w.rows);
   // RAIL-UPDATE-ALL-PARTIAL-HOSTS ①: the rail's one rule (kit/stage-ledger/partial-hosts-verdict · #47232) — a failing minority of
@@ -453,7 +461,7 @@ function report(w: UpdateWave, p: UpdateAllGraphPorts): StepResult {
   // RAIL-UPDATE-RC-SEMANTICS + RAIL-UPDATE-RC-NON-ELN: carried turn-boundary waits and all-skipped waves (non-eln / exited /
   // loop-view) stay rc 0, while empty zero-tab hosts (no rows and no carried waits) fail closed with reason='no-tabs' / rc 1.
   const allSkipped = w.rows.length > 0 && w.rows.every(row => row.result === 'skipped' || row.result === 'skipped-unreachable');
-  const progressed = w.rows.some(row => row.result === 'updated' || row.cause === 'turn-boundary-deferred') || waiting > 0 || allSkipped;
+  const progressed = w.rows.some(row => row.result === 'updated' || row.cause === 'turn-boundary-deferred') || waiting > 0 || remotePending || allSkipped;
   if (!w.reason && !w.rows.length && !waiting && w.desired) w.reason = 'no-tabs';
   // A returned pane failure is a migration failure even in a minority. Transport placeholders still use partialHostsVerdict.
   const migrationFailed = w.rows.some(r => r.result === 'failed' && r.seat && !r.tab.endsWith(':*')
@@ -501,7 +509,7 @@ function report(w: UpdateWave, p: UpdateAllGraphPorts): StepResult {
     } else if (!failed && p.incidents?.resolve(key, { by: UPDATE_ALL_INCIDENT_DETECTOR, why: 'els update-all wave completed' }, now)) lines.push(`incident ${key} resolved`);
   }
   const exhausted = w.reason === 'turn-boundary-wait-exhausted';
-  w.phase = waiting && !exhausted ? 'waiting' : failed ? 'failed' : 'done';
+  w.phase = (waiting || remotePending) && !exhausted ? 'waiting' : failed ? 'failed' : 'done';
   w.rc = failed ? 1 : 0;
   const summaryLine = railUpdateSummaryLine(w.rows, waiting);
   const railDetail = `${summaryLine} · ${w.phase}${w.reason ? ` · ${w.reason}` : ''}${hostVerdict.why ? ` · ${hostVerdict.why}${hostVerdict.isolated.length ? ` (${hostVerdict.isolated.join(', ')})` : ''}` : ''}`;

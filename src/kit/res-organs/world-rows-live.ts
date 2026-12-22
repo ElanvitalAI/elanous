@@ -8,7 +8,7 @@ import { spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import {
-  dueOutcomes, parseWorldRowsPolicy, runDoor,
+  dueOutcomes, hypothesesFor, parseWorldRowsPolicy, runDoor, runSuspect,
   type AccountsView, type ActRow, type BodiesView, type ClampView, type DeskAsk, type DeskView, type DoorExec, type HostView, type OutcomeRow, type PipelineView, type Seen, type SpotGraphView, type TickView, type WorldInput, type WorldRowsPolicy,
 } from './world-rows.js';
 
@@ -207,7 +207,27 @@ export const liveDoorExec: DoorExec = (argv, o) => {
   return { status: r.status, out: `${r.stdout ?? ''}${r.stderr ?? ''}${r.error ? ` ${r.error.message}` : ''}` };
 };
 
-/** COS ⊕ GUARDIAN joint capacity ledger (대표 09:3x «COS 와 수호자 둘이서 전체 파이프라인 용량 결정과 집행»): one line per act — COS writes
+/** Shared live suspicion door: policy verification and durable evidence use the same execution. */
+export function suspectDoor(stateRoot: string, policy: WorldRowsPolicy, vars: Readonly<Record<string, string>>,
+  exec: DoorExec = liveDoorExec, at = new Date().toISOString()) {
+  const target = vars.target ?? '';
+  const spec = hypothesesFor(policy, target);
+  if (!spec) {
+    const line = `No hypotheses for ${target}`;
+    appendAct(stateRoot, { at, action: 'suspect', target, ok: false, line, via: 'auto' });
+    return { ok: false, line, failed: ['suspect'] };
+  }
+  const result = runSuspect(spec.hypotheses, { ...vars, owner: spec.owner,
+    graph: target.replace(/^tick:/u, ''), measure: target.replace(/^pipeline:/u, '') },
+  policy.forbidArgv, exec, policy.pipeline.verifyTimeoutSec, policy.pipeline.unconfirmed);
+  const recorded = appendAct(stateRoot, { at, action: 'suspect', target, ok: result.confirmed.length > 0,
+    line: result.line, via: 'auto', hypotheses: result.hypotheses });
+  const ok = result.confirmed.length > 0 && recorded.jointOk;
+  return { ...result, ok, line: recorded.jointOk ? result.line : `Joint ledger write failed: ${recorded.jointError}`,
+    failed: ok ? [] : [recorded.jointOk ? 'unconfirmed' : 'joint-ledger'] };
+}
+
+/** COS ⊕ GUARDIAN joint capacity ledger (대표 09:3x «COS 와 수호자 둘이서 전체 파이프라인 용량 결정과 집행»): one summary per act plus hypothesis evidence rows — COS writes
  *  demand · priority rows (role demand) · the guardian its supply · execution rows (role supply) · both read the one file. */
 export const capacityJointPath = (stateRoot: string): string => join(stateRoot, 'capacity', 'joint.jsonl');
 export interface AppendActResult { readonly jointOk: boolean; readonly jointError?: string }
@@ -218,6 +238,12 @@ export function appendAct(stateRoot: string, row: ActRow | (OutcomeRow & { kind:
   try {
     mkdirSync(dirname(capacityJointPath(stateRoot)), { recursive: true });
     appendFileSync(capacityJointPath(stateRoot), `${JSON.stringify({ at: row.at, by: 'GUARDIAN', role: 'supply', ...('kind' in row ? { outcome: row.outcome, action: row.action, target: row.target } : { action: row.action, target: row.target, ok: row.ok, line: row.line.slice(0, 160) }) })}\n`);
+    if (!('kind' in row) && row.action === 'suspect') {
+      for (const hypothesis of row.hypotheses ?? []) {
+        appendFileSync(capacityJointPath(stateRoot), `${JSON.stringify({ at: row.at, by: 'GUARDIAN', role: 'supply',
+          kind: 'hypothesis', action: row.action, target: row.target, ...hypothesis })}\n`);
+      }
+    }
     jointOk = true;
   } catch (err) {
     jointError = (err instanceof Error ? err.message : String(err)).slice(0, 200);

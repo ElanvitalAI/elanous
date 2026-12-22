@@ -1802,7 +1802,7 @@ export function reviewWaiverHandlers(ports: ReviewWaiverPorts, policy: ReviewWai
       return ok({ digest: sent ? 'sent' : 'empty', count: rows.length });
     },
     // REVIEW-REJECT-AUTO-REPAIR-OWNER: the judge's core repairs of this run → a repair owner (src/land-graph/review-reject-owner.ts).
-    ...repairOwnerHandlers({ ports: ports.repairOwner, stateRoot: ports.stateRoot, now: () => now, repairs: () => out.coreRepair ?? [],
+    ...repairOwnerHandlers({ ports: ports.repairOwner && { prNow: n => ports.prNow(n), ...ports.repairOwner }, stateRoot: ports.stateRoot, now: () => now, repairs: () => out.coreRepair ?? [],
       owners: (out.owners ??= []), ...(ports.event ? { event: ports.event } : {}) }),
   };
 }

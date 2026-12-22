@@ -1,2 +1,10 @@
+# The whole check of main every four hours (src/land-graph/train/clear-sweep.ts). HQ lands on cheap checks first; this is the net under it.
 period_hours: 4
-check_minutes: 60
+check_minutes: 60       # one piece on one host
+late_grace_minutes: 10  # past check_minutes, how long a silent piece is still waited for before it counts as unknown
+suite_pieces: 40        # 12-22: the suite in one piece ran into check_minutes every time
+worlds_pieces: 6
+parallel: 8             # pieces out at once, over all hosts
+per_host: 2
+piece_tries: 3          # a dead host or a cut run moves the piece to another host; after this many it is «unknown»
+keep_days: 2            # finished run folders on the gate host

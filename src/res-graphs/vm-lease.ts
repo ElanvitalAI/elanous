@@ -1,3 +1,4 @@
+import { withOpsValues } from '../kit/ops-values/reader.js';
 /**
  * LEASE-PROVIDER-ADAPTER-AZURE (대표 12-10 22:1x «수호자 임대 문에 Azure 공급자가 없다 — 해결» · 12:0x «임대 원장 관리는 수호자를 통해서»).
  * 🔗 graphs/policies/res-vm-providers.yaml · cell LEASE-PROVIDER-ADAPTER-AZURE · same shape as service-host.ts (ledger ⊕ ensure steps ⊕ 잔재 0)
@@ -29,6 +30,7 @@ export const osFamily = (os: VmOs): OsFamily => (os === 'linux' ? 'linux' : 'win
 type Rate = { regular: number; spot: number };
 
 export interface AzureShape {
+  tailscaleInstallUrl?: string;
   adapter: 'azure-cli'; subscription: string; location: string; groupPrefix: string; defaultSize: string; nestedVirtSizePattern: RegExp;
   sizes: Record<string, Record<OsFamily, Rate>>; images: Partial<Record<VmOs, string>>; licenses: Partial<Record<VmOs, string>>; securityType: string; osDiskGb: number;
   spot: { default: boolean; evictionPolicy: 'Delete' | 'Deallocate'; maxPrice: number; quotaFallbackSizes: Record<string, string> };
@@ -96,6 +98,7 @@ export function parseVmPolicy(raw: unknown): VmPolicy {
       if (Object.prototype.hasOwnProperty.call(quotaFallbackSizes, to)) throw E(`providers.${name}.spot.quota_fallback_sizes chains are not supported`);
     }
     providers[name] = {
+      ...(p.tailscale_install_url ? { tailscaleInstallUrl: s('tailscale_install_url') } : {}),
       adapter: 'azure-cli', subscription: s('subscription'), location: s('location'), groupPrefix: s('group_prefix'), defaultSize,
       nestedVirtSizePattern: pattern, sizes, images, licenses: (p.licenses ?? {}) as Partial<Record<VmOs, string>>, securityType: s('security_type'), osDiskGb: num(p.os_disk_gb, `providers.${name}.os_disk_gb`, 30, 1024), // 출처: Azure OS disk bounds we accept
       spot: { default: p.spot?.default !== false, evictionPolicy: ev, maxPrice: num(p.spot?.max_price ?? -1, 'spot.max_price', -1, 50), quotaFallbackSizes },
@@ -116,7 +119,7 @@ export function parseVmPolicy(raw: unknown): VmPolicy {
   };
 }
 function s2(v: unknown, k: string, E: (m: string) => Error): string { if (typeof v !== 'string' || !v.trim()) throw E(`${k} required`); return v.trim(); }
-export const loadVmPolicy = (path = VM_POLICY_PATH): VmPolicy => parseVmPolicy(parseYaml(readFileSync(path, 'utf8')));
+export const loadVmPolicy = (path = VM_POLICY_PATH): VmPolicy => parseVmPolicy(withOpsValues('res-vm-providers.yaml', parseYaml(readFileSync(path, 'utf8'))));
 
 // ── ledger ────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 export type VmState = 'requested' | 'provisioning' | 'active' | 'evicted' | 'stopping' | 'stopped' | 'failed';

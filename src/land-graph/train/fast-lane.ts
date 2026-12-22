@@ -3,8 +3,8 @@ import type { Car, LandTrainPolicy } from './plan.js';
 export const FAST_CHECKS = 'focused+changed-tsc+fast-ratchets+build-smoke';
 
 export function heavyReason(files: Car['files'], policy: LandTrainPolicy, cut: boolean) {
-  if (cut) return 'release-cut';
   if (!files?.length) return 'unknown-files';
+  if (cut && files.some(file => policy.releaseCriticalPaths?.some(path => path.test(file)))) return 'release-cut';
   const { security4Hits } = require('../../judge-butler/done-when.js') as typeof import('../../judge-butler/done-when.js');
   if (security4Hits(files).length) return 'security-4';
   const migration = policy.destructiveMigration;

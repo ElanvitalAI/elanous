@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "enterprise/M5-MEMBER-HETERO-MIX": {
+      "expect": "green",
+      "reason": "Five distinct member bodies share one successful graph run and receipt; captain, lease, autopsy and repeated-failure recovery are checked with synthetic devices.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

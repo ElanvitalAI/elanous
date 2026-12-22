@@ -1001,3 +1001,31 @@ test('a conductor note joins its own conversation once and never another one', a
   await send({ id: 'm-conductor-5', text: 'this chat', sessionId: 'session-2' });
   expect(shown().filter((message) => message.id.startsWith('m-conductor')).map((message) => message.id)).toContain('m-conductor-5');
 });
+
+test('BROWSER-PAGE-CONTEXT-CHIP-NEXT: table chip stays local, replaces selection and transmits only on Send', async () => {
+  const { input, streams, requests, uploads } = await mount({ acp: false });
+  const attach = async (text: string, kind: string) => {
+    await act(async () => {
+      const event = new CustomEvent('elanous:browser-selection', { cancelable: true, detail: { text, kind } });
+      window.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(true);
+    });
+  };
+  await attach('Old selection', 'selection');
+  await attach('Item\tCount\nApples\t12', 'table');
+  expect(input.props.attachments).toHaveLength(1);
+  expect(input.props.attachments[0].filename).toStartWith('Table');
+  expect(streams).toHaveLength(0);
+  expect(requests.filter(r => r.method === 'session/prompt')).toHaveLength(0);
+  expect(uploads).toHaveLength(0);
+  await act(async () => { await input.props.onSubmit('Explain this table'); });
+  expect(streams).toHaveLength(1);
+  expect((streams[0] as { userText: string }).userText).toContain('Item\tCount\nApples\t12');
+  expect((streams[0] as { userText: string }).userText).not.toContain('Old selection');
+  expect(input.props.attachments).toHaveLength(0);
+  await attach('Removed table', 'table');
+  await act(async () => { input.props.onRemoveAttachment(input.props.attachments[0].id); });
+  await act(async () => { await input.props.onSubmit('No attachment'); });
+  expect((streams[1] as { userText: string }).userText).toBe('No attachment');
+  expect(uploads).toHaveLength(0);
+});

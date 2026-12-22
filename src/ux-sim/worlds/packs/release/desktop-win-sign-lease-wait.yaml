@@ -1,0 +1,5 @@
+schema: 1
+world: release
+scenarios:
+  - id: DESKTOP-WIN-SIGN-LEASE-WAIT
+    module: src/ux-sim/sim-world/release/desktop-win-sign-lease-wait.ts

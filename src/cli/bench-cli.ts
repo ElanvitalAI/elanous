@@ -1,4 +1,6 @@
+import { registerRunWeeklyCommand } from './run-weekly-cli.js';
 /** BENCH-ISOLATED-ARMS ④ — `elanous bench ls <id>`: 벤치 원장(`<config dir>/bench/<id>.jsonl`)을 읽는 한 자리. */
+import { registerReactionWeeklyCommand } from './reaction-weekly-cli.js';
 import type { Command } from 'commander';
 import { benchLedgerPath, parseBenchSpec, readBenchLedger, renderBenchLs } from '../bench/bench.js';
 import { getElanousConfigDir } from '../elanous-config-dir.js';
@@ -30,5 +32,7 @@ export function registerBenchCommands(program: Command, deps: BenchCliDeps = {})
         if (rows.length === 0) write(`원장 경로: ${benchLedgerPath(benchId, configDir)}`);
       }
     });
+  registerReactionWeeklyCommand(bench, deps);
+  registerRunWeeklyCommand(bench, deps);
   return bench;
 }

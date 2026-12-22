@@ -1,5 +1,5 @@
 import { existsSync, realpathSync } from 'fs';
-import { effectiveInstanceRoot, effectiveStateRoot, normRoot, prodInstanceRoot, sameInstanceRoot } from './instance/resolve.js';
+import { effectiveInstanceRoot, effectiveStateRoot, normRoot, prodInstanceRoot, sameInstanceRoot, userHomeDir } from './instance/resolve.js';
 import { resolveStaticLeaseCopy, StaticLeaseExpiredError, type ActiveStaticLease } from './secret/static-lease-consumer.js';
 import { homedir } from 'os';
 import { dirname, join, resolve } from 'path';
@@ -163,12 +163,11 @@ function staticLeaseRoots(): string[] {
 function readKeyCacheFile(envName: string): string | null {
   if (process.env.ELANOUS_KEEP_ENV_KEYS) return null;
   const { readFileSync } = require('node:fs') as typeof import('node:fs');
-  const { homedir } = require('node:os') as typeof import('node:os');
   const { resolve } = require('node:path') as typeof import('node:path');
   // ⭐ 테스트 seam — `ELANOUS_KEY_CACHE_DIR` 로 캐시 디렉토리를 바꿀 수 있다.
   //   ⛔ `HOME` 을 흔드는 방식은 **안 통한다**(2026-08-06 실측: `os.homedir()` 가 바뀐 `HOME` 을
   //     안 따라와 회귀가 조용히 통과할 뻔했다) — 그래서 경로를 «명시 입력»으로 뺀다.
-  const dir = process.env.ELANOUS_KEY_CACHE_DIR?.trim() || resolve(homedir(), '.cache');
+  const dir = process.env.ELANOUS_KEY_CACHE_DIR?.trim() || resolve(userHomeDir(), '.cache'); // under `bun test` = the empty test home, never real keys
   const cacheName = envName.toLowerCase();
   const leased = resolveStaticLeaseCopy(cacheName, { roots: staticLeaseRoots(), cacheFilePath: resolve(dir, cacheName) });
   if (leased) { keyLease.set(envName, leased.lease); return leased.value; }

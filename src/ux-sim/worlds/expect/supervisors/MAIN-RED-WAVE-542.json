@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MAIN-RED-WAVE-542": {
+      "expect": "green",
+      "reason": "Real healTick in an isolated root rejects stale closure when observation mutates mid-repair and closes on the current observationRevision.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

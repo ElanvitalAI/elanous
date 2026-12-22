@@ -88,7 +88,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const failed = rows.filter(r => r.kind === 'step-failed' && r.step === sign).at(-1)!;
       assert.ok(String(failed.cause).includes(failure), String(failed.cause));
       assert.equal(failed.windowsSigned, 'unsigned');
-      assert.equal(loadRun(root, version)?.hardStop?.step, sign);
+      assert.equal(loadRun(root, version)?.hardStop, null);
+      assert.equal(rows.filter(r => r.kind === 'windows-held' && r.step === sign).length, attempt + 1);
       assert.equal(cards.length, expected);
       assert.equal(rows.filter(r => r.kind === 'card' && r.step === sign).length, expected);
       assert.ok(cards.at(-1)!.includes(failure) && cards.at(-1)!.includes('windows-signed=unsigned'));
@@ -104,7 +105,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           return {
             version, commit: String(context.outputs[build]!.commit), outcome: 'ok', verdict: 'pass',
             signed: true, signing: 'mac-ad-hoc/windows-signed', hostRole: policy.host_role, host: null,
-            assetsDir: caseDir, unsignedAssetsDir: caseDir, assets: [], unsignedAssets: [],
+            assetsDir: caseDir, unsignedAssetsDir: caseDir, unsignedAssets: [],
+            assets: [{ name: 'fixture.exe', path: join(caseDir, 'fixture.exe'), sha256: 'a'.repeat(64) }],
             verification: { signature: 'valid', timestamped: true, publisherCn: 'Fixture', sha256: 'a'.repeat(64) },
             remoteCleaned: true, summary: 'Verified',
           };

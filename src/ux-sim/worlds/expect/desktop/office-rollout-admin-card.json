@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/GOAL-OFFICE-ROLLOUT-ADMIN-CARD-PROOF": {
+      "expect": "green",
+      "reason": "Scoped plan through desktop buttons and authenticated Telegram callback produces one decision.",
+      "greenSince": "2026-12-21"
+    },
+    "desktop/OFFICE-ROLLOUT-EMPTY": {
+      "expect": "green",
+      "reason": "Scoped plan through desktop buttons and authenticated Telegram callback produces one decision.",
+      "greenSince": "2026-12-21"
+    },
+    "desktop/OFFICE-ROLLOUT-UNREACHABLE": {
+      "expect": "green",
+      "reason": "Scoped plan through desktop buttons and authenticated Telegram callback produces one decision.",
+      "greenSince": "2026-12-21"
+    },
+    "desktop/OFFICE-ROLLOUT-DOUBLE-TAP": {
+      "expect": "green",
+      "reason": "Scoped plan through desktop buttons and authenticated Telegram callback produces one decision.",
+      "greenSince": "2026-12-21"
+    },
+    "desktop/OFFICE-ROLLOUT-ABORT": {
+      "expect": "green",
+      "reason": "Scoped plan through desktop buttons and authenticated Telegram callback produces one decision.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

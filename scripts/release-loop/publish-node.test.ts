@@ -8,7 +8,7 @@ import { LogStore } from '../../src/mss/logging/log-store.js';
 import { BLOCKING_METRIC_NAMES, runAutoApprove, WARNING_ONLY } from './auto-approve-node.js';
 import type { GraphContext } from './node-verdict.js';
 import { runPublish, waitForAssets } from './publish-node.js';
-import { enableLandingFreeze } from '../../src/release-loop/landing-freeze.js';
+import { enableLandingFreeze, disableLandingFreeze, inFlightLandingMerges } from '../../src/release-loop/landing-freeze.js';
 import { effectiveInstanceRoot, prodInstanceRoot, resetEffectiveInstanceRoot } from '../../src/instance/resolve.js';
 
 function recordApproval(root: string, runId: string, decidedAt: string) {
@@ -348,15 +348,16 @@ test('publish refuses a graph context for any other node before invoking a comma
   }
 });
 
-test('publish rechecks freeze immediately before irreversible publication; only force-freeze bypasses', async () => {
+test('publish rechecks freeze immediately before irreversible publication; only force-freeze bypasses', () => {
   const root = mkdtempSync(join(tmpdir(), 'publish-freeze-'));
   const previous = { state: process.env.ELANOUS_STATE_DIR, graph: process.env.ELANOUS_GRAPH_CONTEXT };
   const outputs = Object.fromEntries(['gate', 'pwa', 'upgrade', 'tui', 'prepare', 'docs'].map((name) => [name, { outcome: 'ok' }]));
   Object.assign(outputs, { 'approve-publish': recordApproval(root, 'run-freeze', new Date().toISOString()),
     prepare: { outcome: 'ok', commit: 'a', out: 'dist' }, 'version-release': { commit: 'a' }, docs: { outcome: 'ok', branch: 'release-docs/0.2.4' } });
   let publishCalls = 0;
+  const markers: number[] = [];
   const run = (_command: string, args: string[]) => {
-    if (args.includes('publish')) publishCalls++;
+    if (args.includes('publish')) { publishCalls++; markers.push(inFlightLandingMerges(root)); }
     return { status: 0, stdout: args.some((arg) => arg.endsWith('website/pages.json')) ? JSON.stringify({ pages: [] }) : args.includes('publish') ? JSON.stringify({ ok: true, published: true, tag: 'v0.2.4', assets: [] }) : '# 0.2.4\nHello', stderr: '' };
   };
   try {
@@ -366,11 +367,15 @@ test('publish rechecks freeze immediately before irreversible publication; only 
     expect(runPublish(run, root, undefined, root)).toMatchObject({ outcome: 'fail', summary: expect.stringContaining('동결 중 · drill') });
     expect(publishCalls).toBe(0);
     // A frozen publication leaves no in-flight marker behind (so `freeze on` does not wait on it).
-    const { inFlightLandingMerges } = await import('../../src/release-loop/landing-freeze.js');
     expect(inFlightLandingMerges(root)).toBe(0);
     process.env.ELANOUS_GRAPH_CONTEXT = JSON.stringify({ nodeId: 'publish', runId: 'run-freeze', input: { version: '0.2.4', previousVersion: '0.2.3', forceFreeze: true }, outputs });
     expect(runPublish(run, root, undefined, root)).toMatchObject({ outcome: 'ok' });
     expect(publishCalls).toBe(1);
+    disableLandingFreeze(root);
+    process.env.ELANOUS_GRAPH_CONTEXT = JSON.stringify({ nodeId: 'publish', runId: 'run-freeze', input: { version: '0.2.4', previousVersion: '0.2.3' }, outputs });
+    expect(runPublish(run, root, undefined, root)).toMatchObject({ outcome: 'ok' });
+    expect(markers.at(-1)).toBe(1);
+    expect(inFlightLandingMerges(root)).toBe(0);
   } finally {
     if (previous.state === undefined) delete process.env.ELANOUS_STATE_DIR; else process.env.ELANOUS_STATE_DIR = previous.state;
     if (previous.graph === undefined) delete process.env.ELANOUS_GRAPH_CONTEXT; else process.env.ELANOUS_GRAPH_CONTEXT = previous.graph;

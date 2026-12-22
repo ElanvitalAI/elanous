@@ -89,7 +89,7 @@ test('spot receipt round trip: three queued cheap-checks survive moving main; fa
     for (const pr of [1, 2, 3]) {
       const { job } = submit(store, kinds, { kind: 'cheap-check', by: 'land-train', params: { pr: String(pr), head, main } }, now);
       const dispatched = dispatchOnce(store, kinds, { nowMs: now, runnerHost: host, alive: () => true, kill() {},
-        room: lane => lane === 'pregate' ? room() : [], launch: () => process.pid });
+        room: lane => lane === 'cheap-check' ? room() : [], launch: () => process.pid });
       expect(dispatched.launched.map(j => j.host)).toEqual([host]);
       runJobOnce(root, job.key, () => now, opts);
       const sent = await deliver();

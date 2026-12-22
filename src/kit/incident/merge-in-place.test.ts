@@ -90,4 +90,40 @@ describe('WORK-STIMULUS-FLOOD-CAP · merge in place', () => {
     expect(readIncidents(io)[0]!.meta.count).toBe(57_914);
     expect(rowCount(io, input.key)).toBe(2); // 57,914 is far below the next checkpoint (4× the last row's count)
   });
+
+  const flooded = (io: IncidentIo, by: string, key: string, at: number) => { expect(raise(io, { ...input, key, by }, new Date(at)).outcome).toBe('flooded'); };
+  const rollUp = (io: IncidentIo, by: string) => readIncidents(io).find(i => i.key === `flood:${by}` && i.state !== 'resolved')!.meta;
+  const fill = (io: IncidentIo, by: string) => { for (let i = 0; i < 12; i++) raise(io, { ...input, key: `rail-failed:${i}`, by }, new Date(T0 + i)); };
+
+  test('an open roll-up goes on counting after a quiet month in which other cases were written', () => {
+    const io = mkIo(); const by = 'rail'; const later = T0 + 30 * 24 * 3_600_000;
+    fill(io, by);
+    for (let i = 0; i < 5; i++) flooded(io, by, `rail-failed:more-${i}`, T0 + 1_000 + i);
+    raise(io, { ...input, key: 'other:x' }, new Date(later)); raise(io, { ...input, key: 'other:x' }, new Date(later + 1_000)); // a counted repeat rewrites the tally file
+    expect(rollUp(io, by).folded?.kinds).toEqual({ 'rail-failed': 5 });
+    flooded(io, by, 'rail-failed:again', later + 2_000);
+    expect(rollUp(io, by).folded?.kinds).toEqual({ 'rail-failed': 6 });
+    expect(rollUp(io, by).count).toBe(6);
+  });
+
+  test('every folded kind and its count is on the row, with long names too', () => {
+    const io = mkIo(); const by = 'rail'; fill(io, by);
+    const kinds = Array.from({ length: io.policy.flood.openKindsPerDetectorMax - 1 }, (_, i) => `${'abcdefghijklmnopqrstuvwxyz'[i]}${'-very-long-name-of-a-kind'.repeat(4)}`);
+    for (const k of kinds) expect(raise(io, { ...input, key: `${k}:first`, by }, new Date(T0 + 100)).outcome).toBe('opened');
+    kinds.forEach((k, i) => { for (let n = 0; n <= i; n++) flooded(io, by, `${k}:n${n}`, T0 + 1_000 + i); });
+    flooded(io, by, `rail-failed:${'x'.repeat(100)}`, T0 + 2_000);
+    const { detail, folded } = rollUp(io, by);
+    kinds.forEach((k, i) => { expect(folded?.kinds[k]).toBe(i + 1); expect(detail).toContain(`${k.slice(0, 47)}… ${i + 1}`); });
+    expect(detail).toContain('rail-failed 1');
+    expect(detail.length).toBeLessThan(2_000);
+  });
+
+  test('two long kinds that differ only at the end stay apart on the row', () => {
+    const io = mkIo(); const by = 'rail'; fill(io, by);
+    const twins = ['left', 'right'].map(end => `${'same-long-name-'.repeat(5)}${end}`);
+    for (const k of twins) raise(io, { ...input, key: `${k}:first`, by }, new Date(T0 + 100));
+    flooded(io, by, `${twins[0]}:a`, T0 + 1_000); flooded(io, by, `${twins[1]}:a`, T0 + 1_001); flooded(io, by, `${twins[1]}:b`, T0 + 1_002);
+    expect(rollUp(io, by).detail).toContain(`${twins[0]} 1`);
+    expect(rollUp(io, by).detail).toContain(`${twins[1]} 2`);
+  });
 });

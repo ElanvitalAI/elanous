@@ -2,10 +2,10 @@
 // the host leaves placement for infra_failure.host_cooldown_min, the goal is placed again elsewhere · the one-shot revive returns
 // carded infra goals to routed. Shipped policy (graphs/policies/fleet-conductor.yaml) · real node bodies · fake ports · literals.
 import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { heldHosts, loadFleetConductorPolicy, nodeAutopsy, nodePlace, readLedger, reviveInfraCarded, type ConductorDeps, type ConductorPorts, type GoalRow, type Ledger } from './graph-nodes.js';
+import { conductorTestDir } from './conductor-test-dir.js';
 import { infraFailureOf } from './index.js';
 
 const policy = loadFleetConductorPolicy();
@@ -19,7 +19,7 @@ function goal(id: string, over: Partial<GoalRow>): GoalRow {
     attempts: 0, at: '2026-12-04T00:00:00Z', triedHosts: [], goal: `goal ${id}`, ...over };
 }
 function deps(ledger: Partial<Ledger>, now: Date, launched: string[] = [], launch: (host: string) => { ok: boolean; detail: string } = () => ({ ok: true, detail: 'ok' })): ConductorDeps {
-  const dir = mkdtempSync(join(tmpdir(), 'fc-infra-')); dirs.push(dir);
+  const dir = conductorTestDir('fc-infra-'); dirs.push(dir);
   writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals: {}, batches: {}, pregates: {}, ...ledger }));
   const ports = {
     hosts: () => ['minih', 'aws2'],

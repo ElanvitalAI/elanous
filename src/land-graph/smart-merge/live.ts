@@ -134,9 +134,10 @@ export function liveBoundaries(o: LiveBoundaryOpts, policy: SmartMergeGraphPolic
       // eslint-disable-next-line @typescript-eslint/no-require-imports
       const inc = require('../../kit/incident/index.js') as typeof import('../../kit/incident/index.js');
       const io = live.liveIncidentIo(o.stateRoot, live.msgStoreMail(o.by), { domain: 'smart-merge' });
-      if (!io) return;
-      inc.raise(io, { key: `smart-merge:${c.pr}:${c.cls}`, owner: c.owner, severity: c.severity, by: c.by, refs: [`#${c.pr}`, c.head.slice(0, 12)],
+      if (!io) throw Error('Smart merge incident store unavailable');
+      const raised = inc.raise(io, { key: `smart-merge:${c.pr}:${c.cls}:${c.head}`, owner: c.owner, severity: c.severity, by: c.by, refs: [`#${c.pr}`, c.head.slice(0, 12)],
         detail: `#${c.pr} @${c.head.slice(0, 12)} · ${c.cls}\n${c.detail}`, why: `smart-merge graph could not bring #${c.pr} onto main (${c.cls})` }, new Date());
+      if (raised.outcome === 'refused') throw Error(raised.error ?? 'Rework incident refused');
     },
     lesson(l) {
       // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -227,7 +228,7 @@ async function askSupervisor(stateRoot: string, from: string, to: string, pr: nu
 }
 
 /** The PR's cell on the current board (DSP's ledger: goal · done-when · owner) · null = none matched. */
-function prCell(pr: number, head: string, branch: string, body: string, files: readonly string[]): { id: string; title: string; owner?: string; body?: string; done?: string } | null {
+export function prCell(pr: number, head: string, branch: string, body: string, files: readonly string[], title = ''): { id: string; title: string; owner?: string; body?: string; done?: string } | null {
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const { readBoardPointer } = require('../../ops-dashboard/current-version.js') as typeof import('../../ops-dashboard/current-version.js');
@@ -237,7 +238,7 @@ function prCell(pr: number, head: string, branch: string, body: string, files: r
     const { matchCell } = require('../cell-link.js') as typeof import('../cell-link.js');
     const version = readBoardPointer(); if (!version) return null;
     const items = listChecklist(version).items;
-    const m = matchCell({ number: pr, head, base: 'main', draft: false, state: 'OPEN', title: '', author: '', files: [...files], headRef: branch, body } as import('../land-graph.js').PrInfo, items);
+    const m = matchCell({ number: pr, head, base: 'main', draft: false, state: 'OPEN', title, author: '', files: [...files], headRef: branch, body } as import('../land-graph.js').PrInfo, items);
     const it = m ? items.find((i) => i.id === m.id) : undefined;
     return it ? { id: it.id, title: it.title, ...(it.owner ? { owner: it.owner } : {}), ...(it.body ? { body: it.body } : {}), ...(it.doneCriterion ? { done: it.doneCriterion } : {}) } : null;
   } catch { return null; }

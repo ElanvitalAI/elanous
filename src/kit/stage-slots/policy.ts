@@ -1,4 +1,4 @@
-export const QUEUE_STAGES = ['judge', 'repair', 'cheap-check', 'cleanup', 'gate', 'rail'] as const;
+export const QUEUE_STAGES = ['fleet-impl', 'judge', 'repair', 'cheap-check', 'cleanup', 'gate', 'rail'] as const;
 export const STAGES = ['review', 'land', 'release', 'impl', 'test', 'author', ...QUEUE_STAGES] as const;
 export type Stage = typeof STAGES[number];
 
@@ -9,6 +9,8 @@ export interface RemoteLanePolicy {
   readonly routePurpose: string;
   /** Fixed land slots per host · null = MEASURED (LAND-SLOTS-NO-FIXED-BOUNDS): ⌊ncpu × headroom − load1⌋ from the guardian's host facts. */
   readonly slotsPerHost: number | null;
+  readonly ramGbPerSlot?: number;
+  readonly coresPerSlot?: number;
   /** The guardian's scale_headroom (load/ncpu a host takes new work under) — the live side fills it · null = unknown. */
   readonly headroom: number | null;
   /** LAND-LANE-ROOM-BY-CAPACITY: a host whose load is not measured now but whose core count is known gives ⌊ncpu × this⌋
@@ -30,6 +32,7 @@ export interface RemoteLanePolicy {
   readonly incidentSeverity: string;
 }
 export interface StageCapPolicy {
+  readonly demandCeiling?: boolean;
   readonly demand?: { queue: string; waitP50: string; jobKind: string; scalerOwner: string };
   /** ceiling Infinity = no fixed bound (the lane room and the GitHub budget bound it · LAND-SLOTS-NO-FIXED-BOUNDS). */
   readonly start: number; readonly floor: number; readonly ceiling: number;
@@ -57,6 +60,7 @@ export interface StageCapPolicy {
   readonly ceilingKnob?: { readonly actor: string; readonly name: string } | null;
 }
 export interface StageSlotsPolicy {
+  readonly outsideFailureClasses?: readonly string[];
   /** A wired stage's numbers · null = «미배선» (not connected yet). */
   readonly stages: Readonly<Record<Stage, StageCapPolicy | null>>;
   readonly snapshotMaxAgeMin: number;
@@ -116,8 +120,10 @@ export function parseStageSlotsPolicy(doc: unknown): StageSlotsPolicy {
       if (period === null) throw new Error(`stage-slots policy: invalid ${p}.${key} (or declare signal_period_min)`);
       return period;
     };
+    if (s.demand_ceiling !== undefined && typeof s.demand_ceiling !== 'boolean') throw new Error(`stage-slots policy: invalid ${p}.demand_ceiling`);
     const cap: StageCapPolicy = {
       ...(demand && { demand }),
+      ...(s.demand_ceiling === true && { demandCeiling: true }),
       // not-policy: floor 1 when absent = «a queue always gets a slot» (0 would stop landing · not a tuning number).
       start: num(s, 'start', `${p}.start`, 0), floor: opt('floor', 0) ?? 1, ceiling: opt('ceiling', 1) ?? Infinity,
       waitPerSlotUp: num(s, 'wait_per_slot_up', `${p}.wait_per_slot_up`, 0), sustainMin: Math.max(queue ? 0 : 1, timed('sustain_min')), stepUp: opt('step_up', 1),
@@ -128,6 +134,8 @@ export function parseStageSlotsPolicy(doc: unknown): StageSlotsPolicy {
       remoteLane: lane === undefined ? null : {
         routePurpose: str(lane, 'route_purpose', `${p}.remote_lane.route_purpose`),
         slotsPerHost: lane.slots_per_host === undefined ? null : num(lane, 'slots_per_host', `${p}.remote_lane.slots_per_host`, 1), headroom: null,
+        ...(lane.ram_gb_per_slot === undefined ? {} : { ramGbPerSlot: num(lane, 'ram_gb_per_slot', `${p}.remote_lane.ram_gb_per_slot`, 1) }),
+        ...(lane.cores_per_slot === undefined ? {} : { coresPerSlot: num(lane, 'cores_per_slot', `${p}.remote_lane.cores_per_slot`, 1) }),
         unmeasuredCpuShare: lane.unmeasured_cpu_share === undefined ? null : num(lane, 'unmeasured_cpu_share', `${p}.remote_lane.unmeasured_cpu_share`, 0, 1),
         ...(lane.unmeasured_slots_per_host === undefined ? {} : { unmeasuredSlotsPerHost: num(lane, 'unmeasured_slots_per_host', `${p}.remote_lane.unmeasured_slots_per_host`, 1) }),
         roomBasis: (() => { const b = lane.room_basis; if (b === undefined) return 'free' as const; if (b !== 'free' && b !== 'capacity') throw new Error(`stage-slots policy: invalid ${p}.remote_lane.room_basis`); return b; })(),
@@ -153,6 +161,7 @@ export function parseStageSlotsPolicy(doc: unknown): StageSlotsPolicy {
   return {
     stages,
     snapshotMaxAgeMin: num(v, 'snapshot_max_age_min', 'snapshot_max_age_min', 1),
+    outsideFailureClasses: Array.isArray(v.outside_failure_classes) ? v.outside_failure_classes.filter((c): c is string => typeof c === 'string' && !!c) : [],
     kpiWindowMin: num(v, 'kpi_window_min', 'kpi_window_min', 1),
     signalsKeepRows: num(v, 'signals_keep_rows', 'signals_keep_rows', 1),
   };

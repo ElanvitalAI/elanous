@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-TRAIN-REVIEW-HOLD-NONSEC-FAIL-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22 TRAIN-REVIEW-HOLD-NONSEC-FAIL",
+      "reason": "The live landing entrance keeps the previous head non-security core FAIL until a delta review or exact-head authorized waiver."
+    }
+  }
+}

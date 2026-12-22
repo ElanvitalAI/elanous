@@ -253,7 +253,7 @@ test('watchers roll-up: per-trigger lag line ⊕ a late trigger (past its timeou
       cardIds: () => [], triggerIds: () => new Set(), triggerLags: () => rows };
     const obs = createBody({ stateRoot: base } as never, deps).observe({ now } as never) as unknown as { kpi: number; subjects: Array<{ id: string; summary: string }>; facts: string[] };
     expect(obs.facts).toContain('트리거 지연 1/2: sim-gate-desk 마지막 done · 발사 지연 12s · sim-land-triage 실행 16m35s/15m00s · 발사 지연 5s');
-    expect(obs.subjects.find(s => s.id === 'trigger:sim-land-triage')!.summary).toBe('지연 · sim-land-triage 실행 16m35s/15m00s · 발사 지연 5s · 레지스트리가 타임아웃에 멈추고 주인 카드');
+    expect(obs.subjects.find(s => s.id === 'trigger:sim-land-triage')!.summary).toBe('owner=unassigned; action=repair trigger timeout · 지연 · sim-land-triage 실행 16m35s/15m00s · 발사 지연 5s · 레지스트리가 타임아웃에 멈추고 주인 카드');
   } finally { db.close(); }
 });
 

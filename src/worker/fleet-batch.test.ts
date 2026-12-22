@@ -3,6 +3,7 @@ import { fleetBatchEnvelopeLines } from './fleet-batch-cli-summary.js';
 import { expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { simWorldScenarios as waitLineScenes } from '../ux-sim/sim-world/fleet/batch-slot-wait-line.js';
 import { simWorldScenarios as claimScenes } from '../ux-sim/sim-world/fleet/fleet-batch-cell-claim-dedupe.js';
 import { simWorldScenarios as remoteScenes } from '../ux-sim/sim-world/fleet/child-harness-batch-remote-spawn.js';
 import type { SimWorldScenarioContext } from '../ux-sim/sim-world/types.js';
@@ -115,7 +116,7 @@ test('timeout: a capsule past goal_timeout_min is stopped and reported, the batc
   expect(f.worktrees.size).toBe(0);
 });
 
-test('a measured active agent phase crosses half the goal timeout and stops through the batch entrypoint', async () => {
+test('an install that takes over half the phase cut stops through the batch entrypoint', async () => {
   const root = mkdtempSync(join(tmpdir(), 'fleet-phase-cut-'));
   try {
     const dir = join(root, 'graph-runs', 'si-pipeline');
@@ -123,7 +124,7 @@ test('a measured active agent phase crosses half the goal timeout and stops thro
     writeFileSync(join(dir, 'si-run-goal.json'), JSON.stringify({
       status: 'running', startedAt: '2026-12-12T00:01:00Z',
       nodes: [{ nodeId: 'gate', executed: true, startedAt: '2026-12-12T00:01:00Z', endedAt: '2026-12-12T00:02:00Z' }],
-      currentNode: { nodeId: 'implement', startedAt: '2026-12-12T00:02:00Z' },
+      currentNode: { nodeId: 'install', startedAt: '2026-12-12T00:02:00Z' },
     }));
     const f = fakeFleet({ ticks: 1000 }); // 출처: keep the fake child running until the batch calls stop.
     const started = Date.parse('2026-12-12T00:00:00Z');
@@ -142,7 +143,7 @@ test('a measured active agent phase crosses half the goal timeout and stops thro
     });
     expect(result.envelopes[0]).toMatchObject({
       state: 'timeout',
-      summary: 'wallclock-cap: cut agent: 46 of 48 minutes dominates the 90-minute timeout · exit 137 · slow implementation killed',
+      summary: 'wallclock-cap: cut install: 46 of 48 minutes dominates the 90-minute timeout · exit 137 · slow implementation killed',
     });
     expect(f.worktrees.size).toBe(0);
   } finally { rmSync(root, { recursive: true, force: true }); }
@@ -193,6 +194,11 @@ test('a placed child-harness batch uses the selected host for spawn, completion 
   expect(remote.order).toEqual(['remote goal']);
   expect(result.envelopes[0]?.state).toBe('stopped');
   expect(remote.worktrees.size).toBe(0);
+});
+
+test('slot wait scene verifies stderr and preserved outcomes', async () => {
+  const context = { recorder: { event: () => undefined } } as unknown as SimWorldScenarioContext;
+  expect(await waitLineScenes[0]!.run(context)).toEqual({ ok: true });
 });
 
 test('uncapped batch preserves the remote-spawn and cell-claim scenes', async () => {
@@ -305,4 +311,60 @@ test('one shared CPU timeout prints one refusal and one freshly measured next ho
     '  [refused] g1, g2 · slot-timeout: no slot on laptop within 2 min (re-measured every 60s): limited by cpu (ram 3 · cpu 0 · llm —)',
     '  Next host: east',
   ]);
+});
+
+test('BATCH-SLOT-WAIT-LINE logs each waiting remeasurement and stays silent on immediate allocation', async () => {
+  const original = process.stderr.write;
+  const output: string[] = [];
+  process.stderr.write = ((chunk: string | Uint8Array) => { output.push(String(chunk)); return true; }) as typeof process.stderr.write;
+  try {
+    let t = 0;
+    let reads = 0;
+    const f = fakeFleet();
+    const result = await run([{ goal: 'a' }], f, {
+      host: host(16, { load1: 18 }), policy: { ...POLICY, slotWait: { maxMin: 3, remeasureSec: 60 } },
+      now: () => t, sleep: async ms => { t += ms; },
+      remeasureHost: () => host(16, { load1: ++reads === 1 ? 16 : 14 }),
+    });
+    expect(output).toEqual([
+      'slot wait on laptop: limited by cpu (ram 3 · cpu 0 · llm —) · free RAM 16384 MB · load1 16 · 120s left\n',
+      'slot wait on laptop: limited by cpu (ram 3 · cpu 2 · llm —) · free RAM 16384 MB · load1 14 · 60s left\n',
+    ]);
+    expect(result.envelopes.map(e => e.state)).toEqual(['done']);
+    expect(f.order).toEqual(['a']);
+    output.length = 0;
+    const immediate = await run([{ goal: 'b' }], fakeFleet(), { policy: { ...POLICY, slotWait: { maxMin: 3, remeasureSec: 60 } } });
+    expect(immediate.envelopes.map(e => e.state)).toEqual(['done']);
+    expect(output).toEqual([]);
+    t = 0;
+    const timeout = await run([{ goal: 'c' }], fakeFleet(), {
+      host: host(16, { load1: 18 }), policy: { ...POLICY, slotWait: { maxMin: 2, remeasureSec: 60 } },
+      now: () => t, sleep: async ms => { t += ms; }, remeasureHost: () => host(16, { load1: 17 }),
+    });
+    expect(output).toEqual(['slot wait on laptop: limited by cpu (ram 3 · cpu 0 · llm —) · free RAM 16384 MB · load1 17 · 60s left\n']);
+    expect(timeout.envelopes.map(e => e.refusal)).toEqual(['slot-timeout']);
+    output.length = 0;
+    t = 0;
+    const llm = await run([{ goal: 'llm' }], fakeFleet(), {
+      llmSlots: 0, policy: { ...POLICY, slotWait: { maxMin: 2, remeasureSec: 60 } },
+      now: () => t, sleep: async ms => { t += ms; }, remeasureHost: () => host(16),
+    });
+    expect(output).toEqual(['slot wait on laptop: limited by llm (ram 3 · cpu 16 · llm 0) · free RAM 16384 MB · load1 0 · 60s left\n']);
+    expect(llm.envelopes[0]?.refusal).toBe('slot-timeout');
+    output.length = 0;
+    t = 0;
+    const account = await run([{ goal: 'account' }], fakeFleet(), {
+      accountGate: { payer: 'agy', concurrency: 2, factor: 0 }, policy: { ...POLICY, slotWait: { maxMin: 2, remeasureSec: 60 } },
+      now: () => t, sleep: async ms => { t += ms; }, remeasureHost: () => host(16),
+    });
+    expect(output).toEqual(['slot wait on laptop: account agy paced (0/0 live · factor 0) · limited by ram (ram 3 · cpu 16 · llm —) · free RAM 16384 MB · load1 0 · 60s left\n']);
+    expect(account.envelopes[0]?.refusal).toBe('slot-timeout');
+    output.length = 0;
+    t = 0;
+    await run([{ goal: 'ram' }], fakeFleet(), {
+      host: host(16, { freeRamMb: 1000 }), policy: { ...POLICY, slotWait: { maxMin: 2, remeasureSec: 60 } },
+      now: () => t, sleep: async ms => { t += ms; }, remeasureHost: () => host(16, { freeRamMb: 1000 }),
+    });
+    expect(output).toEqual(['slot wait on laptop: limited by ram (ram 0 · cpu 16 · llm —) · free RAM 1000 MB · load1 0 · 60s left\n']);
+  } finally { process.stderr.write = original; }
 });

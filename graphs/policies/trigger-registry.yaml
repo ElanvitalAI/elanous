@@ -168,7 +168,7 @@ run_concurrency:
     # TRIGGER-START-RATE-DEFERS-GATE-DESK (12-18): gate-desk-agent is a supervisor tick, so it waited in the supervisor
     # start share (supervisor_max) behind the other supervisors and fired once every 6–10 min. Desk and train first
     # attempts take that share first. The share does not grow — the other supervisors stop earlier by this many.
-    priority_reserve: [gate-desk-agent, train-manager, land-graph]
+    priority_reserve: [gate-desk-agent, train-manager-agent, land-graph]
     # Ordinary starts per owner or loop.group within the shared window.
     group_budget:
       default: 2
@@ -177,6 +177,16 @@ run_concurrency:
       per_group:
         GUARDIAN: 3
         OP: 3
+      # TRIGGER-GROUP-SPLIT (12-22): GUARDIAN held 102 clocked triggers against 30, so every new one was refused — the sign-in
+      # repair and the daily device check never ran for a day. Each list below is counted against size_warn on its own; the first
+      # matching list wins and the rest stay in GUARDIAN itself. The start budget above still covers all of them together.
+      subgroups:
+        GUARDIAN:
+          market: [cron-backtest-*, cron-buzz-*, cron-collect-market-*, cron-dart-*, cron-market-*, cron-oos-*, cron-price-guard-*, cron-regime-*, cron-weekly-alpha-*, cron-x-breaking-*]
+          backup: [cron-hq-survival-*, hq-backup-*, hq-standby*, hq-golden-*, cron-elanous-backup-*, cron-verify-restore-*, cron-cloud-golden-*, cron-image-bake-*, cron-hq-retire-*]
+          capacity: [guardian-*, kpi-capacity-*, spot-*, stage-slots, vm-roster, hand-*, res-patrol, res-planner, brain-supply, codex-mirror, auth-*]
+          repo: [cron-contract-*, cron-doc-map-*, cron-nightly-docops-*, cron-red-sweep-*, cron-repo-audit-*, cron-self-repair-*, cron-harness-queue-*, cron-publish-*, plugin-scout, browser-*, pregate-*]
+          hygiene: [cron-tmp-gc-*, cron-wt-*, repo-pack-*, cron-mirror-*, cron-elanous-*-mirror-*, gh-mirror, latest-refresh, cron-feed-sync-*, cron-memory-*, resource-ledger-*, receipt-ledger-*, ops-script-*]
   # TWO-TIER-CLOCK-REFLEX-THINK (대표 12-09 19:2x «전달과 반응을 다르게 · 클록을 2단계로» · seat-state/OP/TWO-TIER-CLOCK-1209.md):
   # every loop had ONE heavy tick competing for hq_max, so cheap deterministic sensors (the stage-slot allocator · the org-change
   # notifier · the silence readback) sat in «hq_max − reserve reached» behind LLM turns of 45–600 s. A trigger that declares
@@ -191,6 +201,9 @@ run_concurrency:
     max: 7
     # 4 min < the 5-min cadence of the sensors (stage-slots · org-change-notify · silence-watch-agent) · a desk pass is ≤ 1 min (gate-desk).
     run_timeout_sec: 240
+    # HQ-MIRROR-RECOVERY-LIMITS (12-22): the offsite tail takes p50 118 s · p90 193 s · max 720 s over 100 runs, so 240 s cut runs whose
+    # upload had succeeded (7 of 40 timed out); status carries one mirror copy, bounded by hq-backup-chain.yaml mirror.recovery.timeout_ms (600 s).
+    per_graph: { hq-backup-chain-tail: 840, hq-backup-chain-status: 840 }
     # GATE-DESK-DISPATCH-STARVED (OP 12-11 12:4x KST · P0): start_rate (#45212) admitted reflex runs in the ORDINARY share (12 − 4 = 8)
     # and the pass starts the supervisor reserve first — its 28+ members took 8–10 starts every 2-min tick (03:10–03:40Z: 8,9,9,10,11,9,
     # 8,8,8,9,10,8,10,8,8,10), so gate-desk sat 22 windows in a row «start_rate.max=12 − supervisor_max 4 reached (10 started)» →

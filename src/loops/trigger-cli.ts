@@ -21,12 +21,15 @@ import { beatSafe } from '../kit/heartbeat/index.js';
 import { defaultConditionProbes, type ConditionProbes } from './trigger-conditions.js';
 import { liveOutcomeProbes } from './outcome-alarms.js';
 import { enterMailDoor } from '../kit/mail-door/index.js';
-import { changeTrigger, listDueRetryWait, listFires, listOutcomes, listTriggers, openTriggerRegistry, promoteTrigger, readTriggerDecl, registerTrigger, retireTrigger, reviveTrigger, retryWindow, rollbackTrigger, detectorOwnerRefusal,
+import { clockTooFast } from './trigger-lateness.js';
+import { loadTriggerHealthPolicy } from './trigger-memo.js';
+import { triggerCadenceMs, changeTrigger, listDueRetryWait, listFires, listOutcomes, listTriggers, openTriggerRegistry, promoteTrigger, readTriggerDecl, registerTrigger, retireTrigger, reviveTrigger, retryWindow, rollbackTrigger, detectorOwnerRefusal,
   memoCaps, shippedTriggerFiles, tickTriggers, triggerDeclSha, triggerRegistryPolicyPath, triggerSourceIdentity, type TriggerLauncher, type TriggerRow, type TriggerTickDeps } from './trigger-registry.js';
-import { classifyReserve, loadRunTimeoutPolicy, pinnedGraphPath, triggerGroupSummary, pinRoot, runLaunchChild, spawnRunLaunch, stopActiveGraphNode, stopLaunch } from './trigger-launch.js';
+import { classifyReserve, loadRunTimeoutPolicy, pinnedGraphPath, triggerGroupSummary, pinRoot, spawnRunLaunch, stopActiveGraphNode, stopLaunch } from './trigger-launch.js';
 import { lastTriggerTickBeat, loadTriggerPulsePolicy, tickIsStale } from './trigger-pulse.js';
 import { triggerTickSchedule } from './schedule-due.js';
 import { memoSkipCounts } from './trigger-ledger-read.js';
+import { incident } from './trigger-accountability.js';
 import { appendTriggerEvent, triggerEventLedgerPath } from './trigger-events.js';
 import { installPrefixOf } from '../version/stale-install.js';
 import { debug } from '../debug/log.js';
@@ -36,6 +39,7 @@ import type { Database } from 'bun:sqlite';
 import { psProcessStartMs, START_TOLERANCE_MS } from '../process/ps-start.js';
 import { acquireTickLock, pruneTriggerLedger, registryJournalMode, tickGuardPolicy, type TickLockProcess, type TickLockResult } from './trigger-tick-guard.js';
 import { tickLoadPolicy } from './tick-load.js';
+import { offerTick, serveTicks } from './resident-tick.js';
 import { spawnTick, tickProbe, stopTick } from './tick-process.js';
 import { readIsolation, recordChild, rowIsolatePolicy } from './trigger-row-isolate.js';
 import type { RowIsolateDeps } from './trigger-registry.js';
@@ -209,7 +213,13 @@ export function liveLauncher(root: string, stateRoot: string): TriggerLauncher {
   return {
     root: pinned,
     timeouts: loadRunTimeoutPolicy(pinned && pinned !== root && installPrefixOf(pinned) ? triggerRegistryPolicyPath(pinned) : undefined),
-    start: launch => spawnRunLaunch(pinned ?? root, stateRoot, launch.runId),
+    start: async launch => {
+      try {
+        const warm = pinned && offerTick(pinned, stateRoot, launch);
+        if (warm) return warm;
+      } catch (error) { console.warn('resident tick handoff unavailable', error); }
+      return spawnRunLaunch(pinned ?? root, stateRoot, launch.runId);
+    },
     // TRIGGER-LAUNCH-CAP: this host's load1 ⊕ cores for the per-tick shed (run_concurrency.per_tick.shed)
     load: () => ({ load1: loadavg()[0] ?? null, ncpu: availableParallelism?.() ?? cpus().length }),
     alive: tickProbe(),
@@ -323,6 +333,11 @@ export function tickDeps(deps: TriggerCliDeps, root: string, stateRoot: string):
         return `msg#${posted.id}`;
       } finally { store.close(); }
     }),
+    ...(deps.postCard ? {} : { fileFailure: (e: Parameters<NonNullable<TriggerTickDeps['fileFailure']>>[0]): void => {
+      const { recordFailure } = require('../kit/failure-inbox/index.js') as typeof import('../kit/failure-inbox/index.js');
+      recordFailure(`Trigger ${e.graphId} fails every run: ${e.cause.split('\n')[0]}`, { kind: 'loop', ref: `trigger:${e.graphId}`, signature: 'trigger-health',
+        by: e.owner, evidence: JSON.stringify({ since: e.firstAt, owner: e.owner, cause: e.cause }) }, stateRoot, Date.now());
+    } }),
     scheduleAction: async (action, id) => {
       const result = await scheduleManage(deps, { action, id });
       if (result && typeof result === 'object' && 'error' in result) throw new Error(String((result as { error: unknown }).error));
@@ -615,7 +630,9 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
             }
             const { created, updated, row, retired } = result;
             known.set(graphId, row);
-            return [{ graphId: row.graphId, created, updated, stage: row.stage, trigger: row.cron ?? 'condition', owner: row.owner, supervisor: decl.supervisor, ...(retired.length ? { retired } : {}) }];
+            const stretch = created || updated ? loadTriggerHealthPolicy().late?.stretch : undefined;
+            const tooFast = stretch && row.cron ? clockTooFast(db, row.graphId, triggerCadenceMs(row, 0, deps.now?.() ?? new Date()), stretch) : null;
+            return [{ ...(tooFast ? { tooFast } : {}), graphId: row.graphId, created, updated, stage: row.stage, trigger: row.cron ?? 'condition', owner: row.owner, supervisor: decl.supervisor, ...(retired.length ? { retired } : {}) }];
           } catch (error) {
             const prior = (graphId ? known.get(graphId) : undefined) ?? knownByPath.get(path);
             refused.push({ file, graphId: graphId ?? prior?.graphId ?? basename(file, '.yaml'), declaredSha,
@@ -635,6 +652,13 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
           const at = (deps.now?.() ?? new Date()).toISOString();
           appendLoopLog(TRIGGER_DECLARATION_DRIFT_LOG, refused.map(({ refused: why, ...drift }) =>
             JSON.stringify({ at, ...drift, why }) + '\n').join(''), stateRoot);
+        }
+        if (installPass) {
+          // TRIGGER-GROUP-SPLIT: a declaration refused for a full list is a watch that silently does not run — one card until it is gone
+          const full = refused.filter(r => r.refused.startsWith('TriggerGroupFull'));
+          await incident(db, 'register-group-full', full.length ? `Not running — the trigger list is full: ${full.map(r => `${r.graphId} (${r.refused.split(':')[1]!.trim()})`).join(', ')}. `
+            + 'Add a list under run_concurrency.start_rate.group_budget.subgroups in graphs/policies/trigger-registry.yaml.' : null, tickDeps(deps, root, stateRoot).postCard)
+            .catch(error => debug.log('loops.trigger-registry', 'group-full-card-failed', { error: String(error).slice(0, 200) }));
         }
         const issues = installPass ? (await import('./trigger-install-check.js')).verifyTriggerInstall(root, listTriggers(db)) : [];
         if (issues.length) debug.log('loops.trigger-registry', 'install-path-drift', { issues }, { level: 'warn' });
@@ -993,9 +1017,10 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
       const { root, stateRoot } = roots(opts);
       const db = openTriggerRegistry(stateRoot, root);
       try {
-        const result = await runLaunchChild(db, runId, stateRoot);
-        appendLoopLog(TRIGGER_TICK_LOOP_ID, `${JSON.stringify({ at: new Date().toISOString(), runLaunch: runId, ...result })}\n`, stateRoot);
-        if (result.status !== 'done') process.exitCode = 1;
+        await serveTicks(db, stateRoot, runId, (id, result, count) => {
+          appendLoopLog(TRIGGER_TICK_LOOP_ID, `${JSON.stringify({ at: new Date().toISOString(), runLaunch: id, pid: process.pid, count, ...result })}\n`, stateRoot);
+          if (result.status !== 'done') process.exitCode = 1;
+        });
       } finally { db.close(); }
     }));
   trigger.command('emit <topic>').description('Event door: append one event and tick the triggers that wait for it at once')

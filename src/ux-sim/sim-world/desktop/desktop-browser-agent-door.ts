@@ -39,7 +39,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const program = new Command();
       const browser = program.command('browser');
       registerDesktopVerbs(browser, line => lines.push(line), code => exits.push(code), { remote, notify: async () => { notifications++; return true; } });
-      await program.parseAsync(['node', 'eln', 'browser', ...args, '--json']);
+      await program.parseAsync(['node', 'eln', 'browser', ...args, '--json', ...(args.includes('--host') ? [] : ['--local'])]);
       return JSON.parse(lines.pop()!);
     };
     try {

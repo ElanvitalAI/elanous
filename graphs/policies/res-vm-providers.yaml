@@ -15,12 +15,15 @@
 #          (resume from the ledger) · spot eviction → evicted → retry (auto up to caps.max_attempts) · expiry → the guardian tick stops it ·
 #          a leftover keeps the row open and raises one GUARDIAN card.
 version: 1
+supply:
+  fixed_order: [aws, gcp, azure]
 
 # --os values the door understands. A provider that does not list an OS refuses it by name (never a silent linux).
 os_values: [linux, windows11, windows-server]
 
 providers:
   azure:
+    tailscale_install_url: https://tailscale.com/install.sh # Base Linux images must join before HEAL readiness.
     adapter: azure-cli               # src/res-graphs/vm-lease-azure.ts — `az` with argv arrays, the login session of the host (`az login`)
     subscription: current            # `current` = the az CLI's default account; the resolved id is pinned on the lease row
     location: koreacentral           # measured 12-10: the recording VMs ran here (rg-win-zero-rec-1211)

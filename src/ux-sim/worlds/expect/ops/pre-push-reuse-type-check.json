@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/PRE-PUSH-REUSE-TYPE-CHECK": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A commit that passed is pushed to a second branch without another type check. A new commit is checked, the same commit is checked again when its base on main changes, and a refused commit is checked and refused again."
+    }
+  }
+}

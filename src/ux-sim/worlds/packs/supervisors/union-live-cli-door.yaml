@@ -1,0 +1,19 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-UNION-LIVE-CLI-DOOR-PROOF
+    module: src/ux-sim/sim-world/supervisors/union-live-cli-door.ts
+  - id: GOAL-UNION-LIVE-CLI-DOOR-AVOID
+    module: src/ux-sim/sim-world/supervisors/union-live-cli-door.ts
+  - id: GOAL-UNION-LIVE-CLI-DOOR-SCOPE
+    module: src/ux-sim/sim-world/supervisors/union-live-cli-door.ts
+  - id: GOAL-UNION-LIVE-CLI-DOOR-EMPTY
+    module: src/ux-sim/sim-world/supervisors/union-live-cli-door.ts
+  - id: GOAL-UNION-LIVE-CLI-DOOR-CAPSULE
+    module: src/ux-sim/sim-world/supervisors/union-live-cli-door.ts
+  - id: GOAL-UNION-LIVE-CLI-DOOR-RECEIPTS
+    module: src/ux-sim/sim-world/supervisors/union-live-cli-door.ts
+  - id: GOAL-UNION-LIVE-CLI-DOOR-HOST-LOSS
+    module: src/ux-sim/sim-world/supervisors/union-live-cli-door.ts
+  - id: GOAL-UNION-LIVE-CLI-DOOR-RETURNED-SCOPE
+    module: src/ux-sim/sim-world/supervisors/union-live-cli-door.ts

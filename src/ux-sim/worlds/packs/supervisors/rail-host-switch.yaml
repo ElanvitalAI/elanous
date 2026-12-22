@@ -1,0 +1,11 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-RAIL-HOST-SWITCH-WITHOUT-FENCE-PROOF
+    module: src/ux-sim/sim-world/supervisors/rail-host-switch.ts
+  - id: RAIL-HOST-KILLED
+    module: src/ux-sim/sim-world/supervisors/rail-host-switch.ts
+  - id: RAIL-HOST-RACE
+    module: src/ux-sim/sim-world/supervisors/rail-host-switch.ts
+  - id: RAIL-HOST-LEASE
+    module: src/ux-sim/sim-world/supervisors/rail-host-switch.ts

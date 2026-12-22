@@ -19,12 +19,14 @@ import { mayWriteReleaseChecklist } from './release-checklist-write.js';
 import { dispatchEvidenceRun, evidenceCommandParts, evidenceRunPlan, evidenceTestHosts, healthyTestHosts, parseEvidenceRunCommand, registryHostName, runInIsolatedUniverse, type EvidenceDispatchOutcome, type EvidencePackageFs, type EvidencePackagePart, type EvidenceRunReceipt, type EvidenceRunRequest, type RegistryHostEntry, type TestHostHealth } from '../release-loop/checklist-evidence-run.js';
 import { evidencePrRefs, HQ_REPO_DIR } from '../release-loop/green-triage.js';
 import { ledgerRemoteHosts, resolveGateRemoteSettings, withoutGitRepositoryOverrides, type GateRemoteSettings } from '../self-implement/gate-remote.js';
+import { JUDGE_BODY_PURPOSES } from '../kit/resource-facts/route.js';
 import { getUserConfig } from '../user-config/reader.js';
 import { boardVersion } from '../release-loop/board-version.js';
 import { installedBuildSha } from '../fed-observe/sources-live.js';
 import { remoteUrlVia } from '../git-fs/origin-url.js';
 import { simE4Receipt, SIM_E4_PREFIX } from '../kit/requirement-judge/sim-evidence.js';
 import { liveDeskStore } from '../kit/gate-desk/live.js';
+import { deskHostSlots } from '../kit/gate-desk/host-slots.js';
 import type { Job } from '../kit/gate-desk/index.js';
 import { linkedSimEvidence } from '../kit/requirement-judge/sim-link.js';
 import { bindingOf, liveBindingContext, type BindingContext, type PrMetaIn } from '../land-graph/pr-binding.js';
@@ -443,7 +445,8 @@ export interface ChecklistEvidenceRunDeps {
    *  Absent = unknown = not clean (fail closed): a dirty tree's run is not the HEAD it would name. */
   treeClean?: () => boolean;
   /** Runs the request on a test host (gate-remote runOnRemote) — unreachable/busy/setup failure → try the next host. */
-  dispatch: (request: EvidenceRunRequest) => EvidenceDispatchOutcome;
+  /** `reserved` = the gate desk holds a running job on this host for this run. */
+  dispatch: (request: EvidenceRunRequest, reserved?: boolean) => EvidenceDispatchOutcome;
   /** HQ log of the dispatch (not the E4 receipt event). */
   logDispatch: (data: Record<string, unknown>) => void;
   /** Reads the receipt event back from the test host's logs.db (same ssh read E4 uses). */
@@ -559,6 +562,20 @@ export function dispatchChecklistEvidenceRemote(
     : outcome;
 }
 
+/** E4-DOOR-DESK-SLOTS (12-22 live: 23 e4 runs the desk had placed ended «busy (2 slots)» on hosts it had counted 3–4 slots for): the
+ *  desk derives a host's slots from its measured capacity, this door read the static cap, which is 2 for a host the config does not
+ *  list. A run the desk reserved now takes its lock from the pool the desk counted — as every other desk job does. */
+export function reservedHostSettings(settings: GateRemoteSettings, host: string, capOf: (host: string) => number = deskHostSlots(settings, Date.now()).capOf): GateRemoteSettings {
+  return { ...settings, hostCaps: { ...settings.hostCaps, [host]: Math.max(1, capOf(host)) } };
+}
+
+/** E4-RESERVED-HOST-ROUTE (12-22 live: 21 of 21 e4 runs the desk sent to aws8 · aws10 · aws11 died «no eligible test route»): the desk
+ *  picks judge bodies from the gate and hand routes, but this door knew only the test route. A desk-reserved run is admitted by the
+ *  desk's own routes; every route keeps the ledger's health, approval, readiness and never-HQ rules. */
+export function evidenceRouteOpen(host: string, reserved: boolean): boolean {
+  return ['test-run' as const, ...(reserved ? JUDGE_BODY_PURPOSES : [])].some((purpose) => ledgerRemoteHosts(purpose).includes(host));
+}
+
 /** `treeRoot` = the tree this run executes in (default: this checkout) — r1c: a scene points the real defaults at a scratch repository. */
 export function defaultChecklistEvidenceRunDeps(by: string, hqWriteAllowed: () => boolean, opts: { treeRoot?: string } = {}): ChecklistEvidenceRunDeps {
   const root = opts.treeRoot ?? RUNNING_TREE_ROOT;
@@ -581,10 +598,11 @@ export function defaultChecklistEvidenceRunDeps(by: string, hqWriteAllowed: () =
     headSha: () => evidenceHeadSha(root),
     treeClean: () => evidenceTreeClean(root),
     localTreeRunsTests: () => gitHeadSha(root) !== null,
-    dispatch: (request) => {
-      if (!ledgerRemoteHosts('test-run').includes(request.host)) return { kind: 'unreachable', reason: 'unmeasured: no eligible test route' };
+    dispatch: (request, reserved) => {
+      if (!evidenceRouteOpen(request.host, reserved === true)) return { kind: 'unreachable', reason: 'unmeasured: no eligible test route' };
       let settings: GateRemoteSettings;
       try { settings = resolveGateRemoteSettings(getUserConfig().gateRemote); } catch { settings = resolveGateRemoteSettings(undefined); }
+      if (reserved === true) settings = reservedHostSettings(settings, request.host);
       return dispatchChecklistEvidenceRemote(request, root, settings);
     },
     logDispatch: (data) => debug.log('release.checklist', CHECKLIST_EVIDENCE_DISPATCH_EVENT, data),
@@ -746,7 +764,7 @@ function dispatchChecklistEvidence(input: { version: string; id: string; item: C
   const started = deps.now();
   const skipped: { host: string; reason: string }[] = [];
   for (const host of hosts) {
-    const outcome = deps.dispatch({ runId, cellId: id, version, host, ledgerHost, commit, argv });
+    const outcome = deps.dispatch({ runId, cellId: id, version, host, ledgerHost, commit, argv }, deps.reservation !== undefined);
     if (outcome.kind === 'unreachable') { skipped.push({ host, reason: outcome.reason }); continue; }
     const receipt = outcome.receipt;
     // 시험 호스트가 같은 커밋에서 같은 패키지 디렉터리를 골랐어야 영수다(cwd 불일치 = 다른 실행).
@@ -790,7 +808,7 @@ function dispatchChecklistEvidenceParts(input: { version: string; id: string; it
     const ran: { cwd?: string; rc: number; tail: string; observed: boolean }[] = [];
     let reached = false;
     for (const part of parts) {
-      const outcome = deps.dispatch({ runId, cellId: id, version, host, ledgerHost, commit, argv: part.argv });
+      const outcome = deps.dispatch({ runId, cellId: id, version, host, ledgerHost, commit, argv: part.argv }, deps.reservation !== undefined);
       if (outcome.kind === 'unreachable') { skipped.push({ host, reason: outcome.reason }); break; }
       reached = true;
       const receipt = outcome.receipt;

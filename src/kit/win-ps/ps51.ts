@@ -12,3 +12,11 @@ const PS51 = ['cmd', '/c', '%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\pow
 export function ps51Argv(body: string): string[] {
   return [...PS51, '-EncodedCommand', Buffer.from("$ProgressPreference='SilentlyContinue';" + body, 'utf16le').toString('base64')];
 }
+
+export function decodeProbeOutput(bytes: Buffer): string | null {
+  for (const encoding of ['utf-8', 'euc-kr']) {
+    try { return new TextDecoder(encoding, { fatal: true }).decode(bytes).trim(); }
+    catch { /* Windows cmd may use CP949. Keep undecodable bytes for diagnosis. */ }
+  }
+  return null;
+}

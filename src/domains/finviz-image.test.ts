@@ -25,10 +25,10 @@ describe('captureFinvizMapImageUrl', () => {
   // 기본 fetcher가 반드시 maxAge:0(캐시 무시·fresh)로 호출해야 함.
   test('기본 fetch 요청이 screenshot을 강제 새로 받아 오래된 캐시를 쓰지 않는다', async () => {
     const requests: Array<{ url: string; body: unknown }> = [];
-    const fetcher = spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+    const fetcher = spyOn(globalThis, 'fetch').mockImplementation(Object.assign(async (url: RequestInfo | URL, init?: RequestInit) => {
       requests.push({ url: String(url), body: JSON.parse(String(init?.body)) });
       return Response.json({ success: true, data: { screenshot: 'https://example.test/fresh.png' } });
-    });
+    }, { preconnect() { throw new Error('unexpected preconnect'); } }));
     try {
       expect(await captureFinvizMapImageUrl('scoped-key')).toBe('https://example.test/fresh.png');
       expect(requests).toHaveLength(1);

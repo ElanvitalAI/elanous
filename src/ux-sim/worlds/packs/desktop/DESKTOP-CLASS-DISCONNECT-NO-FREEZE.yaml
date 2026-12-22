@@ -1,0 +1,9 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: DESKTOP-CLASS-DISCONNECT-NO-FREEZE
+    module: src/ux-sim/sim-world/desktop/DESKTOP-CLASS-DISCONNECT-NO-FREEZE.ts
+  - id: DESKTOP-CLASS-DISCONNECT-RESUMED
+    module: src/ux-sim/sim-world/desktop/DESKTOP-CLASS-DISCONNECT-NO-FREEZE.ts
+  - id: DESKTOP-CLASS-DISCONNECT-EVERY-STOP
+    module: src/ux-sim/sim-world/desktop/DESKTOP-CLASS-DISCONNECT-NO-FREEZE.ts

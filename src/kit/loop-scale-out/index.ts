@@ -611,8 +611,15 @@ export class ScaleOutExecutor {
       if (!host) break;
 
       // The first queued item its kind cap and a supply lane allow (a capped kind does not block the others behind it).
+      // JUDGE-BREAKER-PROBE-STUCK: with the breaker open the one probe must be able to answer. A cell whose scene was already found
+      // missing is not counted either way, so it is asked only when nothing else can be.
       let idx = -1; let lane: string | null | undefined;
-      for (let k = 0; k < this.queue.length; k++) {
+      const order = [...this.queue.keys()];
+      if (this.breakerProbe !== null && this.missingScenes.size) {
+        const sceneless = new Set([...this.missingScenes.values()].map((m) => m.cell));
+        order.sort((a, b) => Number(sceneless.has(this.queue[a]!.cell)) - Number(sceneless.has(this.queue[b]!.cell)));
+      }
+      for (const k of order) {
         const cand = this.queue[k]!;
         if ((this.notBefore.get(cand.id) ?? 0) > nowMs) continue;
         const cap = this.kindCaps.get(cand.kind);

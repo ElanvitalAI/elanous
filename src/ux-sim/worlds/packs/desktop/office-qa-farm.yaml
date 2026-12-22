@@ -1,0 +1,11 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: GOAL-OFFICE-QA-FARM-DAILY-PROOF
+    module: src/ux-sim/sim-world/desktop/GOAL-OFFICE-QA-FARM-DAILY-PROOF.ts
+  - id: OFFICE-QA-FARM-BOOT-LOSS
+    module: src/ux-sim/sim-world/desktop/GOAL-OFFICE-QA-FARM-DAILY-PROOF.ts
+  - id: OFFICE-QA-FARM-STALE-BASE
+    module: src/ux-sim/sim-world/desktop/GOAL-OFFICE-QA-FARM-DAILY-PROOF.ts
+  - id: OFFICE-QA-FARM-MISSING-BUILD
+    module: src/ux-sim/sim-world/desktop/GOAL-OFFICE-QA-FARM-DAILY-PROOF.ts

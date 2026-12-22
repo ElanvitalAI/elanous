@@ -1,0 +1,7 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-AGY-POOL-PAYER-SPLIT-V2-PROOF
+    module: src/ux-sim/sim-world/ops/agy-pool-payer-split.ts
+  - id: GOAL-AGY-POOL-PAYER-SPLIT-V2-RESET
+    module: src/ux-sim/sim-world/ops/agy-pool-payer-split.ts

@@ -3562,6 +3562,10 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
         if (!workerRegistryStore) throw new Error('worker registry unavailable');
         return workerRegistryStore.snapshot();
       },
+      capsuleDetailSource: (id, limit) => {
+        if (!workerRegistryStore) throw new Error('worker registry unavailable');
+        return { worker: workerRegistryStore.getWorker(id), events: workerRegistryStore.capsuleEvents(id, limit) };
+      },
       subagentUx: () => workerRegistryStore ? readSubagentUxFromStore(workerRegistryStore) : undefined,
       state,
       registry,

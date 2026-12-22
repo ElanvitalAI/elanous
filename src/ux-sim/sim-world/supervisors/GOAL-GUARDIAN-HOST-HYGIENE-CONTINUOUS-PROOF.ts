@@ -44,7 +44,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     });
     let free = 16 * 1024;
     const deps: HandWtAgeDeps = {
-      now: () => now, freeMb: () => free, busyPaths, git: () => ({ status: 0, stdout: '' }),
+      now: () => now, freeMb: () => free, busyPaths, git: args => ({ status: 0, stdout: ['remote', 'rev-parse', 'ls-remote'].includes(args[0]!) ? 'saved\n' : '' }),
       removeDir: dir => {
         if (dir === tree('blocked')) throw new Error('busy mount');
         rmSync(dir, { recursive: true });

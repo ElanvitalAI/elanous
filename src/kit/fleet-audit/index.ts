@@ -19,6 +19,7 @@
 //          false_green_unacted_min · rung_wait_min · red_* · w_*) / 수복과 인계 = the ladder each flagged agent climbs once per
 //          episode (refire when its tick stopped → card to its L0 with the top refusal → ✋ to the auditor's L0) ⊕ red → one
 //          notice per red episode. The executor owns the doors; this module only decides.
+import { capOutcome, type Outcome, type Finding } from './outcomes.js';
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { MINUTE_MS, ageMin } from '../kpi/index.js';
@@ -61,6 +62,8 @@ export interface FleetMember {
 }
 export type KpiState = 'ok' | 'breach' | 'unknown' | 'missing';
 export interface FleetReading {
+  readonly auditOutcome?: Outcome;
+  readonly ineffectiveRepeat?: number;
   readonly id: string; readonly l0: string; readonly trigger: string | null; readonly cadenceMin: number | null;
   /** The level its L0 set (`off` = switched off on purpose → listed, never flagged). */
   readonly level: string;
@@ -122,10 +125,12 @@ export function readFleetReading(stateRoot: string, m: FleetMember, now: Date, w
     const peer = readPeer(stateRoot, { id: m.id, trigger: m.trigger ?? m.id, label: null, show: 'none', tick: null }, [], now);
     const tickAt = st.lastTickAt ?? peer.tick?.at ?? null;
     const everKpi = st.kpiHistory.some(h => h.v !== null) || st.lastKpi !== null;
-    const kpiState: KpiState = st.kpiOk === true ? 'ok' : st.kpiOk === false ? 'breach' : everKpi || st.kpiHistory.length ? 'unknown' : 'missing';
+    const kpiState: KpiState = st.lastKpi === null ? (everKpi || st.kpiHistory.length ? 'unknown' : 'missing') : st.kpiOk === true ? 'ok' : st.kpiOk === false ? 'breach' : 'unknown';
     const nowMs = now.getTime();
     const rows: Array<{ readonly status: string; readonly what: string; readonly why: string; readonly action: string }> =
       [...readJournal(agentHome(stateRoot, m.id), nowMs - windowMin * MINUTE_MS, nowMs), ...leverRows(stateRoot, m.id, nowMs - windowMin * MINUTE_MS, nowMs)];
+    const repeats = new Map<string, number>();
+    for (const row of rows) if (row.status === 'failed' || row.status === 'refused') repeats.set(row.action, (repeats.get(row.action) ?? 0) + 1);
     const count = (s: string) => rows.filter(r => r.status === s).length;
     const why = new Map<string, number>();
     for (const r of rows) if (r.status !== 'acted') { const k = (r.what || r.why || r.action).slice(0, 140); why.set(k, (why.get(k) ?? 0) + 1); }
@@ -135,6 +140,7 @@ export function readFleetReading(stateRoot: string, m: FleetMember, now: Date, w
     return {
       id: m.id, l0: m.l0, trigger: m.trigger, cadenceMin: m.cadenceMin, level: mem.level().level, tickAt, tickError: peer.tick?.error ? peer.tick.error.slice(0, 160) : null,
       kpiState, kpi: st.lastKpi, breachSince: since, acted: count('acted'), failed: count('failed'), refused: count('refused'),
+      ineffectiveRepeat: Math.max(0, ...repeats.values()),
       topRefusal: top ? `${top[0]} ×${top[1]}` : null, escalated, lessons: mem.lessons().filter(l => l.status === 'active').length,
     };
   } catch { return null; }
@@ -175,7 +181,7 @@ export function fleetMembers(opts: {
 }
 
 // ── judgment ────────────────────────────────────────────────────────────────────────────────────────────────────────
-export type FleetFlag = 'tick-stale' | 'kpi-missing' | 'watch-only' | 'false-green' | AcctFlag;
+export type FleetFlag = 'outcome-failed' | 'tick-stale' | 'kpi-missing' | 'watch-only' | 'false-green' | AcctFlag;
 export interface AxisScores { readonly outcome: number; readonly response: number; readonly proactive: number; readonly robust: number; readonly judgment: number; readonly sustain: number; readonly total: number }
 export interface FleetVerdict extends FleetReading {
   readonly tickAgeMin: number | null; readonly breachMin: number | null;
@@ -252,7 +258,7 @@ export function judgeFleet(readings: readonly FleetReading[], p: FleetPolicy, no
       return { ...r, tickAgeMin, breachMin, flags, score: scoreReading(r, flags, breachMin, p), health, outcomeJudged: true, unmeasured: a.unmeasured };
     }
     return { ...r, tickAgeMin, breachMin, flags, score: scoreReading(r, flags, breachMin, p), health };
-  });
+  }).map(capOutcome);
 }
 
 export const trendOf = (prev: number | null | undefined, cur: number): string => (prev === null || prev === undefined ? '·' : cur > prev ? `↑${cur - prev}` : cur < prev ? `↓${prev - cur}` : '→');
@@ -260,6 +266,7 @@ export const trendOf = (prev: number | null | undefined, cur: number): string =>
 // ── the auditor's own memory (one JSON in its home) ─────────────────────────────────────────────────────────────────
 export interface LadderStep { readonly episode: string; readonly rung: number; readonly at: string }
 export interface AuditMemory {
+  findings?: Record<string, Finding>;
   /** last full audit (the report action) — audit_age_min reads it */
   lastAuditAt: string | null;
   /** scores at the start of the current hour (trend baseline) · the hour they belong to */
@@ -333,7 +340,7 @@ export function noteRung(m: AuditMemory, s: HealStep, now: Date): void { m.ladde
 
 const h1 = (min: number | null) => (min === null ? '?' : min >= 60 ? `${Math.floor(min / 60)}h${Math.round(min % 60) ? `${Math.round(min % 60)}m` : ''}` : `${Math.round(min)}분`);
 export function whyLine(v: FleetVerdict): string {
-  const parts: string[] = [];
+  const parts: string[] = [...(v.auditOutcome?.reasons ?? [])];
   if (v.flags.includes('tick-stale')) parts.push(v.lintRefused ? `틱 정지 (lint REFUSED) — ${v.lintRefused.slice(0, 160)}` : `틱 정지 ${v.tickAgeMin === null ? '(틱 없음)' : h1(v.tickAgeMin)}`);
   if (v.flags.includes('watch-only')) parts.push(`보기만 함 — KPI 위반 ${h1(v.breachMin)} · 행동 0 (거절 ${v.refused} · 실패 ${v.failed})`);
   if (v.flags.includes('breach-long')) parts.push(`KPI 위반 ${h1(v.breachMin)} 지속 — 행동 ${v.acted} 이 KPI 를 못 돌림`);
@@ -360,7 +367,7 @@ export function redStep(m: AuditMemory, watchOnly: number, p: FleetPolicy, now: 
 
 // ── output ──────────────────────────────────────────────────────────────────────────────────────────────────────────
 const KPI_KO: Readonly<Record<KpiState, string>> = { ok: '충족', breach: '위반', unknown: '모름', missing: 'KPI 없음' };
-const FLAG_KO: Readonly<Record<FleetFlag, string>> = { 'tick-stale': '틱 정지', 'kpi-missing': 'KPI 없음', 'watch-only': '보기만 함', 'false-green': '거짓 초록',
+const FLAG_KO: Readonly<Record<FleetFlag, string>> = { 'outcome-failed': 'OUTCOME-FAIL', 'tick-stale': '틱 정지', 'kpi-missing': 'KPI 없음', 'watch-only': '보기만 함', 'false-green': '거짓 초록',
   'breach-long': 'KPI 위반 지속', 'op-proxy': 'OP 대행', 'low-effect': '행동 효과 없음', 'tick-starved': '틱 굶음', 'prescription-overdue': '처방 기한 지남 · 미회신',
   'unanswered-mail': '미답 우편', 'prescriptions-unconsumed': '소비자 없는 처방' };
 const HEALTH_KO: Readonly<Record<Health, string>> = { ok: '정상', unknown: '모름', degraded: '저하', sick: '아픔' };
@@ -370,11 +377,12 @@ export const flagKo = (f: FleetFlag): string => FLAG_KO[f];
 /** The 판정 cell: flags (with «아픔/저하» when the outcome verdict judged it) · no flag = «정상», or «모름» when every
  *  accountability fact was unreadable · a partly unread agent carries «(모름: …)» — an unread fact is never shown as a pass. */
 export function verdictCell(v: FleetVerdict): string {
+  const detail = v.auditOutcome?.reasons.length && v.level !== 'off' ? `; ${v.auditOutcome.mismatch ? 'FALSE-GREEN' : 'OUTCOME-FAIL'}: ${v.auditOutcome.reasons.join('; ')}` : '';
   const un = v.outcomeJudged ? v.unmeasured ?? [] : [];
   const unLine = un.length ? `(모름: ${un.map(factKo).join('·')})` : '';
   if (!v.flags.length) return un.length ? `모름 ${unLine}` : '정상';
   const head = v.health === 'ok' || !v.outcomeJudged ? '' : `${HEALTH_KO[v.health]} — `;
-  return `${head}${v.flags.map(flagKo).join(' · ')}${unLine ? ` ${unLine}` : ''}`;
+  return `${head}${v.flags.map(flagKo).join(' · ')}${unLine ? ` ${unLine}` : ''}${detail}`;
 }
 
 /** The ledger table (markdown) — one row per agent: 틱 · KPI · 위반 · 행동/실패/거절 · 교훈 · 6축 ⊕ 추세 · 판정. */
@@ -384,7 +392,7 @@ export function ledgerTable(verdicts: readonly FleetVerdict[], base: Readonly<Re
 }
 
 /** The hourly summary (Korean · ≤ summary_lines_max lines). */
-export function summaryLines(verdicts: readonly FleetVerdict[], base: Readonly<Record<string, number>>, ctx: { readonly hour: string; readonly red: boolean; readonly redSinceMin: number | null; readonly ledger: string; readonly actsLastHour: string }, p: FleetPolicy): string[] {
+export function summaryLines(verdicts: readonly FleetVerdict[], base: Readonly<Record<string, number>>, ctx: { readonly hour: string; readonly red: boolean; readonly redSinceMin: number | null; readonly ledger: string; readonly actsLastHour: string; readonly bodyRoom?: string }, p: FleetPolicy): string[] {
   const n = (f: FleetFlag) => verdicts.filter(v => v.flags.includes(f));
   const avg = verdicts.length ? Math.round(verdicts.reduce((a, v) => a + v.score.total, 0) / verdicts.length) : null;
   const prevIds = verdicts.filter(v => typeof base[v.id] === 'number');
@@ -393,6 +401,7 @@ export function summaryLines(verdicts: readonly FleetVerdict[], base: Readonly<R
   const watch = n('watch-only');
   const lines = [
     `[감독 감사 ${ctx.hour.slice(11, 13)}시 UTC] 루프 에이전트 ${verdicts.length} · 보기만 함 ${watch.length} · 거짓 초록 ${n('false-green').length} · 틱 정지 ${n('tick-stale').length} · KPI 없음 ${n('kpi-missing').length}${verdicts.some(v => v.outcomeJudged) ? ` · 아픔 ${verdicts.filter(v => v.health === 'sick').length} · 저하 ${verdicts.filter(v => v.health === 'degraded').length} · 지표 모름 ${verdicts.filter(v => (v.unmeasured ?? []).length).length}` : ''}`,
+    ...(ctx.bodyRoom ? [ctx.bodyRoom] : []),
     `6축 평균 ${avg ?? '?'}${avg !== null ? ` (${trendOf(prevAvg, avg)})` : ''}${low ? ` · 최저 ${low.id} ${low.score.total}` : ''}`,
     ...(watch.length ? [`보기만 함: ${watch.slice(0, 3).map(v => `${v.id} 위반 ${h1(v.breachMin)}${v.topRefusal ? ` («${v.topRefusal.slice(0, 60)}»)` : ''}`).join(' · ')}`] : []),
     `조치(지난 창): ${ctx.actsLastHour}`,

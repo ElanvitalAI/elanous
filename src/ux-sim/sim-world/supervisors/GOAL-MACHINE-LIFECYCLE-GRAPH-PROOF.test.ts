@@ -140,10 +140,15 @@ test('the fixed name passes the actuator only for an explicit on-demand launch',
   const home = mkdtempSync(join(tmpdir(), 'fixed-actuator-'));
   try {
     const launch = (fixed: boolean, market: string) => spawnSync('bash', [
-      'scripts/res/spot-actuator.sh', 'launch', offer.provider + '1', JSON.stringify({ ...offer, fixed, market }),
-    ], { env: { ...process.env, HOME: home }, encoding: 'utf8' }).stderr;
-    expect(launch(false, offer.market)).toContain('not a spot-');
-    expect(launch(true, 'spot')).toContain('not a spot-');
-    expect(launch(true, offer.market)).toContain('HQ ssh key');
+      'scripts/res/spot-actuator.sh', 'launch', offer.provider + '1', JSON.stringify({ ...offer, fixed, market, sshKey: join(home, 'missing-key') }),
+    ], { env: { ...process.env, HOME: home }, encoding: 'utf8' });
+    // #49526: fixed names require both the explicit flag and on-demand billing.
+    for (const result of [launch(false, offer.market), launch(true, 'spot')]) {
+      expect(result.status).toBe(2);
+      expect(JSON.parse(result.stdout).error).toBe('Invalid host or market for launch: ' + offer.provider + '1');
+    }
+    const accepted = launch(true, offer.market);
+    expect(accepted.status).toBe(2);
+    expect(accepted.stderr).toContain('HQ ssh key');
   } finally { rmSync(home, { recursive: true, force: true }); }
 });

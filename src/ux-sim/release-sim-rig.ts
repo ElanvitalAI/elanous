@@ -6,7 +6,7 @@ import { getTestStateRoot } from '../nexus/paths.js';
 import { resetEffectiveInstanceRoot } from '../instance/resolve.js';
 import { getElanousConfigDirOverride, resetElanousConfigDir, setElanousConfigDir } from '../elanous-config-dir.js';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { listGraphRuns, runGraph as runGraphCore, STOPPED_NODE_ERROR, type GraphRunOptions, type GraphRunState } from '../graph-runner/runner.js';
+import { decideGraphApproval, listGraphRuns, runGraph as runGraphCore, STOPPED_NODE_ERROR, type GraphRunOptions, type GraphRunState } from '../graph-runner/runner.js';
 import { parseGraphTemplateYaml } from '../self-implement/graph-yaml.js';
 import { releaseResumeWaiver } from '../../scripts/release-loop/resume.js';
 import { runKnownIssues } from '../../scripts/release-loop/known-issues-node.js';
@@ -23,6 +23,18 @@ import { auditGateFileReceipts } from '../../scripts/release-loop/gate-file-rece
 import { resolveScenarioFilePath } from './scenario.js';
 import { makeGateFileReceiptSimulationReceipt, simGateReceiptFileClosureCas } from './gate-receipt-file-closure-cas.js';
 import { gateFileReceiptIdentityFromClosure, type GateFileReceiptIdentity } from '../../scripts/release-loop/gate-file-receipts.js';
+
+/** WIN-AUTO-UPDATE-CHAIN-1218 (#46899) added approve-win-signed-upload HITL gate after desktop-feed-publish. */
+const OWNER_APPROVALS: readonly string[] = ['approve-win-signed-upload'];
+async function resumePastWinSignedUpload(
+  state: GraphRunState,
+  opts: { root: string; deps: GraphRunOptions['deps']; eventBus?: ReturnType<typeof createGraphEventBus> },
+): Promise<GraphRunState> {
+  if (state.status !== 'awaiting-approval' || !OWNER_APPROVALS.includes(state.pending?.nodeId ?? '')) return state;
+  await opts.eventBus?.flush({ graphId: state.graphId, runId: state.runId });
+  decideGraphApproval(state.graphId, state.runId, 'approved', 'OP', opts.root);
+  return runGraph(RELEASE_GRAPH, { resumeRunId: state.runId, pinChildUniverse: true, quiet: true, deps: opts.deps });
+}
 
 /** The sim world executes the same live subscribers against its isolated state root. */
 function runGraph(path: string, options: GraphRunOptions): ReturnType<typeof runGraphCore> {
@@ -298,11 +310,8 @@ export async function runReleaseMacrophageIncidentSim(input: ReleaseMacrophageIn
   let graphRepairInputFailureIds: string[] = [];
   let graphRepairInputGateExecutionId: string | undefined;
   let graphState: GraphRunState;
-  try { graphState = await runGraph(RELEASE_GRAPH, { runId: input.runId,
-    input: { version, previousVersion: '0.3.5',
-      ...(input.receiptAuditKeyMismatchFirst ? { graphCutover: 'audit', graphCutoverEvidenceId: 'simulation-receipt-key-mismatch' } : {}) }, eventBus: bus, pinChildUniverse: true, quiet: true,
-    deps: { root, runBash: async (_command: string, options: { env?: NodeJS.ProcessEnv }) => {
-      const { nodeId } = parseContext(options.env ?? process.env);
+  const simDeps: GraphRunOptions['deps'] = { root, runBash: async (_command: string, options: { env?: NodeJS.ProcessEnv }) => {
+      const { nodeId, executionId } = parseContext(options.env ?? process.env);
       if (!incidentsInjected && nodeId === 'gate') {
         incidentsInjected = true;
         for (const incident of input.incidents) {
@@ -322,9 +331,9 @@ export async function runReleaseMacrophageIncidentSim(input: ReleaseMacrophageIn
         const introduced = graphDriven.flatMap(({ signal, plan }) => signal.failureIds?.length
           ? signal.failureIds : plan.files.map((file) => `${file}.test.ts > injected R2 regression in ${file}`));
         const gate = gateVisits === 1 && !input.receiptAuditKeyMismatchFirst
-          ? { outcome: 'fail', commit, introduced, preexisting: 0, fixed: null,
+          ? { executionId, outcome: 'fail', commit, introduced, preexisting: 0, fixed: null,
             knownEnv: 0, knownEnvCleared: [], stalledEnv: [], rcNonzeroNoFailures: [], durationMs: 1 }
-          : { outcome: 'ok', commit, introduced: [], preexisting: 0, fixed: null,
+          : { executionId, outcome: 'ok', commit, introduced: [], preexisting: 0, fixed: null,
             knownEnv: 0, knownEnvCleared: [], stalledEnv: [], rcNonzeroNoFailures: [], durationMs: 1 };
         return { exitCode: gate.outcome === 'fail' ? 1 : 0, stdout: `${JSON.stringify(gate)}\n`,
           stderr: gate.outcome === 'fail' ? 'TypeScript TS2322: simulated gate regression' : '' };
@@ -363,7 +372,7 @@ export async function runReleaseMacrophageIncidentSim(input: ReleaseMacrophageIn
         const commit = cutTip();
         const introduced = graphDriven.flatMap(({ signal, plan }) => signal.failureIds?.length
           ? signal.failureIds : plan.files.map((file) => `${file}.test.ts > injected R2 regression in ${file}`));
-        return { exitCode: 1, stdout: `${JSON.stringify({ outcome: 'fail', commit, introduced,
+        return { exitCode: 1, stdout: `${JSON.stringify({ executionId, outcome: 'fail', commit, introduced,
           preexisting: 0, fixed: null, knownEnv: 0, knownEnvCleared: [], stalledEnv: [],
           rcNonzeroNoFailures: [], durationMs: 1 })}\n`, stderr: 'TypeScript TS2322: simulated introduced regression after receipt-key mismatch' };
       }
@@ -506,7 +515,13 @@ export async function runReleaseMacrophageIncidentSim(input: ReleaseMacrophageIn
         return { exitCode: 0, stdout: `${JSON.stringify(repairResult)}\n`, stderr: '' };
       }
       return resultForNode(nodeId, undefined, version);
-    } } });
+    } };
+  try {
+    graphState = await runGraph(RELEASE_GRAPH, { runId: input.runId,
+      input: { version, previousVersion: '0.3.5',
+        ...(input.receiptAuditKeyMismatchFirst ? { graphCutover: 'audit', graphCutoverEvidenceId: 'simulation-receipt-key-mismatch' } : {}) },
+      eventBus: bus, pinChildUniverse: true, quiet: true, deps: simDeps });
+    graphState = await resumePastWinSignedUpload(graphState, { root, deps: simDeps, eventBus: bus });
   } finally { macrophageRuntime.dispose(); }
   if (graphState.runId !== input.runId) throw new Error(`incident simulation run ${input.runId} does not match graph run ${graphState.runId}`);
   await bus.flush({ graphId: 'release-loop', runId: input.runId });
@@ -1857,7 +1872,7 @@ async function runGateWaiveCase(scenario: ReleaseSimRigScenario, item: ReleaseSi
   // direct runGraph call with releaseWaiver reaches that consumption guard with no event on the
   // ledger, so the plain owner-waive-unmeasured-gate scenario resumes through the issuing path.
   const plainOwnerWaive = item.mode === 'owner-waive-unmeasured-gate' && !item.unmeasuredGateShape;
-  const resumed = fixtureOwnerWaiver || item.unmeasuredGateShape || plainOwnerWaive
+  let resumed = fixtureOwnerWaiver || item.unmeasuredGateShape || plainOwnerWaive
     ? (await resumeReleaseRun({ runId, from: 'gate', ...(fixtureOwnerWaiver || plainOwnerWaive ? { ownerWaive: 'gate' as const, acceptedRegressions: [] }
       : { waive: 'gate' as const, acceptedRegressions }), reason, approvedBy: 'OP',
       partial: false, commandRoot: downstreamFailure ? createResumeCommandRoot(root) : REPOSITORY_ROOT }, {
@@ -1868,6 +1883,9 @@ async function runGateWaiveCase(scenario: ReleaseSimRigScenario, item: ReleaseSi
     : await runGraph(RELEASE_GRAPH, { resumeRunId: runId, fromNodeId: 'gate', input,
       releaseWaiver: { ...waiver, requestedRegressions: ownerWaived ? [] : acceptedRegressions }, pinChildUniverse: true, quiet: true, eventBus,
       deps: { root, runBash, log: capture } });
+  if (item.expect.status === 'done') {
+    resumed = await resumePastWinSignedUpload(resumed, { root, deps: { root, runBash, log: capture }, eventBus });
+  }
   let secondWaiverRejected = true;
   if (item.unmeasuredGateShape) {
     try { secondWaiverRejected = releaseResumeWaiver(resumed, { from: 'gate', waive: 'gate', reason }) === undefined; }
@@ -2709,11 +2727,10 @@ async function runCase(scenario: ReleaseSimRigScenario, item: ReleaseSimRigCase,
   }
 
   if (item.mode === 'cut-tip-moved-after-resume') {
-    let beforeNode = 0;
     const simulatedStop = new Error('simulated runner stop after cut');
     try {
       await runGraph(RELEASE_GRAPH, { runId, input: scenario.input, pinChildUniverse: true, quiet: true, eventBus,
-        deps: { root, runBash, log: capture, beforeNode: () => { if (++beforeNode === 2) throw simulatedStop; } } });
+        deps: { root, runBash, log: capture, beforeNode: () => { if (nodeTimings['cut-branch']) throw simulatedStop; } } });
     } catch (error) {
       if (error !== simulatedStop) throw error;
     }
@@ -2745,8 +2762,11 @@ async function runCase(scenario: ReleaseSimRigScenario, item: ReleaseSimRigCase,
   }
 
   // Initial runs have no releaseCommandSource (the runner only accepts it on resume); all node shell work is intercepted here.
-  const state = await runGraph(RELEASE_GRAPH, { runId, input: scenario.input, pinChildUniverse: true, quiet: true, eventBus,
+  let state = await runGraph(RELEASE_GRAPH, { runId, input: scenario.input, pinChildUniverse: true, quiet: true, eventBus,
     deps: { root, runBash, log: capture } });
+  if (item.expect.status === 'done') {
+    state = await resumePastWinSignedUpload(state, { root, deps: { root, runBash, log: capture }, eventBus });
+  }
   const path = state.path;
   const visited = new Set([...path, ...Object.values(state.fanOuts ?? {}).flatMap((fanout) => Object.keys(fanout.branches))]);
   recordObservedEdges(path, ledgerEvents);

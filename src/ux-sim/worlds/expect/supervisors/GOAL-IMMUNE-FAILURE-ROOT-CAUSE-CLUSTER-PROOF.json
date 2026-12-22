@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-IMMUNE-FAILURE-ROOT-CAUSE-CLUSTER-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Distinct targets share a council row with separate incident and report counts."
+    },
+    "supervisors/GOAL-IMMUNE-FAILURE-ROOT-CAUSE-CLUSTER-PROOF-unsigned": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Derived signatures tolerate run numbers and remain isolated from explicit keys and other kinds."
+    },
+    "supervisors/GOAL-IMMUNE-FAILURE-ROOT-CAUSE-CLUSTER-PROOF-closure": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "The open cluster excludes closed and future receipts and tracks recurrence."
+    }
+  }
+}

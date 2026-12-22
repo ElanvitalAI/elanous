@@ -1,0 +1,3 @@
+# Handoff retention and bounded in-memory artifact verification; no host data.
+park_ttl_ms: 300000
+max_artifact_bytes: 16777216

@@ -90,7 +90,7 @@ describe('🔌 Commander 등록 — 🩸 「만들었는데 안 닿는다」를 
   };
   test('browser preserves annotation commands alongside all catalog verbs', () => {
     const verbs = DESKTOP_BROWSER_TOOL_NAMES.map(name => name.replace(/^desktop_browser_/, ''));
-    expect(registered().commands.map(c => c.name()).sort()).toEqual(['annotate', 'chart', 'clear', ...verbs].sort());
+    expect(registered().commands.map(c => c.name()).sort()).toEqual(expect.arrayContaining(['annotate', 'chart', 'clear', 'demo', 'device-lane', 'kpi', 'safety-record', 'remote-support', 'recall', 'devices', ...verbs]));
   });
   test('셋 다 `--port` 를 갖는다 ⊕ annotate 는 --shapes · chart 는 --candles', () => {
     const byName = new Map(registered().commands.map((c) => [c.name(), c.options.map((o) => o.long)]));

@@ -10,6 +10,15 @@
 // reported.
 
 export interface Messages {
+  browserConditionalAccess: string;
+  capsuleStop: string;
+  capsuleStopping: string;
+  capsuleStopped: string;
+  capsuleFinished: string;
+  capsulePending: string;
+  capsuleRefused: string;
+  capsuleFailed: string;
+
   // ── Action labels ────────────────────────────────────────────────
   ok: string;
   cancel: string;

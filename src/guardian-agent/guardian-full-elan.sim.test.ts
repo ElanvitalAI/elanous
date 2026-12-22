@@ -20,6 +20,7 @@ import { discoverWorkers, type PaneRow, type RegistryWorkerRow } from '../kit/el
 import { buildWorkerCensus, type WorkerCensus } from '../worker/census.js';
 import { loadWorkerProfilePolicy } from '../worker/profile.js';
 import { runPulseElan } from '../kit/elan-resident/pulse.js';
+import { recordWorldEvents } from '../resource-ledger/resource-ledger.js';
 
 const T0 = Date.parse('2026-12-03T02:00:00.000Z');
 const at = (m: number) => new Date(T0 + m * 60_000);
@@ -41,7 +42,14 @@ function writeRes(catalog: unknown[], leases: unknown[]): void {
   mkdirSync(resRoot(), { recursive: true });
   writeFileSync(join(resRoot(), 'host-catalog.json'), JSON.stringify(catalog));
   writeFileSync(join(resRoot(), 'leases.json'), JSON.stringify(leases));
+  // HOSTNAME-LITERALS-GHOST-HOSTS (#45499): a cloud alias enters the VM catalog only with an approved burst row in the world ledger.
+  // This world registers its synthetic cloud hosts there; nothing is read from the live world.
+  const cloud = (catalog as Array<{ host: string; kind?: string }>).filter(h => h.kind === 'cloud');
+  if (cloud.length) recordWorldEvents(cloud.map(h => ({ event: 'world-actor' as const, at: new Date(T0).toISOString(), by: 'sim-guardian',
+    actor: { id: `vm:${h.host}`, kind: 'vm' as const, mode: 'owner' as const, registered: true, host: h.host,
+      meta: { roles: ['burst'], health: 'healthy', paid: true, paidApproved: true } } })), worldFacts().ledgerPath!);
 }
+const worldFacts = () => ({ ledgerPath: join(dir, 'world.jsonl'), policyFile: join(dir, 'facts.json') });
 // the census the way liveWorkerCensus joins it — the pool lists the bound hands with no pane · the discovery gives them their pane
 function census(l: HandLedgers | null, now: Date): WorkerCensus | null {
   if (!l) return null;
@@ -63,6 +71,7 @@ function deps(w: World, now: Date): PulseDeps {
     beat: () => {},
     resRoot: () => resRoot(), cloudStates: () => w.cloud, census: () => census(w.ledgers, now),
     spawnElan: (template, goal) => { w.spawns.push({ template, goal }); return { ok: true, line: `pid ${1000 + w.spawns.length}` }; },
+    worldFacts: worldFacts(),
     stageCap: (stage) => w.caps[stage] ?? null,
     stageQueue: (stage) => (w.queues ?? { test: 6, impl: 6 })[stage] ?? null,
     ...(w.lanes ? { stageHosts: (stage: string) => w.lanes?.[stage] ?? null } : {}),

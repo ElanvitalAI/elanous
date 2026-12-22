@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/OP-CEO-TICK-DEADLINE": {
+      "expect": "green",
+      "greenSince": "2026-12-21 OP-CEO-TICK-DEADLINE",
+      "reason": "The OP CEO tick (buildLiveTick → runCeoTick) ends inside the 150 s tick deadline when every external call hangs to its bound, never starts a call under 2 s left or a worktree removal under 20 s left, and always leaves one ceo-ticks row plus the decision-ledger row; with the deadline disabled the same checker reports violations."
+    }
+  }
+}

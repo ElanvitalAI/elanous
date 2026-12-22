@@ -1,0 +1,13 @@
+schema: 1
+world: desktop
+facts:
+  account_ref: synthetic-window-handle
+scenarios:
+  - id: CRED-VAULT-FILL-AFTER-CLOSE
+    module: src/ux-sim/sim-world/desktop/CRED-VAULT-FILL-AFTER-CLOSE.ts
+  - id: CRED-VAULT-FILL-AFTER-CLOSE-OPEN
+    module: src/ux-sim/sim-world/desktop/CRED-VAULT-FILL-AFTER-CLOSE.ts
+  - id: CRED-VAULT-FILL-AFTER-CLOSE-UNWRITABLE
+    module: src/ux-sim/sim-world/desktop/CRED-VAULT-FILL-AFTER-CLOSE.ts
+  - id: CRED-VAULT-FILL-AFTER-CLOSE-STARTED
+    module: src/ux-sim/sim-world/desktop/CRED-VAULT-FILL-AFTER-CLOSE.ts

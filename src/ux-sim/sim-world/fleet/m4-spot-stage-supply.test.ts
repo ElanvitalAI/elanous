@@ -10,7 +10,7 @@ import type { CapRow } from '../../../kit/gate-desk/capacity.js';
 
 test('seven reclaimed spots relaunch only after the hold', async () => {
   const root = mkdtempSync(join(tmpdir(), 'm4-reclaim-'));
-  const world = spotWorld(root, {
+  const world = spotWorld(root, { firstTries: 14,
     stageSlots: () => ({ stages: { test: { cap: 7, localRoom: 0, signalAgeMin: 0, kpi: { waitPerSlot: 40 } } } }), // 출처: #44281 — M4 장면 기대값(리터럴)
     prices: { 'aws-spot-r8g-2xl-a': 0.05, 'aws-spot-r8g-2xl-b': 0.05, 'aws-spot-r8g-2xl-c': 0.05 },
     stock: { 'aws-spot-r8g-2xl-a': 'nostock', 'aws-spot-r8g-2xl-b': 'nostock' },
@@ -254,7 +254,7 @@ const deskRows = (at: string, decision: 'refused' | 'approved' | null, needSlots
 
 test('GUARDIAN-SCALE-ON-DESK-REQUEST: a refused desk scale-up launches spots above the ready ones', async () => {
   const root = mkdtempSync(join(tmpdir(), 'desk-ask-'));
-  const world = spotWorld(root, { stageSlots: () => ({ stages: { land: { cap: 8, localRoom: 8, signalAgeMin: 0, kpi: { waitPerSlot: 5 } } } }) }); // 출처: 12-09 장면 — 단계 부족 0(리터럴)
+  const world = spotWorld(root, { firstTries: 14, stageSlots: () => ({ stages: { land: { cap: 8, localRoom: 8, signalAgeMin: 0, kpi: { waitPerSlot: 5 } } } }) }); // 출처: 12-09 장면 — 단계 부족 0(리터럴)
   try {
     world.setPressure(false);
     const base = world.deps();

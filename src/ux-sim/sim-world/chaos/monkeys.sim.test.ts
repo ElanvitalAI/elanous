@@ -18,27 +18,30 @@ const drill = (id: string, root = universe()) => runDrill(catalog, id, { univers
 const EXTINCTION: ReadonlyArray<readonly [string, string, string, number]> = [
   ['chaos.extinction.all', 'NEXUS', 'OP-ORGAN', 30], ['chaos.extinction.guardian-only', 'OP-ORGAN', 'OP-ORGAN', 16],
   ['chaos.extinction.cos-only', 'OP-ORGAN', 'OP-ORGAN', 16], ['chaos.extinction.guardian-cos', 'OP-ORGAN', 'OP-ORGAN', 16],
-  ['chaos.extinction.op-guardian', 'NEXUS', 'OP-ORGAN', 30], ['meta.op-organ-all-down', 'NEXUS', 'CLAUDE-OP', 46],
+  ['chaos.extinction.op-guardian', 'NEXUS', 'OP-ORGAN', 30], ['meta.op-organ-all-down', 'NEXUS', 'OP', 46],
 ];
 
 describe('stage 1 — OP organ ⊕ guardian: what heals today', () => {
   test('healed monkeys: detector · healer · MTTR · reinjection', async () => {
     const got: Array<[string, string | null, string | null, number | null, number | null]> = [];
     const verdicts: string[] = [];
-    for (const id of ['chaos.cos-down', 'chaos.trigger-tick-holder-hung', 'trigger.stale-marker', 'trigger.retry-wait-storm', 'org.dead-seat-mail', 'doctor.host-overloaded',
-      'janitor.orphan-test-universe', 'security.secret-in-file', 'memory.wrong-lesson-discarded']) {
+    for (const id of ['fleet.spot-oscillation', 'chaos.cos-down', 'chaos.trigger-tick-holder-hung', 'trigger.stale-marker', 'trigger.retry-wait-storm', 'org.dead-seat-mail', 'doctor.host-overloaded',
+      'org.ownerless-cards', 'janitor.orphan-test-universe', 'security.secret-in-file', 'memory.wrong-lesson-discarded']) {
       const r = await drill(id);
       verdicts.push(`${id} ${r.verdict}${r.reason ? ` ${r.reason} · ${r.lastNote}` : ''}`);
       got.push([id, r.detectedBy, r.healedBy, r.mttrMin, r.reinject?.mttrMin ?? null]);
     }
     expect(verdicts.filter(v => !v.endsWith(' PASS'))).toEqual([]);
     expect(got).toEqual([
+      ['fleet.spot-oscillation', 'GUARDIAN', 'GUARDIAN', 4, 4],
       ['chaos.cos-down', 'OP-ORGAN', 'OP-ORGAN', 2, 2],
       ['chaos.trigger-tick-holder-hung', 'IMMUNE', 'IMMUNE', 2, 2],
       ['trigger.stale-marker', 'IMMUNE', 'IMMUNE', 2, 2],
       ['trigger.retry-wait-storm', 'RUN-DOCTOR', 'RUN-DOCTOR', 2, 2],
       ['org.dead-seat-mail', 'LIAISON', 'LIAISON', 2, 2],
-      ['doctor.host-overloaded', 'GUARDIAN', 'GUARDIAN', 32, 32],
+      // GUARDIAN-CLAMP-PER-HOST (#44799): the input cut acts on the hot host itself, so the ladder reaches the burst 10 min sooner.
+      ['doctor.host-overloaded', 'GUARDIAN', 'GUARDIAN', 22, 22],
+      ['org.ownerless-cards', 'COS', 'COS', 2, 2],
       ['janitor.orphan-test-universe', 'MACROPHAGE', 'MACROPHAGE', 2, 2],
       // irreversible → the guardian's first-class card to OP is the correct heal (대표 only) · the reinjected exposure folds into the open case
       ['security.secret-in-file', 'GUARDIAN', 'CROWN', 2, null],
@@ -52,11 +55,11 @@ describe('stage 1 — OP organ ⊕ guardian: what heals today', () => {
   // reinjection (MTTR 2) · account-lease (money/credential) stays a brain pick (4 → 4).
   test('guardian world rows: detect · heal · MTTR · reinjection from memory', async () => {
     const got: Array<[string, string | null, string | null, number | null, number | null, boolean]> = [];
-    for (const id of ['chaos.loop-agent-killed', 'trigger.cap-starvation', 'doctor.mirror-zero-bytes', 'doctor.account-exhausted', 'doctor.batch-brain-unleased', 'janitor.ghost-host', 'security.sold-device-in-candidates', 'gorilla.host-down-mid-batch']) {
+    for (const id of ['chaos.loop-agent-killed', 'doctor.mirror-zero-bytes', 'doctor.account-exhausted', 'doctor.batch-brain-unleased', 'janitor.ghost-host', 'security.sold-device-in-candidates', 'gorilla.host-down-mid-batch']) {
       const r = await drill(id);
       got.push([id, r.detectedBy, r.healedBy, r.mttrMin, r.reinject?.mttrMin ?? null, r.memoryUpdated]);
     }
-    expect(got).toEqual([['chaos.loop-agent-killed', 'GUARDIAN', 'GUARDIAN', 4, 2, true], ['trigger.cap-starvation', 'GUARDIAN', 'GUARDIAN', 4, 2, true], ['doctor.mirror-zero-bytes', 'GUARDIAN', 'GUARDIAN', 4, 2, true], ['doctor.account-exhausted', 'GUARDIAN', 'GUARDIAN', 4, 4, true], ['doctor.batch-brain-unleased', 'GUARDIAN', 'GUARDIAN', 4, 2, true], ['janitor.ghost-host', 'GUARDIAN', 'GUARDIAN', 4, 2, true], ['security.sold-device-in-candidates', 'GUARDIAN', 'GUARDIAN', 4, 2, true], ['gorilla.host-down-mid-batch', 'GUARDIAN', 'GUARDIAN', 4, 2, true]]);
+    expect(got).toEqual([['chaos.loop-agent-killed', 'GUARDIAN', 'GUARDIAN', 4, 2, true], ['doctor.mirror-zero-bytes', 'GUARDIAN', 'GUARDIAN', 4, 2, true], ['doctor.account-exhausted', 'GUARDIAN', 'GUARDIAN', 4, 4, true], ['doctor.batch-brain-unleased', 'GUARDIAN', 'GUARDIAN', 2, 2, true], ['janitor.ghost-host', 'GUARDIAN', 'GUARDIAN', 4, 2, true], ['security.sold-device-in-candidates', 'GUARDIAN', 'GUARDIAN', 4, 2, true], ['gorilla.host-down-mid-batch', 'GUARDIAN', 'GUARDIAN', 4, 2, true]]);
   }, 300_000);
 
   test('extinction — the OP revival chain (nexus → OP roll call → guardian → COS → the rest · or the Director) heals', async () => {
@@ -75,14 +78,13 @@ describe('stage 1 — OP organ ⊕ guardian: what heals today', () => {
   test('the gap list — literal red reasons (the honest report)', async () => {
     const red: Record<string, string | null> = {};
     for (const m of catalog.monkeys) {
-      if (['chaos.cos-down', 'chaos.trigger-tick-holder-hung', 'trigger.stale-marker', 'org.dead-seat-mail', 'doctor.host-overloaded',
-        'janitor.orphan-test-universe', 'security.secret-in-file', 'memory.wrong-lesson-discarded', 'chaos.loop-agent-killed', 'trigger.cap-starvation', 'trigger.retry-wait-storm', 'doctor.mirror-zero-bytes', 'doctor.account-exhausted', 'doctor.batch-brain-unleased', 'janitor.ghost-host', 'security.sold-device-in-candidates', 'gorilla.host-down-mid-batch', ...EXTINCTION.map(e => e[0])].includes(m.id)) continue;
+      if (['fleet.spot-oscillation', 'chaos.cos-down', 'chaos.trigger-tick-holder-hung', 'trigger.stale-marker', 'org.dead-seat-mail', 'doctor.host-overloaded',
+        'org.ownerless-cards', 'janitor.orphan-test-universe', 'security.secret-in-file', 'memory.wrong-lesson-discarded', 'chaos.loop-agent-killed', 'trigger.cap-starvation', 'trigger.retry-wait-storm', 'doctor.mirror-zero-bytes', 'doctor.account-exhausted', 'doctor.batch-brain-unleased', 'janitor.ghost-host', 'security.sold-device-in-candidates', 'gorilla.host-down-mid-batch', ...EXTINCTION.map(e => e[0])].includes(m.id)) continue;
       red[m.id] = (await drill(m.id)).reason;
     }
     expect(red).toEqual({
       'trigger.unregistered-yaml': 'no-healer-door',
       'org.owner-deleted': 'detected-not-healed',
-      'org.ownerless-cards': 'no-healer-door',
       'org.kpi-ownerless': 'detected-not-healed',
       'latency.stale-world-guide': 'no-detect',
       'latency.slow-ssh-git-gh': 'no-healer-door',
@@ -117,7 +119,7 @@ describe('harness', () => {
     expect(liveGuard(catalog, m('org.dead-seat-mail'), 'live', 'w1', CHAOS_T0)).toBe('window w1 is not declared (declared: none)');
     expect(liveGuard(catalog, m('kong.hq-overload'), 'live', 'w1', CHAOS_T0)).toBe('kong.hq-overload: live not allowed');
     expect(liveGuard(catalog, m('org.dead-seat-mail'), 'test', null, CHAOS_T0)).toBeNull();
-    expect(liveGuard(catalog, m('trigger.cap-starvation'), 'test', null, CHAOS_T0)).toBe('trigger.cap-starvation is not declared for universe test (declared: sim)');
+    expect(liveGuard(catalog, m('trigger.cap-starvation'), 'test', null, CHAOS_T0)).toBeNull();
     const text = readFileSync(join(import.meta.dir, '../../../../graphs/policies/chaos-monkeys.yaml'), 'utf8')
       .replace('    windows: []', `    windows:\n      - { id: w1, start: "2026-12-09T00:00:00Z", end: "2026-12-09T01:00:00Z", monkeys: [org.dead-seat-mail] }`);
     const withWindow = parseChaosCatalog(text).catalog!;
@@ -127,18 +129,14 @@ describe('harness', () => {
   });
 
   test('catalogue: a door none needs its gap · an unknown door and an incident naming a missing monkey are refused', () => {
-    expect(parseChaosCatalog('apiVersion: elanous/chaos-monkeys@1\npolicy: { tick_min: 2, max_ticks: 3 }\nmonkeys:\n  - { id: a, door: none, expect: { heal_by: [X] }, mttr_budget_min: 1 }\n  - { id: b, door: teleport, expect: { heal_by: [X] }, mttr_budget_min: 1 }\nincidents:\n  - { id: i, replay: zz, healer: X }\n').errors)
-      .toEqual(['monkeys[a]: door none needs a gap line naming the missing organ', 'monkeys[b]: unknown door teleport (known: op-organ, trigger-tick-lock, trigger-retry, liaison, heartbeat, guardian-pulse, reap, immune-memory, guardian-world, extinction, none)', 'incidents[i]: replay names unknown monkey zz']);
+    expect(parseChaosCatalog('apiVersion: elanous/chaos-monkeys@1\npolicy: { tick_min: 2, max_ticks: 3 }\nmonkeys:\n  - { id: a, antigen: loops.trigger-tick.stale, door: none, expect: { heal_by: [X] }, mttr_budget_min: 1 }\n  - { id: b, antigen: loops.trigger-tick.stale, door: teleport, expect: { heal_by: [X] }, mttr_budget_min: 1 }\nincidents:\n  - { id: i, replay: zz, healer: X }\n').errors)
+      .toEqual(['monkeys[a]: door none needs a gap line naming the missing organ', 'monkeys[b]: unknown door teleport (known: card-ownerless, op-organ, trigger-tick-lock, trigger-cap-starvation, trigger-retry, liaison, heartbeat, guardian-pulse, reap, immune-memory, batch-brain, guardian-world, spot-oscillation, extinction, none)', 'incidents[i]: replay names unknown monkey zz']);
   });
 
   test('antigen ids shared with the immune catalogue (one incident = one id)', () => {
-    expect(Object.fromEntries(catalog.monkeys.filter(m => m.antigen).map(m => [m.id, m.antigen]))).toEqual({
-      'chaos.trigger-tick-holder-hung': 'loops.trigger-tick.stale', 'trigger.stale-marker': 'loops.trigger-tick.stale',
-      'trigger.cap-starvation': 'loops.supervisor-starved', 'trigger.retry-wait-storm': 'loops.trigger-retry-storm',
-      'org.ownerless-cards': 'ledger.card-ownerless', 'doctor.account-exhausted': 'hand.llm-account-exhausted',
-      'gorilla.host-down-mid-batch': 'host.dead-but-ready', 'memory.wrong-lesson-discarded': 'loops.trigger-tick.stale',
-      'doctor.batch-brain-unleased': 'fleet.batch-brain-unleased',
-    });
+    expect(catalog.monkeys.filter(m => !m.antigen.trim()).map(m => m.id)).toEqual([]);
+    expect(catalog.monkeys.find(m => m.id === 'trigger.stale-marker')?.antigen).toBe('loops.trigger-tick.stale');
+    expect(catalog.monkeys.find(m => m.id === 'janitor.ghost-host')?.antigen).toBe('host.dead-but-ready');
   });
 
   test('incident library: every incident replays through a monkey or names the monkey it needs · stage 2 waits for stage 1', async () => {

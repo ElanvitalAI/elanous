@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SUBAGENT-MEMORY-IN-ENVELOPE": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A finished subagent goal reports the largest resident memory of the shared batch process seen while it ran."
+    },
+    "fleet/SUBAGENT-MEMORY-WORKTREE-BODY": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A code goal in a worktree has no child pid; its memory is the shared process too."
+    }
+  }
+}

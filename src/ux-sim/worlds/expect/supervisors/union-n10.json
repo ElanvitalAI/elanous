@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-M5-UNION-N10-HOSTS3-PROOF": {
+      "expect": "green",
+      "reason": "Ten distinct workers across three hosts issue one receipt.",
+      "greenSince": "2026-12-22"
+    },
+    "supervisors/GOAL-M5-UNION-N10-HOSTS3-HOST-LOSS": {
+      "expect": "green",
+      "reason": "Two available hosts cannot satisfy the three-host contract.",
+      "greenSince": "2026-12-22"
+    },
+    "supervisors/GOAL-M5-UNION-N10-HOSTS3-DUPLICATE": {
+      "expect": "green",
+      "reason": "Repeated worker identities cannot satisfy ten members.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

@@ -515,7 +515,7 @@ Commands:
   open <board> [version]                                   Open a board in a new pane: release-board
   loop                                                     Loop agents in els: open <agent> [--ws W] (its live view tab in its space · restored after a restart) · close <agent> · ls (the kind=loop rows)
   overlay                                                  Floating elements over the els screen: open <element> · close <element|id> · ls
-  term [command...]                                        Popup terminal over the els screen: your shell, or a command (ctrl+b \` toggles · ctrl+b Esc hides · ctrl+b x closes)
+  term [command...]                                        Open, type into, read, or close a popup terminal
   element                                                  Elements as popup · tile · tab: open <kind> [--as] · frame <kind|id> <frame> · workbench · host
   obsidian [options]                                       Read-only Obsidian viewer in this pane: note list + markdown (vault = config obsidian.vault) · j/k Enter ⌫ · n new note · q quit
   files [dir]                                              Read-only file browser in this pane: list + preview · j/k Enter ⌫ . / · Enter = $PAGER · q quit
@@ -582,7 +582,7 @@ Commands:
   leader                                       은퇴한 리더 트리 명령
   pod                                          Pod 명령 Job — 하니스 없이 명령 하나를 돌리고 산출을 돌려받는다
   runs                                         실행 지문 조회
-  browser                                      🎨 봇이 모는 브라우저 페이지 «안»에 그린다 — 도형 · 캔들 차트 · 지우기
+  browser [options]                            Drive the desktop browser, manage profiles and annotate pages.
   questions                                    AskUserQuestion 대기를 조회하고 파일 답을 기록한다
   usage [options]                              계정마다 행으로 「지금 쓸 수 있는 것이 얼마나 남았나」를 본다 (크레딧 축 ≠ 구독 축)
   live                                         Live 상세 관측 스위치
@@ -614,6 +614,7 @@ Commands:
   loop                                         Inspect and control graph-backed loop agents
   def                                          Inspect supported YAML definitions
   land                                         Land graph — judge → land under judge-kingdom autonomy (shadow by default)
+  land-graph [options]                         Run one landing graph tick
   resource                                     자리별 루프 자원 관측 · 매시 자원 최적화 표(RESOURCE-OPT-HOURLY)
   card                                         Inspect task cards
   launch-head                                  발사 앞 머리 — 골이 Pod 로 가도 되는지 판정
@@ -631,6 +632,10 @@ Commands:
   work                                         PULL work: claim your next READY cell
   pulse                                        OP structural pulse — phase · rhythm · gaps · burst (replaces the pinned standing goal)
   phase                                        OP phase ledger — one desired row (CEO «가속» · 숫자) every supervisor converges on · observed ⊕ capacity · COS calibration (sim-world) → OP decision
+  readiness                                    Resource readiness policy
+  ops-value                                    Operating values (hand ceilings · active pool · mix shares …) — the ledger overlay on the YAML default · one audited write door, never a PR
+  capsule                                      Capsule workspace lifecycle
+  fail                                         Submit and track failures owned by RECOVERY
   risk                                         Risk-phase protocol (COS) — when the speed drops: one precise snapshot · one report request to every sub-coordinator · one observe-only dry-run · one diagnosis card to OP
   recipe                                       Recipe book — signal → check → device → manual fix (graphs/recipes · read only)
   coach                                        Coach action ledger — what the coach did outside eln OP (rides the OP WORLD block)
@@ -639,18 +644,24 @@ Commands:
   signal                                       Elan signals — post a need · status · result to the shared board; the owner comes from the world guide
   route                                        Route work to resources from the world registry (no fixed lists)
   brain                                        Brain door (수호자 두뇌 공급): which brain can think on which host now · one door for every consumer · failures feed it back
+  ai [options]                                 Connect your AI: a row per provider — what this computer already has (no value read) · sign in once · or enter a key
+  grant                                        Share your compute credit (e.g. a RunPod key) without handing anyone the key — COMPUTE-GRANT
   job                                          GATE-DESK (게이트 접수처) — submit a gate job and collect its receipt later: submit · status · collect · cancel (kinds: graphs/policies/job-kinds.yaml)
+  cli                                          Inspect CLI spawn cost
   hand                                         Hand folders (kit hand-workspace · graphs/policies/hand-workspace.yaml): one root per host, <root>/<SEAT>/{work,tmp,logs,worktrees}
   policy                                       Policy packs (graphs/policies/*.yaml ⊕ live overlay) — llm-accounts: credits · caps · route order · levels · phases · overrides
   alloc                                        ALLOCATION-BUDGET — LLM·머신 할당(신원·목적·기간·실사용) ⊕ 예산 — 임대 장부 위
   hold                                         HOLD ledger — a HOLD is an object {id · owner · cells · reason · expiry · unlock}; unregistered HOLDs surface to OP after 30 min
   qa                                           Question ⊕ answer ledger (✋ · blocks · mail · judge · land — read-only view) and its retro
+  pipeline                                     Pipeline checks (supply · implement · gate · review · land · rail · health)
   fed                                          Federation state ledger (fed-state) — state answers without mail
+  world-phase                                  World phase fact (world.phase · graphs/policies/world-phase.yaml) — the rail gate reads it
   directive                                    Turn instructions into Linear issues
   connector                                    External task connectors
   storyboard                                   스토리보드 정본 검사 · MD 생성
   python                                       elanous 가 쓰는 파이썬(해석 · 점검 · elanous venv 셋업) — RFC-doctor-fix-build-toolchain-and-python-by-distro
   rail                                         rail stage ledger — every install · rollback · self-update · update-all as one request row (actor · why · host) and one result row
+  desktop                                      The Elanous desktop app on this computer
   self-update|update [options]                 설치본은 릴리스로, 체크아웃은 깨끗한 체크아웃으로 갱신 · --auto 는 캐너리 자동 판단, --auto on|off|status 는 기존 자동 갱신 서비스 관리
   measure-fabric-arc-ab                        Fabric 분해 아크의 축소/전체 그라운딩 A/B를 관측하고 표와 JSON 결과를 낸다
   mcp                                          MCP (Model Context Protocol) server / client integration
@@ -678,6 +689,7 @@ Commands:
   context                                      외부 에이전트 맥락 이벤트
   coord                                        조율 채널 맥락 원장
   incident                                     Codified P0/P1 emergency incident mode (open · assign · report · close · status)
+  case                                         Case ledger verbs (incident resolve)
   self                                         Self-awareness memory — 외부 도구(Claude Code/Codex)가 구현/변경 이력을 elanous 기억에 주입·회상
   factcheck [options] <query...>               팩트체크 — 내부(발송 리포트/대화) 먼저 검색 → 없으면 외부(X/레딧/웹) 에스컬레이션
   provider|providers                           Show the currently active LLM provider + model + auth status
@@ -690,7 +702,7 @@ Commands:
   guardian                                     크론 수호자 그림자 관측(기존 크론·알림 무변경)
   review <pr> [extra...]                       Review a PR on the reviewer graphs/policies/review-mix.yaml picks (terra | claude-acp by PR number · the other half when one is blocked · grok when both are and <70% · never GLM), then the guardian's route for that engine. Prints every skip/refusal reason. Extra args go to \`self review\`.
   res                                          RES 왕국 — 정책(단일 원본) · 수호자 순찰 · 그림자 비교 · 판단 캡슐
-  watch                                        Watch the watchers: heartbeats, DEAD/BLIND/BROKEN verdicts, deduped OP cards
+  watch                                        Save watch promises and monitor watcher heartbeats
   intake                                       바깥 사실·문서를 elanous 현재와 대조하거나 태스크로 받는다
   logs [options]                               전 서피스 로그 조회/실시간 tail (adb logcat 동형) — level/surface/category/grep 필터
   turn                                         턴 생애 관측 — 조회 전용
@@ -705,16 +717,20 @@ Commands:
   lesson                                       교훈 · 재발 로컬 원장
   directives                                   사람 발화 로컬 색인·검색·내보내기
   fleet                                        멀티 elanous 인스턴스 통합 뷰(READ-ONLY 연합) — 등록 인스턴스·보유 스토어 매트릭스. \`logs instances\` 일반화(kubectl get nodes 등가). 연합 조회는 \`session list --all-instances\` 등.
+  receipt                                      Receipt ledger (land-graph/receipts.jsonl) — one write door per receipt row
   copilot                                      Copilot goal conductor — one goal → done-when with receipts, any mix of bodies (Elanous · codex · claude · agy)
   ops                                          운영 관측·수복 — 미션·태스크·계약 루프·오케스트레이터 상태와 카드 기반 heal. --json 프로그래매틱.
   catalog                                      서명된 LLM 모델 카탈로그 관리
+  host                                         호스트 읽기 문(host@1) — 물리·VM·스팟·Pod 한 줄 모양 · 원장 하나(수호자 기록) · 읽기 전용
   hosts                                        원격 호스트 설치본(installedSha) 원장
+  auth                                         Sign in through the Elanous browser
+  body                                         Subscription bodies on hosts (agy · claude · grok) — sign-in door
   org                                          Declarative organization: seats · roles · spaces · duties (federation.yaml org:)
   rnr                                          R&R map (책임 지도) — A·R·D·C·I per domain, from graphs/policies/liaison-map.yaml rnr
   federation                                   federation.yaml — the one declaration of hosts · spaces · seats · loops · services: export · up · lint
   bus                                          OP context bus — one typed append-only stream Claude OP and eln OP both read and write (ceo-request · decision · commitment · status · handoff · opinion · consult)
   proxy                                        CEO proxy principal (CLAUDE-OP): grant once from your own terminal · status · revoke
-  app                                          Validate and build local app sources
+  app                                          Validate, build and share local apps
   outputs                                      산출물 원장 조회 (읽기 전용)
   publish                                      external-markdown 게시 라이프사이클 — 만료 게시물 GC(S3 콜드 백업·삭제 아님)
   env                                          환경 감지
@@ -723,7 +739,7 @@ Commands:
   keys [options] [context]                     Print all keybindings + slash commands. Optional context filter.
   finance                                      Native finance/investment logic (SSOT) — skill thin-client 진입점
   config                                       Inspect and edit ~/.config/elanous/config.json
-  mission [options]                            Run a stateless Codex/Claude mission and exchange replies by missionId
+  mission [options]                            Run a stateless agent mission and exchange replies by missionId
   tasks|task                                   TOX 태스크 조회 및 승인 · TASK-AGENT 과제 넘기기(hand)
   brief                                        대표 브리핑 항목 원장과 슬롯 발송
   burst-board [options]                        Burst Board — calm ↔ burst resource board (live · --replay demo · prewarm)
@@ -736,6 +752,8 @@ Commands:
   organs                                       Organs — Elan teams at work (the Work board)
   autopilot                                    Session autopilot (seat goal)
   announce                                     Federation announces — how far each seat took one in (uptake levels)
+  chaos                                        Chaos army — inject org/trigger/host faults and measure who heals and how fast (CHAOS-ARMY-HARNESS)
+  immune                                       Immune system observations
   commitment                                   Commitment ledger (beta) — list commitments and close them done or blocked with evidence
   statusline                                   Check and preview your status-line definition (statusline.yaml)
   shell-init <shell>                           Print optional shell integration for command-line suggestions

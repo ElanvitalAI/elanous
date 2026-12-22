@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/WORKER-WORKTREE-ON-DATA-DISK": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Both fixed workers create and use data-disk worktrees, with observable fallback when the disk is absent or read-only."
+    }
+  }
+}

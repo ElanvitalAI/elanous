@@ -1,3 +1,4 @@
+import { brainTokenPath } from '../kit/compute-grant/worker-local.js';
 import { readSearchJson } from '../graph-runner/capability-providers/search-web-deadline.js';
 import { readFileSync } from 'node:fs';
 import { loadGrantPolicy } from '../kit/compute-grant/policy.js';
@@ -15,7 +16,7 @@ export function spotSearchUrl(): string | undefined {
 }
 
 export const spotSearchTransport = {
-  token: () => readFileSync('/run/elanous/brain-token', 'utf8').trim(),
+  token: () => readFileSync(brainTokenPath(), 'utf8').trim(),
   send: (request: Request) => fetch(request),
 };
 

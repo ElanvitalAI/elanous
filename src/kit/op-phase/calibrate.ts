@@ -14,7 +14,8 @@ import { diffSig } from './delegate.js';
 const MIN = 60_000; // not-policy: one minute in ms (unit conversion)
 
 /** One hourly verdict row of the throughput controller ({stateRoot}/loops/throughput-controller.jsonl · rows with `verdict`). */
-export interface VerdictRow { readonly at: string; readonly verdict: string; readonly landedByLane?: import('../../fed-state/main-landings.js').LandingLanes; readonly lands: number | null; readonly greens: number | null }
+export interface VerdictRow { readonly at: string; readonly verdict: string; readonly landedByLane?: import('../../fed-state/main-landings.js').LandingLanes; readonly lands: number | null; readonly greens: number | null;
+  /** where the numbers were read (absent = the controller's own row) */ readonly source?: string }
 export type Knobs = Record<string, Record<string, number>>;
 
 export interface CalibrateInput {

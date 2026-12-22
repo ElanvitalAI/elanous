@@ -77,8 +77,10 @@ async function ask(executable: string, root: string, input: string, sessionId?: 
   const env: NodeJS.ProcessEnv = { ...process.env, ELANOUS_LLM_PROVIDER: 'auto' };
   delete env.ELANOUS_TEST_FAKE_LLM;
   delete env.ELANOUS_LLM_MODEL;
+  const isScriptFixture = /\.(?:ts|tsx|js|mjs|cjs)$/i.test(executable);
   const child = spawnElanousBun(args, {
-    executable, stateDir: root, cwd: root, env,
+    ...(isScriptFixture ? { bin: executable } : { executable }),
+    stateDir: root, cwd: root, env,
     stdin: 'pipe', stdout: 'pipe', stderr: 'pipe', timeout: 120_000,
   });
   child.stdin.end();

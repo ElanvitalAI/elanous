@@ -11,6 +11,7 @@
 // HITL(제1원칙): 코딩은 자율, PR open 은 approvePr 게이트(대표 승인·draft 기본). 실패 시 worktree 는
 // 보존(검사용). 관측 = self-implement.* 카테고리.
 
+import { atLeast } from '../worker/work-limits.js';
 import { decideGateFailureDisposition, GATE_TIMEOUT_UNMEASURED_MERGE_REASON, isTimeoutOnlyUnmeasuredGate, postSyncGateObservation, postSyncGatePolicy, postSyncTimeoutOnly, type PostSyncStatus } from './orchestrator-gate-policy.js';
 import { changedFileIsInsideDeclaredTarget, DECLARED_SCOPE_OUTSIDE_NAME_CAP, declaredPathsFromGoalDocumentText, declaredPremiseScopePaths, declaredScopeDiffObservation, declaredScopeUnmadeLine, detectDeclaredScopeDiff, isHarnessGeneratedGoal, isHarnessTempArtifact, normalizeDeclaredScopePath, revertGuardTargetPaths } from './declared-scope-diff.js';
 import { baselineObservationSource, classifyObservationMeasurement, type ObservationMeasurementBasis } from './observation-measurement.js';
@@ -923,7 +924,7 @@ export interface SelfImplementSeams {
    *  escalateTier(#2) — sol 단일 승급으로 재시도하고 seam 이 그 대상을 honor한다. */
   /** ⚠️ `runId` 는 **필수**(리뷰 should-fix) — 오케스트레이터가 항상 보장하므로 옵셔널로 두면 새 seam
    *  구현이 전파를 조용히 빠뜨릴 수 있다. 필수로 선언해 컴파일 시점에 막는다. */
-  implement: (ctx: { retryMultiplier?: number; sessionId?: string; cwd: string; feature: string; /** 하니스가 워크트리에 깔아 둔 경로(워크트리 상대) — «자식의 변경» 판정에서 뺀다. PR 에는 그대로 실린다. */ harnessSeededPaths?: readonly string[]; documentReferences?: readonly DocumentReferenceStatus[]; escalateTier?: EscalateTier; childLlm?: ChildLlmSelection; signal?: AbortSignal; runId: string; shardIdentity?: RunShardIdentity; /** Execute judge only: raw PTY delta arrives every poll and must never render on a parent surface. */ onProgress?: (delta: string) => void; /** Parent-surface only: sparse boundary, supervision, and frame-stall progress lines. */ onSurfaceProgress?: (line: string) => void; onLifecycleScreenClassification?: (classification: LifecycleScreenComparison) => void; onSupervisorInput?: (text: string, updateDelivery?: (delivery: SupervisorDeliveryState, reason?: string) => void) => void; roundContext?: { round: number; effectiveMax: number; previousRoundFailure: string; landedSiblings?: { items: readonly { runId: string; shardId?: string; pieceIndex?: number; prNumber: number }[]; shownItems: number; totalItems: number; omittedItems: number; truncated: boolean } } }) => Promise<{ ok: boolean; summary: string; completionDisposition?: SelfImplementCompletionDisposition; /** ★ I-9 — 화면 **전체**에서 수확한 `EVIDENCE`/`RESULT` 줄. 미주입 시 `summary`(꼬리 2000자) 폴백(무회귀). */ evidenceTranscript?: string; /** 자식 화면에서 이미 센 도구 호출 횟수. 미주입은 모름이지 0이 아니다. */ toolCalls?: number; /** 자식 실행이 관측한 종결 상태. 미주입은 모름이지 false/0이 아니다. */ terminalStatus?: ImplementTerminalStatus }>;
+  implement: (ctx: { retryMultiplier?: number; sessionId?: string; cwd: string; feature: string; /** 하니스가 워크트리에 깔아 둔 경로(워크트리 상대) — «자식의 변경» 판정에서 뺀다. PR 에는 그대로 실린다. */ harnessSeededPaths?: readonly string[]; documentReferences?: readonly DocumentReferenceStatus[]; escalateTier?: EscalateTier; childLlm?: ChildLlmSelection; signal?: AbortSignal; runId: string; shardIdentity?: RunShardIdentity; /** Execute judge only: raw PTY delta arrives every poll and must never render on a parent surface. */ onProgress?: (delta: string) => void; /** Parent-surface only: sparse boundary, supervision, and frame-stall progress lines. */ onSurfaceProgress?: (line: string) => void; onLifecycleScreenClassification?: (classification: LifecycleScreenComparison) => void; onSupervisorInput?: (text: string, updateDelivery?: (delivery: SupervisorDeliveryState, reason?: string) => void) => void; roundContext?: { round: number; effectiveMax: number; previousRoundFailure: string; landedSiblings?: { items: readonly { runId: string; shardId?: string; pieceIndex?: number; prNumber: number }[]; shownItems: number; totalItems: number; omittedItems: number; truncated: boolean } } }) => Promise<{ ok: boolean; summary: string; abortReason?: ReturnType<typeof implementAbortClass>; completionDisposition?: SelfImplementCompletionDisposition; /** ★ I-9 — 화면 **전체**에서 수확한 `EVIDENCE`/`RESULT` 줄. 미주입 시 `summary`(꼬리 2000자) 폴백(무회귀). */ evidenceTranscript?: string; /** 자식 화면에서 이미 센 도구 호출 횟수. 미주입은 모름이지 0이 아니다. */ toolCalls?: number; /** 자식 실행이 관측한 종결 상태. 미주입은 모름이지 false/0이 아니다. */ terminalStatus?: ImplementTerminalStatus }>;
   /** Same-goal prior-run projection for rework diagnosis. Null distinguishes an unreadable ledger from an empty history. */
   priorRunsByGoalId?: (goalId: string, limit: number) => GoalPriorRuns | null;
   /** Authored goal document path recorded by the goal ledger; undefined means the provenance is unknown. */
@@ -1823,6 +1824,9 @@ export const DEFAULT_STEP_TIMEOUTS: StepTimeouts = {
   decomposition: 30_000,
 };
 
+// `stepTimeouts` stays as given: only rehearsals and tests pass it, to see a step run out of time.
+const implementStepMs = (): number => atLeast(DEFAULT_STEP_TIMEOUTS.implement / 60_000, 'body_wall_min') * 60_000;
+
 /**
  * Ephemeral loop TTL must cover the orchestrator's worst-case wall clock:
  * setup/terminal steps once, and implement→gate→review for the initial pass
@@ -1830,7 +1834,7 @@ export const DEFAULT_STEP_TIMEOUTS: StepTimeouts = {
  * caller overrides so the registry ceiling matches the run it describes.
  */
 export function loopTtlMin(opts: Pick<SelfImplementOptions, 'maxReworkRounds' | 'stepTimeouts'>): number {
-  const timeout = { ...DEFAULT_STEP_TIMEOUTS, ...(opts.stepTimeouts ?? {}) };
+  const timeout = { ...DEFAULT_STEP_TIMEOUTS, implement: implementStepMs(), ...(opts.stepTimeouts ?? {}) };
   const rounds = Math.max(0, opts.maxReworkRounds ?? 2) + 1;
   const setupAndTerminal = timeout.worktree + timeout.decomposition + timeout.merge + timeout.pr;
   const perRound = timeout.implement + timeout.gate + timeout.review;
@@ -5176,7 +5180,7 @@ async function runSelfImplementInner(
       state: launchOverlayState,
     }));
   }
-  const T: StepTimeouts = { ...DEFAULT_STEP_TIMEOUTS, ...(opts.stepTimeouts ?? {}) };
+  const T: StepTimeouts = { ...DEFAULT_STEP_TIMEOUTS, implement: implementStepMs(), ...(opts.stepTimeouts ?? {}) };
   const stepTimeout = s.withStepTimeout ?? withStepTimeout;
   const roundClassifications: LifecycleScreenComparison[] = [];
   let completionStatus: SelfImplementResult['completionStatus'];
@@ -8074,7 +8078,7 @@ async function runSelfImplementInner(
       finalizeSupervisorDeliveries('next-round-implement-not-ok');
       const abort = buildImplementAbortRecord(impl.summary, impl.terminalStatus);
       const progressLine = formatImplementAbortProgressLine(abort.reason, impl.toolCalls);
-      const implementAbortReason = impl.terminalStatus?.timedOut ? 'wallclock' : implementAbortClass(impl.summary);
+      const implementAbortReason = impl.terminalStatus?.timedOut ? 'wallclock' : impl.abortReason ?? implementAbortClass(impl.summary);
       observe('implement-abort-reason', {
         implementAbortReason,
         hasReason: progressLine !== IMPLEMENT_ABORT_PROGRESS_BASE,

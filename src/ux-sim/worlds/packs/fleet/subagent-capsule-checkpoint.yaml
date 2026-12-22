@@ -1,0 +1,9 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: GOAL-SUBAGENT-CAPSULE-CHECKPOINT-PROOF
+    module: src/ux-sim/sim-world/fleet/subagent-capsule-checkpoint.ts
+  - id: SUBAGENT-CAPSULE-CHECKPOINT-FINISHED
+    module: src/ux-sim/sim-world/fleet/subagent-capsule-checkpoint.ts
+  - id: SUBAGENT-CAPSULE-CHECKPOINT-LAST-FILE
+    module: src/ux-sim/sim-world/fleet/subagent-capsule-checkpoint.ts

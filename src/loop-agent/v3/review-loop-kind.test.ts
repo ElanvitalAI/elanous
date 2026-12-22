@@ -444,33 +444,34 @@ describe('review loop settle — same-head older results without a settle record
     expect(t.obs.kpi).toBe(0);
   });
 
-  test('a settle just before the hard deadline is checkpointed without running reclaim', async () => {
-    const pr = 51001; const head = headOf(pr);
+  test('a settle runs on its own reserve after the tick budget is spent · the next one is checkpointed once that is spent too', async () => {
+    const prs = [51001, 51002];
     const w = world([]);
-    w.save(pr, head, 'PASS');
     const state = w.state();
-    state.runs.push({ pr, head, reviewer: 'terra', startedAt: now.toISOString(), pid: null, token: 'finished-slot', log: '', attempt: 1 });
+    for (const pr of prs) {
+      w.save(pr, headOf(pr), 'PASS');
+      state.runs.push({ pr, head: headOf(pr), reviewer: 'terra', startedAt: now.toISOString(), pid: null, token: `slot-${pr}`, log: '', attempt: 1 });
+    }
     writeReviewLoopState(w.home, state);
-    const { budgetMs } = loadTickBudgetPolicy(w.card.id);
-    const deadline = now.getTime() + budgetMs;
+    const { budgetMs, settleReserveMs } = loadTickBudgetPolicy(w.card.id);
+    expect(settleReserveMs).toBeGreaterThan(0);
     let clock = now.getTime();
-    let released = 0;
+    const released: string[] = [];
     const deps: ReviewLoopDeps = {
       ...w.deps,
       nowMs: () => clock,
-      freeSlots: () => { clock = deadline - 1; return 8; },
-      release: () => { released++; clock += budgetMs; },
+      freeSlots: () => { clock = now.getTime() + budgetMs; return 8; },
+      release: token => { released.push(token!); clock += settleReserveMs!; },
     };
     const memory = fileAgentMemory(w.stateRoot, w.card.id, w.card.supervisor);
     const report = await tickAgent(w.card, createReviewLoopBody(w, deps), {
       memory, post: () => null, beat: () => {}, llm: null,
     }, now);
-    expect(clock).toBeLessThanOrEqual(deadline);
-    expect(released).toBe(0);
-    expect(report.acted).toEqual([]);
+    expect(released).toEqual(['slot-51001']);
     expect(report.deferred?.[0]).toContain('리뷰 정리 예산 소진 — 다음 틱');
-    expect(memory.readState().marks?.['review-loop:maintenance']).toBe('["settle","51001@0000c739abab"]');
-    expect(w.state().settled[k(pr, head)]).toBeUndefined();
+    expect(memory.readState().marks?.['review-loop:maintenance']).toContain('51002@');
+    expect(w.state().settled[k(51001, headOf(51001))]?.verdict).toBe('PASS');
+    expect(w.state().settled[k(51002, headOf(51002))]).toBeUndefined();
   });
 
   test('(a2) a same-head PASS result → settled with no triage file (the land graph clears PASS itself) · security finding → author card', async () => {
@@ -871,7 +872,8 @@ describe('REVIEW-POOL-NO-VERDICT — the body bounds no-result runs per key and 
     w.deps.logTail = () => JSON.stringify({ headCommit: head });
     w.save(pr, head, 'warn');
     await w.tick();
-    expect(w.state().headRuns?.['51405@0000c8cdcdcd']?.n).toBe(1);
+    // The stale run read nothing. Its key is shared by equal diffs, so a charge would hold the head the PR has now.
+    expect(w.state().headRuns?.['51405@0000c8cdcdcd']).toBeUndefined();
     expect((await w.tick()).planned).toEqual(['settle:51405@0000c8cdefef']);
     expect(w.started).toEqual([51405]);
   });
@@ -918,18 +920,27 @@ describe('REVIEW-POOL-NO-VERDICT — the body bounds no-result runs per key and 
     expect(w.started).toEqual([]);
   });
 
-  for (const source of ['land', 'train', 'judge', 'p0'] as const) test(`a ${source} wait on the old head is keyed by the PR's current head (its saved result settles it · no start)`, async () => {
+  for (const source of ['land', 'train', 'judge'] as const) test(`a ${source} wait on the old head is keyed by the PR's current head (its saved result settles it · no start)`, async () => {
     const pr = 51403; const oldHead = headOf(pr, 'cd'); const newHead = headOf(pr, 'ef');
     const w = world(source === 'land' ? [{ pr, head: oldHead }] : []);
     const wait = { pr, head: oldHead, since: now.toISOString(), trainAskedAt: now.toISOString() };
     if (source === 'train') w.deps.trainRequests = () => [wait];
     if (source === 'judge') w.deps.judgeRequests = () => [{ pr, head: oldHead, since: now.toISOString() }];
-    if (source === 'p0') w.deps.p0GreenWaits = () => [{ pr, head: oldHead, since: now.toISOString() }];
     const s = w.state(); s.headNow = { [String(pr)]: { old: oldHead, now: newHead, at: now.toISOString() } }; writeReviewLoopState(w.home, s);
     w.save(pr, newHead, 'warn');
     const { planned } = await w.tick();
     expect(w.started).toEqual([]);
     expect(planned).toContain(`settle:${k(pr, newHead)}`);
+  });
+
+  test('a P0 GREEN wait ends with its head: nothing is planned on the pushed head, which has no receipt of its own', async () => {
+    const pr = 51404; const oldHead = headOf(pr, 'cd'); const newHead = headOf(pr, 'ef');
+    const w = world([]);
+    w.deps.p0GreenWaits = () => [{ pr, head: oldHead, since: now.toISOString() }];
+    const s = w.state(); s.headNow = { [String(pr)]: { old: oldHead, now: newHead, at: now.toISOString() } }; writeReviewLoopState(w.home, s);
+    w.save(pr, newHead, 'warn');
+    const { planned } = await w.tick();
+    expect([w.started, planned]).toEqual([[], []]);
   });
 });
 

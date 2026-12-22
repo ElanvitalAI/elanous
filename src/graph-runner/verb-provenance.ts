@@ -1,6 +1,6 @@
 // A launch preference or runtime cannot establish which provider answered after fallback.
 // Keep the original unit evidence alongside this projection in both receipt formats.
-export function verbProvenance(kind: 'hand-tab' | 'child-harness', id: string | undefined, evidence: unknown) {
+export function verbProvenance(kind: 'hand-tab' | 'child-harness' | 'subagent', id: string | undefined, evidence: unknown) {
   const record = (value: unknown): value is Record<string, unknown> =>
     !!value && typeof value === 'object' && !Array.isArray(value);
   const brain = record(evidence) ? evidence.brain : undefined;

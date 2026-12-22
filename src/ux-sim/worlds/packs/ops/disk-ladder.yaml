@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: DISK-LADDER-100-200-300
+    module: src/ux-sim/sim-world/ops/disk-ladder.ts

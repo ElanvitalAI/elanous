@@ -24,6 +24,7 @@ import { Readable, Writable } from 'node:stream';
 import { getSessionCwd } from '../session/working-dir.js';
 import { NESTED_AGENT_ENV_BLOCKLIST } from '../agent/nested-agent-env.js';
 import { agyBackend, claudeBackend, grokBackend } from '../agent-mission/backends.js';
+import { observeAcpTurn } from './turn-observation.js';
 import { debug, redactSecretText } from '../debug/log.js';
 import {
   ndJsonStream,
@@ -1080,7 +1081,11 @@ export class AcpAgent {
     }
     const chars = blocks.reduce((total, block) => total + ('text' in block && typeof block.text === 'string' ? block.text.length : 0), 0);
     const startedAt = Date.now();
-    this.pendingBySession.set(sessionId, { onUpdate, agentChars: 0 });
+    const observation = observeAcpTurn(this.spec.id, sessionId, this.sessionModels.get(sessionId)?.currentModelId ?? null);
+    this.pendingBySession.set(sessionId, { onUpdate: (update) => {
+      observation.update(update);
+      onUpdate(update);
+    }, agentChars: 0 });
     debug.log('acp.client', 'prompt-start', { sessionId, chars });
     try {
       const req: { sessionId: SessionId; prompt: ContentBlock[]; _meta?: Record<string, unknown> } = {
@@ -1089,6 +1094,7 @@ export class AcpAgent {
       };
       if (meta !== undefined) req._meta = meta;
       const response = await this.connection.prompt(req);
+      observation.complete(response.stopReason);
       debug.log('acp.client', 'prompt-end', {
         sessionId,
         stopReason: response.stopReason,
@@ -1104,6 +1110,7 @@ export class AcpAgent {
       // 턴 도중에 브라우저를 여는 것은 침습적이라 codex 의 실배선
       // (codex-app-server-agent.ts:1457)도 힌트만 낸다. 실제 로그인 구동은
       // 사용자가 부르는 `elanous acp login grok` 이 소유한다.
+      observation.fail(error);
       const grokAuthFailure = this.spec.id === 'grok' && isGrokAuthError(error);
       debug.log('acp.client', 'prompt-failed', {
         sessionId,
@@ -1127,6 +1134,7 @@ export class AcpAgent {
       }
       throw error;
     } finally {
+      observation.emit();
       this.pendingBySession.delete(sessionId);
     }
   }
@@ -1195,8 +1203,22 @@ export class AcpAgent {
 
   /** Kill the subprocess + close the connection. After stop(), the
    *  agent must be start()ed again before further calls. */
+  /** The child `stop()` asked to end, until it did. */
+  private leaving: { exitCode: number | null; signalCode: NodeJS.Signals | null; once(event: 'exit', fn: () => void): unknown; kill(signal: NodeJS.Signals): boolean } | null = null;
+
+  /** After `stop()`: resolves once the child is really gone. One that is still there after `ms` is killed. */
+  async gone(ms: number): Promise<void> {
+    const proc = this.leaving;
+    if (!proc || proc.exitCode !== null || proc.signalCode !== null) return;
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(() => { try { proc.kill('SIGKILL'); } catch { /* already gone */ } resolve(); }, ms);
+      proc.once('exit', () => { clearTimeout(timer); resolve(); });
+    });
+  }
+
   async stop(): Promise<void> {
     if (this.proc) {
+      this.leaving = this.proc;
       this.proc.kill('SIGTERM');
       this.proc = null;
     }

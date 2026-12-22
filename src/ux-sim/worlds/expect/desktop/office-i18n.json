@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/GOAL-OFFICE-I18N-KO-EN-PROOF": { "expect": "green", "reason": "Desktop copy and lint use complete ko/en keys", "greenSince": "2026-12-22" },
+    "desktop/OFFICE-I18N-MISSING-KEY": { "expect": "green", "reason": "Missing Korean key falls back to English and lint rejects it", "greenSince": "2026-12-22" },
+    "desktop/OFFICE-I18N-CUSTOMER-LITERAL": { "expect": "green", "reason": "Synthetic customer text is rejected without echoing it", "greenSince": "2026-12-22" }
+  }
+}

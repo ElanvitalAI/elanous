@@ -58,7 +58,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       if (!launch || launch.command !== 'grok') return fail('the mission body is the grok CLI', launch?.command);
       if (JSON.stringify(launch.args) !== JSON.stringify(['-p', '--output-format', 'stream-json', '--always-approve']) || JSON.stringify(GROK_MISSION_ARGS) !== JSON.stringify(launch.args))
         return fail('grok runs headless single-turn stream-json with tools approved', launch.args);
-      if (launch.stdin !== 'say hi') return fail('the prompt arrives on stdin, not argv', launch.stdin);
+      if (launch.stdin !== 'say hi\nUse $TMPDIR for all temporary working copies. It is removed on exit.')
+        return fail('the prompt and scratch instruction arrive on stdin, not argv', launch.stdin);
       for (const key of ['XAI_API_KEY', 'GROK_API_KEY', 'GROK_CODE_XAI_API_KEY'])
         if (launch.env[key] !== undefined) return fail('an xAI API key reached the grok child', key);
       if (launch.env.GROK_DISABLE_API_KEY_AUTH !== '1') return fail('API-key auth must be disabled in the child', launch.env.GROK_DISABLE_API_KEY_AUTH);

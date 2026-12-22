@@ -39,10 +39,10 @@ import { shellChildEnv } from '../shell-runner/child-env.js';
 import { classifyDestructive, type GuardianFinding } from '../ask-user-question/guardian.js';
 import { detectSandboxFailure } from './escalation-prompt.js';
 import {
-  SHELL_KILL_GRACE_MS, SHELL_MIN_TIMEOUT_MS, createShellWatchdog, reportShellWatchdog, resolveShellStallMs,
+  SHELL_KILL_GRACE_MS, SHELL_MIN_TIMEOUT_MS, createShellWatchdog, reportShellWatchdog, resolveShellStallMs, shellTimeLimits,
 } from '../tool-runtime/shell-watchdog.js';
 import {
-  DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS, SHELL_MAX_OUTPUT,
+  DEFAULT_TIMEOUT_MS, SHELL_MAX_OUTPUT,
   type ShellRequest, type ShellResult, type ShellApprover,
   type ApprovalDecision,
 } from './types.js';
@@ -201,7 +201,7 @@ export async function runShell(req: ShellRequest, priorHumanApproval = false): P
   const started = Date.now();
   const timeoutMs = Math.min(
     Math.max(SHELL_MIN_TIMEOUT_MS, req.timeoutMs ?? DEFAULT_TIMEOUT_MS),
-    MAX_TIMEOUT_MS,
+    shellTimeLimits().maxMs,
   );
   const maxOutput = req.maxOutputChars ?? SHELL_MAX_OUTPUT;
 
@@ -466,7 +466,7 @@ function collectOutput(
         if (settled) return;
         outcome = 'timeout';
         reportShellWatchdog(fired, { pid: child.pid ?? null });
-        void terminateTree(child, { group: true, graceMs: KILL_ESCALATE_MS });
+        void terminateTree(child, { group: true, descendants: true, graceMs: KILL_ESCALATE_MS });
         // An escaped grandchild can hold the pipe open past the kill; force the result.
         setTimeout(() => {
           if (settled) return;
@@ -480,7 +480,7 @@ function collectOutput(
 
     const onAbort = () => {
       if (outcome === 'exit') outcome = 'aborted';
-      void terminateTree(child, { group: true, graceMs: KILL_ESCALATE_MS });
+      void terminateTree(child, { group: true, descendants: true, graceMs: KILL_ESCALATE_MS });
     };
     let outerDisposer: (() => void) | null = null;
     if (outerSignal) {

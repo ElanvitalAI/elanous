@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: CLEAR-SUITE-3923547A33C4
+    module: src/ux-sim/sim-world/ops/clear-suite-3923547a33c4.ts

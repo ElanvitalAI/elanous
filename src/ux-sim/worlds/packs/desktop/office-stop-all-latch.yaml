@@ -1,0 +1,9 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: GOAL-OFFICE-STOP-ALL-LATCH-PROOF
+    module: src/ux-sim/sim-world/desktop/GOAL-OFFICE-STOP-ALL-LATCH-PROOF.ts
+  - id: OFFICE-STOP-ALL-LATCH-RECONNECT
+    module: src/ux-sim/sim-world/desktop/GOAL-OFFICE-STOP-ALL-LATCH-PROOF.ts
+  - id: OFFICE-STOP-ALL-LATCH-OWNER
+    module: src/ux-sim/sim-world/desktop/GOAL-OFFICE-STOP-ALL-LATCH-PROOF.ts

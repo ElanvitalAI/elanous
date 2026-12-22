@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runSimWorlds } from '../kernel.js';
+import { isInsideOpsRoot } from '../../../instance/test-write-guard.js';
 import { isTypingTurnActive, typingVerdict } from './eln-tui-typing-latency.js';
 import { bunSpawnPty } from '../../../pty-shell/bun-native-pty.js';
 
@@ -27,7 +28,8 @@ test('an exited PTY cannot pass with a stale active-turn screen after its last e
 });
 
 test('OP-size tool-heavy TUI turn and same-seed replay meet the typing latency scene', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'sim-typing-latency-'));
+  const tempBase = isInsideOpsRoot(tmpdir()) ? '/tmp' : tmpdir();
+  const root = mkdtempSync(join(tempBase, 'sim-typing-latency-'));
   let passed = false;
   try {
     const options = { worldId: 'ops', seed: 1, engine: 'legacy' as const, only: 'ELN-TUI-TYPING-LATENCY', stateRoot: root, expectBaseFile: null, isolate: 'inline' as const };

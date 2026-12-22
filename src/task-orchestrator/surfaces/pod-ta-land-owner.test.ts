@@ -20,6 +20,9 @@ import { superviseRun, type SupervisorJobResult } from '../../self-dev/run-super
 import { orchestrateSelfDev } from '../../self-dev/orchestrate.js';
 import type { HostRegateResult } from '../../self-implement/host-regate.js';
 import { appendRunLedgerEntry, runLedgerDir } from '../../self-implement/run-ledger.js';
+import { knownGithubCaller } from '../../../test/known-github-caller.js';
+
+knownGithubCaller();
 
 const CREDS = () => ({ elanousAuth: '{"m":1}', codexAuth: '{"c":1}', ghToken: 'gho_x' });
 const HEAD = 'a'.repeat(40);

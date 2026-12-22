@@ -146,15 +146,24 @@ for (const seed of SEEDS) {
       expect(s.done).toBe(true); expect(s.hardStop).toBe(null); expect(published()).toBe(1);
     });
 
-    test('S5 old refusals (notes empty · cut-list mismatch · no rehearsal receipt · past the window) → warnings only', async () => {
-      fresh(seed); exits.notes = [1]; exits.roster = [1]; receiptOk = false; pollRows = [];
+    test('S5 old refusals (cut-list mismatch · no rehearsal receipt · past the window) → warnings only', async () => {
+      fresh(seed); exits.roster = [1]; receiptOk = false; pollRows = [];
       at('2026-11-25T21:30:00.000Z'); // run started 30 min past publishAt
       await tickFor(5 * 60);
       const s = loadRun(root, V)!;
       expect(s.hardStop).toBe(null); expect(s.done).toBe(true); expect(published()).toBe(1);
-      expect(s.steps.notes!.warnings!.length).toBe(1);
+      expect(s.steps.roster!.warnings!.length).toBe(1);
       expect(s.steps.cut!.warnings![0]).toContain('rehearsal-receipt');
       expect(s.steps.go!.warnings![0]).toContain('op-go');
+    });
+
+    test('S5b notes that cannot be written stop the release before publish → resume notes → published', async () => {
+      fresh(seed); exits.notes = [1, 0];
+      await tickFor(8 * 60);
+      expect(loadRun(root, V)!.hardStop!.step).toBe('notes'); expect(published()).toBe(0);
+      resumeFrom(root, V, 'notes', 'REL', now);
+      await tickFor(4 * 60);
+      expect(loadRun(root, V)!.done).toBe(true); expect(published()).toBe(1);
     });
 
     test('S6 parallel branches, slow msb1 prebuild + minim5 pregate → publish does not wait; one stall wake', async () => {

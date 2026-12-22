@@ -8,7 +8,7 @@
 import type { CursorStatus } from '../browser-shared/browser-agent-cursor.js';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { stringify as toYaml } from 'yaml';
 import type { BrowserBrainReceipt } from '../nexus/worker-registry/browser-router-step.js';
 import type { PageContext, PromoteKind, StepKind, WorldPolicy } from './policy.js';
@@ -38,10 +38,22 @@ export interface StepReceipt {
   ms: number;
   costUsd?: number;
   shot?: string;
+  /** SHA-256 of the saved frame bytes; null means no frame was captured. */
+  frameHash?: string | null;
+  /** Per-step JSON artifact, ordered by receipt time within a run. */
+  cursorTrace?: string;
   brain?: BrainPick | { refused: string };
   brainRouting?: BrowserBrainReceipt;
   card?: string;
   cursor?: CursorStatus;
+}
+
+/** Only finite coordinates cross the receipt boundary; labels and page values never do. */
+export function receiptCursorPoint(result: Record<string, unknown>): { x: number; y: number } | undefined {
+  const point = result.cursorPoint ?? result;
+  if (!point || typeof point !== 'object') return undefined;
+  const { x, y } = point as Record<string, unknown>;
+  return typeof x === 'number' && Number.isFinite(x) && typeof y === 'number' && Number.isFinite(y) ? { x, y } : undefined;
 }
 
 export type CardStatus = 'pending' | 'approved' | 'declined' | 'expired';
@@ -122,27 +134,37 @@ export class StepLedger {
   }
 
   /** Append one receipt (inputs and results are cut to the policy sizes; a screenshot is saved next to the ledger). */
-  record(step: Omit<StepReceipt, 'id' | 'run' | 'at' | 'shot'> & { run?: string; shotPng?: string }): StepReceipt {
+  record(step: Omit<StepReceipt, 'id' | 'run' | 'at' | 'shot' | 'frameHash' | 'cursorTrace'> & { run?: string; shotPng?: string; cursorPoint?: { x: number; y: number } }): StepReceipt {
     const now = this.now();
     const r = this.policy.receipts;
     mkdirSync(this.dir, { recursive: true });
     const id = newId('s', now);
     let shot: string | undefined;
+    let frameHash: string | null = null;
     if (step.shotPng) {
       mkdirSync(this.path(r.shotsDir), { recursive: true });
       shot = join(this.path(r.shotsDir), `${id}.png`);
-      writeFileSync(shot, Buffer.from(step.shotPng, 'base64'));
+      const frame = Buffer.from(step.shotPng, 'base64');
+      writeFileSync(shot, frame);
+      frameHash = createHash('sha256').update(frame).digest('hex');
     }
-    const { shotPng: _png, run: givenRun, ...rest } = step;
+    const { shotPng: _png, cursorPoint, run: givenRun, ...rest } = step;
+    const point = receiptCursorPoint({ cursorPoint });
+    const cursorTrace = this.path(`${id}.cursor.json`);
     const receipt: StepReceipt = {
       ...rest,
       id,
       run: givenRun ?? this.runFor(step.surface, now.getTime()),
       at: now.toISOString(),
+      frameHash, cursorTrace,
       input: cut(step.input, r.inputChars),
       result: cut(step.result, r.resultChars),
       ...(shot ? { shot } : {}),
     };
+    writeFileSync(cursorTrace, JSON.stringify({
+      schema: 1, receipt: id, run: receipt.run, at: receipt.at,
+      points: point ? [point] : [],
+    }));
     appendFileSync(this.path(r.ledger), `${JSON.stringify(receipt)}\n`);
     return receipt;
   }

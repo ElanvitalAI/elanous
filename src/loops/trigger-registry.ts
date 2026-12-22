@@ -23,6 +23,7 @@
 import { triggerRegistryPath, rowFrom, listTriggers, fireFrom, listFires } from './trigger-ledger-read.js';
 export { triggerRegistryPath, listTriggers, listFires } from './trigger-ledger-read.js';
 import { Database } from 'bun:sqlite';
+import { supervisorStarvedFirstAid } from './trigger-supervisor-immune.js';
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -31,7 +32,8 @@ import { debug } from '../debug/log.js';
 import { nextLoopWindow, previousLoopFire, triggerTickSchedule } from './schedule-due.js';
 import { registerGraphTriggerDispatchBinding } from './graph-trigger-dispatch-lease.js';
 import { evaluatePredicate, type ConditionProbes, type Predicate } from './trigger-conditions.js';
-import { graphDigest, type parseMemoPolicy, readMemoStreak, warnMemo, ensureTriggerHealth, loadTriggerHealthPolicy, notifyTriggerHealth, readTriggerExceptionStreak, syncTriggerHealth, TRIGGER_HEALTH_DOMAIN } from './trigger-memo.js';
+import { lateIncident, readLateness } from './trigger-lateness.js';
+import { graphDigest, type parseMemoPolicy, readMemoStreak, warnMemo, ensureTriggerHealth, loadTriggerHealthPolicy, notifyTriggerHealth, readTriggerExceptionStreak, repairsLastHour, syncTriggerHealth, TRIGGER_HEALTH_DOMAIN } from './trigger-memo.js';
 import { clipWhy, NO_REASON } from '../graph-runner/failure-reason.js';
 import type { OutcomeProbe } from './outcome-alarms.js';
 import { worldSweepProofAt } from '../resource-ledger/world-sweep-proof.js';
@@ -57,7 +59,7 @@ export type FireStatus = 'running' | 'dispatched' | 'retry-wait' | 'done' | 'exc
 export interface HqTickGate { run: boolean; reason: string; holder?: string; generation?: number }
 
 import { cardTarget, incident, recordChange, validateGroup, validateOwner, type Reason } from './trigger-accountability.js';
-import { loadRunTimeoutPolicy } from './trigger-launch.js';
+import { loadRunTimeoutPolicy, sizeGroupOf, type GroupBudget } from './trigger-launch.js';
 
 export interface TriggerRow extends TriggerDecl {
   declaredOwner?: string;
@@ -128,6 +130,8 @@ export interface TriggerTickDeps {
   runGraph: (decl: TriggerDecl, input: TriggerRunInput, runId: string) => Promise<TickRunResult>;
   /** Exception card to the owner; must return an identifier (mail id) — the engine records it. */
   postCard: (owner: string, body: string) => Promise<string>;
+  /** Hand one overdue health episode to repair (the failure inbox) · absent = mail only. */
+  fileFailure?: (episode: { readonly graphId: string; readonly owner: string; readonly firstAt: string; readonly cause: string }) => void;
   /** Disable / enable a legacy schedule through the schedule CRUD. */
   scheduleAction: (action: 'disable' | 'enable', id: string) => Promise<void>;
   /** Template variables for goal and marker paths. */
@@ -399,11 +403,12 @@ export function detectorOwnerRefusal(decl: Pick<TriggerDecl, 'graphId' | 'superv
   return null;
 }
 
-let sizeCap: number | undefined;
+let sizeGroups: GroupBudget | undefined;
+const sizePolicy = (): GroupBudget | undefined => sizeGroups ??= loadRunTimeoutPolicy().startRate?.groups;
 function cronGroups(rows: TriggerRow[]) {
   const groups = new Map<string, string[]>();
   for (const row of rows) if (row.cron && row.stage !== 'retired') {
-    const key = triggerGroupOf(row);
+    const key = sizeGroupOf(sizePolicy(), row);
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key)!.push(row.graphId);
   }
@@ -413,17 +418,18 @@ function cronGroups(rows: TriggerRow[]) {
 // Called under the writer lock. Existing members may update in place while an overload is repaired.
 function admitCron(db: Database, row: TriggerRow, before?: TriggerRow) {
   if (!row.cron || row.stage === 'retired' || (before?.cron && before.stage !== 'retired' && before.group === row.group)) return;
-  const cap = sizeCap ??= loadRunTimeoutPolicy().startRate?.groups?.sizeWarn;
+  const cap = sizePolicy()?.sizeWarn;
+  const mine = sizeGroupOf(sizePolicy(), row);
   const members: string[] = [];
   const rows = db.query<{ decl_json: string; override: string | null }, []>(`SELECT decl_json,
     (SELECT value FROM trigger_changes c WHERE c.graph_id=r.graph_id AND field='group' ORDER BY seq DESC LIMIT 1) AS override
     FROM graph_trigger_registry r WHERE stage!='retired' AND json_extract(decl_json,'$.cron') IS NOT NULL`).all();
   for (const entry of rows) {
     const decl = JSON.parse(entry.decl_json) as TriggerDecl;
-    if (triggerGroupOf({ ...decl, group: entry.override ?? decl.group }) === row.group) members.push(decl.graphId);
+    if (sizeGroupOf(sizePolicy(), { ...decl, group: entry.override ?? decl.group }) === mine) members.push(decl.graphId);
   }
   if (cap && members.length > cap) {
-    const error = Error(`TriggerGroupFull: ${row.group} exceeds ${cap}: ${members.join(', ')}`);
+    const error = Error(`TriggerGroupFull: ${mine} exceeds ${cap}: ${members.join(', ')}`);
     error.name = 'TriggerGroupFull';
     throw error;
   }
@@ -452,7 +458,7 @@ export function changeTrigger(db: Database, id: string, field: 'owner' | 'group'
  * New triggers start in `shadow` when they declare a legacy path, otherwise `live`. With the default
  * `cutoverAfter` 0 the shadow row only lasts until the next tick, which disables the legacy path and then runs live.
  */
-export function registerTrigger(db: Database, decl: TriggerDecl, options: { now?: Date; update?: boolean; packageRoot?: string } = {}): { created: boolean; updated: boolean; row: TriggerRow; retired: string[] } {
+export function registerTrigger(db: Database, decl: TriggerDecl, options: { now?: Date; update?: boolean; packageRoot?: string; expectedLiveSha?: string } = {}): { created: boolean; updated: boolean; row: TriggerRow; retired: string[] } {
   decl = { ...decl, file: stableTriggerFile(decl.file, options.packageRoot ?? PACKAGE_ROOT) };
   const json = JSON.stringify(decl);
   const declSha = sha(json);
@@ -460,6 +466,8 @@ export function registerTrigger(db: Database, decl: TriggerDecl, options: { now?
   db.exec('BEGIN IMMEDIATE');
   try {
     const existing = db.query('SELECT * FROM graph_trigger_registry WHERE graph_id = ?').get(decl.graphId) as Record<string, unknown> | null;
+    if (options.expectedLiveSha !== undefined && (existing?.decl_sha !== options.expectedLiveSha || existing?.stage !== 'live'))
+      throw new Error('Trigger changed since drift observation; retain the existing owner handoff');
     const before = existing ? rowFrom(existing, db) : undefined;
     let created = false; let updated = false;
     if (!existing) {
@@ -884,9 +892,17 @@ function supervisorStarvation(db: Database, rows: readonly TriggerRow[], deps: T
   const ordinary = reserve.mode === 'partition' ? [] : slotHolders(db, launcher).filter(h => h.live && h.lane !== 'reflex' && !supervisors.has(h.graphId) && !deps.tickStages?.get(h.graphId)?.dedicated)
     .sort((a, b) => Date.parse(b.row.startedAt) - Date.parse(a.row.startedAt));
   const shed: string[] = [];
+  let treatmentAttempts = 0;
   for (const h of ordinary.slice(0, reserve.shedMax)) {
     const why = `shed: supervisor starvation (${starved.map(s => `${s.graphId} ${s.lagMin}m`).join(', ')} > ${reserve.lagMin}m)`;
-    const stopped = launcher.stop(h.row.pid!, h.row.pidStartedAt!, { graphId: h.graphId, runId: h.row.runId });
+    const aid = supervisorStarvedFirstAid({ stateRoot: deps.vars.stateRoot, now: deps.now(),
+      pid: h.row.pid!, pidStartedAt: h.row.pidStartedAt!, graphId: h.graphId, runId: h.row.runId,
+      priorInTick: treatmentAttempts++, reason: why,
+      stop: () => launcher.stop(h.row.pid!, h.row.pidStartedAt!, { graphId: h.graphId, runId: h.row.runId }),
+      alive: () => launcher.alive(h.row.pid!, h.row.pidStartedAt!),
+    });
+    if (!aid.stopped) continue;
+    const stopped = aid.detail;
     finishLaunch(db, h.row.runId, 'killed', at, `${why} — ${stopped}`);
     shed.push(`${h.graphId}(${h.row.runId.slice(0, 8)})`);
     events.push({ graphId: h.graphId, window: h.row.window, event: 'shed', detail: `${why} — ${stopped}` });
@@ -1525,7 +1541,7 @@ function launchGroups(db: Database, rows: readonly TriggerRow[], rate: StartRate
   const g = rate.groups!;
   if (lint) {
     const live = new Map<string, number>();
-    for (const row of rows) if (row.cron && row.stage !== 'retired') live.set(triggerGroupOf(row), (live.get(triggerGroupOf(row)) ?? 0) + 1);
+    for (const row of rows) if (row.cron && row.stage !== 'retired') live.set(sizeGroupOf(g, row), (live.get(sizeGroupOf(g, row)) ?? 0) + 1);
     for (const [id, n] of live) if (n > g.sizeWarn) debug.log('loops.trigger-registry', 'trigger-group-oversized', { group: id, members: n, sizeWarn: g.sizeWarn }, { level: 'warn' });
   }
   return {
@@ -2053,10 +2069,16 @@ export async function tickTriggers(db: Database, tickDeps: TriggerTickDeps, opti
   const healthPolicy = loadTriggerHealthPolicy();
   // R&R C of 트리거 건강 (TRIGGER-OWNER = each trigger's owner) — the liaison map is the one source of who is consulted.
   const healthConsulted = (await import('../kit/liaison/index.js')).loadLiaisonMap()?.rnr.domains.get(TRIGGER_HEALTH_DOMAIN)?.C ?? null;
+  let repairs = (healthPolicy.repairsPerHour ?? 0) - repairsLastHour(db, deps.now());
+  const file = deps.fileFailure;
+  const repair = file && healthPolicy.repairsPerHour ? (episode: Parameters<typeof file>[0]): boolean => {
+    if (repairs < 1) return false; // the rest waits: an old backlog must not flood the inbox
+    repairs -= 1; file(episode); return true;
+  } : undefined;
   for (const row of allowed) {
     if (deps.council?.graphs.has(row.graphId)) await councilIncident(db, row, deps, events);
     syncTriggerHealth(db, row.graphId, cardTarget(row, isGuardianHostSchedule(row) ? 'GUARDIAN' : row.owner), deps.now(), healthPolicy);
-    await notifyTriggerHealth(db, row.graphId, deps.now(), healthPolicy, deps.postCard, healthConsulted);
+    await notifyTriggerHealth(db, row.graphId, deps.now(), healthPolicy, deps.postCard, healthConsulted, repair);
   }
   // OUTCOME-DONE-ALARMS: after the fire/goal bookkeeping, measure what each probed loop actually produced.
   if (!rejected) {
@@ -2086,10 +2108,22 @@ export async function tickTriggers(db: Database, tickDeps: TriggerTickDeps, opti
     }
   }
   if (!options.only) {
-    const cap = sizeCap ??= loadRunTimeoutPolicy().startRate?.groups?.sizeWarn;
+    const cap = sizePolicy()?.sizeWarn;
     const over = [...cronGroups(active)].filter(([, ids]) => cap && ids.length > cap);
     await incident(db, 'cron-cap', over.length ? 'Split oversized cron groups: ' + JSON.stringify(over) : null, deps.postCard)
       .catch(error => debug.log('loops.trigger-registry', 'cap-card-failed', { error: String(error) }));
+  }
+  // once per ten minutes: reading 194 cron cadences costs about a second of CPU on the HQ
+  if (!options.only && healthPolicy.late && deps.now().getUTCMinutes() % 10 < 2) {
+    // TRIGGER-WINDOW-LATENESS: a loop the cap kept from starting is late from its own scheduled time — one card for all of them
+    try {
+      const lateness = readLateness(db, allowed.filter(r => r.stage === 'live').map(r => ({ graphId: r.graphId, cadenceMs: r.cron ? triggerCadenceMs(r, 0, deps.now()) : null,
+        goalDeadlineMin: r.goalDeadlineMin, registeredAt: r.registeredAt })), deps.now(), healthPolicy.late);
+      const open = !!db.query('SELECT 1 FROM trigger_incidents WHERE id = ?').get('late-windows');
+      const body = lateIncident(lateness, healthPolicy.late, open);
+      if (body) debug.log('loops.trigger-registry', 'late-windows', { ...lateness, late: lateness.late.slice(0, 20), count: lateness.late.length }, { level: 'warn' });
+      await incident(db, 'late-windows', body, deps.postCard);
+    } catch (error) { debug.log('loops.trigger-registry', 'late-windows-failed', { error: String(error).slice(0, 200) }); }
   }
   if (starvationCards) await starvationCards();
   await observeThinkSlots(db, deps, events);

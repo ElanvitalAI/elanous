@@ -11,7 +11,7 @@ describe('CLAUDE-PAYER-ZERO-UNTIL-RESET · historical dated row', () => {
   const { policy: shipped, errors } = loadMix(join(ROOT, 'graphs/policies/llm'));
   const policy = { ...shipped!, dated: [{ fromMs: null, untilMs: Date.parse('2026-12-18T09:00:00+09:00'),
     payers: { [shipped!.payers['claude-hand']!]: 0 }, why: 'historical hold' }] };
-  const rows = [row('claude', 'all models', 0), row('claude', 'Fable', 1), row('openai-codex', 'default', 0.5), row('openai-codex', 'team', 1), row('agy', 'Gemini Models', 1)];
+  const rows = [row('claude', 'all models', 1), row('claude', 'Fable', 0), row('openai-codex', 'default', 0.5), row('openai-codex', 'team', 1), row('agy', 'Gemini Models', 1)];
 
   test('the file parses', () => { expect(errors).toEqual([]); expect(shipped).not.toBeNull(); });
 

@@ -35,9 +35,12 @@ export async function hostReadinessScene(root: string): Promise<HostReadinessSce
   if ('unmeasurable' in w) return w;
   const SPOT = 'spot-aws-12182301-sim'; const SPLIT = 'spot-aws-12182302-sim'; const BACK = 'gate-back-sim'; const OFF = 'spot-aws-12182303-sim';
   const rows = new Map<string, ReadinessRow>();
-  let clock = Date.parse('2026-12-18T23:00:00Z');
+  // Routing checks verdict age against wall time. Replay the ordered probes within the last minute.
+  let clock = Date.now() - 60_000;
+  const tick = (ms: number) => new Date(clock += ms);
+  const now = () => tick(1_000);
   // C1–C3 — the core of the proof (host-readiness-core.ts readyPath)
-  const core = await readyPath(w, root, SPOT, rows, () => new Date(clock += 60_000));
+  const core = await readyPath(w, root, SPOT, rows, now);
   const { before, measuredBroken, afterBroken, fixed, measuredFixed, afterFixed } = core;
   const machines: Record<string, Machine> = {
     [SPOT]: core.machine, [SPLIT]: makeHost(root, SPLIT, w.env, { deps: true, secondCheckoutWithModules: true }),
@@ -45,7 +48,7 @@ export async function hostReadinessScene(root: string): Promise<HostReadinessSce
   };
   const ssh = sandboxSsh(machines, w.env);
   const sweep = (fact: HostFact): Promise<SweepReport> => sweepReadiness({ policy: scenePolicy(w.text, machines[fact.host]!), done: null, hosts: [fact], ssh,
-    now: () => new Date(clock += 60_000), writeRows: rs => { for (const r of rs) rows.set(r.host, r.row); return rs.length; } });
+    now, writeRows: rs => { for (const r of rs) rows.set(r.host, r.row); return rs.length; } });
   const row = (h: string): Partial<HostFact> => (rows.get(h) ? { readiness: rows.get(h) } : {});
 
   // E1 — node present, the work checkout's dependency not installed, another checkout has node_modules
@@ -55,12 +58,11 @@ export async function hostReadinessScene(root: string): Promise<HostReadinessSce
   // E2 — a returning host (onboarding) with a ready row from before it left
   const returning = candidates([permFact(BACK, { registryHealth: 'onboarding', readiness: { verdict: 'ready', at: '2026-12-10T00:00:00.000Z', failed: [] } })]);
   // E3 — SPOT's ready row, then its registry health changes (down → ready): the row is void until a probe after the change
-  const changedAt = new Date(clock += 60_000).toISOString();
+  const changedAt = now().toISOString();
   const stale = candidates([spotFact(SPOT, { ...row(SPOT), registryHealthAt: changedAt })]);
   const measured = await sweep(spotFact(SPOT, { ...row(SPOT), registryHealthAt: changedAt }));
   const fresh = candidates([spotFact(SPOT, { ...row(SPOT), registryHealthAt: changedAt })]);
   // E4 · E5 (r1d) — host-readiness-edges.ts
-  const tick = (ms: number) => new Date(clock += ms);
   const midProbe = await midProbeEdge(w, machines[SPOT]!, ssh, SPOT, tick);
   const partial = await partialWriteEdge(w, machines[SPOT]!, ssh, SPOT, OFF, tick);
   // U1 — the revert line (gate.on: false): the node-less spot is placed and the real pregate focused run on it is RED

@@ -1,3 +1,5 @@
+import { heavyTestFiles } from '../../agent/heavy-make.js';
+import { atLeast } from '../../worker/work-limits.js';
 import { compareTurnEvents, type TurnEvent } from '../../turn-capsule/contract.js';
 import { a5Wordings } from '../../turn-capsule/a5-wording.js';
 import type { LLMToolSpec } from '../../llm/tool-spec.js';
@@ -390,6 +392,8 @@ export interface AgentToolArgs {
   completion_delivery?: 'follow-up' | 'supplement';
   /** Best-effort wall-clock budget for a research child, in minutes. */
   budget_minutes?: number;
+  /** Explicit tests enable local heavy edit/test/repair execution. */
+  test_files?: string[];
   /** Default true (opt-out): a background launch that hits the fan-out
    *  ceiling WAITS on the session's shared admission queue and spawns as
    *  soon as a live background agent terminals (subagent waits are
@@ -481,6 +485,7 @@ export function buildAgentTool(): LLMToolSpec {
           type: 'string',
           description: 'The full task / instructions for the sub-agent. Be specific and self-contained — the worker has no access to your prior conversation.',
         },
+        difficulty: { type: 'string', enum: ['easy', 'medium', 'heavy'], description: 'Cell difficulty: easy for bounded read-only verbs, heavy for complex implementation. The runtime chooses the brain.' },
         subagent_type: {
           type: 'string',
           description: 'Optional. Name of a pre-registered agent definition (loaded from src/agents/*.md or ~/.claude/agents/*.md). When omitted, falls back to "general-purpose".',
@@ -497,6 +502,10 @@ export function buildAgentTool(): LLMToolSpec {
           type: 'string',
           enum: ['follow-up', 'supplement'],
           description: 'Background-only routing. supplement adds one concise chat line when the child finishes and never opens a new TUI turn; follow-up keeps default result retrieval.',
+        },
+        test_files: {
+          type: 'array', items: { type: 'string' },
+          description: 'Heavy implementation: explicit relative *.test.ts paths. Runs these plus mandatory ratchets, repairs until GREEN or policy budget exhausted, then returns the patch for harvest.',
         },
         budget_minutes: {
           type: 'number',
@@ -563,6 +572,8 @@ export function buildAgentTool(): LLMToolSpec {
 }
 
 export interface DispatchAgentOpts {
+  /** Observed child output/tool progress (trusted host only). */
+  onChildProgress?: () => void;
   /** Internal in-process callers only (never model-reachable, not a tool arg):
    *  run the child as an awaited foreground task and return its real result.
    *  Bypasses the #38772 background default, the 10 s capsule sync-cap detach
@@ -590,6 +601,8 @@ export interface DispatchAgentOpts {
    *  Opt-in for the TUI's policy-filtered catalog; CLI and MCP keep their
    *  agent-definition allowlists unless they explicitly request inheritance. */
   inheritGeneralPurposeToolCatalog?: boolean;
+  /** Host-owned capability boundary: do not augment a pinned catalog. */
+  exactToolCatalog?: boolean;
   /** Provider override (test stubs). When omitted, runner picks via
    *  agent definition's `model` field or parent default. */
   provider?: LLMProvider;
@@ -683,24 +696,16 @@ async function dispatchAgentCore(
   const requestedType = typeof args.subagent_type === 'string' && args.subagent_type.trim()
     ? args.subagent_type.trim()
     : 'general-purpose';
-  // Parent LLMs cannot pick the sub-agent's model. We removed the
-  // `model` arg from the tool schema because gpt-5.4 parents were
-  // down-shifting sub-agents to gpt-5.4-mini (the docstring's
-  // example value acted as a bias), which cratered sub-agent output
-  // quality. The sub-agent's model is determined by:
-  //   1. agent definition's frontmatter `model` field (if set)
-  //   2. otherwise parent's configured provider (inherited)
-  // TODO(session 16+): add an explicit runtime policy for forcing
-  // *stronger* models on spawn (e.g. upgrade mini → full, or lock
-  // sub-agents to the parent's resolved model so a mis-configured
-  // agent frontmatter can't weaken them).
+  // Parents declare difficulty, never a model. The runner selects a subscribed brain by policy and pace.
+  // Explicit host-pinned providers retain ownership; unpinned children use the difficulty policy.
   const requestedMaxTurns = resolveAgentToolMaxTurns(args.max_turns);
+  const heavyTests = args.test_files === undefined ? undefined : heavyTestFiles({ testFiles: args.test_files as string[] });
 
   // PFC-S1 P1: new optional fields.
   let runInBackground = args.run_in_background !== false && opts.awaitResult !== true;
   const completionDelivery = args.completion_delivery === 'supplement' ? 'supplement' : 'follow-up';
   const requestedBudgetMinutes = typeof args.budget_minutes === 'number' && Number.isFinite(args.budget_minutes)
-    ? Math.max(1, Math.min(loadWorkerCapabilityPolicy().subagent.budgetMinutesCeiling, Math.floor(args.budget_minutes)))
+    ? Math.max(1, Math.min(atLeast(loadWorkerCapabilityPolicy().subagent.budgetMinutesCeiling, 'body_wall_min'), Math.floor(args.budget_minutes)))
     : (completionDelivery === 'supplement' ? 8 : undefined);
   const waitsForSlot = args.wait_for_slot !== false;
   let queuedTaskId: string | undefined;
@@ -840,8 +845,8 @@ async function dispatchAgentCore(
     // busy OTHER session cannot starve this one's first launch.
     fanoutSession = opts.sessionCache ?? UNSCOPED_BACKGROUND_FANOUT_SESSION;
     // SUBAGENT-SCALE-OUT — a heavy launch (subagent-scale-out.yaml overflow.heavy) goes to a worker host even with a free local
-    // slot; with no host it simply runs here.
-    if (runInBackground && opts.awaitResult !== true && !opts.parentTaskId && activeSubagentOverflow()
+    // slot; with no host it simply runs here. Explicit test contracts stay local until the fleet envelope carries them.
+    if (args.test_files === undefined && runInBackground && opts.awaitResult !== true && !opts.parentTaskId && activeSubagentOverflow()
       && countSessionBackgroundFanout(fanoutSession) < AGENT_TOOL_BACKGROUND_FANOUT_CEILING
       && isHeavyLaunch({ taskId: '', description, prompt, subagentType: requestedType, depth: 0,
         ...(requestedBudgetMinutes !== undefined ? { budgetMinutes: requestedBudgetMinutes } : {}) }, loadSubagentScaleOutPolicy())) {
@@ -883,7 +888,7 @@ async function dispatchAgentCore(
       // SUBAGENT-SCALE-OUT — overflow before waiting: with an overflow port bound (TUI boot), a launch past the local ceiling
       // runs with the same envelope as a child harness on a worker host. One registry task, one task-notification, addressed
       // by its task id. No port / no free host / budget spent → the shared queue below, as before.
-      if (waitsForSlot && opts.awaitResult !== true && !opts.parentTaskId) {
+      if (args.test_files === undefined && waitsForSlot && opts.awaitResult !== true && !opts.parentTaskId) {
         const overflowed = await overflowSubagentLaunch({
           session: fanoutSession, args, opts, description, prompt, requestedType, cid: debugCorrelationId,
           maxTurns: requestedMaxTurns, completionDelivery, ...(requestedBudgetMinutes !== undefined ? { budgetMinutes: requestedBudgetMinutes } : {}),
@@ -1157,7 +1162,7 @@ async function dispatchAgentCore(
 
   // 검색 묶음(src/agent/search-toolkit.ts) — 자식 카탈로그에 빠진 AstGrep·DirectiveSearch·DocsSearch 를 더한다
   //   (TUI·MCP·CLI 어느 부모든). 도구가 하나도 없는 자식은 그대로 둔다(«도구 없음» 계약).
-  if (childTools.length > 0) {
+  if (childTools.length > 0 && !opts.exactToolCatalog) {
     const toolCwd = childCwd;
     const toolkit = withSearchToolkit(childTools, childDispatchTool, () => toolCwd ?? getSessionCwd());
     childTools = toolkit.tools;
@@ -1244,7 +1249,8 @@ async function dispatchAgentCore(
   const startedAt = Date.now();
   let spawnedTaskId: string | undefined;
   const dispatchChildTool = async (name: string, args: Record<string, unknown>): Promise<unknown> => {
-    if (name === 'Agent') {
+    opts.signal?.throwIfAborted();
+    if (name === 'Agent' && !opts.exactToolCatalog) {
       debug.log('agent.spawn', 'nested-request', { parentTaskId: spawnedTaskId, description: args.description });
       if (!spawnedTaskId) throw new Error('Agent task is not registered');
       return dispatchAgent(args, {
@@ -1269,7 +1275,10 @@ async function dispatchAgentCore(
     return runInSearchLoopScope(`capsule:${spawnedTaskId ?? debugCorrelationId}`, () => dispatchInChild(name, args));
   };
   const handle = globalAgentRegistry.spawn({
-    definition: spawnDefinition,
+    definition: ['easy', 'medium', 'heavy'].includes(String(args.difficulty))
+      ? { ...spawnDefinition, effort: args.difficulty === 'easy' ? 'low' : args.difficulty === 'medium' ? 'medium' : 'high' }
+      : spawnDefinition,
+    ...(heavyTests ? { heavyMake: { testFiles: heavyTests } } : {}),
     prompt: childPrompt,
     ...(queuedTaskId ? { queuedTaskId } : {}),
     ...(opts.parentSessionId ? { parentSessionId: opts.parentSessionId } : {}),
@@ -1279,6 +1288,8 @@ async function dispatchAgentCore(
                           // (kept for existing callers).
     tools: childTools,
     dispatchTool: dispatchChildTool,
+    exactToolCatalog: opts.exactToolCatalog,
+    onActivity: opts.onChildProgress,
     provider: opts.provider,
     maxTurns: requestedMaxTurns,
     // P5.1: stamp the correlation ID on the registry task so the

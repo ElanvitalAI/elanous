@@ -56,11 +56,11 @@ export function recordRetryStormAntigen(opts: {
 
 interface AntigenRow { id: string; owner: string; first_aid: { action: string; undo: string; grade: TreatmentGrade; approval: string } }
 
-export function readImmunePolicy(root = resolve(import.meta.dir, '../..')): { policy: unknown; antigen: AntigenRow } {
+export function readImmunePolicy(root = resolve(import.meta.dir, '../..'), antigenId = TICK_STALE_ANTIGEN): { policy: unknown; antigen: AntigenRow } {
   const policy = parseYaml(readFileSync(join(root, 'graphs', 'policies', 'immune.yaml'), 'utf8')) as { antigens?: AntigenRow[] };
-  const antigen = policy?.antigens?.find(a => a?.id === TICK_STALE_ANTIGEN);
+  const antigen = policy?.antigens?.find(a => a?.id === antigenId);
   if (!antigen?.first_aid?.action || !antigen.first_aid.undo || !antigen.first_aid.approval || !antigen.owner)
-    throw new Error(`immune policy: antigen ${TICK_STALE_ANTIGEN} with first_aid {action, undo, approval} and owner is required`);
+    throw new Error(`immune policy: antigen ${antigenId} with first_aid {action, undo, approval} and owner is required`);
   return { policy, antigen };
 }
 

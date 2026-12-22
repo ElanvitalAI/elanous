@@ -19,6 +19,8 @@ export { REVIEW_LOOP_POLICY_NAMES } from './policy-names.js';
 export interface ReviewLoopPolicy {
   readonly overloadStreakMax: number;
   readonly overloadCoolMin: number;
+  /** A reviewer a lever took out is back when no review has started this many minutes after it (absent = only overloadCoolMin). */
+  readonly swapNoStartMin?: number;
   readonly noResultMin: number;
   readonly retryMax: number;
   /** REVIEW-POOL-NO-VERDICT: runs of one key (PR-own diff) that may end with no result before the key is held (0 = no cap). */
@@ -31,7 +33,7 @@ export interface ReviewLoopPolicy {
   readonly trainRequestMaxAgeMin: number;
 }
 export function reviewLoopPolicy(pn: (name: string) => number): ReviewLoopPolicy {
-  return { overloadStreakMax: pn('overload_streak_max'), overloadCoolMin: pn('overload_cool_min'), noResultMin: pn('no_result_min'),
+  return { overloadStreakMax: pn('overload_streak_max'), overloadCoolMin: pn('overload_cool_min'), swapNoStartMin: pn('swap_no_start_min'), noResultMin: pn('no_result_min'),
     retryMax: pn('retry_max'), sameHeadRunMax: pn('same_head_run_max'), stallMaxPerHead: pn('stall_max_per_head'), retryExpireMin: pn('retry_expire_min'), reviewWaitingMax: pn('review_waiting_max'), trainRequestMaxAgeMin: pn('train_request_max_age_min') };
 }
 
@@ -39,6 +41,7 @@ export const runKey = (pr: number, head: string, identity?: string | null): stri
 
 export interface RunRow {
   readonly fleet?: boolean;
+  readonly fleetHost?: string;
   /** Keep the timeout classification across ticks while SIGTERM takes effect or needs retrying. */
   stopPending?: boolean;
   readonly pr: number; readonly head: string; readonly reviewer: Reviewer;
@@ -54,15 +57,19 @@ export interface VerdictRow {
   readonly at: string; readonly pr: number; readonly head: string; readonly reviewer: string; readonly verdict: string;
   readonly disposition: Triage['disposition']; readonly must: readonly string[]; readonly edge: readonly string[]; readonly rejected: readonly { text: string; why: string }[];
 }
+/** `swap` = a healing lever took the reviewer out; absent = the reviewer's own overload answers did. */
+export interface OverloadRow { streak: number; lastAt: string; swap?: true }
 export interface ReviewLoopState {
   v: 1;
   runs: RunRow[];
   /** Consecutive overloads per reviewer (a completed review by that reviewer resets it). */
-  overload: Record<string, { streak: number; lastAt: string }>;
+  overload: Record<string, OverloadRow>;
   /** Reviewer failures on this PR content per pr@head12 — retry_max bounds them. */
   retries: Record<string, number>;
   /** Last charged failure. Counters without this timestamp predate reviewer-only accounting. */
   retryFailedAt?: Record<string, string>;
+  /** A placement refusal concerns this host and head only. Never spend a reviewer retry on it. */
+  fleetRefusals?: { pr: number; head: string; host: string; until: number }[];
   /** Settled pr@head12 → the verdict row (the round ended: clear, or must-fix to the author). */
   settled: Record<string, VerdictRow>;
   /** Incidents opened for a pr@head12 (one per run key). */
@@ -87,6 +94,10 @@ export interface ReviewLoopState {
    *  stalled · overload · refused). At `same_head_run_max` the key is held (no slot · an L0 incident) until a new PR-own diff gives
    *  the PR a new key — a same-head re-review with no new diff is 0. */
   headRuns?: Record<string, { n: number; at: string }>;
+  /** pr@head a judgment asked for whose own run found the PR on another head: nothing can read it, so it is not started again. */
+  askedHeadGone?: string[];
+  /** The one-time return of runs counted before «an unread run is no round» held (returnUnreadRuns) is done. */
+  unreadRunsReturned?: boolean;
   /** Timeouts follow the actual PR head, even when the review key uses diff identity. */
   stalls?: Record<string, number>;
   /** Picks this agent made (reviewer per run · the GLM-0 proof reads it). */
@@ -189,7 +200,13 @@ export function runState(run: RunRow, o: { alive: boolean; result: ReviewResultV
   if (run.stopPending && !o.result) return 'stalled';
   if (o.result) return 'done';
   if (o.alive) return o.now.getTime() - Date.parse(run.startedAt) >= o.policy.noResultMin * 60_000 ? 'stalled' : 'running';
-  return OVERLOAD_RE.test(o.logTail) ? 'overload' : 'failed';
+  if (refusalFromLog(o.logTail) === 'review-placement-unavailable') return 'failed';
+  // GitHub's limits are ours, not the reviewer's.
+  const said = failureReasonFromLog(o.logTail), ours = /github|graphql|gh-governor/iu;
+  if (said) return OVERLOAD_RE.test(said) && !ours.test(said) ? 'overload' : 'failed';
+  // Plain output: a message can run over two lines, so the line above names its source too.
+  const lines = o.logTail.split('\n').filter(line => line.trim());
+  return lines.some((line, i) => OVERLOAD_RE.test(line) && !ours.test(`${lines[i - 1] ?? ''}\n${line}`)) ? 'overload' : 'failed';
 }
 
 const PLACEMENT_REVIEWERS: ReadonlySet<string> = new Set(['terra', 'claude-acp', 'gemini-acp', 'agy-claude', 'grok']);
@@ -227,10 +244,11 @@ export function failureReasonFromLog(logTail: string): string | null {
 }
 
 /** REVIEW-POOL-NO-VERDICT: does a run that ended with this refusal count toward the same-head cap? A relay/placement refusal ran
- *  nothing (no body · no model) and a round-cap refusal is held by `capHeld` already — every other no-result run counts. Pure. */
+ *  nothing (no body · no model) and a round-cap refusal is held by `capHeld` already — every other no-result run counts. This has
+ *  held for as long as `headRuns` exists (12-13), so no stored count is owed to «no host» runs and none has to be given back. Pure. */
 export function countsSameHeadRun(refused: string | null): boolean {
   const kind = refused?.split(':', 1)[0] ?? '';
-  return kind !== 'waiver-needed' && kind !== 'review-placement-unavailable';
+  return !['waiver-needed', 'review-placement-unavailable', 'github-budget-refused'].includes(kind);
 }
 export function stallBudgetSpent(st: ReviewLoopState, pr: number, head: string, policy: ReviewLoopPolicy): boolean {
   const max = policy.stallMaxPerHead;
@@ -261,6 +279,27 @@ export function chargeSameHeadRun(st: ReviewLoopState, key: string, at: string, 
     delete next[k]; over -= 1;
   }
   st.headRuns = next;
+}
+
+/** Give back, once, the runs an older build counted although they read nothing (12-22: 14 of the 33 held PRs). Only a key at the cap is
+ *  touched, and only by what the review ledger proves: the last `n` counted runs of the head whose run set the count (same PR, same
+ *  time) that ended because the head was replaced or the GitHub budget refused. A run without such a row stays counted. */
+export function returnUnreadRuns(st: ReviewLoopState, rows: readonly { at: string; pr?: number; head?: string; via?: string; refused?: string; reviewed?: boolean }[], max: number): void {
+  const kindOf = (refused?: string) => refused?.split(':', 1)[0] ?? '';
+  const runs = rows.filter(r => r.via === 'review-loop' && r.reviewed === false);
+  for (const [key, count] of Object.entries(st.headRuns ?? {})) {
+    if (max <= 0 || count.n < max) continue;
+    const pr = Number(key.split('@', 1)[0]);
+    const head = runs.find(r => r.pr === pr && r.at === count.at)?.head;
+    if (!head) continue;
+    const counted = runs.filter(r => r.pr === pr && r.head === head && r.at <= count.at
+      && !['waiver-needed', 'review-placement-unavailable'].includes(kindOf(r.refused))).slice(-count.n);
+    const unread = counted.filter(r => ['reviewer-mix-head-changed', 'github-budget-refused'].includes(kindOf(r.refused))).length;
+    if (!unread) continue;
+    st.headRuns![key] = { ...count, n: count.n - unread };
+    st.incidents = st.incidents.filter(k => k !== key);
+  }
+  st.unreadRunsReturned = true;
 }
 
 /** Charge only explicit reviewer/output failures. Unknown exits and stalls carry no evidence about the diff. */
@@ -294,9 +333,12 @@ const FORBIDDEN = /glm|z-?ai|zhipu/iu;
 const KNOWN: readonly Reviewer[] = REVIEWERS;
 
 /** Reviewers out for overload now: streak ≥ overload_streak_max and the last one inside overload_cool_min. */
-export function overloadedNow(s: Pick<ReviewLoopState, 'overload'>, policy: ReviewLoopPolicy, now: Date): Set<Reviewer> {
+export function overloadedNow(s: Pick<ReviewLoopState, 'overload'> & Partial<Pick<ReviewLoopState, 'picks'>>, policy: ReviewLoopPolicy, now: Date): Set<Reviewer> {
   const out = new Set<Reviewer>();
   for (const [r, v] of Object.entries(s.overload)) {
+    // A swap that left the loop starting nothing did harm, not good: the reviewer is back without anyone undoing it.
+    if (v.swap && policy.swapNoStartMin !== undefined && now.getTime() - Date.parse(v.lastAt) >= policy.swapNoStartMin * 60_000
+      && !s.picks?.some(p => p.at > v.lastAt && Date.parse(p.at) - Date.parse(v.lastAt) < policy.swapNoStartMin! * 60_000)) continue;
     if (v.streak >= policy.overloadStreakMax && now.getTime() - Date.parse(v.lastAt) < policy.overloadCoolMin * 60_000) out.add(r as Reviewer);
   }
   return out;

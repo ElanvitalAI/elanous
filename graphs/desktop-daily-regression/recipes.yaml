@@ -1,0 +1,4 @@
+run:
+  command: >-
+    bun -e 'await import(process.env.ELANOUS_GRAPH_DIR+"/../../src/land-graph/desktop-daily-regression.ts").then(m=>m.desktopDailyMain())'
+  timeout_ms: 1800000

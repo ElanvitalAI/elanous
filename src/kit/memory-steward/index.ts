@@ -658,6 +658,7 @@ export function runCanaryQuiz(opts: {
       dir: opts.dir,
       text: q.query,
       sessionKey: `steward-canary:${opts.seat}:${opts.sessionNonce}:${i}`,
+      now: opts.nowMs,
     });
     const names = recalled?.names ?? [];
     for (const n of names) {

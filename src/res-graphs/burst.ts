@@ -13,6 +13,7 @@
  */
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { loadDrainStopPolicy } from './vm-actuator-one.js';
 
 /** BURST-POOL-FROM-REGISTRY (12-06: res-burst-lease failed 8 runs in a row — the ready pool kept starting gcp1, a host the registry
  *  no longer holds, from an office literal list; each run started a paid VM, waited for an ssh that never came and stopped it):
@@ -42,6 +43,11 @@ export interface Lease {
   /** CANVAS-PORT-MANAGED-POD: a weave node holds this lease — the node starts and stops the pod itself (src/graph-v2/managed-pod-port.ts);
    *  the burst graph never activates, registers or drains it. */
   owner?: 'weave-node';
+  /** BURST-DRAIN-STUCK-HOST-BLOCKS-REST: consecutive failed stop attempts, timestamps, and one-time owner escalation marker. */
+  stopFailures?: number;
+  lastStopFailedAt?: string;
+  stopAttemptAt?: string;
+  stopEscalatedAt?: string;
 }
 export interface ReadyRow { host: string; state: 'ready' | 'failed'; verifiedAt: string; evidence: string; sha?: string | null }
 export interface Reservation { active: boolean; host: 'msb1'; nonReleaseSlots: number; phase: ReleasePhase; version: string | null; since: string; until?: string | null }
@@ -262,14 +268,24 @@ export function spentUsd(lease: Lease, now: Date): number | null {
 
 export type DueAction = { action: 'activate'; lease: Lease } | { action: 'drain'; lease: Lease; why: 'ttl' | 'requester-done' | 'budget' | 'draining' };
 
-/** What the lease graph must do now, in route order (see the sort). Auto-expires stale requested leases past TTL. Draining leases re-fire every 5 min (a new key) until stopped. */
-export function dueLeases(root: string, now: Date): DueAction[] {
+function isStopBackedOff(lease: Lease, now: Date, drainStop: { maxAttempts: number; backoffMin: number }): boolean {
+  if ((lease.stopFailures ?? 0) < drainStop.maxAttempts) return false;
+  if (!lease.lastStopFailedAt) return false;
+  const failedMs = Date.parse(lease.lastStopFailedAt);
+  if (!Number.isFinite(failedMs)) return false;
+  return now.getTime() - failedMs < drainStop.backoffMin * 60_000;
+}
+
+/** What the lease graph must do now, in route order (see the sort). Auto-expires stale requested leases past TTL. Draining leases re-fire every 5 min (a new key) until stopped; repeatedly failing stops back off and yield to healthy leases. */
+export function dueLeases(root: string, now: Date, drainStop: { maxAttempts: number; backoffMin: number } = loadDrainStopPolicy()): DueAction[] {
   expireStaleRequestedLeases(root, now);
   const out: DueAction[] = [];
   for (const lease of loadLeases(root)) {
     if (lease.owner === 'weave-node') continue;
     if (lease.state === 'requested') { if (!lease.requesterDone) out.push({ action: 'activate', lease }); }
-    else if (lease.state === 'draining') out.push({ action: 'drain', lease, why: 'draining' });
+    else if (lease.state === 'draining') {
+      if (!isStopBackedOff(lease, now, drainStop)) out.push({ action: 'drain', lease, why: 'draining' });
+    }
     else if (lease.state === 'active') {
       const spent = spentUsd(lease, now);
       if (lease.requesterDone) out.push({ action: 'drain', lease, why: 'requester-done' });
@@ -278,8 +294,13 @@ export function dueLeases(root: string, now: Date): DueAction[] {
     }
   }
   // The route takes due[0]: money first (a budget hit), then the newest request (someone is waiting on it — an old drain
-  // or a forgotten request never holds a fresh one behind it), then the other drains oldest first.
-  const rank = (d: DueAction): number => d.action === 'drain' && d.why === 'budget' ? 0 : d.action === 'activate' ? 1 : 2;
+  // or a forgotten request never holds a fresh one behind it), then the other drains oldest first, and finally backed-off stuck drains.
+  const isStuck = (d: DueAction) => d.action === 'drain' && (d.lease.stopFailures ?? 0) >= drainStop.maxAttempts;
+  const rank = (d: DueAction): number =>
+    isStuck(d) ? 3
+      : d.action === 'drain' && d.why === 'budget' ? 0
+        : d.action === 'activate' ? 1
+          : 2;
   return out.map((d, i) => ({ d, i })).sort((a, b) => rank(a.d) - rank(b.d)
     || (a.d.action === 'activate' && b.d.action === 'activate' ? Date.parse(b.d.lease.requestedAt) - Date.parse(a.d.lease.requestedAt) : a.i - b.i)).map(x => x.d);
 }

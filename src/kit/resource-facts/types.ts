@@ -36,6 +36,10 @@ export interface HostFact {
   readonly diskFreeMb?: number | null;
   /** The guardian's last 1-min load for the host (world registry meta.load1) and when it measured it (meta.factsAt) · absent = unmeasured. */
   readonly load1?: number | null;
+  /** BUSY-CORES-NOT-LOAD: the cores in use at the same reading (Linux) · absent = unmeasured. */
+  readonly cpuUsed?: number | null;
+  /** Set when the host's `cpu_by_use` knob put `cpuUsed` in `load1`: the load average it replaced. */
+  readonly loadAverage?: number;
   readonly factsAt?: string;
   readonly loadAt?: string | null;
   /** Rejected load samples, including the actor id even when another actor supplied a usable reading. */
@@ -65,10 +69,14 @@ export interface HostFact {
   /** HOST-READINESS-GATE: GUARDIAN's last readiness verdict for the host (world registry meta.readiness · kit/host-readiness) ·
    *  absent = never measured. Placement lanes admit only `ready` (route.ts eligibility · graphs/policies/host-readiness.yaml gate). */
   readonly capability?: unknown;
+  /** What the fleet can still start here, by body, as placement answered GUARDIAN (kit/fleet-conductor/body-room). */
+  readonly bodyRoom?: import('../fleet-conductor/body-room.js').HostBodyRoom;
   readonly readiness?: import('../host-readiness/index.js').ReadinessRow;
   /** HOST-READINESS-GATE (OP 12-19): when GUARDIAN's registry last changed this host's health (meta.registryHealthAt) · absent = unknown. */
   readonly registryHealthAt?: string;
   readonly registryHealthRevision?: number;
+  /** When the world registry first recorded this host · absent = unknown (treated as new). */
+  readonly registeredAt?: string;
 }
 
 export interface LlmAccountFact {

@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import type { Command } from 'commander';
 import type { LogStoreRow } from '../mss/logging/log-store.js';
-import type { PoolKubectl } from '../task-orchestrator/surfaces/pod-lease.js';
+import type { PoolKubectl } from '../task-orchestrator/surfaces/pod-pool.js';
 
 export interface RunTreeRecord {
   fp: string;

@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-FLEET-M4-M5-SPOT-COEVOLVE-PROOF
+    module: src/ux-sim/sim-world/supervisors/goal-fleet-m4-m5-spot-coevolve-proof.ts

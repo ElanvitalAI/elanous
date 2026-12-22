@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/GOAL-AGY-POOL-PAYER-SPLIT-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Exhausted pool is refused and the next backend serves; the other pool remains admitted."
+    },
+    "ops/GOAL-AGY-POOL-PAYER-SPLIT-QUOTA": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A synthetic quota error cools aliases of only its own pool."
+    },
+    "ops/GOAL-AGY-POOL-PAYER-SPLIT-PARTIAL": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A partial snapshot never reopens the unobserved pool."
+    },
+    "ops/GOAL-AGY-POOL-PAYER-SPLIT-BOTH": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Both exhausted pools are skipped by relay and supply."
+    },
+    "ops/GOAL-AGY-POOL-PAYER-SPLIT-UNMAPPED": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Missing family membership is a catalog load error."
+    }
+  }
+}

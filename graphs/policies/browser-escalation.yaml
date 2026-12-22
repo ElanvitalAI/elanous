@@ -1,0 +1,2 @@
+# BROWSER-ESCALATION-LADDER: one repair per task; clamped to [0, 1] on read.
+self_heal_attempts: 1

@@ -13,7 +13,7 @@ loop:
     switch sim script to the standby (a test universe — isolated ELANOUS_STATE_DIR · --config-dir), promote (mirror restore ·
     lease · mail write/read · cells · federation), then the return leg (the universe's mail ledger backed up and counted here ·
     lease released · universe removed). One DRILL.tsv row (OK/FAIL · promote_s · return_s) — the readiness line's «마지막 연습»
-    reads it (fresh ≤ readiness.drill_fresh_days). A FAIL mails the owner; no retry (one switch per week). Done-when =
+    reads it (fresh ≤ readiness.drill_fresh_days). A FAIL mails the owner and fails the run; no retry (one switch per week). Done-when =
     hq-standby/drill.json rewritten.
   owner: OP # failure cards → OP; the drill's red part feeds hq-standby-not-ready (GUARDIAN)
   trigger:

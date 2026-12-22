@@ -8,11 +8,12 @@ export async function captainBrainTurn(
   candidates: readonly BrainCandidate[],
   consumer: string,
   execute: (choice: Extract<BrainChoice, { ok: true }>) => Promise<{ text: string; model: string }>,
+  role = 'decompose',
 ): Promise<{ text: string; model: string; tried: string[] }> {
   const tried: Tried[] = [];
   const failures: string[] = [];
   for (;;) {
-    const choice = door.ask({ role: 'decompose', candidates, tried });
+    const choice = door.ask({ role, candidates, tried });
     if (!choice.ok) throw new Error(`captain brain unavailable: ${choice.refused}${failures.length ? `; tried: ${failures.join(' · ')}` : ''}`);
     try {
       const result = await (choice.provider === 'codex' && choice.account

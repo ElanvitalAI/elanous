@@ -2,12 +2,19 @@
 
 // COEVO-CHAT-CARD-THREE-DOORS — the chat's computer-use result card: result line, blocked step, three doors and a correction.
 // A door click or a correction posts the card back to the daemon (POST OUTPUT_CARD_ACTION_PATH), which saves a draft only.
+import { outputCardLayerRow } from '../../../../../../src/rtcu/output-card-types';
+import { RtcuReplayView } from '@/components/views/RtcuReplayView';
+import { viewTabKey } from '../../../../../../src/domains/view-contract';
 import { useRef, useState } from 'react';
 import { useOptionalDaemon } from '@/components/providers/DaemonProvider';
 import { OUTPUT_CARD_ACTION_PATH, outputCardActionBody, type OutputCard, type OutputCardEvent } from '@/lib/output-card';
 
 export function OutputCardView({ card }: { card: OutputCard }) {
   const daemon = useOptionalDaemon();
+  const replayButton = useRef<HTMLButtonElement>(null);
+  const [replayKey, setReplayKey] = useState<string | null>(null);
+  const replayOpen = { view: 'rtcu-replay' as const, params: { ...card.ref } };
+  const currentReplayKey = viewTabKey(replayOpen);
   const [saved, setSaved] = useState<readonly string[]>([]);
   const [correction, setCorrection] = useState('');
   /** Counts edits to the box: a kept correction clears it only if nothing was typed while it was in flight. */
@@ -33,7 +40,12 @@ export function OutputCardView({ card }: { card: OutputCard }) {
     <div data-output-card-evidence className="mt-2 text-xs text-muted-foreground">
       Evidence: {card.evidence.frameHashes.length} frames · {card.evidence.mode}
     </div>
-    {card.replay.href && <a data-output-card-replay href={card.replay.href} className="mt-2 inline-block text-xs underline">{card.replay.label}</a>}
+    <div data-output-card-layers className="mt-1 text-xs text-muted-foreground">
+      {outputCardLayerRow(card.evidence.layerCounts)}
+    </div>
+    <button ref={replayButton} type="button" data-output-card-replay onClick={() => setReplayKey(currentReplayKey)}
+      className="mt-2 inline-block text-xs underline">{card.replay.label}</button>
+    {replayKey === currentReplayKey && <RtcuReplayView key={currentReplayKey} card={card} open={replayOpen} onClose={() => { setReplayKey(null); replayButton.current?.focus(); }} />}
     <div className="mt-3 flex flex-wrap items-center gap-2">
       {card.buttons.map(button => <button key={button.door} type="button" data-output-card-door={button.door}
         disabled={button.disabled || !daemon} data-saved={saved.includes(button.door) ? 'true' : 'false'}

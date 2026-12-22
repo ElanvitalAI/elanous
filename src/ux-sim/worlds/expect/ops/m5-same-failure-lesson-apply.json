@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/M5-SAME-FAILURE-LESSON-APPLY": {
+      "expect": "green",
+      "reason": "Main already applies negative treatment memory: two identical disk faults, one actual failure, persisted owner-confirm lesson, second treatment refused, zero repeat failures; no-lesson control still fails.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

@@ -1,0 +1,4 @@
+# Standalone work-graph/verb capsules; same workspace and durable graph state root.
+every_ms: 30000
+max_resumes: 2
+summary_chars: 8192

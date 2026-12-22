@@ -16,7 +16,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       assert.deepEqual(observations.map(({ row }) => {
         const { sha, fact } = JSON.parse(row);
         return [sha, fact];
-      }), [[install.installSha, 'fleet-bulk-hold'], [install.installSha, 'fleet-canary-open']]);
+      }), [[install.installSha, 'fleet-canary-pending'], [install.installSha, 'fleet-canary-open']]);
       return outcome;
     } finally { db.close(); }
   },

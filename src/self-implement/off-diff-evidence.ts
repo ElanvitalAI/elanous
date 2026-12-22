@@ -1,3 +1,4 @@
+import { childAbortReason } from './implement-budget.js';
 // ── diff 밖 이행 증거 파싱 (S3 · 2026-07-29) ──────────────────────────────────
 
 import { goalCellKind } from './goal-policy-pack.js';
@@ -297,7 +298,7 @@ export function harvestedEvidenceObservation(harvested: string | undefined): Har
 export function buildImplementReport(
   transcript: string,
   meta: { bootReason?: string; changed: boolean; toolCalls: number; reached: boolean; timedOut: boolean; ptyId?: string },
-): { summary: string; evidenceTranscript: string } {
+): { summary: string; evidenceTranscript: string; abortReason?: ReturnType<typeof childAbortReason> } {
   const tail = `[변경: ${meta.changed ? 'yes' : 'none'} · 툴콜 ${meta.toolCalls} · 완료 ${meta.reached} · 타임아웃 ${meta.timedOut}${meta.ptyId ? ` · PTY ${meta.ptyId}` : ''}]`;
   const evidence = harvestEvidenceLines(transcript);
   const observedTests = observedBunTestCommands(transcript);
@@ -308,8 +309,13 @@ export function buildImplementReport(
     commands: observedTests.map(({ command }) => command),
     evidenceGreenTags: (evidence.match(/\[tdd-green\]/gu) ?? []).length,
   });
+  // A child that went down before its first tool call: its own ❌ line comes first. After a tool call such a line may be a tool's old output.
+  // The tree's age is a warning, never a cause.
+  const said = transcript.split(/\r?\n/u).filter(line => !/^\S+ 이 작업 트리는 origin\/main보다 \d+개 커밋 뒤처져/u.test(line.trim()));
+  const cause = meta.changed || meta.reached || meta.toolCalls > 0 ? undefined : said.filter(line => line.trimStart().startsWith('❌')).at(-1)?.trim();
   return {
-    summary: `${meta.bootReason ? `[부팅 실패] ${meta.bootReason}\n\n` : ''}${tailWithOmissionMarker(transcript, 2000)}\n\n${tail}`,
+    ...(!meta.changed || meta.timedOut ? { abortReason: childAbortReason(transcript, meta) } : {}),
+    summary: `${cause ? `${cause}\n\n` : ''}${meta.bootReason ? `[부팅 실패] ${meta.bootReason}\n\n` : ''}${tailWithOmissionMarker(said.join('\n'), 2000)}\n\n${tail}`,
     evidenceTranscript: [evidence, ...testOutput].filter(Boolean).join('\n'),
   };
 }

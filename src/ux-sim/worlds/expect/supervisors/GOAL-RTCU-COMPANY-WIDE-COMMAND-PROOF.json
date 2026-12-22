@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-RTCU-COMPANY-WIDE-COMMAND-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22 RTCU-COMPANY-WIDE-COMMAND",
+      "reason": "Count tabs on two authorized company devices"
+    },
+    "supervisors/RTCU-COMPANY-ROSTER-DRIFT": {
+      "expect": "green",
+      "greenSince": "2026-12-22 RTCU-COMPANY-WIDE-COMMAND",
+      "reason": "A new matching device blocks the whole group"
+    },
+    "supervisors/RTCU-COMPANY-DENIED-METRIC": {
+      "expect": "green",
+      "greenSince": "2026-12-22 RTCU-COMPANY-WIDE-COMMAND",
+      "reason": "A tab grant cannot read pane counts"
+    },
+    "supervisors/RTCU-COMPANY-TAG-BYPASS": {
+      "expect": "green",
+      "greenSince": "2026-12-22 RTCU-COMPANY-WIDE-COMMAND",
+      "reason": "Raw tags cannot bypass company policy"
+    }
+  }
+}

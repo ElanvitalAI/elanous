@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-READY-CLEANUP-APART-PROOF": {
+      "expect": "green",
+      "reason": "The folder cleanup takes longer than the probe limit. The measured values are kept and the cleanup still finishes. RED before: the host read unreachable.",
+      "greenSince": "2026-12-22 READY-CLEANUP-APART"
+    },
+    "supervisors/GOAL-READY-CLEANUP-APART-PROOF-STILL-CLEANING": {
+      "expect": "green",
+      "reason": "L2: the next probe comes while the cleanup still runs. It is measured and no second cleanup starts.",
+      "greenSince": "2026-12-22 READY-CLEANUP-APART"
+    },
+    "supervisors/GOAL-READY-CLEANUP-APART-PROOF-CLEANUP-MISSING": {
+      "expect": "green",
+      "reason": "L2: a host without the eln command is still measured.",
+      "greenSince": "2026-12-22 READY-CLEANUP-APART"
+    },
+    "supervisors/GOAL-READY-CLEANUP-APART-PROOF-CLEANUP-HUNG": {
+      "expect": "green",
+      "reason": "L2: a cleanup that hangs is ended by its own limit and the next probe starts it again to the end.",
+      "greenSince": "2026-12-22 READY-CLEANUP-APART"
+    }
+  }
+}

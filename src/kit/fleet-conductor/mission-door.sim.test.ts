@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parse } from 'yaml';
@@ -15,7 +15,7 @@ const scenarios = [
   { name: 'authenticated worker uses Codex', native: true, door: 'native', reason: 'Codex and GitHub authenticated' },
   { name: 'missing relay falls back once across ticks', relayDown: true, reason: 'HQ relay is not serving' },
   { name: 'lease refusal falls back once across ticks', leaseRefused: true, reason: 'HQ relay lease renewal failed' },
-  { name: 'failed probe falls back once across ticks', probeFailed: true, reason: 'worker capability probe failed' },
+  { name: 'failed probe falls back once across ticks', probeFailed: true, reason: 'guardian capability view unavailable' },
   { name: 'fleet relay quota includes other host classes', quota: true, reason: 'worker supports HQ relay and HQ is serving' },
   { name: 'native repair can run on a preemptible worker', native: true, spot: true, repair: true, door: 'native', reason: 'Codex and GitHub authenticated' },
   { name: 'native repair runs on a preemptible worker with mission_relay off', native: true, spot: true, repair: true, relayOff: true, door: 'native', reason: 'Codex and GitHub authenticated' },
@@ -23,8 +23,11 @@ const scenarios = [
 ] as const;
 
 for (const scenario of scenarios) test(scenario.name, async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'fleet-mission-door-'));
+  const root = mkdtempSync(join(tmpdir(), 'fleet-mission-door-'));
   try {
+    // Placement opens the canary ledger two levels above the conductor directory.
+    const dir = join(root, 'loop-agents', 'fleet-conductor');
+    mkdirSync(dir, { recursive: true });
     const host = 'fleet-worker';
     const spot = 'spot' in scenario;
     const hostClass = spot ? 'spot' : 'local';
@@ -81,6 +84,7 @@ for (const scenario of scenarios) test(scenario.name, async () => {
       },
       accountPin: () => ({ account: null, why: 'sim' }),
       launch: (_host: string, batch: string) => { capsuleLaunches.push(batch); return { ok: true, detail: 'started' }; },
+      readMission: () => ({ status: 'running', id: 'test-mission' }),
       launchMission: (_host: string, _batch: string, goalText: string, launch: MissionLaunch, repairPr: number | null) => {
         launched = { launch, goalText, repairPr };
         return { ok: true, id: 'test-mission' };
@@ -88,6 +92,7 @@ for (const scenario of scenarios) test(scenario.name, async () => {
     };
     const d = { now, dir, policy, ports, runId: 'sim-run' };
     expect(nodePlace(d).outcome).toBe('placed');
+    if (!repair) expect(existsSync(join(root, 'fleet-canary.sqlite'))).toBe(true);
     const ledger = readLedger(d);
     const batch = ledger.batches[ledger.goals[goal.id]!.batch!]!;
     expect(batch.hostClass).toBe(hostClass);
@@ -155,7 +160,7 @@ for (const scenario of scenarios) test(scenario.name, async () => {
     if ('quota' in scenario) {
       expect(events).toContainEqual(expect.objectContaining({ kind: 'execution-inspector', door: 'relay', limited: true, why: 'relay quota' }));
     }
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 

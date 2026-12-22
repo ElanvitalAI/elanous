@@ -1,0 +1,2 @@
+# One retry only for an explicitly classified flaky test result. Crashes never retry here.
+attempts: 2

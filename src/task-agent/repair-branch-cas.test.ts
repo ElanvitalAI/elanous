@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { applyRepairBundle, REPAIR_BUNDLE_REF, type RepairCasDeps } from './repair-branch-cas.js';
 
 // Keep fixture Git calls away from the host's pre-push hooks without changing process.env.
-const gitEnv = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' };
+const gitEnv: NodeJS.ProcessEnv = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' };
 delete gitEnv.GIT_CONFIG_COUNT;
 delete gitEnv.GIT_CONFIG_PARAMETERS;
 delete gitEnv.GIT_TEMPLATE_DIR;

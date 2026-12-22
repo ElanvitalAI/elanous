@@ -60,6 +60,7 @@ card:
   actions:
     - answer
     - delegate
+    - forward   # COS-FOLDS-REQUEST-WITHOUT-ANSWER: a hand's question → one mail to its owner · the original stays open until the hand is answered
     - brief
     - fold
     - close
@@ -103,6 +104,7 @@ policies:   # tier ① — the loop numbers (the kind reads them through pn() ·
   # (calibrate) = its own trigger tick (op-phase-calibrate) the main tick only watches
   thread_classify_budget_sec: 75      # the classify slice of tick_budget_sec (= tick_budget_sec − heavy_floor_sec: classify keeps today's room) — new items stop when it is spent
   thread_delegate_budget_sec: 15      # the delegate slice — routing table lookups ⊕ owner choice (the owner mail itself is an act)
+  hand_ask_due_min: 60               # an owner answers a hand's question within this (a routed kind keeps its own due)
   thread_delegate_items_max: 40       # decisions handed to owners per tick (the rest wait — never fall through to OP's card)
   thread_delegate_lag_target_min: 15  # KPI: a decision with an owner other than OP waits at most this before it is handed over
   thread_calibrate_lag_target_min: 70 # KPI: calibration thread lag (oldest outstanding dry-run job · newest calibration past every_min 60)
@@ -226,6 +228,7 @@ body:   # tier ① routing — observe outcome → steps (ok · breach · unknow
 actions:   # v3 plan: the card rights as plan choices
   - { id: answer, channel: mail, target: receiver, serves: [op_queue_depth, auto_closed_share], cost: $policies.cost_act, default: true }
   - { id: delegate, channel: mail, target: receiver, serves: [op_queue_depth, op_inbound_decision_ratio, op_inbound_total_per_day], cost: $policies.cost_act }
+  - { id: forward, channel: mail, target: receiver, serves: [op_queue_depth], cost: $policies.cost_act }
   - { id: brief, channel: mail, target: l0, serves: [op_queue_depth, op_inbound_decision_ratio], cost: $policies.cost_act }
   - { id: fold, channel: mail, target: l0, serves: [op_queue_depth, auto_closed_share], cost: $policies.cost_act }
   - { id: close, channel: self, target: self, serves: [op_queue_depth, auto_closed_share], cost: $policies.cost_act }
@@ -233,8 +236,8 @@ actions:   # v3 plan: the card rights as plan choices
   - { id: reopen, channel: self, target: self, serves: [op_queue_depth], cost: $policies.cost_act }
   - { id: unanswered, channel: mail, target: l0, serves: [op_inbound_decision_ratio], cost: $policies.cost_act }   # PRESCRIPTION-TO-OWNER-KPI ②
 execution_authority:   # SUPERVISORS-EXECUTE-NOT-PROPOSE — it answers, folds, briefs and closes itself (inside the pack's authority.answer_rules)
-  executes: [answer, delegate, brief, fold, close, crown-draft, unanswered]
-  undo: { answer: reopen, delegate: reopen, brief: reopen, fold: reopen, close: reopen, crown-draft: observe-only, unanswered: observe-only }
+  executes: [answer, delegate, forward, brief, fold, close, crown-draft, unanswered]
+  undo: { answer: reopen, delegate: reopen, forward: observe-only, brief: reopen, fold: reopen, close: reopen, crown-draft: observe-only, unanswered: observe-only }
   limits: [max_per_tick, cooldown_min, jev_calls_per_tick, brief_llm_per_hour, crown_drafts_per_tick, op_inbound_from_cos_per_hour_max, bundle_guarantee_min, brief_window_min, brief_overdue_min, fold_guarantee_min, tick_budget_sec, heavy_floor_sec, items_per_tick_max, info_consume_after_min, thread_classify_budget_sec, thread_delegate_budget_sec, thread_delegate_items_max, thread_backlog_ticks, cos_stall_after_min]
   respect_hold: true
 voice:   # «OP 대기열 어때?» — one LLM turn when spoken to (role router · coordinator) · facts = the queue lines

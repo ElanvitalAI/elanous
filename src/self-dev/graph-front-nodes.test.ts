@@ -9,6 +9,9 @@ import { spawnRealCli } from '../testing/real-cli-spawn.js';
 import { CLI_DEV_ASK_ENTRANCE } from './entrance-registry.js';
 import { runAskLaunchFlow } from './ask-launch-flow.js';
 import { FRONT_VISIT_IDLE_TTL_MS, frontVisitRunCountForTesting, observeFrontNodeEntry, observeFrontNodeExit, observeFrontNodeUnit, resetFrontVisitCountsForTesting, runFrontNodeUnit } from './graph-front-nodes.js';
+import { knownGithubCaller } from '../../test/known-github-caller.js';
+
+knownGithubCaller();
 
 function observedFrontEntries(run: () => void): Array<{
   readonly category: string;
@@ -65,6 +68,13 @@ test('real --test harness ask records decompose boundaries before the goal-done 
       '1. src/self-dev/graph-front-nodes.ts',
       '## ACCEPTANCE CRITERIA',
       '- Completed: Do not launch this superseded goal.',
+      // 0c389be679: intake requires all five fields before decompose can run.
+      '## 골 계약',
+      '### 완료선', '- M1: Do not launch this superseded goal · 증거: 시험',
+      '### 범위 밖=FU', '- 없음',
+      '### 검증 예산', '- 원격 1 · pregate 1',
+      '### 판정', '- 등급: T1 · 판정자: 1 · 보안: 불필요',
+      '### 라운드 상한', '- r3/r5',
     ].join('\n'));
     const result = await spawnRealCli([
       process.execPath, 'bin/elanous.mjs', '--test', '--config-dir', configDir, 'harness', 'ask', goalFile, '--no-auto-merge',
@@ -81,8 +91,8 @@ test('real --test harness ask records decompose boundaries before the goal-done 
       .trim().split('\n').filter((line) => JSON.parse(line).event === 'graph.unit');
     expect(lines).toHaveLength(2);
     expect(lines.map((line) => JSON.parse(line))).toEqual([
-      expect.objectContaining({ runId, event: 'graph.unit', data: expect.objectContaining({ unit: 'decompose', phase: 'enter', contractId: 'fabric-decompose-adapter' }) }),
-      expect.objectContaining({ runId, event: 'graph.unit', data: expect.objectContaining({ unit: 'decompose', phase: 'exit', contractId: 'fabric-decompose-adapter' }) }),
+      expect.objectContaining({ runId, event: 'graph.unit', data: expect.objectContaining({ unit: 'decompose', phase: 'enter', contractId: 'handler:fabric-decompose-adapter' }) }),
+      expect.objectContaining({ runId, event: 'graph.unit', data: expect.objectContaining({ unit: 'decompose', phase: 'exit', contractId: 'handler:fabric-decompose-adapter' }) }),
     ]);
     console.log(`REAL CLI GRAPH.UNIT RAW ${lines.join(' | ')}`);
   } finally { rmSync(root, { recursive: true, force: true }); }
@@ -254,7 +264,7 @@ describe('observeFrontNodeExit — GRAPH-AUTHOR-FAIL-EDGE', () => {
     expect(last).toMatchObject({ from: 'author', label: 'not-grounded', to: 'needs-human', taken: 'needs-human', honored: true });
   }, AUTHOR_FLOW_TIMEOUT_MS);
 
-  test('ok author takes plan and a throwing author records fail toward needs-human while rethrowing', async () => {
+  test('ok author takes plan and a throwing author preserves its failure reason across the stage boundary', async () => {
     const ok = await runAuthorFlow([true]);
     expect(ok.authorCalls).toBe(1);
     expect(ok.unitEvents).toEqual([
@@ -268,7 +278,9 @@ describe('observeFrontNodeExit — GRAPH-AUTHOR-FAIL-EDGE', () => {
     let failed: Awaited<ReturnType<typeof runAuthorFlow>> | undefined;
     try { failed = await runAuthorFlow([true], { authorThrows: error }); } catch (thrown) { caught = thrown; }
     expect(failed).toBeUndefined();
-    expect(caught).toBe(error);
+    // db11b08ced serializes the author-stage failure and reconstructs the Error.
+    expect(caught).toBeInstanceOf(Error);
+    expect((caught as Error).message).toBe(error.message);
   }, AUTHOR_FLOW_TIMEOUT_MS);
 
   test('observation failure does not change the author flow', async () => {

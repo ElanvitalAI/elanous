@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FU-MAIN-356E3F7B0A8A3C19DE7C": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "FU-MAIN-356E3F7B0A8A3C19DE7C: the named 0.4.23 test already passes on main; recovery closes F58AB958C1900DFE2D17 with test evidence, keeps that id when placed again, and harvests no PR."
+    }
+  }
+}

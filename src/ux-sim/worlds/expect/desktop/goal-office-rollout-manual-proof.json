@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/GOAL-OFFICE-ROLLOUT-MANUAL-PROOF": {
+      "expect": "green",
+      "reason": "Manual and ENTRY-MAP link pass actual CLI-help validation.",
+      "greenSince": "2026-12-21 OFFICE-ROLLOUT-MANUAL"
+    },
+    "desktop/OFFICE-ROLLOUT-MANUAL-PRIVATE-LITERAL": {
+      "expect": "green",
+      "reason": "L2: synthetic customer and host literals are rejected by the doc-check entry.",
+      "greenSince": "2026-12-21 OFFICE-ROLLOUT-MANUAL"
+    },
+    "desktop/OFFICE-ROLLOUT-MANUAL-UNKNOWN-COMMAND": {
+      "expect": "green",
+      "reason": "L2: a synthetic unsupported command is rejected by actual CLI-help validation.",
+      "greenSince": "2026-12-21 OFFICE-ROLLOUT-MANUAL"
+    }
+  }
+}

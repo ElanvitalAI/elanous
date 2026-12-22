@@ -1,0 +1,15 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: GOAL-OFFICE-DEMO-REHEARSAL-RUNBOOK-PROOF
+    module: src/ux-sim/sim-world/desktop/GOAL-OFFICE-DEMO-REHEARSAL-RUNBOOK-PROOF.ts
+  - id: office-rehearsal-run-fails
+    module: src/ux-sim/sim-world/desktop/GOAL-OFFICE-DEMO-REHEARSAL-RUNBOOK-PROOF.ts
+  - id: office-rehearsal-carrier-busy
+    module: src/ux-sim/sim-world/desktop/GOAL-OFFICE-DEMO-REHEARSAL-RUNBOOK-PROOF.ts
+  - id: office-rehearsal-secure-desktop
+    module: src/ux-sim/sim-world/desktop/GOAL-OFFICE-DEMO-REHEARSAL-RUNBOOK-PROOF.ts
+  - id: office-rehearsal-stale-receipt
+    module: src/ux-sim/sim-world/desktop/GOAL-OFFICE-DEMO-REHEARSAL-RUNBOOK-PROOF.ts
+  - id: office-rehearsal-missing-port
+    module: src/ux-sim/sim-world/desktop/GOAL-OFFICE-DEMO-REHEARSAL-RUNBOOK-PROOF.ts

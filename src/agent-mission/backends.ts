@@ -218,8 +218,8 @@ export function resolveBackendSpawn(
   // the evidence/handoff checks address the same tree.
   if (backend.name === 'openclaw' && missionWorktree) env.OPENCLAW_WORKSPACE_DIR = resolve(missionWorktree);
   // CODEX-CLI-BODY-ACCOUNT-HOME: a codex mission child (headless `codex exec` and PTY alike) runs on the CODEX_HOME of the placement's
-  // account (ELANOUS_CODEX_ACCOUNT · else lowest pace) — a backend that carries its own CODEX_HOME (the credits step) keeps it.
-  if (backend.name === 'codex' && missionWorktree && !backend.env?.CODEX_HOME) applyCodexCliHome(env, baseEnv);
+  // account (ELANOUS_CODEX_ACCOUNT · else lowest pace) — backend-provided homes also pass policy admission.
+  if (backend.name === 'codex' && missionWorktree) applyCodexCliHome(env, baseEnv);
   let nestedEnvRemovedCount = 0;
   for (const key of NESTED_AGENT_ENV_BLOCKLIST) {
     if (key in env) {

@@ -1,0 +1,90 @@
+// CHECK-MEMORY-BOX. 12-22 one test process held 20.8 GB on aws3 and the server stopped answering; aws8 and aws10 went the same day.
+// The scenes run the real check-box.sh through the real launch script. Only the Linux parts it asks (proc, systemd) and the ssh wire stand in.
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { userInfo } from 'node:os';
+import { dirname, join } from 'node:path';
+import { launchScript } from '../../../kit/gate-desk/detached.js';
+import { decodeRemoteRun } from '../../../self-implement/gate-remote.js';
+import { liveRemoteIo, loadLandChecksPolicy, runRemoteCheck } from '../../../land-graph/land-checks-remote.js';
+import { simWorldFailure, type SimWorldScenario } from '../types.js';
+
+const HEAD = 'a'.repeat(40);
+// The verdict comes first and the memory runs out after it; the last stderr line has no newline.
+const RED = "echo TSC_PREFLIGHT result=failed; printf '\\n__GATE_REMOTE_RC=1\\n' >&2; [ -z \"$ELN_SIM_OVER\" ] || { printf half-a-line >&2; sleep 5; echo TSC_PREFLIGHT result=passed; }";
+
+/** A Linux host of `gb` GB. `over` = its kernel ends a process of the scope that ran. `scope` = systemd gives user scopes. */
+function host(root: string, gb: number, over: boolean, scope = true) {
+  const put = (path: string, text: string) => { mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), text); };
+  put('proc/meminfo', `MemTotal:       ${gb * 1048576} kB\n`); put('proc/self/oom_score_adj', '0');
+  put(`var/lib/systemd/linger/${userInfo().username}`, '');
+  // `over`: the kernel ends the whole scope a moment after the check has printed, as OOMPolicy=kill does.
+  const run = over ? 'case "$*" in true) exec true;; esac\nexport ELN_SIM_OVER=1\n"$@" <&0 & p=$!; sleep 0.5; kill -9 $p; kill -9 $$' : 'exec "$@"';
+  put('bin/systemd-run', `#!/bin/bash\necho "$*" >> '${root}/scopes'\n${scope ? `while [ "$1" != -- ]; do shift; done; shift\n${run}` : 'exit 1'}\n`);
+  put('bin/systemctl', `#!/bin/sh\ncase "$*" in *Result*) echo ${over ? 'oom-kill' : 'success'};; esac\n`);
+  // The remote end of the ssh call: the same command text, run on this host.
+  put('wire/ssh', `#!/bin/sh\nexport ELN_BOX_ROOT='${root}' PATH='${root}/bin':"$PATH"\nfor c; do :; done\nexec sh -c "$c"\n`);
+  for (const f of ['bin/systemd-run', 'bin/systemctl', 'wire/ssh']) chmodSync(join(root, f), 0o755);
+  const env = { ...process.env, HOME: root, ELANOUS_GATE_RUNS_DIR: join(root, 'runs'), ELN_BOX_ROOT: root, PATH: `${root}/bin:${process.env.PATH}` };
+  return {
+    /** Launch as the desk does, wait for the receipt and read it as the desk does. */
+    async desk(script: string) {
+      const id = Bun.hash(root + script).toString(16).padStart(32, '0'), dir = join(root, 'runs', id);
+      const r = spawnSync('sh', ['-s'], { input: launchScript(id, script, { keepDays: 1, deadlineMs: Date.now() + 60_000 }), env, encoding: 'utf8' });
+      assert.equal(r.stdout.trim(), id, r.stderr);
+      for (let i = 0; i < 400 && !(await Bun.file(join(dir, 'receipt')).exists()); i++) await Bun.sleep(25);
+      const [rc, ms] = readFileSync(join(dir, 'receipt'), 'utf8').split(' ').map(Number);
+      return decodeRemoteRun({ rc: rc!, stdout: readFileSync(join(dir, 'stdout')), stderr: readFileSync(join(dir, 'stderr')) }, HEAD, 'h', ms!);
+    },
+    /** The land check's own ssh call; only the wire is replaced. */
+    land(script: string) {
+      const file = join(root, 'check.sh'), path = process.env.PATH;
+      writeFileSync(file, script);
+      process.env.PATH = `${root}/wire:${path}`;
+      try { return liveRemoteIo(loadLandChecksPolicy()).ssh('h', ['1', HEAD, HEAD, '-', ''], file, 60_000); } finally { process.env.PATH = path; }
+    },
+    limit: () => /MemoryMax=(\d+)G/.exec(readFileSync(join(root, 'scopes'), 'utf8'))?.[1],
+  };
+}
+
+const scene = (id: string, title: string, run: (root: (n: string) => string) => Promise<void>): SimWorldScenario => ({ id, title,
+  async run({ universeRoot }) { try { await run(n => join(universeRoot, n)); return { ok: true }; } catch (e) { return simWorldFailure(String(e), 'the memory box did not keep its word'); } } });
+
+export const simWorldScenarios: readonly SimWorldScenario[] = [
+  scene('CHECK-MEMORY-BOX-OVER', 'A check that goes over its memory is not measured, even with a red verdict already printed, and the next host is asked', async root => {
+    const big = host(root('big'), 63, true), ok = host(root('ok'), 63, false);
+    const over = await big.desk(RED);
+    assert.deepEqual([over.kind, over.kind === 'infra' && over.reason], ['infra', 'memory: over 24 GB']);
+    const red = await ok.desk(RED);   // the same red inside its memory stays a red
+    assert.deepEqual([red.kind, red.kind === 'ran' && red.rc], ['ran', 1]);
+    const land = runRemoteCheck('tsc', { pr: '1', head: HEAD, main: HEAD, tree: '/', hosts: ['big', 'ok'] }, {
+      createBundle: () => null, copy: () => false, removeLocal: () => {}, now: () => 0,
+      ssh: h => (h === 'big' ? big : ok).land(h === 'big' ? RED : 'echo TSC_PREFLIGHT result=passed'),
+    }, { sshConnectTimeoutSec: 1, copyTimeoutSec: 1, timeoutSec: { tsc: 1, isolation: 1 } });
+    assert.deepEqual([land.status, land.tried], ['passed', [{ host: 'big', status: 'unmeasured', why: 'memory: over 24 GB' }, { host: 'ok', status: 'passed' }]]);
+  }),
+  scene('CHECK-MEMORY-BOX-SMALL-HOST', 'On a small server the box shrinks to what is left beside the reserve', async root => {
+    for (const [gb, limit] of [[63, '24'], [32, '16'], [16, '8']] as const) {
+      const h = host(root(String(gb)), gb, false);
+      assert.equal((await h.desk("printf '\\n__GATE_REMOTE_RC=0\\n' >&2")).kind, 'ran');
+      assert.equal(h.limit(), limit);
+    }
+  }),
+  scene('CHECK-MEMORY-BOX-NO-SCOPE', 'A host without user scopes still runs the check, says there is no box, and keeps its exit code', async root => {
+    const h = host(root('old'), 63, true, false);
+    const r = h.land('exit 7');
+    assert.deepEqual([r.status, r.stderr.trim()], [7, 'CHECK_BOX none: no user scope on this host']);
+    assert.equal(readFileSync(join(root('old'), 'proc/self/oom_score_adj'), 'utf8').trim(), '500');   // still the first to go
+    // a scope would die with the ssh session here; the script leaves the server's setting alone
+    const off = host(root('off'), 63, true);
+    rmSync(join(root('off'), 'var'), { recursive: true });
+    const s = off.land('exit 7');
+    assert.deepEqual([s.status, s.stderr.trim(), existsSync(join(root('off'), 'var'))], [7, 'CHECK_BOX none: linger is off on this host', false]);
+    // a host that is not Linux says so too
+    const mac = host(root('mac'), 63, true);
+    rmSync(join(root('mac'), 'proc'), { recursive: true });
+    const m = mac.land('exit 7');
+    assert.deepEqual([m.status, m.stderr.trim()], [7, 'CHECK_BOX none: not a Linux host']);
+  }),
+];

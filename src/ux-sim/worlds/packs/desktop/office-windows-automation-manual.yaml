@@ -1,0 +1,9 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: GOAL-OFFICE-WINDOWS-AUTOMATION-MANUAL-PROOF
+    module: src/ux-sim/sim-world/desktop/GOAL-OFFICE-WINDOWS-AUTOMATION-MANUAL-PROOF.ts
+  - id: OFFICE-WINDOWS-MANUAL-CLI-DRIFT
+    module: src/ux-sim/sim-world/desktop/GOAL-OFFICE-WINDOWS-AUTOMATION-MANUAL-PROOF.ts
+  - id: OFFICE-WINDOWS-MANUAL-HOST-LITERAL
+    module: src/ux-sim/sim-world/desktop/GOAL-OFFICE-WINDOWS-AUTOMATION-MANUAL-PROOF.ts

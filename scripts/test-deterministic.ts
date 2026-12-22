@@ -30,9 +30,9 @@
 //     group. If group termination fails it falls back to the direct child and
 //     reports the failure.
 
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import * as ts from 'typescript';
 // The predicate lives in its own side-effect-free module so it can be tested:
@@ -1091,6 +1091,17 @@ export async function runDeterministicTests(deps: DeterministicRunnerDeps = {}):
   }
 }
 
+/** On a rented spot (it holds the watcher in ~/.elanous/spot) a test run started over ssh is in no HQ ledger. Its mark tells the guardian the
+ *  spot is working; the signal step of scripts/res/res-actuator.sh counts the marks whose pid lives. Elsewhere this writes nothing. */
+export function markHandWork(home = homedir(), pid = process.pid): () => void {
+  if (!existsSync(join(home, '.elanous', 'spot'))) return () => {};
+  const mark = join(home, '.cache', 'elanous-hand-work', String(pid));
+  try { mkdirSync(join(mark, '..'), { recursive: true }); writeFileSync(mark, 'test-deterministic'); }
+  catch (error) { console.error(`hand-work mark not written: ${error instanceof Error ? error.message : String(error)}`); }
+  return () => rmSync(mark, { force: true });
+}
+
 if (import.meta.main) {
+  process.on('exit', markHandWork());
   process.exit(await runDeterministicTests());
 }

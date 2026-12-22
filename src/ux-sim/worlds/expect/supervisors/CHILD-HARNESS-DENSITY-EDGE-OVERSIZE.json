@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CHILD-HARNESS-DENSITY-EDGE-OVERSIZE": {
+      "expect": "green",
+      "reason": "An oversized child-harness request waits and does not take a slot; an empty wave admits nothing.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

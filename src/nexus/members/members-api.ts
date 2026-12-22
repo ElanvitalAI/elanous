@@ -1,3 +1,4 @@
+import { RECIPE_BUCKET_PATH, recipeBucketRequest } from './recipe-buckets.js';
 import { createEnterpriseBucketRoute, isEnterpriseBucketPath } from './enterprise-bucket.js';
 import { createEnterpriseAppShareRoute, isEnterpriseAppSharePath, type AppShareOrgMembership } from './enterprise-app-share.js';
 import { SPACE_HOME_PATH, type SpaceHomeSnapshot } from './space-home-contract.js';
@@ -695,6 +696,22 @@ export function createMembersApi(options: MembersApiOptions): MembersApi {
   const enterpriseBucket = options.enterpriseDbPath ? createEnterpriseBucketRoute({
     dbPath: options.enterpriseDbPath,
     memberStore: options.store,
+    authenticateMember(request) {
+      const authorization = request.headers.get('authorization');
+      if (!authorization?.startsWith('Bearer aps_')) {
+        const token = authorization?.startsWith('Bearer ') ? authorization.slice(7) : sessionFromCookie(request);
+        const member = token ? options.store.memberForSession(token, enterpriseNow().toISOString()) : null;
+        return member && options.store.activeForAuth(member.id) ? member : null;
+      }
+      // Connected app sessions may transfer only pinned recipe artifacts through this new door.
+      if (!/^\/v1\/orgs\/[^/]+\/bucket\/files\/recipes\/web\/[a-f0-9]{64}\.json$/.test(new URL(request.url).pathname)) return null;
+      try {
+        const token = authorization.slice(7);
+        const connected = connectSessionOwner(token, null);
+        const owner = connected === undefined ? options.resolveVerifiedMemberOwner?.(token, options.store) : connected;
+        return owner && options.store.activeForAuth(owner.memberId) ? { id: owner.memberId } : null;
+      } catch { return null; }
+    },
     now: enterpriseNow,
     membershipPort: {
       membershipForMember(memberId, orgKey) {
@@ -863,6 +880,22 @@ export function createMembersApi(options: MembersApiOptions): MembersApi {
     async handle(request, networkKey = "unknown") {
       const url = new URL(request.url);
       const path = url.pathname;
+      if (path === RECIPE_BUCKET_PATH || path.startsWith(RECIPE_BUCKET_PATH + '/')) {
+        if (request.headers.get('origin') !== webOrigin && request.method !== 'GET')
+          return json({ error: 'origin-not-allowed' }, 403);
+        if (request.method === 'OPTIONS') return withCors(request, corsPreflight('GET, POST, PUT, OPTIONS'), webOrigin);
+        let body: unknown = {};
+        try { if (request.method === 'POST' || request.method === 'PUT') body = await readJson(request); }
+        catch { return json({ error: 'invalid-body' }, 400); }
+        if (!body || typeof body !== 'object' || Array.isArray(body)) return json({ error: 'invalid-body' }, 400);
+        const auth = authenticateEnterpriseMember(request);
+        if (!auth) return json({ error: 'authentication-required' }, 401);
+        const root = options.enterpriseDbPath && options.enterpriseDbPath !== ':memory:'
+          ? dirname(options.enterpriseDbPath) : nexusRootDir();
+        const response = recipeBucketRequest(request, auth.memberId, body as Record<string, unknown>, join(root, 'recipe-buckets.sqlite'));
+        debug.log('browser.recipe-bucket', 'request', { method: request.method, status: response.status });
+        return withCors(request, response, webOrigin);
+      }
       if (enterpriseBucket && isEnterpriseBucketPath(path)) {
         if (request.method === 'OPTIONS') {
           if (request.headers.get('origin') !== webOrigin) return new Response(null, { status: 403 });

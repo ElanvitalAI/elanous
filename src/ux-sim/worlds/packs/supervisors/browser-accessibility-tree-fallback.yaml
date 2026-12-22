@@ -1,0 +1,11 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-BROWSER-ACCESSIBILITY-TREE-FALLBACK-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-BROWSER-ACCESSIBILITY-TREE-FALLBACK-PROOF.ts
+  - id: BROWSER-ACCESSIBILITY-TREE-FALLBACK-empty-tree
+    module: src/ux-sim/sim-world/supervisors/GOAL-BROWSER-ACCESSIBILITY-TREE-FALLBACK-PROOF.ts
+  - id: BROWSER-ACCESSIBILITY-TREE-FALLBACK-empty-frame
+    module: src/ux-sim/sim-world/supervisors/GOAL-BROWSER-ACCESSIBILITY-TREE-FALLBACK-PROOF.ts
+  - id: BROWSER-ACCESSIBILITY-TREE-FALLBACK-handoff
+    module: src/ux-sim/sim-world/supervisors/GOAL-BROWSER-ACCESSIBILITY-TREE-FALLBACK-PROOF.ts

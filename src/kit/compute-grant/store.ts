@@ -44,6 +44,9 @@ export class GrantStore {
     this.db = new Database(path, { create: true });
     this.db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;');
     this.db.exec(`
+      CREATE TABLE IF NOT EXISTS org_code_grants(grant_id TEXT PRIMARY KEY, org TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS org_code_assignments(batch TEXT NOT NULL, member TEXT NOT NULL, code TEXT PRIMARY KEY,
+        grant_id TEXT NOT NULL, applied INTEGER NOT NULL DEFAULT 0, UNIQUE(grant_id, member));
       CREATE TABLE IF NOT EXISTS spot_brain_holds(seat TEXT, at INTEGER, tokens INTEGER, active_until INTEGER);
       CREATE TABLE IF NOT EXISTS spot_brain_children(job TEXT PRIMARY KEY, lease TEXT, hash TEXT UNIQUE, parent TEXT);
       CREATE TABLE IF NOT EXISTS spot_nonces(hash TEXT PRIMARY KEY, expires INTEGER NOT NULL);
@@ -203,6 +206,10 @@ export class GrantStore {
     return this.db.transaction(() => {
       const c = this.code(code);
       if (!c) return { ok: false as const, refusal: 'unknown-code' as const };
+      // Organization tickets stay consumed even after release; retries cannot mint a second benefit.
+      if (this.db.query('SELECT 1 FROM org_code_assignments WHERE code=?').get(code) &&
+          this.db.query('SELECT 1 FROM compute_grant_seats WHERE code=?').get(code))
+        return { ok: false as const, refusal: 'already-redeemed' as const };
       const installHash = sha256(`install:${installId}`);
       const mine = this.db.query<SeatRow, [string, string]>('SELECT * FROM compute_grant_seats WHERE grant_id = ? AND install_hash = ?').get(c.grant_id, installHash);
       const refusal = this.codeRefusal(code);

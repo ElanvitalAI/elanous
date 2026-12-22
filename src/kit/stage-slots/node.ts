@@ -102,7 +102,17 @@ export function stageSlotsNodeTick(stage: string, runId: string = graphContext()
   };
 }
 
-if (import.meta.main) {
-  try { console.log(JSON.stringify(stageSlotsNodeTick(graphContext().input?.stage ?? 'manual'))); }
+async function main(): Promise<void> {
+  try {
+    const stage = graphContext().input?.stage ?? 'manual', result = stageSlotsNodeTick(stage);
+    if (stage === 'live') {
+      const { capacityWaste, liveCapacityRows } = await import('../../resource-ledger/body-capacity-waste.js');
+      const stateRoot = elanousStateRoot(), now = Date.now();
+      result.capacityWaste = await capacityWaste(await liveCapacityRows(stateRoot, now), { stateRoot, now });
+    }
+    console.log(JSON.stringify(result));
+  }
   catch (e) { console.log(JSON.stringify({ outcome: 'error', error: e instanceof Error ? e.message : String(e) })); process.exitCode = 1; }
 }
+// No top-level await: src/index.ts reaches this file through a require call.
+if (import.meta.main) void main();

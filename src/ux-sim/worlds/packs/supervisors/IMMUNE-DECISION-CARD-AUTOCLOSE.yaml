@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: IMMUNE-DECISION-CARD-AUTOCLOSE
+    module: src/ux-sim/sim-world/supervisors/IMMUNE-DECISION-CARD-AUTOCLOSE.ts

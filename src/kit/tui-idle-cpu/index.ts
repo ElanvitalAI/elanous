@@ -18,6 +18,10 @@ export interface TuiIdleCpuPolicy {
     readonly seatCount: number;
     readonly maxTotalCpuPercent: number;
   };
+  readonly busyTurn: {
+    readonly subagentStatusMs: number;
+    readonly maxCpuPercent: number;
+  };
 }
 
 export interface CpuProfileHotFunction {
@@ -85,6 +89,9 @@ export function loadTuiIdleCpuPolicy(policyPath: string = DEFAULT_POLICY_PATH): 
   const raw = parseYaml(readFileSync(policyPath, 'utf8')) as Record<string, unknown>;
   const single = (raw.single_pid ?? {}) as Record<string, unknown>;
   const fleet = (raw.fleet_idle ?? {}) as Record<string, unknown>;
+  const busy = (raw.busy_turn ?? {}) as Record<string, unknown>;
+  const subagentStatusMs = Number(busy.subagent_status_ms);
+  const maxCpuPercent = Number(busy.max_cpu_percent);
   const observeSeconds = Number(single.observe_seconds);
   const maxCpuDeltaSeconds = Number(single.max_cpu_delta_seconds);
   const topFunctions = Number(single.top_functions);
@@ -102,13 +109,16 @@ export function loadTuiIdleCpuPolicy(policyPath: string = DEFAULT_POLICY_PATH): 
     || !Number.isFinite(sigintGraceMs) || sigintGraceMs <= 0
     || !Number.isFinite(sigtermGraceMs) || sigtermGraceMs <= 0
     || !Number.isInteger(seatCount) || seatCount < 1
-    || !Number.isFinite(maxTotalCpuPercent) || maxTotalCpuPercent <= 0) {
+    || !Number.isFinite(maxTotalCpuPercent) || maxTotalCpuPercent <= 0
+    || !Number.isFinite(subagentStatusMs) || subagentStatusMs <= 0
+    || !Number.isFinite(maxCpuPercent) || maxCpuPercent <= 0) {
     throw new Error(`invalid tui-idle-cpu policy: ${policyPath}`);
   }
   return {
     version: Number(raw.version) || 1,
     singlePid: { observeSeconds, maxCpuDeltaSeconds, topFunctions, idleSidetabPollMs, settleMs, sigintGraceMs, sigtermGraceMs },
     fleetIdle: { seatCount, maxTotalCpuPercent },
+    busyTurn: { subagentStatusMs, maxCpuPercent },
   };
 }
 

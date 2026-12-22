@@ -29,3 +29,10 @@ test('parseGoalsText keeps «indivisible: true» so the batch skips goal-decompo
   const input = JSON.stringify([{ id: 'A', goal: 'a', cell: 'A', indivisible: true }, { id: 'B', goal: 'b', indivisible: 'yes' }, { id: 'C', goal: 'c', indivisible: false }]);
   expect(parseGoalsText(input)).toEqual([{ id: 'A', goal: 'a', cellId: 'A', indivisible: true }, { id: 'B', goal: 'b' }, { id: 'C', goal: 'c' }]);
 });
+
+
+test('captain unit branch survives JSON dispatch and malformed values are refused', () => {
+  expect(parseGoalsText(JSON.stringify([{ goal: 'test unit', base: 'abc', branch: 'OP/union-unit-1' }]))[0])
+    .toMatchObject({ base: 'abc', branch: 'OP/union-unit-1' });
+  for (const branch of ['', 1, false]) expect(() => parseGoalsText(JSON.stringify([{ goal: 'unit', branch }]))).toThrow('branch');
+});

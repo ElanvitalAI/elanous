@@ -1,3 +1,4 @@
+import { validBodyCostEvent, type BodyCostEvent } from './body-cost-event.js';
 // WORLD-REGISTRY events inside the lease ledger (resource-ledger/events.jsonl) — not a new ledger
 // (LOOP-AGENTS §1 «정본 원장 넷 · 새 tsv/json 원장 금지» · FEDERATION-ORG-SYSTEM-1127 v2: WORLD-REGISTRY = 임대 장부 확장).
 //   world-actor : one declaration of an actor's fields — `mode: owner` (an owner / guardian sub-agent / elanous tool registers)
@@ -100,9 +101,9 @@ export type WorldHostExperimentEvent = {
   /** start: the launched child (pid · log) or why the launch failed */
   detail?: string; ok?: boolean;
 };
-export type WorldLedgerEvent = WorldActorEvent | WorldSweepEvent | WorldControlEvent | WorldHostProposalEvent | WorldHostChangeEvent | WorldHostCognitionEvent | WorldOnDemandReviewEvent;
+export type WorldLedgerEvent = BodyCostEvent | WorldActorEvent | WorldSweepEvent | WorldControlEvent | WorldHostProposalEvent | WorldHostChangeEvent | WorldHostCognitionEvent | WorldOnDemandReviewEvent;
 
-export const WORLD_LEDGER_EVENT_TYPES = ['world-actor', 'world-sweep', 'world-control', 'world-host-proposal', 'world-host-change', 'world-host-cognition', 'world-host-observation', 'world-host-experiment', 'world-on-demand-review'] as const;
+export const WORLD_LEDGER_EVENT_TYPES = ['body-cost', 'world-actor', 'world-sweep', 'world-control', 'world-host-proposal', 'world-host-change', 'world-host-cognition', 'world-host-observation', 'world-host-experiment', 'world-on-demand-review'] as const;
 
 const text = (v: unknown, max: number) => typeof v === 'string' && v.trim().length > 0 && v.length <= max;
 const optText = (v: unknown, max = 1000) => v === undefined || v === null || (typeof v === 'string' && v.length <= max);
@@ -121,6 +122,7 @@ export function validWorldActorFields(a: unknown): a is WorldActorFields {
 
 /** Validate one parsed ledger row of a world event type. */
 export function validWorldLedgerEvent(row: Record<string, unknown>): boolean {
+  if (row.event === 'body-cost') return validBodyCostEvent(row);
   if (!ts(row.at) || !text(row.by, 200)) return false;
   if (row.event === 'world-on-demand-review') {
     const evidence = row.justification;

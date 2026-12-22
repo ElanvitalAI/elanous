@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-RTCU-MULTI-MONITOR-COORD-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-RTCU-MULTI-MONITOR-COORD-PROOF.ts

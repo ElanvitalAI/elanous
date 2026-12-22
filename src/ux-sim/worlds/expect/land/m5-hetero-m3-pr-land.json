@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/M5-HETERO-M3-PR-LAND": {
+      "expect": "green",
+      "reason": "Heterogeneous integration run lands a PR into its target branch; opened-only PRs are rejected; quota-exhausted members resume after reset and land.",
+      "greenSince": "2026-12-22 M5-HETERO-M3-PR-LAND"
+    }
+  }
+}

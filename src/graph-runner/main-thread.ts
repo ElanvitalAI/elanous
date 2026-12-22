@@ -158,25 +158,28 @@ export function mainThreadRunBash(o: {
 
   async function tick(body: string, opts: BashOpts): Promise<BashResult> {
     const t0 = deps.now();
+    // SUB-TIMEOUT-NO-LOST-TICK: the tick that finds a timed-out predecessor still starts its own command, then fails for the predecessor.
+    // Failing alone cost two windows for one overrun (12-22: gate-desk, 5–9 of 30 passes an hour failed this way with 209 jobs queued).
+    let overrun: Error | null = null;
     // 1. adopt what an earlier tick left behind
     if (existsSync(dir)) {
       const meta = readMeta(dir);
       const ageMs = meta ? t0 - Date.parse(meta.startedAt) : t0 - statSync(dir).mtimeMs;
-      const timedOut = (): never => {
+      const timedOut = (): Error => {
         const stderr = readText(join(dir, 'err'));
         rmSync(dir, { recursive: true, force: true });
         row('sub-timeout', { mainMs: deps.now() - t0, pid: meta?.pid ?? null, ageMs, sinceRunId: meta?.runId ?? null });
-        throw Object.assign(new Error(`Command failed: sub-thread timed out after ${meta?.subTimeoutMs ?? spec.subTimeoutMs} ms`),
+        return Object.assign(new Error(`Command failed: sub-thread timed out after ${meta?.subTimeoutMs ?? spec.subTimeoutMs} ms`),
           { killed: true, signal: 'SIGKILL', code: null, stdout: '', stderr });
       };
       // the wrapper's watchdog hit the cap: whatever receipt exists is not a result
-      if (existsSync(join(dir, 'exit.timeout'))) return timedOut();
-      if (existsSync(join(dir, 'exit'))) {
+      if (existsSync(join(dir, 'exit.timeout'))) overrun = timedOut();
+      else if (existsSync(join(dir, 'exit'))) {
         const r = consume(dir);
         row('consumed-late', { mainMs: deps.now() - t0, exitCode: r.exitCode, sinceRunId: meta?.runId ?? null, ageMs });
         return { ...r, stderr: `${r.stderr}${r.stderr && !r.stderr.endsWith('\n') ? '\n' : ''}[main-thread] consumed the sub-thread result of run ${meta?.runId ?? '?'}\n` };
       }
-      const who = meta ? identity(meta) : 'gone';
+      const who = overrun ? 'settled' : meta ? identity(meta) : 'gone';
       const overdue = ageMs > (meta?.subTimeoutMs ?? spec.subTimeoutMs);
       if (who === 'live') {
         if (!overdue) {
@@ -185,16 +188,18 @@ export function mainThreadRunBash(o: {
         }
         // the in-wrapper watchdog should have fired; it did not (clock jump · stopped process) — kill, confirm, then fail
         if (!(await killConfirmed(meta!))) throw new Error(`main-thread: overdue sub-thread ${meta!.pid} of ${graphId}/${nodeId} did not die — kept`);
-        return timedOut();
+        overrun = timedOut();
       }
       if (who === 'unknown' && !overdue) {
         // identity unprovable: never signal it and never start a second copy while it may still be working
         row('still-running', { mainMs: deps.now() - t0, pid: meta!.pid, ageMs, sinceRunId: meta!.runId, identity: 'unknown' });
         return offloadedResult('still-running', meta!, ageMs, spec);
       }
-      if (who === 'unknown') return timedOut(); // past its cap — the wrapper's own watchdog bounds it; we only stop waiting
-      rmSync(dir, { recursive: true, force: true });
-      row('sub-lost', { mainMs: deps.now() - t0, pid: meta?.pid ?? null, ageMs, sinceRunId: meta?.runId ?? null });
+      if (who === 'unknown') throw timedOut(); // it may still be alive, so no second copy · past its cap — the wrapper's own watchdog bounds it; we only stop waiting
+      if (!overrun) {
+        rmSync(dir, { recursive: true, force: true });
+        row('sub-lost', { mainMs: deps.now() - t0, pid: meta?.pid ?? null, ageMs, sinceRunId: meta?.runId ?? null });
+      }
     }
     // A detached POSIX watchdog must outlive this tick. Never start an unbounded substitute.
     const shell = runnerShell('bash', deps.shellDeps);
@@ -213,6 +218,10 @@ export function mainThreadRunBash(o: {
     let exited = false;
     child.on('exit', () => { exited = true; });
     child.unref();
+    if (overrun) {
+      row('offloaded', { mainMs: deps.now() - t0, pid });
+      throw overrun;
+    }
     // 3. wait on the main thread for at most budget_ms
     const aborted = (): boolean => opts.signal?.aborted === true;
     while (!exited && !existsSync(join(dir, 'exit')) && deps.now() - t0 < spec.budgetMs && !aborted()) {

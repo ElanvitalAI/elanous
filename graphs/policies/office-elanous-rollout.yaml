@@ -1,0 +1,7 @@
+# OFFICE-ELANOUS-ROLLOUT — Windows sub-captain PowerShell remoting fan-out policy.
+# Read by src/office/elanous-rollout.ts.
+throttle_limit_default: 8
+throttle_limit_max: 64
+max_targets: 500
+operation_timeout_ms: 120000
+max_installer_bytes: 536870912

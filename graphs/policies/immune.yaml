@@ -20,23 +20,59 @@ memory:
   auto_needs_sim_replay: true
 # ELAN-IMMUNE-T0-WIRE — the guardian patrol's queue door (kit/immune/queue-patrol.ts runQueueImmunePatrol)
 queue_patrol:
+  stuck_wait_min: 30  # unchanged car outside intake with no train observation
   lookback_min: 1440   # train.serve-done rows older than this are not re-judged
   tail_kb: 2048        # read only the tail of train.jsonl
   owner: TRAIN-MANAGER # the case owner and the Treg storm signal owner
 # REPAIR-LANE-DIVERT-NOT-LOST — immune antigen when repair-wake has waiting PRs while repair-lane.jsonl goes silent.
+repair_handoff:
+  ack_after_min: 5
+  recovery_owner: GUARDIAN
 repair_lane_patrol:
   stall_after_min: 45   # When repair wakes are pending, alert after this many minutes without a repair-lane.jsonl row.
   owner: TC             # landing-repair / landing-heal 주인 (경보 수신처)
   triggers: [landing-repair, landing-heal]
   conversion_window_min: 45
+  readiness_tail_kb: 4096  # Per ledger, report unmeasured when the tail misses the window.
   conversion_min_repaired: 20
   conversion_floor: 0.2
   conversion_owner: TRAIN-MANAGER
 desktop_layout_patrol:
   case_sla_min: 60
   treatment_window_min: 15
+catalog_patrol:
+  owner: GUARDIAN
+  case_sla_min: 60
 # Antigen catalogue (ELAN-HEMATO-IMMUNE §4.1 · §7). One row = a «normal» sentence, the door that measures it, and the first aid.
 antigens:
+  - id: fleet.spot-oscillation
+    zone: host
+    normal: "Scheduled pregates warm capacity once; repeated snapshots do not cause replacement churn"
+    door: "guardian-spot-workers graph entry → reservation facts and bounded fleet target"
+    first_aid: { action: reserve-pregate-capacity, undo: expire-reservation, grade: auto }
+    inject: "Queue drains before scheduled pregates arrive; duplicate or expired reservations are replayed"
+    owner: GUARDIAN
+  - id: gh.graphql-quota
+    zone: pr
+    normal: "GraphQL calls have remaining quota or the reset time has passed"
+    door: "src/kit/gh-governor/index.ts observeGhCall and checkGhLimits"
+    first_aid: { action: defer-graphql, undo: resume-at-reset, grade: auto }
+    inject: "GraphQL RATE_LIMITED or an unexpired zero GraphQL counter"
+    owner: GUARDIAN
+  - id: fleet.batch-brain-unleased
+    zone: hand
+    normal: "A batch starts only after its brain reaches a tool call and receives a supply receipt"
+    door: "fleet batch brainReceiptFor; chaos doctor.batch-brain-unleased"
+    first_aid: { action: supply-next-brain, undo: discard-receipt, grade: auto }
+    inject: "The preferred brain has no usable lease"
+    owner: GUARDIAN
+  - id: supply.launch-without-receipt
+    zone: supply
+    normal: "a supply-gated fleet launch carries a matching issued receipt, not only a requisition ID"
+    door: "src/worker/fleet-batch.ts runCapsule → guardSupplyLaunch"
+    first_aid: { action: issue-from-goal-contract, undo: none, grade: auto }
+    inject: "a fleet launch with a requisition ID but no issued receipt"
+    owner: DSP
   - id: desktop.layout.mode-mixed
     zone: desktop
     normal: "browser-full hides the side panels and knowledge region"
@@ -84,9 +120,9 @@ antigens:
     owner: TRAIN-MANAGER
   - id: queue.car-stuck
     zone: queue
-    normal: "no queued car waits past the train's max wait without a train row naming it"
-    door: "lane queue ⊕ train ledger (last row naming the car)"
-    first_aid: { action: owner-signal, undo: none, grade: signal-only }
+    normal: "no unchanged car outside intake waits past queue_patrol.stuck_wait_min without a train row naming it"
+    door: "lane queue ⊕ train ledger ⊕ immune-queue-stuck cases — kit/immune/queue-stuck.ts"
+    first_aid: { action: promote-to-intake, undo: restore-queue-order, grade: auto }
     inject: "a queue line whose PR no train row names for longer than the max wait"
     owner: TRAIN-MANAGER
   - id: loops.trigger-retry-storm
@@ -101,28 +137,32 @@ antigens:
     zone: loop
     normal: "a supervisor trigger deferred by run_concurrency is done within its own period"
     door: "eln loop trigger list --json (deferred vs done in the last window)"
-    first_aid: { action: owner-signal, undo: none, grade: signal-only }
+    first_aid:
+      action: kill-exact-pid
+      undo: retry-shed-run-on-next-tick
+      grade: auto
+      approval: "immune.yaml: shed only ordinary shared-slot holders with exact pid and start time; never partition slots"
     inject: "hq_max reached for longer than one supervisor period"
     owner: GUARDIAN
   - id: ledger.card-ownerless
     zone: ledger
     normal: "every open decision card / case has an owner in liaison-map"
-    door: "case ledger ⊕ decisions (owner field) ⊕ graphs/policies/liaison-map.yaml"
-    first_aid: { action: owner-signal, undo: none, grade: signal-only }
-    inject: "a case opened with an owner not in liaison-map"
+    door: "landing-audit live → COS card-assignments.jsonl ⊕ liaison-map"
+    first_aid: { action: assign-owner, undo: none, grade: auto }
+    inject: "a land-graph card with empty recipients and no incident owner"
     owner: COS
   - id: ledger.stale-clamp
     zone: ledger
     normal: "a stage clamp is re-derived within its own TTL from current signals"
-    door: "guardian stage-clamp.json (at) ⊕ stage-signals.jsonl"
-    first_aid: { action: owner-signal, undo: none, grade: signal-only }
-    inject: "stage-clamp.json older than its TTL while signals moved"
+    door: "guardian stage-clamp.json (until; legacy expiresAt/at) — kit/fed-health-sweep"
+    first_aid: { action: prune-stage-clamp, undo: rederive-from-current-signals, grade: auto }
+    inject: "expired live clamp array row beside a fresh clamp; renewal after observation survives"
     owner: GUARDIAN
   - id: host.dead-but-ready
     zone: host
     normal: "a host marked ready in the world ledger answered its last probe within the probe window"
     door: "guardian last-pulse world rows (status · lastSeen) ⊕ fleet pool"
-    first_aid: { action: mark-unready, undo: mark-ready, grade: signal-only }
+    first_aid: { action: re-place, undo: cancel-replacement, grade: auto }
     inject: "a host row status ok whose lastSeen is past the probe window"
     owner: GUARDIAN
   - id: hand.llm-account-exhausted
@@ -136,9 +176,107 @@ antigens:
     zone: pr
     normal: "a pregate RED names a code failure — infra failures (host unreachable · timeout · disk) re-run on another host"
     door: "pregate receipt ledger (verdict · detail)"
-    first_aid: { action: rerun-other-host, undo: none, grade: signal-only }
+    first_aid: { action: rerun-other-host, undo: cancel-replacement, grade: auto }
     inject: "pregate RED whose detail is ssh/timeout/disk"
     owner: GATE-DESK
+  # Chaos scene metadata uses the existing scene ID when no antigen was catalogued.
+  # These declarations grant no new treatment authority; existing healers retain their policies.
+  - id: chaos.cos-down
+    zone: loop
+    normal: "The organ has an available captain"
+    door: "op-organ roll call"
+    first_aid: { action: owner-signal, undo: none, grade: signal-only }
+    owner: OP-ORGAN
+  - id: chaos.loop-agent-killed
+    zone: loop
+    normal: "Loop work makes progress within its policy window"
+    door: "run-doctor progress and tick-holder checks"
+    first_aid: { action: owner-signal, undo: none, grade: signal-only }
+    owner: RUN-DOCTOR
+  - id: trigger.unregistered-yaml
+    zone: loop
+    normal: "Declared triggers are registered"
+    door: "trigger YAML and registry reconciliation"
+    first_aid: { action: owner-signal, undo: none, grade: signal-only }
+    owner: GUARDIAN
+  - id: org.dead-seat-mail
+    zone: ledger
+    normal: "Mail reaches an answerable role"
+    door: "liaison map and role routing"
+    first_aid: { action: owner-signal, undo: none, grade: signal-only }
+    owner: LIAISON
+  - id: org.owner-deleted
+    zone: ledger
+    normal: "Stage owners exist in the liaison map"
+    door: "liaison map validation"
+    first_aid: { action: owner-signal, undo: none, grade: signal-only }
+    owner: OP-ORGAN
+  - id: org.kpi-ownerless
+    zone: ledger
+    normal: "Every KPI stage has an owner"
+    door: "liaison stage owner validation"
+    first_aid: { action: owner-signal, undo: none, grade: signal-only }
+    owner: OP-ORGAN
+  - id: latency.stale-world-guide
+    zone: host
+    normal: "World observations are fresh within policy"
+    door: "guardian world guide freshness"
+    first_aid: { action: owner-signal, undo: none, grade: signal-only }
+    owner: GUARDIAN
+  - id: latency.slow-ssh-git-gh
+    zone: host
+    normal: "External tool calls finish within their budgets"
+    door: "external tool latency observations"
+    first_aid: { action: owner-signal, undo: none, grade: signal-only }
+    owner: GUARDIAN
+  - id: latency.clock-skew
+    zone: host
+    normal: "Host timestamps agree within policy tolerance"
+    door: "host baseline clock observations"
+    first_aid: { action: owner-signal, undo: none, grade: signal-only }
+    owner: GUARDIAN
+  - id: doctor.host-overloaded
+    zone: host
+    normal: "Host load stays within capacity policy"
+    door: "guardian host load pulse"
+    first_aid: { action: owner-signal, undo: none, grade: signal-only }
+    owner: GUARDIAN
+  - id: doctor.disk-full
+    zone: host
+    normal: "Host disk has policy-required free space"
+    door: "guardian host disk probe"
+    first_aid: { action: owner-signal, undo: none, grade: signal-only }
+    owner: GUARDIAN
+  - id: doctor.mirror-zero-bytes
+    zone: host
+    normal: "Credential mirrors are nonempty"
+    door: "guardian mirror probe"
+    first_aid: { action: owner-signal, undo: none, grade: signal-only }
+    owner: GUARDIAN
+  - id: janitor.orphan-test-universe
+    zone: host
+    normal: "Test processes have a living owner"
+    door: "macrophage orphan sweep"
+    first_aid: { action: owner-signal, undo: none, grade: signal-only }
+    owner: MACROPHAGE
+  - id: conformity.elan-without-brain
+    zone: loop
+    normal: "Elans have a brain and meaningful KPI evidence"
+    door: "Elan contract validation"
+    first_aid: { action: owner-signal, undo: none, grade: signal-only }
+    owner: OP-ORGAN
+  - id: security.secret-in-file
+    zone: ledger
+    normal: "Ledger rows contain no exposed secrets"
+    door: "guardian exposure scan"
+    first_aid: { action: owner-signal, undo: none, grade: signal-only }
+    owner: GUARDIAN
+  - id: security.sold-device-in-candidates
+    zone: host
+    normal: "Retired or quarantined devices are not candidates"
+    door: "guardian host candidate observations"
+    first_aid: { action: owner-signal, undo: none, grade: signal-only }
+    owner: GUARDIAN
 # Vaccines (ELAN-HEMATO-IMMUNE §4.5 ③) — a sim scene that replays the antigen passed on proof_sha. The guardian pulse folds
 # each row into T-memory as one success receipt (kit/immune/vaccine.ts) so the first live sighting is a second response.
 vaccines:
@@ -172,3 +310,9 @@ vaccines:
     scene: G4-host-account-spent
     proof_sha: d5f573dda6d3b1ffe6fff2e3f256157432ca4fea
     proven_at: "2026-12-21T17:36:25Z"
+  - id: host-dead-but-ready
+    signature: { zone: host, antigen: host.dead-but-ready, cause: lease-stopped }
+    treatment: { action: re-place, undo: cancel-replacement }
+    scene: IMMUNE-HEALER-DEAD-BUT-READY-REPLACE
+    proof_sha: c01e0f08e900681e62f81513bb44ca46b661121a
+    proven_at: "2026-12-21T17:40:45Z"

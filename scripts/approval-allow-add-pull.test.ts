@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { addScopedPull } from './approval-allow-add-pull.js';
-import { parseSeatAllowList } from '../src/security/shell-argv-policy.js';
+import { classifyShellArgv, parseSeatAllowList, simpleArgv } from '../src/security/shell-argv-policy.js';
 import { seatApprovalDecision } from '../src/tui/seat-approval-policy.js';
 
 function seal(body: string): string {
@@ -20,7 +20,16 @@ describe('OP scoped pull preparation', () => {
       ['gh api repos/a/b/pulls/123/files', 'ask-op'],
       ['gh api --method PATCH repos/a/b/pulls/123', 'ask-op'],
       ['gh api repos/a/b/pulls/abc', 'ask-op'],
-    ] as const) expect(seatApprovalDecision(command, 'bash', parsed.list.shapes).decision).toBe(expected);
+    ] as const) {
+      const argv = simpleArgv(command);
+      if (!argv) throw new Error(`could not parse ${command}`);
+      const match = classifyShellArgv({ command, argv, allow: parsed.list.shapes });
+      expect(match.verdict === 'allow' ? 'allow' : 'ask-op').toBe(expected);
+      if (expected === 'allow') expect(match.rule).toBe('seat-file');
+      const decision = seatApprovalDecision(command, 'bash', parsed.list.shapes);
+      expect(decision.decision).toBe('allow');
+      if (decision.decision === 'allow') expect(decision.rule).toBe(expected === 'allow' ? 'seat-file' : 'default-allow');
+    }
   });
   test('refuses corrupt seal, collisions, tombstones and unsafe versions', () => {
     expect(() => addScopedPull('version 1\nlock ' + '0'.repeat(64))).toThrow();

@@ -351,7 +351,7 @@ describe('recover-stalled-hand (ELAN-GAP-DSP-DBA2C892D719345E)', () => {
 });
 
 describe('ELAN-GAP-DSP-DA7ED0B044989470 recover-stopped-hand', () => {
-  test('offers recover-stopped-hand for stopped/stalled/blocked hands when idle=0 and clears breach after recovery', async () => {
+  test('offers recover-stopped-hand for the blocked hand, not for empty seats without a pane, and clears breach after recovery', async () => {
     const h = harness(7);
     const stalled = ['HAND-01', 'HAND-02', 'HAND-03', 'HAND-04', 'HAND-05', 'HAND-07'];
     const stoppedSet = new Set<string>([...stalled, 'HAND-06']);
@@ -391,13 +391,12 @@ describe('ELAN-GAP-DSP-DA7ED0B044989470 recover-stopped-hand', () => {
     };
     expect(obs1.kpi).toBe(1);
     const choices = obs1.elan?.organChoices?.filter(c => c.action === 'recover-stopped-hand') ?? [];
-    expect(choices.map(c => c.target)).toContain('CELL-BLOCKED@HAND-06');
-    expect(choices).toHaveLength(7);
+    expect(choices.map(c => c.target)).toEqual(['CELL-BLOCKED@HAND-06']);
 
     const t1 = await tickAgent(h.card, body, h.ports, T0);
-    expect(t1.acted.filter(a => a.startsWith('recover-stopped-hand:'))).toHaveLength(7);
+    expect(t1.acted.filter(a => a.startsWith('recover-stopped-hand:'))).toHaveLength(1);
     expect(unclaimed).toEqual(['CELL-BLOCKED@HAND-06']);
-    expect(woken.sort()).toEqual([...stalled, 'HAND-06'].sort());
+    expect(woken).toEqual(['HAND-06']);
 
     hands = woken.map(seat => ({ seat, state: 'idle' as const, since: T0.getTime() }));
     const t2 = await tickAgent(h.card, body, h.ports, new Date(T0.getTime() + 60_000));
@@ -629,7 +628,7 @@ describe('DSP-ANSWER-ASKING-HANDS', () => {
       const result = await tickAgent(h.card, createBody({ stateRoot: h.root, card: h.card }, deps), h.ports, T0);
       expect(hinted).toEqual(['HAND-01']);
       expect(result.acted.some(a => a.startsWith('recover-stopped-hand:') && a.includes('HAND-01'))).toBe(false);
-      expect(result.acted.some(a => a.startsWith('recover-stopped-hand:') && a.includes('HAND-02'))).toBe(true);
+      expect(result.acted.some(a => a.startsWith('recover-stopped-hand:') && a.includes('HAND-02'))).toBe(false); // no pane and no cell: nobody to recover
     } finally { rmSync(h.root, { recursive: true, force: true }); }
   });
   test('scene: asking hands get the coordinator cell hint instead of recover-stopped-hand (No shadow mode)', async () => {
@@ -648,9 +647,9 @@ describe('DSP-ANSWER-ASKING-HANDS', () => {
       hint: (cell, seat) => hinted.push({ cell, seat }),
       wake: () => 'wake failed (pane missing)',
     };
-    // before: no asking reading → both hands are recovered, nothing hinted
+    // before: no asking reading → two empty seats without a pane, so nothing is recovered or hinted
     const before = await tickAgent(h.card, createBody({ stateRoot: h.root, card: h.card }, base), h.ports, T0);
-    expect(before.acted.some(a => a.startsWith('recover-stopped-hand:'))).toBe(true);
+    expect(before.acted.some(a => a.startsWith('recover-stopped-hand:'))).toBe(false);
     expect(hinted).toEqual([]);
     // after: both pulled `work next` → empty minutes ago → idle → assign hints (the door honours a hint on a coordinator cell)
     const h2 = harness(22);

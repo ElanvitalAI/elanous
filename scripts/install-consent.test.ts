@@ -3,6 +3,9 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { knownGithubCaller } from '../test/known-github-caller.js';
+
+knownGithubCaller();
 
 const installer = join(import.meta.dir, 'install.sh');
 /** A fresh install with no --yes (consent declined or no terminal to ask): one spawn site for both refusal tests. */

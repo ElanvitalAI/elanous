@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ELS-UPDATE-ALL-HONEST-RC-PROOF": { "expect": "green", "greenSince": "0.4.24", "reason": "C1-C3: fact-based targets, bounded 26-seat progress, lost receipt and busy-turn safety, and a named real failure." }
+  }
+}

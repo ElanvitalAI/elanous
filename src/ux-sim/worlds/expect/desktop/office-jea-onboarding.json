@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/GOAL-OFFICE-JEA-ENDPOINT-ONBOARD-CARD-PROOF": {
+      "expect": "green",
+      "reason": "Desktop menu displays exactly three verified functions using a synthetic W78 port.",
+      "greenSince": "2026-12-21"
+    },
+    "desktop/OFFICE-JEA-EXTRA-COMMAND": {
+      "expect": "green",
+      "reason": "Extra commands refuse admission and show a RED card. Removing exact-set validation makes this scene fail.",
+      "greenSince": "2026-12-21"
+    },
+    "desktop/OFFICE-JEA-INSECURE-HTTP": {
+      "expect": "green",
+      "reason": "HTTP without Kerberos refuses before inventory. Removing transport validation makes this scene fail.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

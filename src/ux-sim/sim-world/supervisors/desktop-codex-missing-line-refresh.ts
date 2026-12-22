@@ -24,7 +24,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const bridge = {
       onGrantLink() {}, listCodes: async () => [], openCodex, codexInstalled: async () => pendingCheck ?? openCodex.isInstalled(),
       preview: async () => ({ ok: true, offer: { jobs: [], from: '', perSeat: '', until: '' } }),
-      accept: async () => ({ ok: true, practice: { code: 'sample' } }),
+      accept: async () => ({ ok: true, line: 'Class credit', kind: 'provider-credential', badge: { from: 'Class', left: '$5.00', until: '' }, practice: { code: 'sample' } }),
       practiceStatus: async () => ({ connected: true, tool3d: true, until: null, from: null, model: null }),
     };
     await withStandInGlobals({
@@ -45,6 +45,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     await fire('#codeinput');
     await fire('#goclick');
     await fire('#acceptclick');
+    assert.match(card.innerHTML, /\$5\.00/); // the credit left on the code, from the accept answer
     await fire(click);
     check(true);
     const trigger = [click, 'focus', 'timer'][(seed - 1) % 3] ?? click;

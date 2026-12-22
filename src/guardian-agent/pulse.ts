@@ -1,3 +1,4 @@
+import { recordGuardianKpi } from '../kit/res-organs/idle-capacity.js';
 // 수호자 — the THIN resident body (FEDERATION-ORG-SYSTEM-1127 v2 · GUARDIAN-CHARTER-1127 §4 ①): one LLM-0 pulse every trigger
 // tick (≤ 2 min · trigger guardian-pulse) that only aggregates the world (host load/ncpu · supervisor heartbeats), keeps the
 // sub-agent KPI table, decides which sub-agent to spawn (event or cadence — one spawn line each, the parent reaps) and makes
@@ -42,7 +43,7 @@ import { localHqLoadSample, recordHqLoad, type HqLoadSample } from '../hq/load-r
 import { handsUnknown } from '../worker/census.js';
 import { debug } from '../debug/log.js';
 import { patrolAccounts, spentLeases } from '../kit/immune/account-patrol.js';
-import { convergeEvents, gradeTreatmentRows, loadMemoryPolicy, readMemory, readQueueTreatmentEvents, recordMemory, type CaseTreatmentEvent } from '../kit/immune/memory-ledger.js';
+import { convergeEvents, gradeTreatmentRows, loadMemoryPolicy, pruneDormantTreatments, readMemory, readQueueTreatmentEvents, recordMemory, type CaseTreatmentEvent } from '../kit/immune/memory-ledger.js';
 
 import { codexHomeMeta, liveCredentials } from '../kit/guardian-pulse/pulse-credentials.js';
 import { liveFuelPhasePorts, liveFuelRoutes } from '../kit/guardian-pulse/pulse-fuel.js';
@@ -115,6 +116,9 @@ export interface PulseDeps {
   primaryLedger?(): SpawnLedger;
   queue?(): LocalQueue;
   supervisors(): SupervisorIn[];
+  idleCapacity?(post: PulseDeps['post']): ReturnType<typeof import('../kit/res-organs/idle-capacity.js').runIdleCapacity>;
+  /** Room by body on every host, written into the world ledger (GUARDIAN-BODY-ROOM-SELF-HEAL). */
+  bodyRooms?(): number;
   post(key: string, to: string, body: string): number | null;
   /** the heavy view (process lists per host · supply) — built only when a sub-agent needs it */
   heavy(): { view: GuardianView; ports: GuardianPorts; close(): void };
@@ -165,6 +169,8 @@ export interface PulseDeps {
   /** GUARDIAN-INPUT-CUT-LANE: the hosts the stage's lane opens now (stage-slots snapshot hostOrder) · null / absent = unknown (the
    *  cut then applies as before). A host fire cuts only the stages whose lane holds that host. */
   stageHosts?(stage: string): readonly string[] | null;
+  /** World ledger / policy the VM catalog consults for cloud hosts (HOSTNAME-LITERALS-GHOST-HOSTS) · absent = the live world. */
+  readonly worldFacts?: import('../kit/resource-facts/facts.js').ReadOptions;
   /** GUARDIAN-CLAMP-PER-HOST: the stage's queue now (stage-slots snapshot queueDepth) · null = unknown → no clamp (nothing to verify it on). */
   stageQueue?(stage: string): number | null;
   /** GUARDIAN-CLAMP-PER-HOST: the stage's floor (stage-slots.yaml) — no clamp cuts below it · absent = 1. */
@@ -266,13 +272,17 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
   if (d.treatmentEvents) {
     try {
       const events = d.treatmentEvents();
-      if (events.length) {
-        const existing = readMemory(d.stateRoot);
-        const pending = convergeEvents(events, existing);
-        const graded = gradeTreatmentRows(pending, existing, loadMemoryPolicy(), nowMs);
-        for (const row of graded) recordMemory(row, d.stateRoot);
-        debug.log('guardian.immune', 'treatment-convergence', { received: events.length, appended: pending.length });
-      }
+      const existing = readMemory(d.stateRoot);
+      const policy = loadMemoryPolicy();
+      const pending = convergeEvents(events, existing);
+      const graded = gradeTreatmentRows(pending, existing, policy, nowMs);
+      for (const row of graded) recordMemory(row, d.stateRoot);
+      // Idle memories expire even on a quiet pulse. Include this pulse's refreshes first.
+      const pruned = pruneDormantTreatments([...existing, ...graded], policy, nowMs);
+      for (const row of pruned) recordMemory(row, d.stateRoot);
+      debug.log('guardian.immune', 'treatment-convergence', {
+        received: events.length, appended: graded.length, pruned: pruned.length,
+      });
     } catch {
       // The next delivery can retry the batch against the rows already appended.
       debug.log('guardian.immune', 'treatment-convergence-failed', {}, { level: 'error' });
@@ -363,12 +373,20 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
   // GUARDIAN-ALLOC-PUBLISH-LIVE: the central brain supply — the allocation snapshot every tick (readers fall back past its max age).
   try { d.publishAllocation?.(); } catch { /* fail-open: the consumers' stale rule */ }
   let fuelLevel = false;
-  if (phasePorts) { try { fuelLevel = (require('./fuel-phase-run.js') as typeof import('./fuel-phase-run.js')).fuelPhaseDue(phasePorts); } catch { fuelLevel = false; } }
+  let burnSample = false;
+  if (phasePorts) {
+    const fp = require('./fuel-phase-run.js') as typeof import('./fuel-phase-run.js');
+    try { fuelLevel = fp.fuelPhaseDue(phasePorts, { creditBurn: false }); } catch { fuelLevel = false; }
+    try { burnSample = (require('../kit/resource-facts/codex-credit-burn.js') as typeof import('../kit/resource-facts/codex-credit-burn.js')).creditBurnDue(phasePorts); } catch { burnSample = false; }
+  }
   // REMOTE-CRED-MIRROR-FRESH: an owner home whose last_refresh moved since the last pulse → the 열쇠지기 pushes the mirrors now
   const prevRefresh = new Map((prev?.world ?? []).filter(e => e.kind === 'credential').map(e => [e.id, e.lastSeen ?? null] as const));
   const ownerRefreshed = world.some(e => e.kind === 'credential' && !!e.lastSeen && !!prevRefresh.get(e.id) && Date.parse(e.lastSeen) > Date.parse(prevRefresh.get(e.id)!));
   // LLM-WINDOW-RESET-EVENT: precise wake — a known window reset time (+ wake_after_sec) passed after the snapshot → fuel-reset
   const fuelReset = (() => { try { const w = resetWakeMs(); return !!w && resetWakeDue(d.fuelSnapshot(), nowMs, w).length > 0; } catch { return false; } })();
+  // CODEX-CREDIT-BURN: the burn sample rides the next fuel pass; a window-reset wake already runs that pass, so the sample
+  // never renames the reset (the 연료관 spawn keeps its specific cause · runFuelPhase samples the burn in the same pass).
+  if (burnSample && !fuelReset) fuelLevel = true;
   const due = dueSubAgents(worldEvents(world, { fuelLevel, ownerRefreshed, fuelReset }), lastSpawn, nowMs);
   // ③ the subs (CODE-BODY-TO-KIND): every sub runs on its shared kind (agent.yaml subs[].kind) — kpi-rollup (kit/kpi) or
   // resource-check (src/loop-agent/v3/resource-check.ts). What a sub looks at, what normal is, which card goes to whom with
@@ -459,7 +477,7 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
       const root = d.resRoot();
       const burst = require('../res-graphs/burst.js') as typeof import('../res-graphs/burst.js');
       const cap = require('../res-graphs/capacity.js') as typeof import('../res-graphs/capacity.js');
-      const leases = burst.loadLeases(root); const catalog = cap.loadCatalog(root);
+      const leases = burst.loadLeases(root); const catalog = cap.loadCatalog(root, d.worldFacts);
       const cloudHosts = catalog.filter(h => h.kind === 'cloud').map(h => h.host);
       cloudSeen ??= { states: (() => { try { return d.cloudStates?.(cloudHosts) ?? null; } catch { return null; } })() };
       const cloud = cloudSeen.states;
@@ -941,6 +959,20 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
       // ELAN-IMMUNE-T0-WIRE: a sub holding the `requeue` right patrols the lane queue (observe → recall → Treg → requeue → receipt)
       if (!s.rights.includes('requeue')) return { kpi, actions: [] };
       const actions: string[] = [];
+      try {
+        const rows = (require('../kit/immune/body-captains.js') as typeof import('../kit/immune/body-captains.js'))
+          .runBodyCaptains({ stateRoot: d.stateRoot, now: d.now, census: census() });
+        debug.log('guardian.immune', 'body-captains', { rows });
+        actions.push(...rows.map(r => `body-captain ${r.kind}: ${r.observed ?? '?'} observed, ${r.failures.length} failures${r.incomplete ? ' (incomplete)' : ''}`));
+      } catch (e) { debug.log('guardian.immune', 'body-captains-failed', { error: String(e) }, { level: 'error' }); }
+      try {
+        const coverage = (require('../kit/immune/catalog-patrol.js') as typeof import('../kit/immune/catalog-patrol.js')).runCatalogPatrol({
+          stateRoot: d.stateRoot, now: d.now, by: GUARDIAN_SEAT,
+          post: (key, to, body) => d.post(key, to, body),
+        });
+        debug.log('guardian.immune', 'catalog-coverage', coverage);
+        actions.push(...coverage.handedOff.map(id => `catalog-gap ${id}`));
+      } catch (e) { debug.log('guardian.immune', 'catalog-coverage-failed', { error: String(e).slice(0, 200) }, { level: 'error' }); }
       let q: import('../kit/immune/queue-patrol.js').QueueImmuneResult;
       try {
         q = (require('../kit/immune/queue-patrol.js') as typeof import('../kit/immune/queue-patrol.js')).runQueueImmunePatrol({
@@ -1254,12 +1286,23 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
     withinBudget: elapsedMs <= limitSec * MS_PER_SEC,
     deferred: [...deferred],
   };
+  let idleOk = false;
+  try {
+    const idle = d.idleCapacity?.(d.post); idleOk = idle?.ok ?? false;
+    if (idle) for (const [name, value] of Object.entries(idle.kpis)) {
+      kpi = kpi.filter(k => k.agent !== name);
+      kpi.push({ agent: name, name, kpi: name, value: String(value ?? 'unmeasured'), ok: idle.verdicts[name as keyof typeof idle.verdicts], lastSpawn: at, why: idle.actions.join(', ') });
+    }
+  } catch (e) { debug.log('guardian.idle-capacity', 'failed', { error: String(e) }); }
+  try { d.bodyRooms?.(); } catch (e) { debug.log('guardian.body-room', 'failed', { error: String(e) }); }
   writePulseSnapshot(d.stateRoot, { at, world, kpi, ...(hqLoad ? { hqLoad } : {}), budget, jobs });
   // GUARDIAN-V3-SMART: reflect → learn → knowhow · KPI history · retro (sub actions are judged when they return)
   const cases = mergeLadder(ladders);
   let smartReport: GuardianSmartReport | undefined;
   const un = (() => { try { return (require('../kit/case-ledger/index.js') as typeof import('../kit/case-ledger/index.js')).unnormalizedCases(d.stateRoot, d.now)?.open ?? null; } catch { return null; } })();
   if (smart) smartReport = smart.finish(un);
+  const breaches = (un ?? 1) + (idleOk ? 0 : 1) + kpi.filter(k => k.ok !== true).length;
+  recordGuardianKpi(d.stateRoot, d.now, breaches, breaches === 0);
   d.beat(changes.length + ran.length + reaped.length);
   // GUARDIAN-SUPER-ELAN-OBSERVE-COGNIZE-HEAL: the required world rows (desk · spot graph · hosts · accounts · clamps) join the facet —
   // their bad rows are brain choices (the policy's doors) · an unreadable / stale family is a contradiction (never a silent 0) · a clamp
@@ -1691,6 +1734,19 @@ export function livePulseDeps(now: Date = new Date()): PulseDeps & { close(): vo
     },
     queue: () => fileQueue(stateRoot),
     // GUARDIAN-SUPER-ELAN-OBSERVE-COGNIZE-HEAL — the required world rows ⊕ their doors (graphs/policies/guardian-world-rows.yaml)
+    bodyRooms: () => (require('../kit/fleet-conductor/body-room.js') as typeof import('../kit/fleet-conductor/body-room.js')).recordBodyRooms(stateRoot, now),
+    idleCapacity: post => {
+      const { runIdleCapacity } = require('../kit/res-organs/idle-capacity.js') as typeof import('../kit/res-organs/idle-capacity.js');
+      return runIdleCapacity(stateRoot, now, { post, clearReady: h => {
+        const { writeHost } = require('../resource-ledger/host-registry.js') as typeof import('../resource-ledger/host-registry.js');
+        return writeHost({ op: 'set', host: h.host, by: 'GUARDIAN', health: 'ready', reason: 'Idle-capacity re-probe verified ready' },
+          { now, guard: row => row?.state === 'active' && row.health === 'degraded' && row.registryHealthRevision === h.registryHealthRevision }).result === 'applied';
+      }, reprobe: () => {
+        const { openTriggerRegistry, requestFire } = require('../loops/trigger-registry.js') as typeof import('../loops/trigger-registry.js');
+        const db = openTriggerRegistry(stateRoot);
+        try { return !!requestFire(db, 'host-readiness', now, 'guardian: degraded with fresh readiness'); } finally { db.close(); }
+      } });
+    },
     world: (i) => {
       const wl = require('../kit/res-organs/world-rows-live.js') as typeof import('../kit/res-organs/world-rows-live.js');
       let policy: import('../kit/res-organs/world-rows.js').WorldRowsPolicy;

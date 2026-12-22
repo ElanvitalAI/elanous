@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-M5-UNION-KPI-WEEKLY-PROOF": {
+      "expect": "green",
+      "reason": "The live weekly entry writes the pinned cohort KPI row; missing integration or corrupt evidence cannot pass. Process lifecycle edges are n/a for this read-only collector.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

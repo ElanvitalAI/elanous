@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/GOAL-SUBAGENT-FED-KPI-SECTION-PROOF": {
+      "expect": "green",
+      "reason": "Real fleet KPI CLI renders ratios and the 24h trend.",
+      "greenSince": "2026-12-21"
+    },
+    "elan-organ/SUBAGENT-FED-KPI-EMPTY-L2": {
+      "expect": "green",
+      "reason": "Empty ledger gives a recovery hint and unknown rates.",
+      "greenSince": "2026-12-21"
+    },
+    "elan-organ/SUBAGENT-FED-KPI-TREND-GAP-L2": {
+      "expect": "green",
+      "reason": "Missing hours are gaps; duplicate and out-of-window rows do not count.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

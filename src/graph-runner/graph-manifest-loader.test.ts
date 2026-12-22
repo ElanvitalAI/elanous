@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -139,7 +139,10 @@ test('loader rejects graph policy references and edge keys outside the declared 
 test('production release manifest loads under the generic declaration checks', () => {
   const root = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
   const loaded = loadGraphPluginFromDir(join(root, 'graphs', 'release'));
-  expect(Object.keys(loaded.graphs)).toEqual(['release-loop']);
+  const plugin = JSON.parse(readFileSync(join(root, 'graphs', 'release', 'plugin.json'), 'utf8'));
+  const manifests = plugin.extensions['ai.elanous'].graphManifests;
+  expect(Object.keys(loaded.graphs).sort()).toEqual(Object.keys(manifests).sort());
+  expect(loaded.graphs['desktop-feed-publish']?.template.graphId).toBe('desktop-feed-publish');
   expect(loaded.graphs['release-loop']?.manifest.observe?.categories).toContain('release-loop.*');
   const general = loadGraphPluginFromDir(join(root, 'graphs', 'templates', 'release'));
   expect(Object.keys(general.graphs)).toEqual(['release-template']);

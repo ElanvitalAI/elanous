@@ -24,6 +24,13 @@ function agentMemory(id: string) {
 
 export function registerButlerCommands(loop: Command): void {
   const b = loop.command('butler').description(`${stageLabel('JUDGE-BUTLER')} (judge-butler) — first loop agent v2: greens from evidence · HOLD ledger · judge ✋ · voice (mail to JUDGE-BUTLER / loop:judge-butler)`);
+  b.command('farm-receipt').description('Attach a farm receipt from stdin to covered cells and merged PRs; replay parked receipts after metadata refresh')
+    .action(async () => {
+      try {
+        const { liveFarmIntake } = await import('../kit/office-farm-receipt/index.js');
+        console.log(JSON.stringify(await liveFarmIntake(stateRoot(), process.cwd(), await Bun.stdin.text())));
+      } catch { console.error('Farm receipt intake failed; check receipt schema, identity, and intake lock'); process.exitCode = 1; }
+    });
   b.command('tick').description('One wake: observe → judge vs done-when → act → verify → report, then voice turns for waiting mail — alias of `eln loop agent judge-butler tick` (the shared v3 door · JUDGE-BUTLER-V3-LISTED)')
     .option('--json').action(async (o: { json?: boolean }) => {
       try {

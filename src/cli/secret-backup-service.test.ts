@@ -383,6 +383,7 @@ test('identity durability failure stops before any member upload', async () => {
         fetches += 1;
         return Response.json({ backups: [] });
       }) as typeof fetch,
+      listSecrets: async () => ['OPENAI_API_KEY'], getSecret: async () => 'SYNTHETIC-KEY',
     })).rejects.toThrow('SYNTHETIC_DIRECTORY_FSYNC_FAIL');
     expect(syncCalls).toBe(2);
     expect(fetches).toBe(0);

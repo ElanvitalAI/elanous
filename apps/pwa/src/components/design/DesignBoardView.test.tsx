@@ -4,6 +4,7 @@
 
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { act } from 'react';
+import { DesignBoardView } from './DesignBoardView';
 import { parseHTML } from 'linkedom';
 import { createDesignBoard, validateDesignBoard, type DesignBoard, type DesignFrame } from '../../../../../src/design/design-model';
 
@@ -248,3 +249,29 @@ test('a thumbnail with seven text layers draws six lines and «+1»', async () =
 
 import { testDesktopDeviceIds } from '../../../../../test/design-device-frames-regression';
 testDesktopDeviceIds();
+
+
+test('captured screen sits beside the mockup and two offending layers are highlighted', async () => {
+  const board = sampleBoard();
+  const target = board.frames[0]!;
+  const verification = {
+    runId: 'live-proof', recipeId: 'review', outside: [],
+    screenshot: 'data:image/png;base64,c2NyZWVu',
+    cards: target.layers.map(layer => ({ dataEl: layer.dataEl!, detail: 'Width is below the mockup contract' })),
+  };
+  const verified = { ...board, frames: board.frames.map(f => f.id === target.id ? { ...f, verification } : f) };
+  const render = async (value: DesignBoard) => {
+    await act(async () => { root.render(<DesignBoardView board={value} onSave={async () => {}} onOpenFrame={() => {}} locale="en" />); });
+  };
+  await render(verified);
+  const img = host.querySelector('[data-el="design.board.screen-capture"]')!;
+  expect(img.getAttribute('src')).toBe(verification.screenshot);
+  expect(img.closest('[data-el="design.board.screen-comparison"]')!.querySelector('[data-el="design.board.thumb"]')).not.toBeNull();
+  const highlighted = Array.from(host.querySelectorAll('[data-screen-mismatch]'));
+  expect(highlighted.map(node => node.getAttribute('data-screen-mismatch')).sort()).toEqual(target.layers.map(layer => layer.dataEl!).sort());
+  expect(highlighted).toHaveLength(2);
+  for (const node of highlighted) expect(node.getAttribute('style')).toContain('outline:');
+  await render({ ...verified, frames: verified.frames.map(f => f.id === target.id ? { ...f, verification: { ...verification, cards: [] } } : f) });
+  expect(host.querySelectorAll('[data-screen-mismatch]')).toHaveLength(0);
+  expect(host.querySelector('[data-el="design.board.screen-capture"]')).not.toBeNull();
+});

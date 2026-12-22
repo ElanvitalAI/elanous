@@ -153,7 +153,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const injected = parseReviewMixPolicy(doc).reviewers;
       const replay = routedReviewScene('terra', injected, ['--model', terra, '--acp', '--acp-backend=' + alternate, '--acp-model', terra, '--full']);
       ctx.recorder.event('review.route.terra-response', { backend, ...replay });
-      const expected = ['self', 'review', '47135', '--acp', '--acp-backend', backend, '--acp-model', model, '--json', '--full'];
+      const expected = ['self', 'review', '47135', '--acp', '--acp-backend', backend, '--acp-model', route.modelId, '--json', '--full'];
       if (JSON.stringify(replay.commands[0]) !== JSON.stringify(expected) || replay.code !== 0 ||
           replay.commands.length !== 2 || replay.refused.length !== 1 || !replay.refused[0]?.includes('responded-model-mismatch') ||
           replay.persisted.join() !== next || replay.ok.join() !== next || replay.out?.respondedModel !== DEFAULT_ROUTE_POLICY.routes[next]!.model) {

@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "browser/BROWSER-DEFAULT-TOOL-HANDS-LIVE": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Synthetic hand identities discover browser and persist CLI/MCP steps with correlated hand telemetry; vendor launches remain live-only."
+    },
+    "browser/BROWSER-DEFAULT-TOOL-HANDS-LIVE-UNKNOWN-HOST": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Unregistered remote host is refused without transport."
+    },
+    "browser/BROWSER-DEFAULT-TOOL-HANDS-LIVE-SCHEMA-DRIFT": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Catalog mismatch fails command registration."
+    }
+  }
+}

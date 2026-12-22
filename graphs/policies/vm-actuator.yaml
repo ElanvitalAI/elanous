@@ -40,3 +40,13 @@ res_loop:
   new_host_verify_required: true
   idle_stop_grace_min: 30
   horizon_hours: 24
+
+drain_stop:
+  # BURST-DRAIN-STUCK-HOST-BLOCKS-REST: when a host's stop repeatedly fails, back it off and deprioritize it behind
+  # healthy due leases so it never blocks subsequent drains, and escalate once to its owner.
+  max_attempts: 2
+  backoff_min: 30
+  incident:
+    owner: GUARDIAN
+    coordinator: OP
+    severity: P1

@@ -1,0 +1,13 @@
+# SUBAGENT-BRAIN-BY-DIFFICULTY: body scheduling/share remains with the scheduler.
+# Routes name catalog facts; within a tier every subscription competes by pace.
+version: 1
+failures_before_promotion: 2
+attempts_max: 4
+unknown_pace: 1
+levels:
+  easy: [gemini-acp-medium, glm-flash, luna]
+  medium: [glm, terra, grok]
+  heavy: [sol, claude-acp, gemini-neon-acp, supply.agy-apex]
+# Missing cell/definition difficulty is conservative. No prompt keyword guessing.
+default_difficulty: heavy
+effort: { trivial: easy, low: easy, medium: medium, high: heavy, expert: heavy }

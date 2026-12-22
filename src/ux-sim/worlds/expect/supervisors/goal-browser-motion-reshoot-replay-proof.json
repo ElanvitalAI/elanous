@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-BROWSER-MOTION-RESHOOT-REPLAY-PROOF": {
+      "expect": "green",
+      "reason": "Two takes replay the approved DOM recipe, match captured regional frame hashes, and never fall back to a model. Drift and missing frames stop recording. Process lifecycle edges are n/a: no process is spawned.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

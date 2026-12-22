@@ -2,9 +2,9 @@
 // leave — over the open-repair cap · no native door · behind shared files). A goal the last place tick left verified while a host
 // still had room takes no room in the next read; a stale stuck list (past its TTL) counts again.
 import { expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { conductorTestDir } from './conductor-test-dir.js';
 import { loadFleetConductorPolicy, nodePlace, nodeRead, PLACE_STUCK_FILE, type ConductorDeps, type ConductorPorts } from './graph-nodes.js';
 
 const policy = loadFleetConductorPolicy();
@@ -16,7 +16,7 @@ const goal = (i: number, status: string, files: string[]) => ({ id: `G-${i}`, ve
   route: 'goal', why: '', status, attempts: 0, at: '2026-12-21T00:00:00Z', triedHosts: [], goal: 'test', files });
 
 test('goals stuck behind shared files with an idle host take no room in the next read', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'room-stuck-'));
+  const dir = conductorTestDir('room-stuck-');
   try {
     const launched: string[] = [];
     const ports = {
@@ -47,7 +47,7 @@ test('goals stuck behind shared files with an idle host take no room in the next
 });
 
 test('a place tick with no host room marks nothing stuck — the queue is waiting for room', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'room-stuck-full-'));
+  const dir = conductorTestDir('room-stuck-full-');
   try {
     const ports = {
       hosts: admit([]), batchHost: () => host, preemptible: () => true,

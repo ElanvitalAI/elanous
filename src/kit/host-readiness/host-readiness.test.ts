@@ -52,7 +52,7 @@ describe('HOST-READINESS-GATE policy', () => {
     for (const k of ['bun=', 'node=', 'git=', 'tailnet=', 'repo=', 'modules=', 'native=', 'disk_free_kb=', 'mem_total_kb=', 'epoch=']) expect(s).toContain(k);
     expect(s).toContain("require('node-pty');");
     expect(s).toContain('M=; if [ -n "$R" ] && [ -d "$R/node_modules" ]; then M="$R"; fi');
-    expect(s).not.toMatch(/install|tar |curl /u);   // the probe changes nothing on the host
+    expect(s).not.toMatch(/\binstall\b|tar |curl /u);   // the probe changes nothing on the host
   });
 });
 

@@ -464,6 +464,8 @@ export interface RefillObservation {
    *  tier this pass reaches — the second pass (answers recorded) places a promotable P0/P1 cell before any lower tier widens
    *  (SUPPLY-CANDIDATE-TIER-WIDEN review r2) */
   readonly holdLowerTiersOnPending?: boolean;
+  /** scene goals an earlier pass of the same tick already placed — both passes share one scene cap */
+  readonly scenesPlaced?: number;
 }
 
 export interface RefillPorts {
@@ -475,6 +477,8 @@ export interface RefillPorts {
   clock(): number;
   /** The conductor verifies the authored document before the candidate can count toward a tier or enter the ledger. */
   verify?(goal: RefillGoal): readonly string[];
+  /** a cell that asks only for its proof scene — its goal is no feature supply */
+  isScene?(id: string): boolean;
   /** write the goals as conductor `verified` rows · re-counts the queue under the lock and stops at `need` (a second writer) */
   inject(goals: readonly RefillGoal[], need: number): { ok: true; injected: readonly string[] } | { ok: false; busy: string };
   /** record pins (all confidences) ⊕ which ones were injected ⊕ which ones the authoring lint refused (cell → finding) */
@@ -557,6 +561,11 @@ export function refillTick(o: RefillObservation, policy: RefillPolicy, ports: Re
   const cooled: { pin: Pin; reason: 'live-files' | 'same-files' | 'goal-lint' | 'low' }[] = [];
   const ladderLivePins = new Map<string, Pin>();
   const goals: { goal: RefillGoal; cell: ChecklistItem }[] = [];
+  // Only implementation goals fill the line. A scene goal rides along under its own cap of the same size.
+  const isScene = (id: string) => ports.isScene?.(id) ?? false;
+  const scenes = () => goals.filter(g => isScene(g.goal.id)).length;
+  const supplied = () => goals.length - scenes();
+  const sceneFull = (id: string) => isScene(id) && (o.scenesPlaced ?? 0) + scenes() >= policy.max_goals_per_tick;
   const seen = new Set<string>();
   let authored = 0;
   const lows: { c: ChecklistItem; version: string; pin: Pin; tier: number }[] = [];
@@ -585,7 +594,8 @@ export function refillTick(o: RefillObservation, policy: RefillPolicy, ports: Re
     return null;
   };
   const climb = (tierLows: typeof lows): void => { for (const { c, version, pin, tier } of tierLows) {
-    if (goals.length >= want) break;
+    if (supplied() >= want) break;
+    if (sceneFull(c.id)) continue;
     if (pin.confidence !== 'low') continue;   // a high/medium pin with no usable file is not ladder material
     const cand = pin.candidates ?? [];
     if (!cand.length) { ladder.out[c.id] = 'no-candidate'; continue; }
@@ -619,7 +629,7 @@ export function refillTick(o: RefillObservation, policy: RefillPolicy, ports: Re
   // line — its own author budget (author_max_per_tick) and wall budget (budget_sec), so a tier of unpinnable cells never starves
   // the tier behind it and a tier that is never needed costs nothing (12-11 dry run: all three tiers in ONE grep = past budget_sec,
   // 0 authored)
-  for (let t = 0; t < policy.priority_tiers.length && goals.length < want; t++) {
+  for (let t = 0; t < policy.priority_tiers.length && supplied() < want; t++) {
     const row = tierRows[t]!;
     const freshCandidates: typeof cands = [];
     const retries: typeof cands = [];
@@ -641,8 +651,8 @@ export function refillTick(o: RefillObservation, policy: RefillPolicy, ports: Re
     // the same «usable declared path» rule authorPin uses — a cell naming only hot/test files still gets its terms grepped
     const hits = repo.grepMany([...new Set(toAuthor.flatMap(c => declaredPaths(c, policy).some(p => repo.tree.has(p) && usable(p, policy, hot)) ? [] : pinTerms(c, policy)))]);
     for (const { c, version, tier } of inTier) {
-      if (goals.length >= want) break;
-      if (seen.has(c.id)) continue;
+      if (supplied() >= want) break;
+      if (seen.has(c.id) || sceneFull(c.id)) continue;
       seen.add(c.id);
       if (row.authored >= policy.author_max_per_tick || ports.clock() - started > policy.budget_sec * 1000) break;
       const pin = authorPin(c, repo, policy, hot, hits);
@@ -663,7 +673,7 @@ export function refillTick(o: RefillObservation, policy: RefillPolicy, ports: Re
       row.goals++;
     }
     // this tier's ladder before the next tier (a promotable P0/P1 low cell goes in ahead of any P2 pin)
-    if (goals.length < want) climb(lows.filter(x => x.tier === t));
+    if (supplied() < want) climb(lows.filter(x => x.tier === t));
     if (o.holdLowerTiersOnPending && ladder.pending.length) break;
   }
   for (const why of Object.values(ladder.out)) for (const k of ['same-files', 'live-files']) if (why.includes(k)) base.skipped[k] = (base.skipped[k] ?? 0) + 1;
@@ -693,7 +703,7 @@ export function refillTick(o: RefillObservation, policy: RefillPolicy, ports: Re
     // a low-brief pin is a guess — never written as the cell's «대상 경로:» (the next tick would read it as a declared, high pin)
     for (const g of goals) if (w.injected.includes(g.goal.id) && g.goal.ladder !== 'low-brief') ports.ledgerLine(g.goal.version, g.cell, g.goal.files);
   }
-  const after = o.queue + w.injected.length;
+  const after = o.queue + w.injected.filter(id => !isScene(id)).length;
   return { ...base, ladder, tiers, injected: w.injected, status: after >= o.need ? 'filled' : 'partial',
     reason: `queue ${o.queue} → ${after} (line ${o.need}) · injected ${w.injected.length} · authored ${authored}${ladderTail}` };
 }

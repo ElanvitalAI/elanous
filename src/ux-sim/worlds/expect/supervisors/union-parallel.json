@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-UNION-MEMBERS-RUN-TOGETHER-OVERLAP": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Five makers of one union run at the same time; the check and the review start from their merged work."
+    },
+    "supervisors/GOAL-UNION-MEMBERS-RUN-TOGETHER-KILL-ONE": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "One lost maker is retried alone while the other makers finish."
+    },
+    "supervisors/GOAL-UNION-MEMBERS-RUN-TOGETHER-LATE-ROOM": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "The union starts the members that have room and adds the others when room opens."
+    },
+    "supervisors/GOAL-UNION-MEMBERS-RUN-TOGETHER-NO-ROOM": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "With no room for the whole wait, the union ends as QUEUED and opens no PR."
+    },
+    "supervisors/GOAL-UNION-MEMBERS-RUN-TOGETHER-REVIEW-STOPPED": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "When the review does not pass, the checked work still becomes a PR and the union does not count as done."
+    },
+    "supervisors/GOAL-UNION-MEMBERS-RUN-TOGETHER-REVIEWER": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "The brain door picks a reviewer from another provider than the makers, on a host with room."
+    }
+  }
+}

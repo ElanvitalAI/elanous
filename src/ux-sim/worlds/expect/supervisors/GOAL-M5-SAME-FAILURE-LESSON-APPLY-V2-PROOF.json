@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-M5-SAME-FAILURE-LESSON-APPLY-V2-PROOF": {
+      "expect": "green",
+      "reason": "C1/E1/U1: real queue patrol refuses the second occurrence after negative feedback, even with a high historical success ratio. Duplicate graded evidence does not grow memory. E2-E7: process lifecycle is not applicable; no processes are spawned.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

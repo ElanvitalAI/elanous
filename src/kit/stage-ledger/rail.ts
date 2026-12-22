@@ -151,19 +151,27 @@ export function openRequest(io: RailIo, input: RailRequestInput, now: Date = new
 }
 
 /** Close a request with its result (fail-soft — a missing result leaves the request «open» in the projection). */
-export function closeRequest(io: Pick<RailIo, 'stateRoot' | 'policy' | 'host'>, req: { id: string; kind: string; door: string; actor: string }, r: { rc: number | null; outcome?: RailOutcome; detail?: string | null; target?: string | null; patchPaths?: readonly { host: string; patchPath: string }[]; isolatedHosts?: readonly RailIsolatedHost[]; failedHosts?: readonly RailFailedHost[] }, now: Date = new Date()): boolean {
+export function closeRequest(io: Pick<RailIo, 'stateRoot' | 'policy' | 'host'>, req: { id: string; kind: string; door: string; actor: string }, r: { rc: number | null; outcome?: RailOutcome; detail?: string | null; target?: string | null; patchPaths?: readonly { host: string; patchPath: string }[]; isolatedHosts?: readonly RailIsolatedHost[]; failedHosts?: readonly RailFailedHost[]; oldScreens?: readonly RailOldScreen[] }, now: Date = new Date()): boolean {
   const outcome: RailOutcome = r.outcome ?? (r.rc === 0 ? 'ok' : 'failed');
   return appendStage(io.stateRoot, { stage: RAIL_STAGE, id: req.id, phase: 'result', at: now.toISOString(), actor: req.actor, reason: `rc=${r.rc ?? 'none'}`,
     path: pathOf(io.policy.paths, { kind: req.kind }), subject: io.host, outcome: outcome === 'up-to-date' ? 'same' : outcome === 'ok' ? 'done' : outcome === 'refused' ? 'refused' : 'lost',
     meta: { rc: r.rc, ...(clip(r.detail, 400) ? { detail: clip(r.detail, 400) } : {}), ...(clip(r.target, 64) ? { target: clip(r.target, 64) } : {}), ...(r.patchPaths?.length ? { patchPaths: r.patchPaths } : {}),
-      ...(r.isolatedHosts?.length ? { isolatedHosts: r.isolatedHosts } : {}), ...(r.failedHosts?.length ? { failedHosts: r.failedHosts } : {}) } });
+      ...(r.isolatedHosts?.length ? { isolatedHosts: r.isolatedHosts } : {}), ...(r.failedHosts?.length ? { failedHosts: r.failedHosts } : {}), ...(r.oldScreens?.length ? { oldScreens: r.oldScreens } : {}) } });
 }
 
 /** RAIL-INSTALL-FAIL-NO-REASON r1b: every host that failed in one rail request and why (one line) — kept whatever the verdict. */
 export interface RailFailedHost { readonly host: string; readonly detail: string }
 
+/** RAIL-OLD-SCREEN-REPORTED: a host that took the new build but still serves an older web screen, because the new one did not build (null = unknown). */
+export interface RailOldScreen { readonly host: string; readonly screenSha: string | null }
+
 /** RAIL-INSTALL-FAIL-NO-REASON: a remote host left behind one rail (the pin moved on without it) — the lag the ledger keeps. */
-export interface RailIsolatedHost { readonly host: string; readonly detail: string; readonly pinnedSha: string; readonly installedSha: string | null; readonly transportRc?: number }
+/** Exit code of a rail that installed HQ and most hosts and left a few behind (any other failure means HQ or most hosts failed). */
+export const RAIL_PARTIAL_RC = 5;
+/** HQ runs the build of this rail row: every host does, or a few hosts are left behind. */
+export const hqInstalled = (e: { readonly outcome?: unknown; readonly rc?: unknown }): boolean =>
+  e.outcome === 'ok' && e.rc === 0 || e.outcome === 'failed' && e.rc === RAIL_PARTIAL_RC;
+export interface RailIsolatedHost { readonly host: string; readonly detail: string; readonly pinnedSha: string; readonly installedSha: string | null; readonly transportRc?: number; readonly disposable?: true }
 
 /** request → work → result in one call. The work never runs when the request is refused. */
 export async function throughDoor<T>(io: RailIo, input: RailRequestInput, work: (id: string) => Promise<{ value: T; rc: number | null; detail?: string | null; target?: string | null; outcome?: RailOutcome; patchPaths?: readonly { host: string; patchPath: string }[]; isolatedHosts?: readonly RailIsolatedHost[]; failedHosts?: readonly RailFailedHost[] }>, now: () => Date = () => new Date()):
@@ -191,6 +199,9 @@ export interface RailEntry {
   readonly patchPaths?: readonly { host: string; patchPath: string }[];
   readonly isolatedHosts?: readonly RailIsolatedHost[];
   readonly failedHosts?: readonly RailFailedHost[];
+  readonly oldScreens?: readonly RailOldScreen[];
+  /** FLEET-LEAD-INSTALLED-SHA (kind rail): what this rail did on its own host, whatever its rc — one failed remote host makes the rail rc 1/5. */
+  readonly hq?: { readonly outcome: RailEntry['outcome']; readonly target: string | null };
 }
 export interface RailProjection {
   readonly entries: readonly RailEntry[];
@@ -202,7 +213,24 @@ export interface RailProjection {
 const str = (v: unknown): string | null => (typeof v === 'string' && v ? v : null);
 export function readRailRows(stateRoot: string, limit = 5000): StageRow[] { return readStage(stateRoot, RAIL_STAGE, limit); }
 
+/** A row about the build of its own host. A rail and an update-all row judge the whole fleet. */
+const ownInstall = (e: RailEntry): boolean => e.kind !== 'rail' && e.kind !== 'update-all';
+/** The build this ledger's host runs: the target of its newest own install that ended ok (12 to 40 hex) — null = none on file. */
+export function hqInstalledSha(proj: RailProjection): string | null {
+  for (const e of [...proj.entries].reverse()) if (ownInstall(e) && e.outcome === 'ok') {
+    const sha = /([0-9a-f]{12,40})$/u.exec(e.target ?? '')?.[1];
+    if (sha) return sha;
+  }
+  return null;
+}
+
 /** The shared projection (one line per request) read as rail entries (kind · host · door · rc from meta). */
+/** Disposable hosts the newest install could not update → the build they missed. The next install that includes the host settles it. */
+export function spotsLeftBehind(proj: RailProjection): ReadonlyMap<string, string> {
+  const last = [...proj.entries].reverse().find(e => e.kind === 'rail' && hqInstalled(e));
+  return new Map((last?.isolatedHosts ?? []).filter(h => h.disposable).map(h => [h.host, h.pinnedSha]));
+}
+
 export function projectRail(rows: readonly StageRow[], filter: { host?: string | null } = {}): RailProjection {
   const entries: RailEntry[] = projectStage(rows).lines.map((l): RailEntry => {
     const m = l.meta as Obj;
@@ -212,8 +240,13 @@ export function projectRail(rows: readonly StageRow[], filter: { host?: string |
       outcome: l.outcome === 'same' ? 'up-to-date' : l.outcome === 'done' ? 'ok' : l.outcome === 'refused' ? 'refused' : l.outcome ? 'failed' : 'open', detail: str(m.detail),
       ...(Array.isArray(m.patchPaths) ? { patchPaths: m.patchPaths.filter((p): p is { host: string; patchPath: string } => isObj(p) && typeof p.host === 'string' && typeof p.patchPath === 'string') } : {}),
       ...(Array.isArray(m.isolatedHosts) ? { isolatedHosts: m.isolatedHosts.filter((h): h is RailIsolatedHost => isObj(h) && typeof h.host === 'string' && typeof h.detail === 'string' && typeof h.pinnedSha === 'string') } : {}),
-      ...(Array.isArray(m.failedHosts) ? { failedHosts: m.failedHosts.filter((h): h is RailFailedHost => isObj(h) && typeof h.host === 'string' && typeof h.detail === 'string') } : {}) };
+      ...(Array.isArray(m.failedHosts) ? { failedHosts: m.failedHosts.filter((h): h is RailFailedHost => isObj(h) && typeof h.host === 'string' && typeof h.detail === 'string') } : {}),
+      ...(Array.isArray(m.oldScreens) ? { oldScreens: m.oldScreens.filter((h): h is RailOldScreen => isObj(h) && typeof h.host === 'string') } : {}) };
   }).filter(e => !filter.host || e.host === filter.host).sort((a, b) => a.requestedAt.localeCompare(b.requestedAt));
+  for (const [i, e] of entries.entries()) if (e.kind === 'rail') {
+    const own = entries.slice(i + 1).find(x => x.host === e.host && ownInstall(x) && (!e.endedAt || x.requestedAt <= e.endedAt));
+    if (own) entries[i] = { ...e, hq: { outcome: own.outcome, target: own.target } };
+  }
   const lastByHost: Record<string, RailEntry> = {}; const lastByKind: Record<string, RailEntry> = {};
   for (const e of entries) { lastByHost[e.host] = e; lastByKind[e.kind] = e; }
   return { entries, last: entries.at(-1) ?? null, lastByHost, lastByKind };
@@ -239,7 +272,7 @@ export function lastInstall(policy: RailPolicy, proj: RailProjection): RailEntry
 export const shortTarget = (t: string): string => /([0-9a-f]{12,40})$/u.exec(t)?.[1]?.slice(0, 12) ?? t.slice(0, 32);
 
 export const entryLine = (e: RailEntry): string =>
-  `${e.requestedAt.slice(5, 16).replace('T', ' ')}Z ${e.host} ${e.kind} ${e.outcome}${e.rc !== null ? ` rc=${e.rc}` : ''} · 행위자 ${e.actor ?? '없음'}${e.why ? ` · 사유 ${e.why.slice(0, 60)}` : ''}${e.target ? ` · 대상 ${shortTarget(e.target)}` : ''} · 문 ${e.door}`;
+  `${e.requestedAt.slice(5, 16).replace('T', ' ')}Z ${e.host} ${e.kind} ${e.outcome}${e.rc !== null ? ` rc=${e.rc}` : ''} · 행위자 ${e.actor ?? '없음'}${e.why ? ` · 사유 ${e.why.slice(0, 60)}` : ''}${e.target ? ` · 대상 ${shortTarget(e.target)}` : ''}${e.hq && e.outcome === 'failed' ? ` · 본부 ${e.hq.outcome === 'ok' ? '설치됨' : e.hq.outcome}${e.hq.target ? ` ${shortTarget(e.hq.target)}` : ''}` : ''}${e.oldScreens?.length ? ` · 화면은 옛 판 ${e.oldScreens.map(h => `${h.host}(${h.screenSha?.slice(0, 12) ?? '모름'})`).join(', ')}` : ''}${e.failedHosts?.length ? ` · 실패 호스트 ${e.failedHosts.map(h => h.host).join(', ')}` : ''} · 문 ${e.door}`;
 
 /** One line for the situation board: «마지막 설치 11-30 17:29Z <host> rollback ok · 행위자 RAIL-CANARY · <sha12>». */
 export const lastInstallLine = (e: { at: string; host: string; kind: string; outcome: string; actor: string | null; target: string | null } | null | undefined): string =>

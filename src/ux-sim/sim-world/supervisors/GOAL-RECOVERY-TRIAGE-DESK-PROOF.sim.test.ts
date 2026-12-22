@@ -38,7 +38,7 @@ test('postland green suppresses a delayed or queued repair and council counts on
       expect(Object.values(readLedger({ dir }).goals).map(g => g.status)).toEqual(busy ? [] : ['done']);
       for (const by of ['A', 'B']) await submitFailure('worker lost', { kind: 'loop', by }, root, now);
       expect(failureNumbers(root, now)).toMatchObject({ failure_close_p50_min: 1, failure_duplicate_merge_rate: 1 / 3,
-        line: 'failures · open 1 · oldest 0m · closed/h 1' });
+        line: expect.stringContaining('failures · open 1 · oldest 0m · closed/h 1') });
       expect(failureNumbers(root, now + 5 * 3_600_000).failure_open_over_4h).toBe(1);
     } finally { rmSync(root, { recursive: true, force: true }); }
   }

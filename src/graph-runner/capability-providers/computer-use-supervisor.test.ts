@@ -71,8 +71,11 @@ test('close writes six clocks, a card and an immune memory that pre-blocks the n
   first.clock('observe', 5);
   const { card, clocks } = first.close('needs-human', { kind: 'repeat-frame', reason: 'loop' }, { app: 7, observe: 99 });
   expect(clocks).toEqual({ observe: 5, transport: null, inference: null, dispatch: null, app: 7, feedback: null });
+  expect(readSupervisorLedger(stateRoot).find(r => r.type === 'computer-use.receipt')).toMatchObject({
+    outcome: 'needs-human', frames: [], steps: [], runId: 'r',
+  });
   expect(card).toMatchObject({ kind: 'needs-human', stopKind: 'repeat-frame', suggestion: 'layer-up', runId: 'r' });
-  expect(readSupervisorLedger(stateRoot).map(r => r.type)).toEqual(['computer-use.attach', 'computer-use.clocks', 'computer-use.stop']);
+  expect(readSupervisorLedger(stateRoot).map(r => r.type)).toEqual(['computer-use.attach', 'computer-use.clocks', 'computer-use.receipt', 'computer-use.stop']);
   expect(attachComputerUseSupervisor(run, { stateRoot }).preflight()?.kind).toBe('immune-preblock');
   expect(attachComputerUseSupervisor({ ...run, goal: 'Other goal' }, { stateRoot }).preflight()).toBeUndefined();
 }));

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/REVIEW-PR-FACTS-REST": {
+      "expect": "green",
+      "greenSince": "REVIEW-PR-FACTS-REST",
+      "reason": "With the GraphQL budget spent a review reads the PR over REST and finishes; with both refused it names the budget. A head that really moved keeps its own reason."
+    }
+  }
+}

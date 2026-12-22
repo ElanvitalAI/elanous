@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FU-RECOVERY-8AD4C08CF80B9FEE9159-1249": {
+      "expect": "green",
+      "reason": "Intentional closes preserve genuine exit failures without creating false incidents.",
+      "greenSince": "2026-12-22 FU-RECOVERY-8AD4C08CF80B9FEE9159-1249"
+    }
+  }
+}

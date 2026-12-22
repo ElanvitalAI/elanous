@@ -1,3 +1,4 @@
+import { ceoNotifyFloor, classifyCeoNotice, type NotifyContext } from './ceo-notify-floor.js';
 // ── elanous 네이티브 알림 발송 (Conatus send.py 대체·순수 TS) ────────────
 //
 // KORU 스윙 등 크론 알림을 elanous 단일 발송 지점 `/v1/outbound`(텔레그램 report
@@ -426,6 +427,10 @@ export function flushDeferred(path = DEFERRED_PATH, deps: FlushDeferredDeps = {}
   // 이미 상한에 닿은 줄(앞 flush 의 격리 기록이 실패해 큐로 돌아온 것)은 보내지 않고 다시 격리만 시도한다.
   for (let i = items.length - 1; i >= 0; i--) {
     const it = items[i]!;
+    if (classifyCeoNotice(it.text, it.kind) === 'routine') {
+      if (!deps.sendBatch) assertTestSendFaked('suppress a deferred notification');
+      ceoNotifyFloor(it.text, it.kind); items.splice(i, 1); continue;
+    }
     if (priorAttempts(it) < maxAttempts) continue;
     quarantine.push({ line: JSON.stringify(it), kind: it.kind, attempts: priorAttempts(it) });
     items.splice(i, 1);
@@ -450,6 +455,7 @@ export function flushDeferred(path = DEFERRED_PATH, deps: FlushDeferredDeps = {}
     const path = origin
       ? (deliverToOrigin(origin, text, label => { bot = label; }) ? 'origin' : false)
       : deliver(text, kind, label => { bot = label; }, 'deferred-flush');
+    if (path === 'origin') ceoNotifyFloor(text, kind)?.(true);
     if (path === 'daemon') return true;
     try {
       debug.log('outbound.send', path ? 'sent' : 'failed', {
@@ -538,6 +544,10 @@ export function recordOutbound(rawText: string, kind: string): void {
  *  origin(발신 채널) 이 주어지면 그 채널(메인 Q&A 봇 등)로 되돌려 발송 — 무음이면 origin 을
  *  함께 보류했다가 아침에 그 채널로 flush. origin 없거나 발송 실패 시 report 폴백(기존 동작). */
 export function sendOutbound(rawText: string, kind = 'alert', origin?: (MissionOrigin & { surface?: string }) | null): boolean {
+  if (classifyCeoNotice(rawText, kind) === 'routine') {
+    assertTestSendFaked('suppress an outbound notification');
+    ceoNotifyFloor(rawText, kind); return true;
+  }
   // RUNSHELL-OUTPUT-EGRESS-MASK-SINKS-FU: mask secrets at the outbound web/channel egress boundary.
   const text = redactSecretText(rawText);
   // Prefer the producer's surface; otherwise keep the caller's repository-relative path
@@ -574,6 +584,7 @@ export function sendOutbound(rawText: string, kind = 'alert', origin?: (MissionO
   logSend(bypass ? 'quiet-bypass' : 'realtime', kind, { burst, recentCount, quietMode, ...(burst ? { backlog: true } : {}) });
   // ★ origin 되돌림(무음 밖) — 발신 채널로 직접 발송. 성공 시 종료, 실패면 report 폴백.
   if (origin && deliverToOrigin(origin, text, (label) => { bot = label; })) {
+    ceoNotifyFloor(text, kind)?.(true);
     recordOutbound(text, kind);
     logOutcome('sent', 'origin');
     return true;
@@ -747,14 +758,18 @@ function sendTelegramRaw(token: string, chatId: string | number, text: string, t
 /** 텔레그램 직접 발송. 운영 kind 는 메인 봇/홈 밖의 env 로 내려가지 않는다. */
 export function sendTelegramDirect(
   rawText: string, kind?: string,
-  deps: { config?: UserConfig; sendRaw?: typeof sendTelegramRaw; legacyEnv?: typeof conatusEnv } = {},
+  deps: { config?: UserConfig; sendRaw?: typeof sendTelegramRaw; legacyEnv?: typeof conatusEnv; notifyContext?: NotifyContext } = {},
   onBot?: (bot: string) => void,
 ): boolean {
   const text = redactSecretText(rawText);
   const sendRaw = (token: string, chatId: string | number, body: string): boolean => {
     // The transport is checked only after a route is eligible; injected transports must themselves be test doubles.
     assertTestSendFaked('send a real Telegram message', true, deps.sendRaw);
-    return (deps.sendRaw ?? sendTelegramRaw)(token, chatId, body);
+    const finish = ceoNotifyFloor(body, kind, deps.notifyContext);
+    if (!finish) return true;
+    const sent = (deps.sendRaw ?? sendTelegramRaw)(token, chatId, body);
+    finish(sent);
+    return sent;
   };
   let cfg: UserConfig | undefined;
   try { cfg = deps.config ?? getUserConfig(); } catch { /* unavailable config: operational delivery still fails closed */ }
@@ -765,7 +780,11 @@ export function sendTelegramDirect(
         // Refusal must escape the routing fallback; other routing/callback/transport failures retain that fallback.
         assertTestSendFaked('send a real Telegram message', !deps.sendRaw);
         onBot?.(botLabel(target.botToken));
-        return (deps.sendRaw ?? sendTelegramRaw)(target.botToken, String(target.chatId), text);
+        const finish = ceoNotifyFloor(text, kind, deps.notifyContext);
+        if (!finish) return true;
+        const sent = (deps.sendRaw ?? sendTelegramRaw)(target.botToken, String(target.chatId), text);
+        finish(sent);
+        return sent;
       }
     } catch (error) {
       if (error instanceof TestOpsWriteRefusedError) throw error;

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FU-MAIN-B28FE35BB98427FAAD2F": {
+      "expect": "green",
+      "reason": "The launcher retains the expected scratch files while running and removes them on exit, independent of filesystem ordering.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

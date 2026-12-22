@@ -8,3 +8,16 @@ tabs:
 panes:
   - 패널 수를 알려줘
   - count panes
+# Scene 6 rehearsal: at most three consecutive live fanout receipts.
+max_repeat: 3
+
+# For managed ELS fanout, install <state>/graphs/policies/rtcu-company.yaml.
+# Its presence disables raw --tag fanout (including repeated runs) in this state.
+# Grant each group a ledger selector, exact authorized host names and count metrics.
+# Example structure (replace placeholders with world facts before granting access)
+# groups:
+#   support:
+#     selector: role:els
+#     hosts: []  # empty denies access, any selected host outside this list blocks the run
+#     metrics: [tabs]
+# els fanout --group support -- count open tabs

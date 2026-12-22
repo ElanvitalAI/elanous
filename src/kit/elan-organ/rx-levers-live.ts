@@ -60,7 +60,8 @@ export function judgeEvidenceRerequestLever(home: string, post: (key: string, to
 }
 
 /** The levers a sub's body wires, by its address (absent = none wired · the hook hands its rows up with the reason). */
-export function liveLevers(address: string, stateRoot: string, post?: (key: string, to: string, body: string) => void): Record<string, Lever> {
+export function liveLevers(address: string, stateRoot: string, post?: (key: string, to: string, body: string) => void,
+  reviewFacts?: Parameters<typeof import('./rx-levers-bodies.js').liveReviewSwapPorts>[1]): Record<string, Lever> {
   // TC-RX-LEVERS (slice 2): each sub's own door (rx-levers-bodies.ts) — the address comes from the loop-agent facts (liaison)
   const b = require('./rx-levers-bodies.js') as typeof import('./rx-levers-bodies.js');
   const { readLoopAgentFacts } = require('../liaison/index.js') as typeof import('../liaison/index.js');
@@ -82,7 +83,7 @@ export function liveLevers(address: string, stateRoot: string, post?: (key: stri
     const store = m.openMsgStore(defaultMsgStorePath(stateRoot)); // the store of THIS state root (a temp root never mails the live one)
     try { appendOnce(store, key, () => ({ from: BUTLER_SEAT, to, kind: 'request', intent: 'request', refs: [key], body })); } finally { store.close(); }
   });
-  return { 'reviewer-swap': b.reviewerSwapLever(b.liveReviewSwapPorts(stateRoot)), 'judge-evidence-rerequest': judgeEvidenceRerequestLever(butlerHome(stateRoot), send) };
+  return { 'reviewer-swap': b.reviewerSwapLever(b.liveReviewSwapPorts(stateRoot, reviewFacts)), 'judge-evidence-rerequest': judgeEvidenceRerequestLever(butlerHome(stateRoot), send) };
 }
 
 /** The shared tick door's call (fail-open): the hook for this sub's address · null = not a governed sub or the hook failed (why). */

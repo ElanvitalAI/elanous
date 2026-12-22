@@ -20,10 +20,31 @@ afterAll(() => rmSync(root, { recursive: true, force: true }));
 const NOW = new Date('2026-12-01T04:00:00.000Z');
 let n = 0;
 
+const SIM_CLI_ENTRANCES = [
+  { path: ['graph'], aliases: [], options: [] },
+  { path: ['graph', 'run'], aliases: [], options: [] },
+  { path: ['release'], aliases: [], options: [] },
+  { path: ['release', 'checklist'], aliases: [], options: [] },
+  { path: ['release', 'checklist', 'add'], aliases: [], options: [{ flags: '--title <title>' }] },
+  { path: ['release', 'publish'], aliases: [], options: [] },
+  { path: ['vm'], aliases: [], options: [] },
+  { path: ['vm', 'start'], aliases: [], options: [] },
+  { path: ['self'], aliases: [], options: [] },
+  { path: ['self', 'gate'], aliases: [], options: [] },
+  { path: ['work'], aliases: [], options: [] },
+  { path: ['work', 'next'], aliases: [], options: [] },
+];
+
 function profilePorts(guardOver = false) {
   const execs: string[] = []; const rows: ProfileLedgerRow[] = [];
   const ports: ProfilePorts = {
-    exec: (argv) => { execs.push(argv.join(' ')); return { rc: 0, out: 'done' }; },
+    exec: (argv) => {
+      if (argv[0] === 'eln' && argv.slice(1).join(' ') === 'self entrances --json') {
+        return { rc: 0, out: JSON.stringify({ entrances: SIM_CLI_ENTRANCES }) };
+      }
+      execs.push(argv.join(' '));
+      return { rc: 0, out: 'done' };
+    },
     hosts: () => ['node-a', 'hq-b'],
     backup: () => '/state/bk/x',
     writeFile: () => {},

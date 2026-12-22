@@ -1,0 +1,17 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: BODY-WRAP-NINE-STOPS
+    module: src/ux-sim/sim-world/fleet/body-wrap.ts
+  - id: BODY-WRAP-CLEAN
+    module: src/ux-sim/sim-world/fleet/body-wrap.ts
+  - id: BODY-WRAP-NEVER
+    module: src/ux-sim/sim-world/fleet/body-wrap.ts
+  - id: BODY-WRAP-NO-EFFECT
+    module: src/ux-sim/sim-world/fleet/body-wrap.ts
+  - id: BODY-WRAP-ONE-GOAL
+    module: src/ux-sim/sim-world/fleet/body-wrap.ts
+  - id: BODY-WRAP-TWO-STOPS
+    module: src/ux-sim/sim-world/fleet/body-wrap.ts
+  - id: BODY-WRAP-FOLDER-BACK
+    module: src/ux-sim/sim-world/fleet/body-wrap.ts

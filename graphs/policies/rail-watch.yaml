@@ -8,8 +8,13 @@ rollback:
   enabled: true
   confirm_reads: 2          # Source: rail-canary confirm_reads (two re-reads before a rollback) — a flake never rolls back
   max_per_day: 2            # Source: rail-canary «빌드당 되돌림 1회» ⊕ the 2-hourly rail — two bad rails in a day is a card, not a third rollback
+  auto: 0                   # 1 = a confirmed regression rolls back · 0 = card only: no build may change by itself during the 0.4.24 rehearsal and cut (DIRECTOR 12-22)
   cooldown_min: 60          # Source: one rail interval apart (2-hourly rail ÷ 2) — a second rollback right after the first is a card
   verify_min: 10            # Source: rail-canary goal «실패 확인 후 10분 안에» — the next tick (10-min cron) must verify
   rail_source_pattern: 'rail-edge'   # install.json `source` of a rail install (the rail's work tree) — anything else = manual
   timeout_backoff_min: 10   # One trigger interval before re-measuring an inconclusive host-load result
   smoke_timeout_ms: 60000   # Existing smoke budget, now operator-controlled
+  open_max_min: 120         # An install request with no end row is dead after this: the longest of 1,871 finished ones took 59 min (12-22)
+  scheduled_tools: 0        # 1 = a confirmed «scheduled runs lost their tools» also rolls back · 0 = card only (DIRECTOR 12-22: no build may change by itself during the 0.4.24 rehearsal and cut)
+# SCHEDULED-TOOLS-FOUND (12-22): #50289 dropped the PATH widening of scheduled runs; the install was GREEN and no scheduled run found these.
+scheduled_tools: [gh, aws, gcloud]   # called by name from scheduled runs (release steps · cloud lists)

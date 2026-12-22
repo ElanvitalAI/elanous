@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/GOAL-OFFICE-QA-REAL-RECEIPT-TO-JUDGE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Synthetic farm receipt at the real judge intake; persisted rows and gate verdict checked."
+    },
+    "desktop/GOAL-OFFICE-QA-REAL-RECEIPT-TO-JUDGE-UNKNOWN-PR": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Synthetic farm receipt at the real judge intake; persisted rows and gate verdict checked."
+    },
+    "desktop/GOAL-OFFICE-QA-REAL-RECEIPT-TO-JUDGE-DUPLICATE": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Synthetic farm receipt at the real judge intake; persisted rows and gate verdict checked."
+    },
+    "desktop/GOAL-OFFICE-QA-REAL-RECEIPT-TO-JUDGE-STALE-HEAD": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Synthetic farm receipt at the real judge intake; persisted rows and gate verdict checked."
+    }
+  }
+}

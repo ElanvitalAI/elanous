@@ -16,7 +16,10 @@ test('vault scene matches its shards and passes the three contract seeds', async
       const events: unknown[] = [];
       const ctx = { seed, universeRoot, recorder: { event: (_name: string, data: unknown) => events.push(data) } };
       expect(await scene.run(ctx as never)).toEqual({ ok: true });
-      expect(events).toEqual([{ protectedAtRest: true, authorizedJob: true, converted: true, privateOutput: true }]);
+      expect(events).toEqual([
+        { calls: 1, singleRead: true, missingRead: true },
+        { singleRead: true, missingRead: true, protectedAtRest: true, authorizedJob: true, converted: true, privateOutput: true },
+      ]);
     }
   } finally {
     await rm(universeRoot, { recursive: true, force: true });

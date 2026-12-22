@@ -23,12 +23,12 @@ references:
       script: op-direct-land-v2.sh
       reason: 열차 차량 착지가 아직 옛 셸을 부른다 — PR-B 가 runDirectLand 한 문(그래프 러너)으로 바꾼다
       cell: LAND-SCRIPT-INTO-REPO
-      expires: 2026-12-22
+      expires: 2027-01-15
     - file: src/cli/land-graph-cli.ts
       script: op-direct-land-v2.sh
       reason: land graph 틱 착지 기본 명령이 옛 셸 — PR-B 가 runDirectLand 한 문으로 바꾼다
       cell: LAND-SCRIPT-INTO-REPO
-      expires: 2026-12-22
+      expires: 2027-01-15
     # 데이터 참조(실행 아님) — 옛 작성자 감시 목록 · 재고표 · 은퇴 안내 문자열. 옛 경로가 «돌면 잡으려고» 이름을 든다.
     - file: graphs/policies/land-writers.yaml
       script: train-manager.py

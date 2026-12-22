@@ -1,4 +1,4 @@
-# BROWSER-AGENT-PLAYTEST-P2 — the exploratory playtest lane's bounds (one reader: src/browser-shared/browser-playtest-policy.ts).
+# Exploratory bounds: browser-playtest-policy.ts. Board routing: browser-playtest-cell.ts.
 # The agent drives the Elanous browser over our own app / the local preview only. A run (one driver) stops when it reaches
 # any bound below: the remaining steps are refused and the card says «상한 도달». Fail closed: a missing or malformed value
 # means no playtest at all (never a default).
@@ -14,3 +14,7 @@ playtest:
   max_actions: 40
   # Wall-clock budget of one run, from its first action.
   max_run_ms: 120000
+  # Reproduced findings wait for a repair-specific proof contract on the board.
+  board:
+    owner: UX
+    priority: P2

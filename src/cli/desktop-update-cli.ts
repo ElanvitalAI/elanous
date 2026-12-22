@@ -1,0 +1,142 @@
+// DESKTOP-UPDATE-COMMAND — `eln desktop update`: the terminal way to the newest signed desktop app when its own screen is stuck.
+// `eln update` moves the CLI only. Settings, seats and data are not touched: the installer is the same per-user one-click
+// installer a person downloads (no administrator approval), and it opens Elanous when it is done.
+import { execFile, spawn } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
+import type { Command } from 'commander';
+import { compare, valid } from 'semver';
+import feedPolicy from '../../graphs/policies/desktop-update-feed.yaml';
+import type { FeedFetch, verifiedFeedPointer } from '../platform/desktop-update-verify.js';
+import type { InstallerSignatureVerifier } from '../office/elanous-rollout.js';
+
+export interface DesktopUpdateDeps {
+  platform?: NodeJS.Platform;
+  locale?: string;
+  fetch?: FeedFetch;
+  trustedKeys?: Parameters<typeof verifiedFeedPointer>[1];
+  /** The installed app's version · null = not installed · throws = could not be read. */
+  installed?: () => Promise<string | null>;
+  verifySignature?: InstallerSignatureVerifier;
+  /** Start the verified installer and leave it running. */
+  launch?: (installer: string) => Promise<void>;
+  tempRoot?: string;
+  write?: (line: string) => void;
+}
+
+const WORDS = {
+  en: {
+    mac: 'On a Mac, open Elanous and choose Elanous › Check for Updates… in the menu bar.',
+    other: 'This command updates the Windows desktop app. In WSL, run it from a Windows terminal instead.',
+    missing: 'The Elanous desktop app is not installed for this Windows user.',
+    unreadable: 'The version of the installed Elanous could not be read, so nothing was installed. Close Elanous, open it again and retry.',
+    feed: 'The update server could not be read. Check the internet connection and try again.',
+    latest: (v: string) => `Elanous ${v} is up to date.`,
+    found: (from: string, to: string) => `A new version is available: ${from} → ${to}`,
+    how: 'Install it with: eln desktop update',
+    downloading: 'Downloading and checking the signature…',
+    refused: 'The downloaded file did not pass the signature check. Nothing was installed.',
+    download: 'The new version could not be downloaded. Nothing was installed. Try again.',
+    start: 'The installer could not be started. Nothing was changed.',
+    started: (v: string) => `Installing Elanous ${v}. The app closes and opens again by itself. Your settings and data stay.`,
+  },
+  ko: {
+    mac: 'Mac 에서는 Elanous 를 열고 메뉴 막대의 Elanous › 업데이트 확인… 을 누르세요.',
+    other: 'Windows 데스크톱 앱을 업데이트하는 명령입니다. WSL 이라면 Windows 터미널에서 실행하세요.',
+    missing: '이 Windows 사용자에게 Elanous 데스크톱 앱이 설치되어 있지 않습니다.',
+    unreadable: '설치된 Elanous 의 버전을 읽지 못해 아무것도 설치하지 않았습니다. Elanous 를 닫았다가 다시 열고 다시 시도하세요.',
+    feed: '업데이트 서버를 읽지 못했습니다. 인터넷 연결을 확인하고 다시 시도하세요.',
+    latest: (v: string) => `최신 버전입니다 (Elanous ${v}).`,
+    found: (from: string, to: string) => `새 버전이 있습니다: ${from} → ${to}`,
+    how: '설치하려면: eln desktop update',
+    downloading: '내려받고 서명을 확인하는 중…',
+    refused: '내려받은 파일이 서명 확인을 통과하지 못했습니다. 아무것도 설치하지 않았습니다.',
+    download: '새 버전을 내려받지 못했습니다. 아무것도 설치하지 않았습니다. 다시 시도하세요.',
+    start: '설치 프로그램을 시작하지 못했습니다. 바뀐 것은 없습니다.',
+    started: (v: string) => `Elanous ${v} 을 설치합니다. 앱이 닫혔다가 저절로 다시 열립니다. 설정과 데이터는 그대로입니다.`,
+  },
+};
+
+const reason = (error: unknown): string => (error instanceof Error ? error.message : String(error)).split('\n')[0]!;
+
+/** The per-user install writes HKCU …\Uninstall with DisplayName «Elanous <version>». */
+async function installedVersion(): Promise<string | null> {
+  const { spawnWindowsPowerShell } = await import('../platform/win-powershell-child.cjs');
+  const { stdout } = await spawnWindowsPowerShell((exe: string, args: string[], env: NodeJS.ProcessEnv) =>
+    promisify(execFile)(exe, args, { windowsHide: true, env, timeout: feedPolicy.client_check_timeout_ms }), ['-NoProfile', '-NonInteractive', '-Command', `
+      $ErrorActionPreference = 'Stop'
+      $rows = Get-ChildItem 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall' | Get-ItemProperty -ErrorAction SilentlyContinue
+      $rows | Where-Object { $_.DisplayName -match '^Elanous \\d' } | Select-Object -First 1 -ExpandProperty DisplayVersion
+    `], process.env);
+  const text = String(stdout).trim();
+  if (text && !valid(text)) throw new Error(`unreadable version: ${text}`);
+  return text || null;
+}
+
+function launchInstaller(installer: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(installer, [], { detached: true, stdio: 'ignore' });
+    child.once('error', reject);
+    child.once('spawn', () => { child.unref(); resolve(); });
+  });
+}
+
+/** 0 = up to date, a version was shown (--check) or the verified installer is running · 1 = nothing was changed. */
+export async function runDesktopUpdate(options: { check?: boolean }, deps: DesktopUpdateDeps = {}): Promise<number> {
+  const platform = deps.platform ?? process.platform;
+  const t = WORDS[(deps.locale ?? Intl.DateTimeFormat().resolvedOptions().locale).toLowerCase().startsWith('ko') ? 'ko' : 'en'];
+  const write = deps.write ?? ((line: string) => { process.stdout.write(`${line}\n`); });
+  const stop = (line: string) => { write(line); return 1; };
+  if (platform !== 'win32') return stop(platform === 'darwin' ? t.mac : t.other);
+
+  // Without the installed version nobody can say that the new one is newer: stop, never downgrade.
+  let current: string | null;
+  try { current = await (deps.installed ?? installedVersion)(); } catch (error) { return stop(`${t.unreadable} (${reason(error)})`); }
+  if (current === null) return stop(t.missing);
+
+  const { verifiedFeedPointer } = await import('../platform/desktop-update-verify.js');
+  let latest: string | null;
+  try {
+    const response = await (deps.fetch ?? fetch)(new URL('pointer.json', feedPolicy.public_feed_base), {
+      redirect: 'error', signal: AbortSignal.timeout(feedPolicy.verify.request_timeout_ms),
+    });
+    if (!response.ok) return stop(t.feed);
+    latest = valid(verifiedFeedPointer(await response.json(), deps.trustedKeys).channels?.stable?.win32?.version);
+  } catch { return stop(t.feed); }
+  if (!latest) return stop(t.feed);
+  if (compare(current, latest) >= 0) { write(t.latest(current)); return 0; }
+  write(t.found(current, latest));
+  if (options.check) { write(t.how); return 0; }
+
+  write(t.downloading);
+  let stagingDir: string | undefined;
+  const drop = () => { try { if (stagingDir) rmSync(stagingDir, { recursive: true, force: true }); } catch { /* Windows cleans its own temp folder */ } };
+  let verified: Awaited<ReturnType<typeof import('../office/elanous-rollout.js').resolveOfficialWindowsInstaller>>;
+  try {
+    const { resolveOfficialWindowsInstaller } = await import('../office/elanous-rollout.js');
+    stagingDir = mkdtempSync(join(deps.tempRoot ?? tmpdir(), 'elanous-update-'));
+    verified = await resolveOfficialWindowsInstaller({
+      stagingDir, fetch: deps.fetch, trustedKeys: deps.trustedKeys, downloadTimeoutMs: feedPolicy.cli_download_timeout_ms,
+      verifySignature: deps.verifySignature ?? (async file => {
+        const { authenticode } = await import('../platform/desktop-update-verify.js');
+        return authenticode(file).catch(() => ({ valid: false }));
+      }),
+    });
+  } catch (error) { drop(); return stop(`${t.download} (${reason(error)})`); }
+  if (!verified.ok) { drop(); return stop(`${verified.stage === 'verify' ? t.refused : t.download} (${verified.reason})`); }
+  // A feed that moved back between the two reads must not downgrade the app.
+  if (compare(verified.version, current) <= 0) { drop(); write(t.latest(current)); return 0; }
+  try { await (deps.launch ?? launchInstaller)(verified.installerPath); } catch { drop(); return stop(t.start); }
+  write(t.started(verified.version));
+  return 0;
+}
+
+export function registerDesktopCommand(program: Command, deps: DesktopUpdateDeps = {}): void {
+  program.command('desktop').description('The Elanous desktop app on this computer')
+    .command('update')
+    .description('Download the newest signed desktop app, check its signature and install it (Windows · no administrator approval)')
+    .option('--check', 'only say whether a new version exists')
+    .action(async (options: { check?: boolean }) => { process.exitCode = await runDesktopUpdate(options, deps); });
+}

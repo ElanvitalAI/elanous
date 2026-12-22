@@ -66,12 +66,12 @@ test('records not-found for worker:w1 while another process owns w1', async () =
     const rows = raw.trim().split('\n');
     console.log(`request=${JSON.stringify(request)} result=${JSON.stringify(result)}`);
     console.log(`ledger=${raw.trimEnd()}`);
-    expect(result.target).toEqual({ kind: 'agent', id: 'worker:w1', target: 'agent:worker:w1' });
+    expect(result.target).toEqual({ kind: 'worker', id: 'w1', target: 'worker:w1' });
     expect(result.outcome.stopped).toBe(false);
     expect(result.outcome.refused).toBe('not-found');
     expect(rows).toHaveLength(1);
     expect(JSON.parse(rows[0]!)).toEqual(result.row);
-    expect(JSON.parse(rows[0]!)).toMatchObject({ who: request.who, target: 'agent:worker:w1', kind: 'agent', reason: request.reason, stopped: false, refused: 'not-found' });
+    expect(JSON.parse(rows[0]!)).toMatchObject({ who: request.who, target: 'worker:w1', kind: 'worker', reason: request.reason, stopped: false, refused: 'not-found' });
     const childRow = new Promise<string>((resolveRow, reject) => {
       const timeout = setTimeout(() => reject(new Error(`child ledger read timeout: ${stderr}`)), 5000);
       lines.once('line', (line) => { clearTimeout(timeout); resolveRow(line); });

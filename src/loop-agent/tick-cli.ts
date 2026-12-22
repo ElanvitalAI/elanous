@@ -2,7 +2,7 @@
 // entry on a temp stateRoot with only the outside ports stubbed»). src/loop-agent/cli.ts is a thin wrapper over runCoordinatorTickCli;
 // the scene (src/ux-sim/sim-world/supervisors/ORGAN-TARGET-FROM-PHASE-LEDGER.ts) runs this same function with stub ports and reads
 // the last-tick.json it leaves. Every live resource the command touches outside its stateRoot is a port with a live default.
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { budget, tickTimeoutMs, withTickBudget } from '../kit/tick-clock/index.js';
 import type { AgentCard } from './card.js';
@@ -185,6 +185,21 @@ export function liveCoordinatorTickPorts(): CoordinatorTickPorts {
   };
 }
 
+const MAIL_PASS_FILE = 'inbox-pass.at';
+
+/** REVIEW-TICK-MAIL-GAP: an automatic mail turn can hold the tick lock for minutes, so an agent may keep `gapMin` between two mail
+ *  passes. The mail waits unread and the next pass takes it; a person's talk never waits (talkFirst). True = this tick skips mail. */
+function mailRests(home: string, gapMin: number | undefined, now: Date): boolean {
+  if (!gapMin) return false;
+  const file = join(home, MAIL_PASS_FILE);
+  let last = NaN;
+  try { last = Date.parse(readFileSync(file, 'utf8')); } catch { /* no pass yet */ }
+  const ageMs = now.getTime() - last;
+  if (ageMs >= 0 && ageMs < gapMin * 60_000) return true; // a mark from the future never silences the agent
+  try { writeFileSync(file, now.toISOString()); } catch { /* without a mark the next tick answers too */ }
+  return false;
+}
+
 /** `eln loop agent <id> tick` — one locked tick of a loop agent (v2 card ⊕ agent.yaml, or a listed v3 agent) · runLockedTick writes
  *  last-tick.json · returns what it wrote (undefined = skipped busy · a listed agent's summary otherwise). */
 export async function runCoordinatorTickCli(args: { readonly id: string; readonly json?: boolean }, ports: Partial<CoordinatorTickPorts> = {}): Promise<unknown> {
@@ -334,6 +349,7 @@ export async function runCoordinatorTickCli(args: { readonly id: string; readonl
       const tabLive = p.replacedTab(id);
       if (tabLive) Object.assign(r, { inbox: { skipped: `tab-live:${tabLive}` } });
       else if (!mail.hasTime()) Object.assign(r, { partial: true, inbox: { skipped: 'no-wall-room' } });
+      else if (mailRests(home, c.policies?.tick_inbox_min_gap_min, now)) Object.assign(r, { inbox: { skipped: 'mail-rests' } });
       else try {
         const { voiceAgent, levelOf } = await import('./runtime.js');
         const inbox = await withTickBudget(mail, () => p.inboxPass(id, { stateRoot, now, fallback: { address: c.address, l0: c.supervisor }, l0: c.supervisor, acts: !['off', 'shadow'].includes(levelOf(c, mem).level),

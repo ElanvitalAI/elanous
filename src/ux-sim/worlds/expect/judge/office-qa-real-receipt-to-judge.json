@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/OFFICE-QA-REAL-RECEIPT-TO-JUDGE": {
+      "expect": "green",
+      "reason": "One receipt creates two exact cell/PR rows; unknown PR parks and recovers; replay adds no duplicates.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

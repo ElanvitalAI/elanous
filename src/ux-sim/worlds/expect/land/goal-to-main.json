@@ -1,0 +1,60 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-TO-MAIN-GREEN": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A clean PR passes every gate once and nothing is merged."
+    },
+    "land/GOAL-TO-MAIN-REPAIR-RECHECKS": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A type error gets one repair body, and every gate runs again on the new head."
+    },
+    "land/GOAL-TO-MAIN-LADDER-THEN-PERSON": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "The same refusal climbs to another brain, then another body, then a person."
+    },
+    "land/GOAL-TO-MAIN-CONFLICT-MERGES": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A conflict gets a merge, not a rewrite; a repair that delivers nothing still counts."
+    },
+    "land/GOAL-TO-MAIN-WAITS": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A full pool asks for seats by the limit name once, a red main waits, and neither is a repair."
+    },
+    "land/GOAL-TO-MAIN-HEAD-MOVES": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A push during a gate starts the gates over: no result of the old head counts."
+    },
+    "land/GOAL-TO-MAIN-SHADOW-RED": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A shadow repairs nothing and says what it would have done; an unknown code goes to a person."
+    },
+    "land/GOAL-TO-MAIN-DESK-ENDED": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A check the desk cancelled for a closed PR ends the walk; it is not asked for again and again."
+    },
+    "land/GOAL-TO-MAIN-FLEET-TO-CONFIRM": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "The fleet makes the PR, a person lands it, and the walk ends only when main is green past the landing."
+    },
+    "land/GOAL-TO-MAIN-FLEET-NO-PR": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A goal already in main ends done with no gate; a blocked, empty or unknown one goes to a person with its reason."
+    },
+    "land/GOAL-TO-MAIN-REPAIR-BUSY": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A PR another repair holds is asked again, not counted twice."
+    }
+  }
+}

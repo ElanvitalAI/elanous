@@ -261,8 +261,8 @@ export async function runNativeExecuteThroughGate(
   const delivered: string[] = [];
   const live = createNativeComputerUseHost({ gateway, policy: budget, supervisor, transport,
     brain: (request, signal) => planner.host.bind(request, signal),
-    screen: { ledger: desktop, capture: async () => ({ app: TARGET_APP, width: 1, height: 1,
-      pixels: new Uint8Array(4), regions: [] }) },
+    screen: { ledger: desktop, capture: async () => ({ app: TARGET_APP, width: 64, height: 48,
+      pixels: new Uint8Array(64 * 48 * 4), regions: [] }) },
     backend: { platform: 'synthetic', async apply(action) {
       if (desktop.rows().at(-1)?.result !== 'pending') throw new Error('missing pending row');
       delivered.push(action.mode + ' ' + action.line);

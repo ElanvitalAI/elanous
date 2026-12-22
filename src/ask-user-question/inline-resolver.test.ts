@@ -1,4 +1,8 @@
 import { expect, test } from 'bun:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { buildUserConfig } from '../user-config.js';
 import { InlineChoiceBroker } from '../tui/inline-choice.js';
 import {
   createInlineAskUserQuestionResolver,
@@ -7,12 +11,16 @@ import {
 } from './inline-resolver.js';
 
 test('unattended inline prompts use the exact seat-launch env value, ignoring retired config', () => {
-  expect(resolveUnattendedInlineChoiceTimeoutMs({ tui: { unattended: false } }, { ELANOUS_TUI_UNATTENDED: '1' })).toBe(UNATTENDED_INLINE_CHOICE_TIMEOUT_MS);
-  expect(resolveUnattendedInlineChoiceTimeoutMs({ tui: { unattended: true } }, { ELANOUS_TUI_UNATTENDED: '0' })).toBeUndefined();
-  expect(resolveUnattendedInlineChoiceTimeoutMs({}, { ELANOUS_TUI_UNATTENDED: '1' })).toBe(UNATTENDED_INLINE_CHOICE_TIMEOUT_MS);
-  expect(resolveUnattendedInlineChoiceTimeoutMs({}, { ELANOUS_TUI_UNATTENDED: 'true' })).toBeUndefined();
-  expect(resolveUnattendedInlineChoiceTimeoutMs({}, {})).toBeUndefined();
-  expect(resolveUnattendedInlineChoiceTimeoutMs({}, { ELANOUS_TUI_UNATTENDED: ' 1' })).toBeUndefined();
+  const root = mkdtempSync(join(tmpdir(), 'inline-config-'));
+  try {
+    const config = buildUserConfig(join(root, 'config.json'));
+    expect(resolveUnattendedInlineChoiceTimeoutMs({ ...config, tui: { unattended: false } }, { ELANOUS_TUI_UNATTENDED: '1' })).toBe(UNATTENDED_INLINE_CHOICE_TIMEOUT_MS);
+    expect(resolveUnattendedInlineChoiceTimeoutMs({ ...config, tui: { unattended: true } }, { ELANOUS_TUI_UNATTENDED: '0' })).toBeUndefined();
+    expect(resolveUnattendedInlineChoiceTimeoutMs(config, { ELANOUS_TUI_UNATTENDED: '1' })).toBe(UNATTENDED_INLINE_CHOICE_TIMEOUT_MS);
+    expect(resolveUnattendedInlineChoiceTimeoutMs(config, { ELANOUS_TUI_UNATTENDED: 'true' })).toBeUndefined();
+    expect(resolveUnattendedInlineChoiceTimeoutMs(config, {})).toBeUndefined();
+    expect(resolveUnattendedInlineChoiceTimeoutMs(config, { ELANOUS_TUI_UNATTENDED: ' 1' })).toBeUndefined();
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test('AskUserQuestion can collect sequential single/multi choices through PTY text without a modal', async () => {
@@ -42,8 +50,8 @@ test('AskUserQuestion can collect sequential single/multi choices through PTY te
   expect(broker.activeId).toBe('fixture:signals');
   expect(broker.handleInput('1,2')).toBe(true);
   expect(await resultPromise).toEqual({ answers: { scope: 'wide', signals: ['logs', 'screen'] } });
-  expect(lines).toContain('  1. small — first');
-  expect(lines).toContain('  2. screen — second');
+  expect(lines).toContain('  ▸ 1. small — first');
+  expect(lines).toContain('    2. screen — second');
 });
 
 test('AskUserQuestion preserves partial answers when an inline prompt times out', async () => {

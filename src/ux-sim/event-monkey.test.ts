@@ -300,9 +300,13 @@ describe('scripts/ux-sim.ts emit — real CLI', () => {
 
   test('a stray positional argument is rejected (rc 2) before any write', () => {
     const root = tempRoot();
+    // Seed the same machine identity as the production-root refusal case above.
+    const identity = JSON.stringify({ elanous_id: '01JSIMEVENTMONKEY000000000', created_at: '2026-10-21T00:00:00.000Z', schema_version: 1 });
+    writeFileSync(join(root, 'identity.json'), identity);
     const out = spawnSync('bun', ['scripts/ux-sim.ts', 'emit', 'child-error-long', 'garbage'], { cwd: REPO, encoding: 'utf8', env: env({ ELANOUS_STATE_DIR: root }), timeout: 110_000 });
     expect(out.status).toBe(2);
-    expect(readdirSync(root)).toEqual([]);
+    expect(readdirSync(root)).toEqual(['identity.json']);
+    expect(readFileSync(join(root, 'identity.json'), 'utf8')).toBe(identity);
   }, 120_000);
 
   test('--state-dir under a separate HOME writes the ledger and logs.db only into that dir; default output is one human line', () => {

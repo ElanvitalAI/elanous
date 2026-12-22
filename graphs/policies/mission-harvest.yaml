@@ -24,12 +24,14 @@ inbox: mission-inbox.jsonl
 base: origin/main
 # a supervisor that registers with --claim keeps the harvest this long (renewed by registering again); after it the conductor harvests
 claim_min: 30
+# Registered launch must be observed running; minutes clamped to [1, 30] on read.
+verify_minutes: 5
 # the main commits since the mission's fork read for its patch-id twin (newest first) · also the subjects read for the cell's earlier PR
 landed_scan: 400
 # {seat} {priority} {cell} {goal} {title} — the PR title names the goal id ({goal} = the registered goal, else the cell id)
 title: '[{seat}] {priority} {goal} — {title}'
 # hq-lane line note ({priority} = p0 | p1 from the cell priority) — the train boards p0 first
-lane_note: '{priority} head={head12} receipt={receipt} · mission-harvest {cell}'
+lane_note: '{priority} mission-harvest {cell} · head={head12} receipt={receipt}'
 # cell evidence line (appended · never overwrites)
 evidence_line: 'mission-harvest: PR #{pr} head={head12} receipt={receipt} · light pregate GREEN · hq-lane {priority}'
 # board priority words that ride the lane as p0 (everything else p1)

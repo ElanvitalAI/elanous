@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import type { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { checkNodeLts, nodeInstallCommand, runNodeInstall } from '../../../cli/doctor-node-lts.js';
@@ -36,6 +36,7 @@ async function observeElsSpawn(universeRoot: string, shellDeps: ShellAdapterDeps
   if (priorTmp === undefined) delete process.env.TMPDIR;
   else process.env.TMPDIR = priorTmp;
   const stateRoot = join(sockDir.dir, 'e');
+  rmSync(stateRoot, { recursive: true, force: true });
   mkdirSync(stateRoot, { recursive: true });
   const spawned: Array<{ title: string; command: string[] }> = [];
   let seq = 0;
@@ -75,6 +76,7 @@ async function observeElsSpawn(universeRoot: string, shellDeps: ShellAdapterDeps
     if (prevPane !== undefined) process.env.ELANOUS_ELS_PANE_TOKEN = prevPane;
     if (prevOwner === undefined) delete process.env.ELANOUS_ELS_OWNER_TOKEN;
     else process.env.ELANOUS_ELS_OWNER_TOKEN = prevOwner;
+    rmSync(sockDir.dir, { recursive: true, force: true });
     sockDir.close();
   }
 }

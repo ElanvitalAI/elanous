@@ -20,7 +20,7 @@ const cases = [
   { name: 'explicit --test stays fake', rootFlag: '--test', expected: 'fake' },
   { name: 'explicit --test-state-dir stays fake', rootFlag: '--test-state-dir', expected: 'fake' },
   { name: 'HQ relay brain is live without the codex flag', env: { ELANOUS_REMOTE_CODEX_ACCESS_ONLY: undefined, ELANOUS_LLM_MODEL: 'hq:agy', ELANOUS_BRAIN_RELAY_URL: 'http://relay.invalid:1' }, expected: 'real (default)' },
-  { name: 'HQ relay ref without a relay URL stays fake', env: { ELANOUS_REMOTE_CODEX_ACCESS_ONLY: undefined, ELANOUS_LLM_MODEL: 'hq:agy' }, expected: 'fake' },
+  { name: 'HQ relay ref without a relay URL stays fake', env: { ELANOUS_REMOTE_CODEX_ACCESS_ONLY: undefined, ELANOUS_LLM_MODEL: 'hq:agy', ELANOUS_BRAIN_RELAY_URL: undefined }, expected: 'fake' },
 ] satisfies Array<{
   name: string; expected: string; env?: NodeJS.ProcessEnv; extra?: string; mismatched?: boolean; linked?: boolean; rootFlag?: string;
 }>;
@@ -45,7 +45,8 @@ test.each(cases)('fleet implement CLI boot: $name', ({ expected, env, extra, mis
     if (extra) process.argv.push(extra);
     process.env = {
       HOME: home, NODE_ENV: 'test',
-      ELANOUS_HARNESS_ENTRANCE: 'fleet-child-harness', ELANOUS_REMOTE_CODEX_ACCESS_ONLY: '1',
+      ELANOUS_HARNESS_ENTRANCE: 'fleet-child-harness',
+      ELANOUS_LLM_MODEL: 'hq:agy', ELANOUS_BRAIN_RELAY_URL: 'http://relay.invalid:1',
       ELANOUS_STATE_DIR_SOURCE: 'derived', ELANOUS_STATE_DIR: linked || mismatched ? stamp : capsule,
       ...env,
     };

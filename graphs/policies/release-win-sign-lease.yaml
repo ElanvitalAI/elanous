@@ -2,6 +2,7 @@
 provider: azure
 os: windows11
 ttl: 90m
+# Bound for each lease command and, in total, for waiting until the lease is active. connect_timeout_sec is also the pause between checks.
 setup_timeout_ms: 900000
 connect_attempts: 6
 connect_timeout_sec: 10
@@ -32,12 +33,16 @@ setup: |
   if ($hash -cne 'T3xkODItb/0ftQPFsZDc7EAX2D6A4TEazQ2YZyofZToO8Q7y8YT8ooWdhd0BQiTCd66uEvgE1DCZetynwg2IoA==') { throw 'Bun digest mismatch' }
   tar.exe -xzf $archive -C $tools --strip-components 2 package/bin/bun.exe
   if ($LASTEXITCODE) { throw 'Bun install failed' }
-  $runtime = Join-Path $env:TEMP 'dotnet-runtime.exe'
-  Invoke-WebRequest -UseBasicParsing 'https://aka.ms/dotnet/8.0/dotnet-runtime-win-x64.exe' -OutFile $runtime
-  $sig = Get-AuthenticodeSignature $runtime
-  if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notlike '*Microsoft Corporation*') { throw 'Invalid runtime signature' }
-  $proc = Start-Process $runtime -ArgumentList '/install /quiet /norestart' -Wait -PassThru
-  if ($proc.ExitCode -notin 0,3010) { throw 'Runtime setup failed' }
+  # The Azure signing module installs its `sign` tool with `dotnet tool install`, which needs the SDK: with the runtime alone every
+  # file failed with «No .NET SDKs were found» (12-22 rehearsal). The tool targets .NET 8; 8.0.428 is the last SDK of that line.
+  $sdk = Join-Path $env:TEMP 'dotnet-sdk.exe'
+  Invoke-WebRequest -UseBasicParsing 'https://builds.dotnet.microsoft.com/dotnet/Sdk/8.0.428/dotnet-sdk-8.0.428-win-x64.exe' -OutFile $sdk
+  if ((Get-FileHash $sdk -Algorithm SHA512).Hash -ne '467d78366e61261813e1842da88bcee4fde520b851e290abda1dd2adb9b18f619a32f9bacbd129b79cd80444c13500cdcd57109f33cb35873cfa6a9dc7bdfb33') { throw '.NET SDK digest mismatch' }
+  $sig = Get-AuthenticodeSignature $sdk
+  if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notlike '*Microsoft Corporation*') { throw 'Invalid .NET SDK signature' }
+  $proc = Start-Process $sdk -ArgumentList '/install /quiet /norestart' -Wait -PassThru
+  if ($proc.ExitCode -notin 0,3010) { throw '.NET SDK setup failed' }
+  if (!(& (Join-Path $env:ProgramFiles 'dotnet\dotnet.exe') --list-sdks)) { throw '.NET SDK is not listed after setup' }
   Get-Command bun, node, pwsh -ErrorAction Stop | Out-Null
   if (!(Get-Service sshd -ErrorAction SilentlyContinue)) { Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0 | Out-Null }
   Start-Service sshd

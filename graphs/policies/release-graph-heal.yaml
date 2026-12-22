@@ -1,0 +1,17 @@
+# Bounded retries; context-dependent repairs explicitly hand off without modifying release gates.
+# This identity is already in gh-governor.yaml's reserved release lane (which uses the land-lane reserve).
+actor: graph:release-rocket
+max_attempts: 2
+wait_seconds: 30
+tail_bytes: 8192
+release_window_minutes: 120
+stall_minutes: 5
+recipes:
+  - { cause: gh-budget, recipe: wait-reserved-release-lane-resume, action: retry, patterns: ['gh-budget', 'GraphQL budget'] }
+  - { cause: remote-dirty-tree, recipe: commit-owned-bump-before-remote-gate, action: handoff, patterns: ['dirty-tree'] }
+  - { cause: dirty-rail, recipe: rail-install-preserve-dirty-patch, action: handoff, patterns: ['dirty rail', 'dirty checkout'] }
+  - { cause: lock-held, recipe: wait-holder-and-reenter-lock-admission, action: retry, patterns: ['lock held', 'lock is held'] }
+  - { cause: network, recipe: network-probe-backoff-resume, action: retry, patterns: ['ECONNRESET', 'ETIMEDOUT', 'Could not resolve host', 'Connection timed out'] }
+  - { cause: version-conflict, recipe: smart-merge-version-pr, action: handoff, patterns: ['CONFLICT (content)', 'merge conflict'] }
+  - { cause: missing-trailer, recipe: attribute-owned-commit-before-push, action: handoff, patterns: ['trailer-less', 'missing trailer'] }
+  - { cause: host-unavailable, recipe: reroute-through-world-host-placement, action: handoff, patterns: ['host unavailable', 'no local fallback', 'ssh-down'] }

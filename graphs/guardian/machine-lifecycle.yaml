@@ -22,6 +22,6 @@ edges:
   - { from: provision, on: outcome, map: { ok: enroll, error: autopsy } }
   - { from: enroll, on: outcome, map: { done: live, failed: autopsy } }
   - { from: live, on: outcome, map: { recover: done, salvage: done, scale-out: done, ok: drain, error: autopsy } }
-  - { from: drain, on: outcome, map: { ok: retire, error: autopsy } }
+  - { from: drain, on: outcome, map: { ok: retire, wait: done, error: autopsy } }
   - { from: retire, on: outcome, map: { done: done, failed: autopsy } }
   - { from: autopsy, on: outcome, map: { ok: failed } }

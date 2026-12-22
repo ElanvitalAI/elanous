@@ -10,6 +10,7 @@
 import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { parse } from 'yaml';
+import { isDeepStrictEqual } from 'node:util';
 import { readCases } from '../case-ledger/index.js';
 import { effectiveInstanceRoot } from '../../instance/resolve.js';
 import { agentHome } from '../../loop-agent/memory.js';
@@ -45,9 +46,16 @@ export function loadMemoryPolicy(dir = resolve(import.meta.dir, '../../../graphs
   return { auto_min_success, false_positive_demote, idle_dormant_d, auto_needs_sim_replay };
 }
 
-const ledgerPath = (stateRoot: string) => join(agentHome(stateRoot, 'guardian'), 'immune', 'memory.jsonl');
+export const ledgerPath = (stateRoot: string) => join(agentHome(stateRoot, 'guardian'), 'immune', 'memory.jsonl');
 
 export function recordMemory(row: MemoryRow, stateRoot = effectiveInstanceRoot()): void {
+  // A graded case is keyed by signature + grade. Repeated pulses must not
+  // rewrite unchanged evidence; distinct receipts still count as new outcomes.
+  if (row.kind === 't-memory' && row.body.grade) {
+    const previous = readMemory(stateRoot).reverse().find(candidate =>
+      candidate.kind === row.kind && candidate.key === row.key && candidate.body.grade === row.body.grade);
+    if (previous?.at === row.at && isDeepStrictEqual(previous.body, row.body)) return;
+  }
   const line = JSON.stringify(row);
   const path = ledgerPath(stateRoot);
   mkdirSync(dirname(path), { recursive: true });
@@ -182,7 +190,7 @@ export interface CaseTreatmentEvent {
 
 /** Queue patrol treatment receipts are carried in case metadata. */
 export function readQueueTreatmentEvents(stateRoot: string): CaseTreatmentEvent[] {
-  return readCases(stateRoot, 'immune-queue').flatMap(({ meta }) => {
+  return readCases(stateRoot, 'immune-queue').flatMap(({ id, meta }) => {
     const { signature, treatment, outcome, at, eventId, reason, simReplaySha } = meta as Partial<CaseTreatmentEvent>;
     if (signature?.zone !== 'queue' ||
         typeof signature.antigen !== 'string' || typeof signature.cause !== 'string' || typeof signature.target !== 'string' ||
@@ -191,18 +199,26 @@ export function readQueueTreatmentEvents(stateRoot: string): CaseTreatmentEvent[
         (outcome !== 'success' && outcome !== 'failure' && outcome !== 'undo' && outcome !== 'false-positive')) return [];
     return [{
       signature, treatment, outcome, at,
-      eventId: typeof eventId === 'string' ? eventId : undefined,
+      eventId: id.includes(':failure:') ? id : typeof eventId === 'string' ? eventId : undefined,
       reason: typeof reason === 'string' ? reason : undefined,
       simReplaySha: typeof simReplaySha === 'string' ? simReplaySha : undefined,
     }];
   });
 }
 
+// Older queue failures used the source ID in memory even though their case ID was timestamped.
+// Normalize on read so a later success cannot collide, without rewriting the append-only ledger.
+function occurrenceId(row: MemoryRow): unknown {
+  const id = row.body.eventId;
+  return row.body.result === 'failure' && typeof id === 'string' && id.startsWith('queue:') && !id.includes(':failure:')
+    ? `${id}:failure:${row.at}` : id;
+}
+
 /** Return only the rows the guardian must append. Retried batches can include
  *  events that were committed before an interrupted pulse. */
 export function convergeEvents(events: readonly CaseTreatmentEvent[], existing: readonly MemoryRow[]): MemoryRow[] {
   const identity = (key: string, id: unknown) => JSON.stringify([key, id]);
-  const seen = new Set(existing.filter(row => row.kind === 't-memory').map(row => identity(row.key, row.body.eventId)));
+  const seen = new Set(existing.filter(row => row.kind === 't-memory').map(row => identity(row.key, occurrenceId(row))));
   const pending: MemoryRow[] = [];
   for (const event of events) {
     const { signature, treatment, outcome, at, reason = '', simReplaySha } = event;
@@ -247,7 +263,7 @@ function gradeMemory(
   if (memory.dormant || memory.falsePositives >= policy.false_positive_demote) return 'signal-only';
   // A false policy flag disables automatic replay. The verification requirement is unconditional.
   if (policy.auto_needs_sim_replay && SHA.test(memory.simReplaySha ?? '') &&
-      memory.successRate >= policy.auto_min_success && lastResult !== 'undo' && lastResult !== 'false-positive') return 'auto';
+      memory.successRate >= policy.auto_min_success && lastResult === 'success') return 'auto';
   return 'owner-confirm';
 }
 
@@ -267,11 +283,14 @@ function summarizeTreatment(events: readonly MemoryRow[], policy: MemoryPolicy, 
   let simReplaySha: string | undefined;
   let lastVerified = -Infinity;
   for (const row of events) {
-    const { eventId, result } = row.body;
+    const { result } = row.body;
+    const eventId = occurrenceId(row);
     if (typeof eventId !== 'string' || !eventId || seen.has(eventId) || !Number.isFinite(Date.parse(row.at))) continue;
     if (result !== 'success' && result !== 'failure' && result !== 'undo' && result !== 'false-positive') continue;
     seen.add(eventId);
-    if (Date.parse(row.at) >= Date.parse(latest.at)) latest = row;
+    // Equal timestamps are not an ordering guarantee: negative evidence wins.
+    if (Date.parse(row.at) > Date.parse(latest.at) ||
+        (Date.parse(row.at) === Date.parse(latest.at) && result !== 'success')) latest = row;
     if (result === 'success') {
       successes++;
       if (Date.parse(row.at) >= Date.parse(lastSuccess)) lastSuccess = row.at;
@@ -347,11 +366,7 @@ function summarize(events: readonly MemoryRow[], policy: MemoryPolicy, now: numb
   return candidates.sort(compareMemories)[0];
 }
 
-/**
- * Match by zone, antigen and cause. The stored target is historical evidence.
- * Consumers bind a treatment to the current target and run the Treg guard.
- */
-export function recall(signature: AntigenSignature, rows: readonly MemoryRow[], policy: MemoryPolicy, now: number): Recall {
+function treatmentsByKey(rows: readonly MemoryRow[]) {
   const byKey = new Map<string, MemoryRow[]>();
   for (const row of rows) {
     if (row.kind !== 't-memory') continue;
@@ -360,6 +375,37 @@ export function recall(signature: AntigenSignature, rows: readonly MemoryRow[], 
     else byKey.set(row.key, [row]);
   }
 
+  return byKey;
+}
+
+/** Audit each dormant interval once. Keep receipts for deduplication and
+ * recurrence. A cleanup row must never count as treatment activity. */
+export function pruneDormantTreatments(rows: readonly MemoryRow[], policy: MemoryPolicy, now: number): MemoryRow[] {
+  const interval = (key: string, identity: string, lastActivity: unknown) =>
+    JSON.stringify([key, identity, lastActivity]);
+  const recorded = new Set(rows.filter(row => row.kind === 't-prune')
+    .map(row => interval(row.key, treatmentIdentity(row), row.body.lastActivity)));
+  const pending: MemoryRow[] = [];
+  for (const [key, events] of treatmentsByKey(rows)) {
+    for (const [identity, group] of treatmentGroups(events)) {
+      const summary = summarizeTreatment(group, policy, now);
+      if (!summary?.body.dormant || recorded.has(interval(key, identity, summary.at))) continue;
+      pending.push({
+        kind: 't-prune', key, at: new Date(now).toISOString(),
+        body: { treatment: summary.body.treatment, lastActivity: summary.at, reason: 'idle',
+          idleDays: policy.idle_dormant_d },
+      });
+    }
+  }
+  return pending;
+}
+
+/**
+ * Match by zone, antigen and cause. The stored target is historical evidence.
+ * Consumers bind a treatment to the current target and run the Treg guard.
+ */
+export function recall(signature: AntigenSignature, rows: readonly MemoryRow[], policy: MemoryPolicy, now: number): Recall {
+  const byKey = treatmentsByKey(rows);
   const hit = summarize(byKey.get(signatureKey(signature)) ?? [], policy, now);
   if (hit) return { kind: 'hit', row: hit };
 

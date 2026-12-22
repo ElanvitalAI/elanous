@@ -27,6 +27,27 @@ not_candidates:
   draft_why: ['draft', 'held: draft']                  # a row whose why starts with one marks the PR draft — until a later non-draft row
   merged_events: ['train.landed']                      # the PR landed (any row in the tail) — its refusals are history
   merged_why: ['state MERGED']                         # train.unpark-drop «state MERGED» (GitHub merged it outside the train)
+# LANDING-WAITS-NOT-REFUSALS (12-22): a row that says «still in line» is not a refusal. It is dropped before any class is counted and shown on
+# the row's `waits` instead (per door: count · oldest · owner). The train manager's refusal supervision reads the same rules.
+# code = the refusal class or the intake's skip reason · starts/ends = the sentence. First match wins. No target_min = counted only.
+waits:
+  ended_by: [train.landed, train.unpark, train.unpark-drop, train.queue-drop, train.car-left]   # the PR left the line
+  rules:
+    - id: gate-check-queue     # a desk job (cheap check · re-gate) that has not answered yet
+      owner: GATE-DESK
+      target_min: 30           # the check itself runs in minutes; older = the desk does not launch (12-22: 0 launches from 12:05 KST, seen by hand)
+      match:
+        - { starts: 'hold: cheap-check-', ends: ' queued' }
+        - { starts: 'hold: cheap-check-', ends: ' running' }
+        - { code: receipt-regate, starts: 're-gate in flight (in-flight)' }
+        - { code: receipt-regate, starts: 're-gate in flight (requested)' }
+    - id: train-queue          # a GREEN car waiting for a departure
+      owner: TRAIN-MANAGER
+      target_min: 60
+      match: [{ code: in-queue }, { code: size }, { code: overlap }, { code: class }, { code: train-only }, { code: claim-busy }]
+    - id: draft                # its author has not marked it ready: no door owes it anything
+      owner: author
+      match: [{ code: draft }, { starts: 'hold: draft' }]
 stand_in: RUN-DOCTOR        # a receiver that is up but does not consume prescriptions hands its share here
 # Classes — first match wins. match.cls = the ledger decision class · match.text = a phrase inside the train row's why (no regex).
 classes:
@@ -103,4 +124,5 @@ acts:
   author-notice: ['msg', 'post', '--from', '{from}', '--to', '{owner}', '--kind', 'request', '--body', '[landing-audit · {class}] #{pr} @{head12} — repair lane retried; tell the author if it conflicts again · {body}']
   reviewer-reassign-request: ['msg', 'post', '--from', '{from}', '--to', '{owner}', '--kind', 'request', '--body', '[landing-audit · {class}] #{pr} @{head12} — review hold: assign another reviewer (review-mix) or settle over-strict findings · {body}']
   owner-request: ['msg', 'post', '--from', '{from}', '--to', '{owner}', '--kind', 'request', '--body', '[landing-audit · {class}] #{pr} — a land-graph card went out with no recipient: name its owner (liaison-map events) · {body}']
+  wait-notice: ['msg', 'post', '--from', '{from}', '--to', '{owner}', '--kind', 'request', '--body', '[landing-audit · wait · {class}] {body}']   # one per door, again only when the oldest wait is another PR@head
   succession: ['msg', 'post', '--from', '{from}', '--to', '{owner}', '--kind', 'request', '--body', '[landing-audit · succession] {class} is still first and did not shrink — it is yours now · {body}']

@@ -1,0 +1,11 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: GOAL-CAPSULE-ISOLATION-LADDER-V2-PROOF
+    module: src/ux-sim/sim-world/fleet/capsule-isolation-ladder.ts
+  - id: CAPSULE-ISOLATION-LADDER-CONCURRENT
+    module: src/ux-sim/sim-world/fleet/capsule-isolation-ladder.ts
+  - id: CAPSULE-ISOLATION-LADDER-MISSING-VALUES
+    module: src/ux-sim/sim-world/fleet/capsule-isolation-ladder.ts
+  - id: CAPSULE-ISOLATION-LADDER-UNKNOWN
+    module: src/ux-sim/sim-world/fleet/capsule-isolation-ladder.ts

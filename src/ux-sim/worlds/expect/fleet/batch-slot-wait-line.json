@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/BATCH-SLOT-WAIT-LINE": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Each slot remeasurement reports its measured constraint and remaining time; immediate allocation stays silent and batch outcomes remain unchanged."
+    }
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/GOAL-SUBAGENT-VERB-EXECUTE-L3-HANDOFF-PROOF": {
+      "expect": "green",
+      "reason": "Real union member entry: L3 handoff, L1 result check, queue without L2 fallback and bounded repair.",
+      "greenSince": "2026-12-22 SUBAGENT-VERB-EXECUTE-L3-HANDOFF"
+    },
+    "elan-organ/SUBAGENT-EXECUTE-L3-UNAVAILABLE": {
+      "expect": "green",
+      "reason": "Real union member entry: L3 handoff, L1 result check, queue without L2 fallback and bounded repair.",
+      "greenSince": "2026-12-22 SUBAGENT-VERB-EXECUTE-L3-HANDOFF"
+    },
+    "elan-organ/SUBAGENT-EXECUTE-L1-REPAIR": {
+      "expect": "green",
+      "reason": "Real union member entry: L3 handoff, L1 result check, queue without L2 fallback and bounded repair.",
+      "greenSince": "2026-12-22 SUBAGENT-VERB-EXECUTE-L3-HANDOFF"
+    },
+    "elan-organ/SUBAGENT-EXECUTE-REPAIR-EXHAUSTED": {
+      "expect": "green",
+      "reason": "Real union member entry: L3 handoff, L1 result check, queue without L2 fallback and bounded repair.",
+      "greenSince": "2026-12-22 SUBAGENT-VERB-EXECUTE-L3-HANDOFF"
+    }
+  }
+}

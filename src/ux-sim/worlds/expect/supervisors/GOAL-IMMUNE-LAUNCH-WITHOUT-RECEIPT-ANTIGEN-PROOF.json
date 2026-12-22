@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-IMMUNE-LAUNCH-WITHOUT-RECEIPT-ANTIGEN-PROOF": {
+      "expect": "green",
+      "reason": "No unreceipted supply launch; one contract-issued replacement. Removing the missing-receipt guard makes the scene RED.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-BROWSER-WEAVE-TO-BROWSER-TOOL-PROOF": {
+      "expect": "green",
+      "reason": "Real Weave upload-submit dispatch reaches the policy-selected browser tool and persists a correlated receipt; refusal and handoff cannot take the successful edge. Removing the built-in registration makes this proof fail. Process lifecycle edges E2-E7 are not applicable: no processes are launched.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

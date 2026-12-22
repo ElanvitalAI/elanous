@@ -1,3 +1,4 @@
+import { registerFleetUnion } from './fleet-union-cli.js';
 import { parseRepairRecovery } from '../worker/repair-recovery.js';
 import { readFileSync, realpathSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -31,6 +32,8 @@ export function registerFleetCommands(program: Command, batchHost?: import('../w
   // ── fleet (멀티 인스턴스 통합 뷰 · §10 Control Plane/Fleet) ──
   const fleetCmd = program.command('fleet')
     .description('멀티 elanous 인스턴스 통합 뷰(READ-ONLY 연합) — 등록 인스턴스·보유 스토어 매트릭스. `logs instances` 일반화(kubectl get nodes 등가). 연합 조회는 `session list --all-instances` 등.');
+
+  registerFleetUnion(fleetCmd);
 
   fleetCmd
     .command('list', { isDefault: true })
@@ -129,7 +132,7 @@ export function registerFleetCommands(program: Command, batchHost?: import('../w
   // CHILD-HARNESS-PARALLEL-BATCH — N goals as N capsules through the one fleet (src/worker/fleet-batch.ts).
   fleetCmd
     .command('batch')
-    .description('Run N goals in parallel as child-harness capsules — slots from host RAM/CPU (worker-fleet.yaml batch:) · goals sharing a file run in one serial lane · every capsule cleaned')
+    .description('Run N goals in parallel as isolated capsules — slots from host RAM/CPU (worker-fleet.yaml batch:) · goals sharing a file run in one serial lane · every capsule cleaned')
     .requiredOption('--goals-file <file>', 'Goals: a JSON array of {goal, files?, id?, cell?, pr?, deliverable?, completion?, verb?, contract?} (pr = the open PR the goal repairs on its own branch · deliverable/completion = what the goal makes · verb = one verb unit as the whole work · none = code) or one goal per line («-» = stdin)')
     .option('--kind <driver>', 'Fleet driver', 'child-harness')
     .option('--graph <path>', 'Graph declaration for a hand batch')
@@ -143,6 +146,9 @@ export function registerFleetCommands(program: Command, batchHost?: import('../w
     .option('--json', 'Print the plan and the envelopes as JSON')
     .action(async (opts: { goalsFile: string; localOnly?: boolean; kind: string; graph?: string; handBackend?: string; repo?: string; llmSlots?: string; brain?: string; decompose?: boolean; dryRun?: boolean; json?: boolean }) => {
       const batchStartedAtMs = Date.now();
+      // `eln logs` on this host must show the rows of a batch; without a sink they stay in a debug file nobody reads.
+      await (await import('../domains/standalone-log-sink.js')).registerStandaloneLogSink('fleet-batch');
+      (await import('../worker/work-limits.js')).logWorkLimits(`batch:${opts.kind}`);
       const { readFileSync } = await import('node:fs');
       const { join, resolve } = await import('node:path');
       const entry = process.argv[1];
@@ -196,7 +202,8 @@ export function registerFleetCommands(program: Command, batchHost?: import('../w
       if (suppliedByHq) Object.assign(goals[0]!, { brainEnv: receipt.brainEnv, brainReceipt: receipt.brainReceipt });
       // LAUNCH-ON-LIVE-SUPPLY (CAPSULE-CHILD-BRAIN-LEASE · 대표 12-09): no capsule starts without a live brain receipt — one per
       // (shape · preferred brain) group: seed ⊕ one-tool ping, the next brain of the shape's ladder on a failed ping (same launch).
-      if (!suppliedByHq && !opts.dryRun && opts.kind === 'child-harness' && goals.length > 0) {
+      // A goal HQ sent over the wire needs one for any body: the captain refuses a CODE slice whose brain has no receipt.
+      if (!suppliedByHq && !opts.dryRun && (opts.kind === 'child-harness' || receipt) && goals.length > 0) {
         const supply = await import('../kit/brain-supply/index.js');
         const { liveBrainSupplyPort } = await import('../kit/brain-supply/live.js');
         const { hostname } = await import('node:os');
@@ -209,6 +216,7 @@ export function registerFleetCommands(program: Command, batchHost?: import('../w
         const relayPin = inherited.env ? { env: inherited.env, backend: inherited.backend, why: inherited.why } : null;
         if (!opts.json && process.env.ELANOUS_LLM_MODEL?.startsWith('hq:')) console.error(`[brain-supply] relay pin ${relayPin ? 'kept' : 'not used'} · ${inherited.why}`);
         const { fleetBrainRequest } = await import('../kit/brain-supply/fleet.js');
+        const lostRelay = !relayPin && process.env.ELANOUS_LLM_MODEL?.startsWith('hq:') ? `${process.env.ELANOUS_LLM_MODEL} was asked for and this host cannot use it: ${inherited.why}` : null;
         const groups = new Map<string, { request: ReturnType<typeof fleetBrainRequest>; goals: typeof goals }>();
         for (const g of goals) {
           const request = fleetBrainRequest(g, opts.brain, contract);
@@ -220,6 +228,10 @@ export function registerFleetCommands(program: Command, batchHost?: import('../w
         const supplied: typeof goals = [];
         for (const { request, goals: group } of groups.values()) {
           const { shape } = request;
+          // The launch asked for an HQ relay brain this host cannot reach: say so, unless a brain is named or the brain door sent the next ones.
+          if (lostRelay && !('brain' in request) && !group.some(g => g.brains?.length)) {
+            for (const g of group) refused.push({ id: g.id, goal: g.goal, lane: 'launch', workerId: null, state: 'refused', summary: `brain supply: ${lostRelay}`, left: [] }); continue;
+          }
           const r = await supply.brainReceiptFor({ who: `fleet-batch@${hostname().split('.')[0]}#${process.pid}`, what: group.map((g) => g.id).join(','), ...request,
             how_many: group.length }, contract, port, relayPin);
           if (!r.ok) { for (const g of group) refused.push({ id: g.id, goal: g.goal, lane: 'launch', workerId: null, state: 'refused', brainAttempts: r.attempts, summary: `brain supply: ${r.refused}`, left: [] }); continue; }
@@ -234,8 +246,14 @@ export function registerFleetCommands(program: Command, batchHost?: import('../w
         process.exitCode = 1;
         return;
       }
+      const { fakeBrainBatch, FAKE_BRAIN_REFUSAL } = await import('../worker/fleet-capsule-brain.js');
+      if (fakeBrainBatch(opts.kind, process.env)) {
+        await writeStdoutJson(JSON.stringify({ plan: { slots: { slots: 0 } }, envelopes: goals.map(g => ({ id: g.id, goal: g.goal, lane: 'launch', workerId: null, state: 'refused', summary: FAKE_BRAIN_REFUSAL, left: [] })) }) + '\n');
+        process.exitCode = 1;
+        return;
+      }
       // TRAIN-MANAGER-REVIEW-FAIL-REPAIR-LEVER ②: goals that carry their own wallclock run under it (the HQ and the worker both read it)
-      const policy = (await import('../worker/fleet-batch-capacity.js')).batchGoalTimeout(batch.loadFleetBatchPolicy(), goals);
+      let policy = (await import('../worker/fleet-batch-capacity.js')).batchGoalTimeout(batch.loadFleetBatchPolicy(), goals);
       const llmSlots = opts.llmSlots !== undefined && /^\d+$/.test(opts.llmSlots) ? Number(opts.llmSlots) : null;
       // ELAN-WORKDIR-CONTRACT: one run contract for the whole batch (universe · eln · env from this process, never PATH)
       const wd = await import('../worker/workdir-contract.js');
@@ -246,6 +264,11 @@ export function registerFleetCommands(program: Command, batchHost?: import('../w
         worktreeRoot: ch?.workspaceDir ?? null, salvageRoot: ch?.salvageDir ?? null }, wpolicy);
       // FLEET-BATCH-GOAL-DELIVERABLE: the kinds a goal may name (a goal naming none stays a code body)
       const bodyKinds = goals.some((g) => g.deliverable || g.completion || g.verb) ? await batch.loadBatchBodyKinds() : null;
+      if (opts.kind === 'subagent') {
+        const { subagentBatchPolicy } = await import('../worker/fleet-batch-capacity.js');
+        const { loadFleetPoolPolicy } = await import('../worker/fleet-pool.js');
+        policy = subagentBatchPolicy(policy, goals.some(g => { const body = batch.resolveBatchGoalBody(g, bodyKinds); return !body.ok || body.code; }), loadFleetPoolPolicy());
+      }
       const onHq = hqIdentity === 'hq';
       const measureRemote = !placedWorker && opts.kind === 'child-harness' && contract.universe === 'prod'
         && ((onHq && policy.refuseLocalOnHq) || batch.batchSlots(host, policy).cpuSlots === 0);
@@ -273,17 +296,20 @@ export function registerFleetCommands(program: Command, batchHost?: import('../w
       // Both SSH entry points launch a local batch. A direct goals file has no HQ collector.
       const { isShipMode, loadShipToHqPolicy } = await import('../worker/capsule-ship-to-hq.js');
       const conductorBatch = process.env.FLEET_BATCH_WORK && opts.goalsFile === resolve(process.env.FLEET_BATCH_WORK, 'goals.json');
-      const dispatchedForHarvest = opts.kind === 'child-harness' && !!(receipt || conductorBatch) && isShipMode(loadShipToHqPolicy(workerFleetPolicyPath()), process.env);
+      const capsuleBody = (await import('../kit/hetero-body/contract.js')).loadHeteroBodyContract().codeSlice.includes(opts.kind);
+      const dispatchedForHarvest = capsuleBody && !!(receipt || conductorBatch) && isShipMode(loadShipToHqPolicy(workerFleetPolicyPath()), process.env);
       const { batchFileDoor } = await import('../worker/fleet-file-lanes.js');
       const { snapshotOpenPrSource } = await import('../kit/work-pull/open-pr-pages.js');
       const { effectiveInstanceRoot } = await import('../instance/resolve.js');
       // HQ already checked the governed snapshot for dispatched workers (spot hosts have no GitHub access).
+      // A slice opens no pull request; its captain opens one for the whole union. A host without GitHub access would wait for that list until its time is up.
+      const slice = receipt?.deliverable === 'code' && typeof receipt.branch === 'string';
       const fileDoor = goals.some(g => g.files?.length) ? batchFileDoor(join(effectiveInstanceRoot(), 'fleet-file-lanes'),
-        () => conductorBatch || dispatchedForHarvest || suppliedByHq ? [] : snapshotOpenPrSource(repo)) : undefined;
+        () => conductorBatch || dispatchedForHarvest || suppliedByHq || slice ? [] : snapshotOpenPrSource(repo)) : undefined;
       const common = { overlapRoot: effectiveInstanceRoot(), fileDoor, dispatchedForHarvest, remoteRoom, eligibleRemoteHosts, startVersionRoot, goals, kind: opts.kind, host, policy, llmSlots, hqHost, hqIdentity, byHost, accountGate,
-        ...(opts.kind === 'child-harness' ? { wallclockDeadlineAtMs: batchStartedAtMs + policy.goalTimeoutMin * 60_000 } : {}),
+        ...(capsuleBody ? { wallclockDeadlineAtMs: batchStartedAtMs + policy.goalTimeoutMin * 60_000 } : {}),
         params: { repo, ...(opts.graph ? { graph: resolve(opts.graph) } : {}) }, bodyKinds,
-        ...(opts.kind === 'child-harness' ? { workdir: { contract, policy: wpolicy } } : {}) };
+        ...(capsuleBody ? { workdir: { contract, policy: wpolicy } } : {}) };
       // CHILD-HARNESS-BATCH-REMOTE-SPAWN-8: the remote-batch-run rows this batch wrote (placed in prod only)
       const remoteRuns: import('../worker/fleet-batch-run-record.js').FleetBatchRemoteRunRecord[] = [];
       let result;
@@ -297,8 +323,13 @@ export function registerFleetCommands(program: Command, batchHost?: import('../w
         const abort = new AbortController();
         const onSig = (): void => abort.abort();
         process.once('SIGINT', onSig);
+        if (opts.kind === 'subagent') process.once('SIGTERM', onSig);
+        const { watchLease } = await import('../worker/body-lease.js');
+        const unwatchLease = conductorBatch ? watchLease(process.env.FLEET_BATCH_WORK!, why => abort.abort(why)) : () => {};
         try {
           const drivers: import('../worker/fleet.js').FleetDriver[] = [createChildHarnessFleetDriver()];
+          if (opts.kind === 'subagent') drivers.push(await (await import('../worker/fleet-subagent-capsule.js')).liveSubagentCapsuleFleetDriver(goals.length > 1));
+          if (opts.kind === 'mission') drivers.push((await import('../worker/fleet-mission.js')).createMissionFleetDriver());
           if (opts.kind === 'hand' && opts.handBackend) {
             const { createHandFleetDriver, elsSocketRequester } = await import('../worker/fleet-hand.js');
             const { createFleetAcpHand } = await import('../worker/fleet-hand-acp.js');
@@ -357,7 +388,8 @@ export function registerFleetCommands(program: Command, batchHost?: import('../w
           }
           const [launched, handled] = await Promise.all([
             launchGoals.length > 0 || !split ? batch.runFleetBatch({ ...common, goals: launchGoals, fleet, remote, remoteFleet: placedInProd ? undefined : remoteFleet, owner: 'cli', signal: abort.signal,
-              onProgress: opts.json ? undefined : (line) => { console.log(fleetBatchProgressLine(line)); },
+              // stdout stays one JSON document; a wait is still named while it lasts, or the batch looks hung.
+              onProgress: opts.json ? (line) => { if (line.startsWith('[waiting]')) console.error(line); } : (line) => { console.log(fleetBatchProgressLine(line)); },
               ...(cellDoor ? { cellDoor } : {}), claimSeat: `fleet-batch@${hostname().split('.')[0]}#${process.pid}` }) : null,
             split ? split.done : null,
           ]);
@@ -377,7 +409,7 @@ export function registerFleetCommands(program: Command, batchHost?: import('../w
             return g?.cellId && !e.lane.startsWith('decompose:') && (e.state === 'done' || e.state === 'failed' || e.state === 'timeout' || e.state === 'stopped')
               ? [{ cell: g.cellId, state: e.state, summary: e.summary, ...(g.parent ? { parent: g.parent } : {}) }] : [];
           }));
-        } finally { process.off('SIGINT', onSig); store.close(); }
+        } finally { unwatchLease(); process.off('SIGINT', onSig); if (opts.kind === 'subagent') process.off('SIGTERM', onSig); store.close(); }
       }
       result = { ...result, envelopes: [...refused, ...result.envelopes], summary: refused.length ? `${result.summary} · launch refused ${refused.length}` : result.summary };
       if (opts.json) { await writeStdoutJson(JSON.stringify({ ...result, runId: contract.run }, null, 2) + '\n'); }
@@ -391,6 +423,8 @@ export function registerFleetCommands(program: Command, batchHost?: import('../w
         console.log(result.summary);
       }
       if (result.envelopes.some((e) => e.state === 'failed' || e.state === 'refused' || e.state === 'timeout') || result.worktreesLeft > 0) process.exitCode = 1;
+      // An in-process body may have started subscription workers. They outlive the call and would keep this command open.
+      await (await import('../llm/acp-llm/route.js')).disposeAcpBrainPools().catch(() => {});
     });
 
   // MISSION-AUTO-HARVEST — the supervisor that launches an agent mission for a board cell registers it once; the fleet conductor's
@@ -446,18 +480,25 @@ export function registerFleetCommands(program: Command, batchHost?: import('../w
       }
       if (r.snapshot.failed > 0 || r.snapshot.leases.length > 0) process.exitCode = 1;
     });
+
+  fleetCmd.command('ws').description('Capsule workspace pool').command('ls')
+    .description('List snapshot readiness and ledger-derived references').option('--json')
+    .action(async () => {
+      const { snapshotInventory } = await import('../worker/capsule-snapshot-pool.js');
+      await writeStdoutJson(JSON.stringify(snapshotInventory(), null, 2) + '\n');
+    });
 }
 
 /** A goals file: a JSON array of {goal, files?, id?, cell?|cellId?, parent?, pr?, indivisible?, deliverable?, completion?} (or strings), else one goal
  *  per non-empty line (# = comment). */
-export function parseGoalsText(text: string): { goal: string; files?: string[]; id?: string; cellId?: string; parent?: string; pr?: number; preferHost?: string; recovery?: import('../worker/repair-recovery.js').RepairRecovery; timeoutMin?: number; avoidHosts?: string[]; pastFailures?: number; indivisible?: boolean; deliverable?: string; completion?: string; verb?: string; base?: string; seat?: string; correlation?: string; askRunId?: string; brain?: string; difficulty?: string; priority?: string; contract?: unknown }[] {
+export function parseGoalsText(text: string): { isolationLevel?: import('../worker/capsule-isolation.js').IsolationLevel; isolationTags?: string[]; expectedMinutes?: number; security4?: string; goal: string; files?: string[]; id?: string; cellId?: string; parent?: string; pr?: number; preferHost?: string; recovery?: import('../worker/repair-recovery.js').RepairRecovery; timeoutMin?: number; avoidHosts?: string[]; pastFailures?: number; indivisible?: boolean; deliverable?: string; completion?: string; verb?: string; base?: string; branch?: string; seat?: string; correlation?: string; askRunId?: string; brain?: string; brains?: string[]; difficulty?: string; priority?: string; contract?: unknown }[] {
   const t = text.trim();
   if (t.startsWith('[')) {
     const arr = JSON.parse(t) as unknown[];
     return arr.flatMap((x) => {
       if (typeof x === 'string') return x.trim() ? [{ goal: x.trim() }] : [];
       if (!x || typeof x !== 'object' || typeof (x as { goal?: unknown }).goal !== 'string') return [];
-      const o = x as { goal: string; files?: unknown; id?: unknown; cell?: unknown; cellId?: unknown; parent?: unknown; pr?: unknown; preferHost?: unknown; recovery?: unknown; timeoutMin?: unknown; avoidHosts?: unknown; pastFailures?: unknown; indivisible?: unknown; deliverable?: unknown; completion?: unknown; verb?: unknown; base?: unknown; seat?: unknown; correlation?: unknown; askRunId?: unknown; brain?: unknown; difficulty?: unknown; priority?: unknown; contract?: unknown };
+      const o = x as { isolationLevel?: unknown; isolationTags?: unknown; expectedMinutes?: unknown; security4?: unknown; goal: string; brains?: unknown; files?: unknown; id?: unknown; cell?: unknown; cellId?: unknown; parent?: unknown; pr?: unknown; preferHost?: unknown; recovery?: unknown; timeoutMin?: unknown; avoidHosts?: unknown; pastFailures?: unknown; indivisible?: unknown; deliverable?: unknown; completion?: unknown; verb?: unknown; base?: unknown; branch?: unknown; seat?: unknown; correlation?: unknown; askRunId?: unknown; brain?: unknown; difficulty?: unknown; priority?: unknown; contract?: unknown };
       // a named deliverable/completion that is not a non-empty word is refused before any claim or spawn — never silently a code goal
       const word = (v: unknown, field: string): string | undefined => {
         if (v === undefined) return undefined;
@@ -465,11 +506,14 @@ export function parseGoalsText(text: string): { goal: string; files?: string[]; 
         throw new Error(`goals file: ${field} must be a non-empty string (goal: ${o.goal.slice(0, 60)})`);
       };
       const deliverable = word(o.deliverable, 'deliverable'); const completion = word(o.completion, 'completion'); const verb = word(o.verb, 'verb'); const brain = word(o.brain, 'brain');
-      for (const [name, value] of [['base', o.base], ['seat', o.seat], ['correlation', o.correlation], ['askRunId', o.askRunId]] as const) {
+      for (const [name, value] of [['base', o.base], ['branch', o.branch], ['seat', o.seat], ['correlation', o.correlation], ['askRunId', o.askRunId]] as const) {
         if (value !== undefined && (typeof value !== 'string' || !value.trim())) throw new Error(`goals file: ${name} must be a non-empty string`);
       }
       const cell = typeof o.cell === 'string' && o.cell.trim() ? o.cell.trim() : typeof o.cellId === 'string' && o.cellId.trim() ? o.cellId.trim() : undefined;
-      return [{ goal: o.goal, ...(o.contract === undefined ? {} : { contract: o.contract }), ...(Array.isArray(o.files) ? { files: o.files.filter((f): f is string => typeof f === 'string') } : {}), ...(typeof o.id === 'string' ? { id: o.id } : {}),
+      if (o.isolationTags !== undefined && (!Array.isArray(o.isolationTags) || !o.isolationTags.every(t => typeof t === 'string'))) throw new Error('goals file: isolationTags must be strings');
+      if (o.expectedMinutes !== undefined && (typeof o.expectedMinutes !== 'number' || !Number.isFinite(o.expectedMinutes) || o.expectedMinutes < 0)) throw new Error('goals file: expectedMinutes must be finite and nonnegative');
+      if (o.isolationLevel !== undefined && !['L0', 'L1', 'L2a', 'L2b', 'L3'].includes(String(o.isolationLevel))) throw new Error('Invalid isolation level');
+      return [{ isolationLevel: o.isolationLevel as import('../worker/capsule-isolation.js').IsolationLevel | undefined, isolationTags: o.isolationTags as string[] | undefined, expectedMinutes: o.expectedMinutes as number | undefined, security4: word(o.security4, 'security4'), goal: o.goal, ...(o.contract === undefined ? {} : { contract: o.contract }), ...(Array.isArray(o.files) ? { files: o.files.filter((f): f is string => typeof f === 'string') } : {}), ...(typeof o.id === 'string' ? { id: o.id } : {}),
         ...(typeof o.difficulty === 'string' ? { difficulty: o.difficulty } : {}),
         ...(typeof o.priority === 'string' ? { priority: o.priority } : {}),
         ...(cell ? { cellId: cell } : {}), ...(typeof o.parent === 'string' && o.parent.trim() ? { parent: o.parent.trim() } : {}),
@@ -481,7 +525,8 @@ export function parseGoalsText(text: string): { goal: string; files?: string[]; 
         ...(typeof o.pastFailures === 'number' && Number.isSafeInteger(o.pastFailures) && o.pastFailures > 0 ? { pastFailures: o.pastFailures } : {}),
         ...(o.indivisible === true ? { indivisible: true } : {}),
         ...(deliverable ? { deliverable } : {}), ...(completion ? { completion } : {}), ...(verb ? { verb } : {}), ...(brain ? { brain } : {}),
-        ...(typeof o.base === 'string' ? { base: o.base } : {}), ...(typeof o.seat === 'string' ? { seat: o.seat } : {}),
+        ...(Array.isArray(o.brains) ? { brains: o.brains.filter((b): b is string => typeof b === 'string' && !!b.trim()) } : {}),
+        ...(typeof o.base === 'string' ? { base: o.base } : {}), ...(typeof o.branch === 'string' ? { branch: o.branch } : {}), ...(typeof o.seat === 'string' ? { seat: o.seat } : {}),
         ...(typeof o.correlation === 'string' ? { correlation: o.correlation } : {}), ...(typeof o.askRunId === 'string' ? { askRunId: o.askRunId } : {}) }];
     });
   }

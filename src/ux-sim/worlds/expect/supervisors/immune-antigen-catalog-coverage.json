@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-IMMUNE-ANTIGEN-CATALOG-COVERAGE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Zero unpaired declared antigens; missing detector triggers a retried, deduplicated owner handoff and resolves only after repair. Process lifecycle edges (setsid, double-fork, sync-busy, reaper, windows, inherited-fd): n/a; this patrol does not create or manage processes."
+    }
+  }
+}

@@ -73,6 +73,7 @@ describe('REVIEW-NO-HARDCODED-REVIEWERS B2', () => {
     // source: one remote review host with room (the #43218 placement fixture shape)
     const host = { host: 'h1', cap: 8, load1: 1, ncpu: 10 }; // 출처: #43218 배치 호스트 fixture 꼴
     const deps: PlacementRunDeps = { ...live,
+      place: ({ candidates }) => candidates.map(c => c.host),
       hosts: () => ({ localCap: 0, hosts: [host] }), isHq: () => false, sticky: undefined,
       brainChoices: () => (h, reviewer) => ({ ok: true, role: 'review', host: h, id: `${reviewer}-route`, provider: 'p', model: 'm', billing: 'subscription', account: 'default', why: 'scene', skipped: [], failoverLeft: 0 }),
       ssh: (h, command) => { if (command.includes(' self review ')) remote.push(`${h} ${/"reviewer":"([^"]+)"/u.exec(command)?.[1] ?? '?'}`); return { rc: 0 }; },

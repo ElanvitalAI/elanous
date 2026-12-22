@@ -87,6 +87,8 @@ export function landedButYellow(items: readonly ChecklistItem[], prs: readonly M
   for (const item of items) {
     if (item.status !== 'yellow' && item.status !== 'red') continue;
     if (owner !== undefined && !ownerMatches(item.owner, owner)) continue;
+    const candidates = candidatePositions(index, item.id, prs.length);
+    if (!candidates.length) continue; // no regex is built for a cell no PR can match (one PR against 2,000 cells: 33 ms each)
     const id = item.id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const word = new RegExp(`(?<![A-Za-z0-9])${id}(?![A-Za-z0-9])`);
     const shortId = /^[A-Z]{1,2}\d{1,2}[a-z]?$/.test(item.id);
@@ -96,7 +98,7 @@ export function landedButYellow(items: readonly ChecklistItem[], prs: readonly M
     const explicitTitle = new RegExp(`(?<![A-Za-z0-9])${id}\\s+(?:수확|(?:첫|둘째|셋째)\\s*조각)(?![A-Za-z0-9가-힣])|\\(${id}\\)`);
     const rank: Record<PrMatchBasis, number> = { 'cell-line': 0, 'title-strong': 1, mention: 2 };
     const cellLines = new Set(index.cellIds.get(item.id) ?? []);
-    const matched = candidatePositions(index, item.id, prs.length).flatMap((position) => {
+    const matched = candidates.flatMap((position) => {
       const pr = prs[position]!;
       const cellLine = cellLines.has(position);
       const basis: PrMatchBasis | undefined = cellLine ? 'cell-line'

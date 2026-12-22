@@ -95,4 +95,22 @@ describe('loop tick budget — 700 open · 20 dirty · budget 2 min · kill mid-
     const { loadTickBudgetPolicy } = require('./index.js') as typeof import('./index.js');
     expect(loadTickBudgetPolicy('review-loop').budgetMs).toBe(120_000);
   });
+
+  // REVIEW-START-MIN-LEDGER: the start value moves by one ledger row, stays inside the action ceiling, and touches no other loop.
+  test('a ledger row moves the review starts per tick, and an out-of-range row is refused', async () => {
+    const { loadTickBudgetPolicy } = require('./index.js') as typeof import('./index.js');
+    const { setOpsValue, resetOpsValuesMemo } = require('../ops-values/live.js') as typeof import('../ops-values/live.js');
+    const root = mkdtempSync(join(tmpdir(), 'loop-tick-ledger-')); dirs.push(root);
+    const prev = process.env.ELANOUS_STATE_DIR; process.env.ELANOUS_STATE_DIR = root; resetOpsValuesMemo();
+    try {
+      const set = (key: string, value: string) => setOpsValue({ key: `loop-tick-budget.yaml#agents.review-loop.${key}`, value, by: 'OP', why: 'scene' }, { stateRoot: root });
+      expect(loadTickBudgetPolicy('review-loop').startMinPerTick).toBe(2);
+      expect((await set('start_min_per_tick', '17')).ok).toBe(false);
+      expect(loadTickBudgetPolicy('review-loop').startMinPerTick).toBe(2);
+      expect(await set('start_min_per_tick', '12')).toMatchObject({ ok: true });
+      expect((await set('budget_sec', '180')).ok).toBe(true);
+      expect(loadTickBudgetPolicy('review-loop')).toMatchObject({ startMinPerTick: 12, budgetMs: 180_000 });
+      expect(loadTickBudgetPolicy('land-graph').budgetMs).toBe(120_000);
+    } finally { if (prev === undefined) delete process.env.ELANOUS_STATE_DIR; else process.env.ELANOUS_STATE_DIR = prev; resetOpsValuesMemo(); }
+  });
 });

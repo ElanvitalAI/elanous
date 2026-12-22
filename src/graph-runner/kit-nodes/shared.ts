@@ -5,6 +5,7 @@
 import type { InProcessHandlerResult } from '../in-process-registry.js';
 
 export interface ExecuteKitNodeInput {
+  readonly perceptionIO?: import('../../kit/perceive-av/runtime.js').PerceptionIO;
   readonly kitName: string;
   readonly action?: string;
   readonly inputs: Readonly<Record<string, unknown>>;

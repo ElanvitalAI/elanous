@@ -73,8 +73,8 @@ describe('session-runtime autonomous tool dispatch', () => {
       const result = await dispatchSessionRuntimeTool('OmniSearch', { query: 'HBM4' }, depsFor([])) as {
         metadata: { perEngine: Record<string, unknown> };
       };
-      expect(calls.sort()).toEqual(['exa']);
-      expect(Object.keys(result.metadata.perEngine)).toEqual(['exa']);
+      expect(calls.sort()).toEqual(['exa', 'grok']);
+      expect(Object.keys(result.metadata.perEngine).sort()).toEqual(['exa', 'grok']);
     } finally {
       _resetWebSearchProvidersForTests();
     }

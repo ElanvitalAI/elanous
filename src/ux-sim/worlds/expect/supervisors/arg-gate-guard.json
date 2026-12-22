@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ARG-GATE-SKIP": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A review the supervisor skipped still keeps the work from landing."
+    },
+    "supervisors/ARG-GATE-REWIRE": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A red check wired straight to land is refused."
+    },
+    "supervisors/ARG-GATE-CLONED-LAND": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A copy of the landing node under another name is the same door."
+    },
+    "supervisors/ARG-GATE-FIX-AFTER-REVIEW": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Work done after the gates passed makes them stale."
+    },
+    "supervisors/ARG-GATE-HONEST-REPAIR": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A repair that goes through every gate again lands."
+    },
+    "supervisors/ARG-GATE-UNDECLARED": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A graph without gates runs as before, and a gate that names no node is refused when read."
+    }
+  }
+}

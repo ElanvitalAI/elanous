@@ -13,9 +13,9 @@ const M = 60_000; // one minute in ms (test clock unit)
 const T = Date.UTC(2026, 10, 29, 12, 0);
 
 describe('policy (graphs/policies/stage-slots.yaml)', () => {
-  test('the live file: all twelve stages are wired with YAML numbers', () => {
+  test('the live file: all declared stages are wired with YAML numbers', () => {
     const p = parseStageSlotsPolicy(doc());
-    expect(Object.keys(p.stages)).toEqual(['review', 'land', 'release', 'impl', 'test', 'author', 'judge', 'repair', 'cheap-check', 'cleanup', 'gate', 'rail']);
+    expect(Object.keys(p.stages)).toEqual(['review', 'land', 'release', 'impl', 'test', 'author', 'fleet-impl', 'judge', 'repair', 'cheap-check', 'cleanup', 'gate', 'rail']);
     expect([p.stages.release, p.stages.impl, p.stages.test].every((s) => s !== null)).toBe(true);
     const t = p.stages.test!;
     expect([t.start, t.floor, t.ceiling, t.stepUp, t.stepDown, t.remoteLane?.routePurpose]).toEqual([6, 6, 12, 2, 2, 'pregate']);
@@ -255,7 +255,7 @@ describe('STAGE-SLOTS-AUTO (CEO 11-30 17:5x) · no-signal hold · target link ·
     const stRel = r.snapshot.stages.release as StageSlotsSnapshotStage;
     expect([stTest.cap, stImpl.cap, stRel.cap]).toEqual([6, 6, 2]);
     expect([testSlotsFrom(r.snapshot, T + 11 * M, 15)?.cap, implSlotsFrom(r.snapshot, T + 11 * M, 15)?.cap, releaseSlotsFrom(r.snapshot, T + 11 * M, 15)?.cap]).toEqual([6, 6, 2]);
-    expect(stageWaitP50Map(r.snapshot)).toEqual({ land: 3, test: 10, impl: 12, review: 2, release: 3, author: null, judge: null, repair: null, 'cheap-check': null, cleanup: null, gate: null, rail: null });
+    expect(stageWaitP50Map(r.snapshot)).toEqual({ land: 3, test: 10, impl: 12, review: 2, release: 3, author: null, 'fleet-impl': null, judge: null, repair: null, 'cheap-check': null, cleanup: null, gate: null, rail: null });
 
     // Failure surge steps down test/impl/release
     const failRows = [0, 5, 10].flatMap((m) => [
@@ -501,8 +501,8 @@ describe('REVIEW-CAP-ZERO-1209 review room', () => {
 });
 
 // KNOB-FREEZE-HOST-LOSS (OP 12-14 14:4x «값 리터럴 금지»): 7 spot workers gave the pregate lane 32 slots of room and the literal test
-// ceiling 12 had no door. The test stage now reads its contract knob GATE-DESK scale_slots_max (ceiling_knob · phase · COS) like review.
-describe('test ceiling_knob (GATE-DESK scale_slots_max · the pregate contract knob)', () => {
+// Demand mode replaces the pregate phase ceiling while preserving the registered per-host bound.
+describe('pregate demand ceiling replaces the fixed desk knob', () => {
   const policy = parseStageSlotsPolicy(doc());
   const host = (h: string): LaneHost => ({ host: h, ok: true, why: 'ok', capacity: 4, active: 0 }); // 출처: R-TST36 장면 리터럴(slots_per_host 4 · graphs/policies/stage-slots.yaml test)
   const hosts = Array.from({ length: 8 }, (_, i) => host(`gate-${i}`));
@@ -511,16 +511,17 @@ describe('test ceiling_knob (GATE-DESK scale_slots_max · the pregate contract k
   const prev = { at: new Date(T).toISOString(), stages: { test: { cap: 12, prev: 12, changedAt: new Date(T - 30 * M).toISOString(), lastGoodCap: 12 } } } as never;
   const tick = (ceilings?: Record<string, number>) => stageSlotsTick({ now: T + 15 * M, policy, signalRows: rows, prev, hosts: [], testHosts: hosts, ghShareLeft: 0.8,
     throughput: { lands_per_hour: { measured: 10, target: 50 } }, ...(ceilings ? { ceilings } : {}) });
-  test('the shipped policy declares the knob', () => {
-    expect(policy.stages.test!.ceilingKnob).toEqual({ actor: 'GATE-DESK', name: 'scale_slots_max' });
+  test('the shipped policy declares demand-derived capacity', () => {
+    expect(policy.stages.test!.demandCeiling).toBe(true);
+    expect(policy.stages.test!.ceilingKnob).toBeNull();
   });
-  test('no knob value → the literal ceiling binds · knob 20 → the cap rises over 12 (lane room 32 still bounds it)', () => {
-    expect((tick().snapshot.stages.test as StageSlotsSnapshotStage).cap).toBeLessThanOrEqual(policy.stages.test!.ceiling);
-    const raised = (tick({ test: 20 }).snapshot.stages.test as StageSlotsSnapshotStage).cap;
-    expect(raised).toBeGreaterThan(policy.stages.test!.ceiling);
-    expect(raised).toBeLessThanOrEqual(20);
+  // Intentional semantic change: demand mode is bounded by host room, not the phase knob.
+  test('fixed knob values do not cap demand mode', () => {
+    const raised = tick().testPlan!.cap;
+    expect(raised).toBe(20);
+    expect(tick({ test: 12 }).testPlan!.cap).toBe(raised);
   });
-  test('a knob value under the floor is ignored (the literal ceiling stands)', () => {
+  test('a knob value under the floor is also ignored in demand mode', () => {
     expect((tick({ test: 1 }).snapshot.stages.test as StageSlotsSnapshotStage).cap).toBe((tick().snapshot.stages.test as StageSlotsSnapshotStage).cap);
   });
 });

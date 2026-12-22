@@ -96,6 +96,9 @@ export function readTriggerExceptionStreak(db: Database, graphId: string): { cou
   return { count: row?.count ?? 0, firstAt: row?.first_at ?? null };
 }
 
+/** TRIGGER-WINDOW-LATENESS (./trigger-lateness.ts) */
+export interface StretchPolicy { readonly ratio: number; readonly hours: number; readonly minWindows: number; readonly lastRuns: number; readonly openAt: number; readonly clearBelow: number }
+export interface LatePolicy { readonly stretch?: StretchPolicy; readonly cadenceFloorMinutes: number; readonly openAt: number; readonly clearBelow: number }
 export interface TriggerHealthPolicy {
   consecutiveExceptions: number;
   unresolvedMinutes: number;
@@ -106,6 +109,10 @@ export interface TriggerHealthPolicy {
   responsible: string;
   inform: string;
   owners: Record<string, string>;
+  /** How many overdue episodes one hour may hand to repair · absent (an older override file) = none is handed over */
+  repairsPerHour?: number;
+  /** absent (an older override file) = lateness is not judged */
+  late?: LatePolicy;
 }
 
 export function loadTriggerHealthPolicy(): TriggerHealthPolicy {
@@ -125,7 +132,11 @@ export function loadTriggerHealthPolicy(): TriggerHealthPolicy {
   return { consecutiveExceptions: positive('consecutive_exceptions'), unresolvedMinutes: positive('unresolved_minutes'),
     responseDeadlineMinutes: positive('response_deadline_minutes'), deliveryLeaseMinutes: positive('delivery_lease_minutes'),
     completionMaxExceptions: positive('completion_max_exceptions'), completionMedianMinutes: positive('completion_median_minutes'),
-    responsible: raw.responsible, inform: raw.inform, owners: raw.owners as Record<string, string> };
+    responsible: raw.responsible, inform: raw.inform, owners: raw.owners as Record<string, string>,
+    ...(raw.repairs_per_hour === undefined ? {} : { repairsPerHour: positive('repairs_per_hour') }),
+    ...(raw.late_open_at === undefined ? {} : { late: { cadenceFloorMinutes: positive('late_cadence_floor_minutes'), openAt: positive('late_open_at'), clearBelow: positive('late_clear_below'),
+      ...(raw.stretch_ratio === undefined ? {} : { stretch: { ratio: positive('stretch_ratio'), hours: positive('stretch_hours'), minWindows: positive('stretch_min_windows'), lastRuns: positive('stretch_last_runs'),
+        openAt: positive('stretch_open_at'), clearBelow: positive('stretch_clear_below') } }) } }) };
 }
 
 export function ensureTriggerHealth(db: Database): void {
@@ -181,10 +192,15 @@ export function resolveTriggerHealthConsulted(consulted: readonly string[] | nul
   return [...new Set(parties.map(party => party === TRIGGER_OWNER_PARTY ? owner : party))];
 }
 
+const REPAIR_ROLE = 'repair';
+/** Episodes handed to repair in the last hour. */
+export const repairsLastHour = (db: Database, now: Date): number => db.query<{ n: number }, [string, string]>(
+  'SELECT COUNT(*) AS n FROM graph_trigger_health_delivery WHERE role = ? AND sent_at > ?').get(REPAIR_ROLE, new Date(now.getTime() - 3_600_000).toISOString())?.n ?? 0;
 export async function notifyTriggerHealth(
   db: Database, graphId: string, now: Date, policy: TriggerHealthPolicy,
   post: (recipient: string, body: string) => Promise<string>,
   consulted: readonly string[] | null = null,
+  repair?: (episode: { readonly graphId: string; readonly owner: string; readonly firstAt: string; readonly cause: string }) => boolean,
 ): Promise<void> {
   type Health = { id: number; owner: string; first_at: string; cause: string; action: string; deadline_at: string; notified_at: string | null };
   const getOpen = () => db.query<Health, [string]>('SELECT * FROM graph_trigger_health WHERE graph_id = ? AND closed_at IS NULL').get(graphId);
@@ -215,6 +231,10 @@ export async function notifyTriggerHealth(
       db.query('UPDATE graph_trigger_health SET escalated_at = ? WHERE id = ? AND escalated_at IS NULL AND closed_at IS NULL').run(at, active.id);
       db.query('INSERT OR IGNORE INTO graph_trigger_health_delivery (health_id, role, recipient) VALUES (?, ?, ?)')
         .run(active.id, 'overdue', policy.inform);
+      // TRIGGER-HEALTH-TO-REPAIR: mail alone repaired nothing (12-22: 28 open episodes, the oldest 12 days; heal-agent's was mailed and
+      // passed on by mail). An overdue episode goes once to the failure inbox, whose RECOVERY owner turns it into a repair cell.
+      if (repair) db.query('INSERT OR IGNORE INTO graph_trigger_health_delivery (health_id, role, recipient) VALUES (?, ?, ?)')
+        .run(active.id, REPAIR_ROLE, 'RECOVERY');
     }).immediate();
   }
   const deliveries = db.query<{ role: string; recipient: string }, [number]>(
@@ -228,7 +248,8 @@ export async function notifyTriggerHealth(
     if (!claimed) continue;
     const body = `[trigger-health] ${graphId} owner ${active.owner}; cause: ${active.cause}; action: ${active.action}; deadline: ${active.deadline_at}${delivery.role === 'overdue' ? '; overdue' : ''}`;
     try {
-      await post(delivery.recipient, body);
+      if (delivery.role !== REPAIR_ROLE) await post(delivery.recipient, body);
+      else if (!repair?.({ graphId, owner: active.owner, firstAt: active.first_at, cause: active.cause })) throw new Error('not handed over this hour');
       db.query('UPDATE graph_trigger_health_delivery SET sent_at = ? WHERE health_id = ? AND role = ? AND claimed_at = ?')
         .run(at, active.id, delivery.role, at);
     } catch {

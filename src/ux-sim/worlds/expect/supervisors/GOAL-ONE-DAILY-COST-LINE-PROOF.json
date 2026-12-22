@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ONE-DAILY-COST-LINE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22 ONE-DAILY-COST-LINE",
+      "reason": "The day's cloud cost is judged by the approved cap: a notice at 80 percent, one incident past it, and none for $107.4 of $200."
+    }
+  }
+}

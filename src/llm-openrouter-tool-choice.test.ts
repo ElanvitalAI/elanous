@@ -9,6 +9,7 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { debug } from './debug/log.js';
+import { resolveModelProfile } from './llm-model-profiles.js';
 import { getProviderForConfig, openRouterToolChoice, toChatToolChoice, toResponsesToolChoice, type ToolChoice } from './llm.js';
 import { saveTokens } from './oauth/store.js';
 import type { UserConfig } from './user-config/types.js';
@@ -117,8 +118,11 @@ test('openrouter: no toolChoice → body byte-identical to the pre-fix shape (no
   const raw = await captureBody(OR_GLM, {});
   const body = JSON.parse(raw);
   expect('tool_choice' in body).toBe(false);
-  // Pre-fix key order: model · messages · tools · usage · provider · stream (sampling fields are omitted on OpenRouter).
-  expect(Object.keys(body)).toEqual(['model', 'messages', 'tools', 'usage', 'provider', 'stream']);
+  // Pre-fix key order: model · messages · tools · usage · provider · stream. OpenRouter omits the default sampling fields; since the
+  // model profiles (#37860) a profile's sampling.temperature is an explicit value and rides after messages.
+  const profiled = resolveModelProfile(OR_GLM.model)?.sampling.temperature;
+  expect(Object.keys(body)).toEqual(['model', 'messages', ...(profiled === undefined ? [] : ['temperature']), 'tools', 'usage', 'provider', 'stream']);
+  expect(body.temperature).toBe(profiled);
   // Adding then removing tool_choice reproduces the exact bytes.
   const withChoice = JSON.parse(await captureBody(OR_GLM, { toolChoice: 'required' }));
   delete withChoice.tool_choice;

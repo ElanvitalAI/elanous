@@ -64,11 +64,17 @@ export function installSite(site: Site): () => void {
 }
 
 const req = (extra: Record<string, unknown> = {}) => ({
-  url: 'https://accounts.example/o/oauth2/auth?redirect_uri=http%3A%2F%2Flocalhost%3A47213%2Foauth2callback',
+  url: 'https://accounts.example/o/oauth2/auth?client_id=fixture&redirect_uri=http%3A%2F%2Flocalhost%3A47213%2Foauth2callback',
   callbackHosts: ['localhost', '127.0.0.1'], account: 'ceo@example.com',
   approveButtons: ['Continue with Google', 'Continue', 'Allow'], autoHosts: ['accounts.example'], humanMarkers: ['2-Step Verification', 'Enter your password'], label: 'Signing in to agy on build-host', ...extra,
 });
-const fastRig = (home: string): Rig => { const r = rig(home); (r.pane as unknown as { oauthSleep: (ms: number) => Promise<void> }).oauthSleep = async () => {}; return r; };
+const fastRig = (home: string): Rig => { const r = rig(home);
+  // Synthetic trusted policy for the adapter's two successful app requests.
+  Object.assign(r.pane['policy'].oauth, { allowedApps: [
+    { authorization_url: 'https://accounts.example/o/oauth2/auth', client_id: 'fixture', redirect_uri: 'http://localhost:47213/oauth2callback', scopes: [] },
+    { authorization_url: 'https://accounts.example/popup-start', client_id: 'fixture', redirect_uri: 'http://localhost:47213/oauth2callback', scopes: [] },
+  ] });
+ (r.pane as unknown as { oauthSleep: (ms: number) => Promise<void> }).oauthSleep = async () => {}; return r; };
 const oauthView = (r: Rig, before: number): FakeView | undefined => r.views.slice(before).find((v) => v.webContents.loads.some((u) => u.startsWith('https://accounts.example')));
 async function refusal(p: Promise<unknown>): Promise<string> { try { await p; return 'none'; } catch (err) { return err instanceof BrowserActionError ? err.code : String(err); } }
 
@@ -88,7 +94,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       'https://accounts.example/2fa': { facts: { title: 'Verify', text: '2-Step Verification — check your phone', buttons: ['Try another way'] } },
       'https://elsewhere.example/landing': { facts: { title: 'Somewhere else', buttons: ['Continue'] }, next: { Continue: CB } },
       'https://accounts.example/odd': { facts: { title: 'Odd page', buttons: ['Something else'] } },
-      'https://accounts.example/popup-start': { facts: { title: 'claude.ai', buttons: ['Continue with Google'] }, popup: { 'Continue with Google': 'https://accounts.example/popup-consent' } },
+      'https://accounts.example/popup-start?client_id=fixture&redirect_uri=http%3A%2F%2Flocalhost%3A47213%2Foauth2callback': { facts: { title: 'claude.ai', buttons: ['Continue with Google'] }, popup: { 'Continue with Google': 'https://accounts.example/popup-consent' } },
       'https://accounts.example/popup-consent': { facts: { title: 'Allow?', buttons: ['Allow'] }, next: { Allow: 'http://127.0.0.1:5555/callback?code=p' } },
     };
     const restore = installSite(site);
@@ -108,7 +114,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       // 2 · a provider popup is followed hidden; its callback is caught there.
       {
         const r = fastRig(join(ctx.universeRoot, 'home-2'));
-        const out = await r.pane.agentAction('oauth', req({ url: 'https://accounts.example/popup-start' }));
+        const out = await r.pane.agentAction('oauth', req({ url: 'https://accounts.example/popup-start?client_id=fixture&redirect_uri=http%3A%2F%2Flocalhost%3A47213%2Foauth2callback' }));
         check('a popup sign-in is followed and its callback caught', { kind: out.kind, url: out.url }, { kind: 'callback', url: 'http://127.0.0.1:5555/callback?code=p' });
         const none = await r.pane.agentAction('oauth', req({ autoHosts: [] }));
         check('without provider hosts nothing is pressed', none.kind, 'human');

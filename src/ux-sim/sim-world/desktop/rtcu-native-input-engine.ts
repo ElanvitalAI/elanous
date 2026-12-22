@@ -187,8 +187,9 @@ export async function runInputEngineScene(seed: () => number): Promise<SimWorldS
   // The running helper's identity wins over a stale launch hint.
   for (const signer of ['signer-b', null]) {
     const hand = fakeHand(window);
-    const launched = await launchNativeHand('darwin', 'signer-a', 'signer-a', {
+    const launched = await launchNativeHand('darwin', 'TEAMAAAAAA', 'TEAMAAAAAA', {
       macHand: { packaged: true, resourcesPath: 'Fixture.app/Contents/Resources', env: {}, exists: () => true },
+      verifyMacCode: async () => {},
       spawnMac: () => ({ ...hand.helper, platform: 'macos', signer: async () => signer }),
     });
     same('running signer ' + signer, await refusal({ helper: launched.helper, identity: launched.identity,

@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: REPAIR-PATH-UNIVERSE-REALPATH, module: src/ux-sim/sim-world/supervisors/REPAIR-PATH-UNIVERSE-REALPATH.ts }

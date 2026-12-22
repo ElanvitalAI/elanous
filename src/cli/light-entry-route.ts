@@ -112,7 +112,8 @@ export function selectLightCliRoute(args: readonly string[]): LightCliRoute | un
       if (!isSupportedLogsShape(args)) return undefined;
       break;
     case 'loop-trigger-tick':
-      if (command.length !== route.argv.length
+    case 'loop-trigger-launch': // one positional: the run id
+      if (command.length !== route.argv.length + (route.id === 'loop-trigger-launch' ? 1 : 0)
         || args.slice(index + route.argv.length).some(arg => isRootGlobalFlag(arg) && arg !== '--config-dir' && !arg.startsWith('--config-dir='))) return undefined;
       break;
     default:

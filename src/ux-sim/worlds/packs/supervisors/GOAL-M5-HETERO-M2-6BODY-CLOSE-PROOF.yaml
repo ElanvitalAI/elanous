@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-M5-HETERO-M2-6BODY-CLOSE-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-M5-HETERO-M2-6BODY-CLOSE-PROOF.ts

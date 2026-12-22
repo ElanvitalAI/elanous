@@ -14,15 +14,41 @@ stage_shares:
   # 12-21 12:1x KST: the desk's scale tick (LLM 0 · ~3 s) ran once per 10–20 min — its 2-min windows «cap-deferred» behind
   # run_concurrency.tick_spawn 12/12 — so its cap-bound demand row aged out of the test-stage signal window and pregate sat at room 0.
   desk: { graphs: [gate-desk-agent], max_children: 1, dedicated: true }
+  # RAIL-START-OWN-SLOT: on 12-22 the rail waited from 13:30 KST behind «tick_spawn 9/9» and the load brake (load1 57 on 18 cores). An install
+  # carries the repairs that lower that load, so it has its own slot and no load brake. Its lock and cooldown still keep one at a time.
+  rail: { graphs: [rail], max_children: 1, dedicated: true }
+  # The check after an install shares it: behind «tick_spawn 6/6» it started every 40 to 70 minutes instead of every 10 (12-22).
+  rail_decision: { graphs: [rail-on-condition, rail-watch], max_children: 1, dedicated: true }
+  # CEO-TICK-OWN-SLOT: on 12-22 only 6 of 21 CEO windows (09–14 KST) started; the rest were folded behind «tick_spawn 6/6». from_ordinary
+  # takes the slot out of max_children, whatever its value is, so HQ never runs more ticks at once than before.
+  op: { graphs: [op-ceo-tick], max_children: 1, dedicated: true, from_ordinary: true }
+  # SCHEDULE-SLOT-STARVATION: on 12-22 all 112 ordinary ticks shared one queue, so a 1-minute spot check came round as rarely as an hourly
+  # report (55 min). These seven take 27–48 s each and an accident follows when they are late; one slot out of max_children serves them all
+  # in about five minutes. A long tick (release-rocket-agent up to 624 s · hq-survival-backup-t1 up to 1111 s) must not join: it would hold them.
+  urgent: { graphs: [spot-checkpoint, guardian-spot-watch, res-burst-lease, guardian-vm-autoscale, hq-standby, cron-hq-survival-backup-ready-b71b, pregate-receipt-collect], max_children: 1, dedicated: true, from_ordinary: true }
+  # MIRROR-COPY-OWN-SLOT: the copy a standby HQ starts from did not start for an hour on 12-22 behind «tick_spawn 5/5» (mirror 44 min old,
+  # target 30). A run is 2–10 min of copying, no thinking, so it has a slot of its own: one at a time, ended by its own timeout_sec (1200).
+  # Not from_ordinary: it would take a third ordinary slot on the cut-and-publish night, for work that ran among the ordinary ticks before.
+  mirror: { graphs: [cron-hq-survival-backup-t1-d017], max_children: 1, dedicated: true }
   # Keep the council measurement running when ordinary HQ launch slots are full.
-  meter: { graphs: [stage-meter], max_children: 1, dedicated: true }
+  # CLEAR-SWEEP-PIECES-STARVED: the slot was in use about 40 s of every 5 min. Three more short ticks that waited an hour behind
+  # «tick_spawn 4/4» on 12-22 fill it to about half: the whole check of main, which hands out its 47 pieces only when its tick runs (4–54 s per
+  # 5 min) · the healing organ (about 80 s per 5 min, real gap 55 min) · the numbers every organ judges by (28–82 s per 30 min, 54 min old).
+  meter: { graphs: [stage-meter, four-hour-clear-sweep, heal-agent, fed-observe], max_children: 1, dedicated: true }
   # Capacity-critical ticks share reserved spawn capacity, independent of ordinary thinking ticks.
   capacity_critical: { graphs: [guardian-spot-workers], max_children: 1 }
   council: { graphs: [capacity-council, pipeline-council], max_children: 1, missed_windows: 2, card_to: OP }
   judge: { graphs: [judge-butler], max_children: 1 }
   review: { graphs: [review-loop-agent], max_children: 1 }
+  # LAND-TICK-COMPLETES: on 12-22 both waited behind ordinary ticks at 6/6 (lead since 10:14 KST, land-graph since 10:50).
+  lead: { graphs: [train-manager-agent], max_children: 1 }
+  land: { graphs: [land-graph], max_children: 1 }
   dsp: { graphs: [dsp-agent], max_children: 1 }
   fleet: { graphs: [fleet-conductor], max_children: 1 }   # 12-21 함대 지휘자가 retry-wait 로 굶음(트리거 82 대기) — 함대 웨이브 생명선
 idle_cpu_percent: 15
 idle_window_sec: 300
 sample_sec: 30
+# A successful loop-agent runner can accept another launch from the nexus trigger registry.
+resident_runs: 32
+resident_idle_sec: 300
+resident_poll_ms: 500

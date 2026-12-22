@@ -1,0 +1,13 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-M5-UNION-COST-RECEIPT-PROOF
+    module: src/ux-sim/sim-world/supervisors/union-cost-receipt.ts
+  - id: GOAL-M5-UNION-COST-RECEIPT-RECLAIM
+    module: src/ux-sim/sim-world/supervisors/union-cost-receipt.ts
+  - id: GOAL-M5-UNION-COST-RECEIPT-VERIFY
+    module: src/ux-sim/sim-world/supervisors/union-cost-receipt.ts
+  - id: GOAL-M5-UNION-COST-RECEIPT-MISSING
+    module: src/ux-sim/sim-world/supervisors/union-cost-receipt.ts
+  - id: GOAL-M5-UNION-COST-RECEIPT-ZERO-TIME
+    module: src/ux-sim/sim-world/supervisors/union-cost-receipt.ts

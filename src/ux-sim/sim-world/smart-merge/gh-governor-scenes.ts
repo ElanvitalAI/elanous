@@ -155,7 +155,7 @@ export const ghGovernorScenarios: readonly SimWorldScenario[] = [
   },
   {
     id: 'SM-GH-HEAD-MOVED-MID-REFRESH',
-    title: 'one of many open PRs is pushed between the list and its files read → the snapshot is still written without that PR (meta skipped 1) · the land graph judges the rest · the next refresh has it',
+    title: 'one of many open PRs is pushed between the list and its files read → the snapshot is complete, with that PR at its new head · the land graph judges them all · nothing is read twice',
     devices: [GH_GOV_DEVICE],
     run: (ctx) => withGov(ctx, async (d) => {
       const root = d.tmp();
@@ -179,18 +179,18 @@ export const ghGovernorScenarios: readonly SimWorldScenario[] = [
         land: async () => ({ rc: 1, text: 'sim' }), post: () => {}, record: () => {},
       };
       const t1 = await tickLand(deps);
-      const file = JSON.parse(readFileSync(join(root, 'gh-governor', 'open-prs-acme_widget.json'), 'utf8')) as { prs: Array<{ number: number }>; skipped?: Array<{ number: number; why: string }> };
+      const file = JSON.parse(readFileSync(join(root, 'gh-governor', 'open-prs-acme_widget.json'), 'utf8')) as { prs: Array<{ number: number; headRefOid: string }>; skipped?: Array<{ number: number; why: string }> };
       now = T0 + 61_000;
       const t2 = await tickLand(deps);
       ctx.recorder.event('smart-merge:gh-head-moved', { moved: moved.number, t1: t1.decisions.length, t2: t2.decisions.length, skipped: file.skipped ?? null, calls: calls.length });
       if (t1.error || t1.skipped) return fail('tick1-failed', JSON.stringify(t1.error));
-      if (file.prs.length !== rows.length - 1 || file.prs.some(p => p.number === moved.number)) return fail('snapshot-rows', JSON.stringify(file.prs.map(p => p.number)));
-      if (JSON.stringify(file.skipped) !== JSON.stringify([{ number: moved.number, head: `${(ctx.seed * 7 + rows.indexOf(moved)).toString(16).padStart(2, '0')}`.repeat(20), why: 'head-moved' }])) return fail('skipped-meta', JSON.stringify(file.skipped));
-      if (t1.decisions.length !== rows.length - 1 || t1.decisions.some(x => x.pr === moved.number)) return fail('tick1-decisions', JSON.stringify(t1.decisions.map(x => x.pr)));
-      // next refresh: the moved PR back with its new head · one list ⊕ one files read (that PR only)
+      if (file.prs.length !== rows.length || file.prs.find(p => p.number === moved.number)?.headRefOid !== newHead) return fail('snapshot-rows', JSON.stringify(file.prs.map(p => p.number)));
+      if (file.skipped) return fail('skipped-meta', JSON.stringify(file.skipped));
+      if (t1.decisions.length !== rows.length || t1.decisions.find(x => x.pr === moved.number)?.head !== newHead) return fail('tick1-decisions', JSON.stringify(t1.decisions.map(x => x.pr)));
+      // next refresh: the same head · one list, no files read
       const back = t2.decisions.find(x => x.pr === moved.number);
       if (t2.error || t2.decisions.length !== rows.length || back?.head !== newHead) return fail('tick2', JSON.stringify({ err: t2.error, n: t2.decisions.length, back }));
-      return calls.join('|') === 'pr list|api graphql|api graphql|pr list|api graphql' ? { ok: true } : fail('calls', calls.join('|'));
+      return calls.join('|') === 'pr list|api graphql|api graphql|pr list' ? { ok: true } : fail('calls', calls.join('|'));
     }),
   },
   {

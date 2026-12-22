@@ -102,7 +102,7 @@ async function exercise(ctx: SimWorldScenarioContext, event: Event): Promise<Sim
   const parts: OrganPart[] = [];
   const diagnoses: string[] = [];
   assert.equal(loadWorkFrame().frame?.autopsyCall, 'autopsy@1');
-  const work: NonNullable<OrganTickDeps['work']> = async ({ slot: id, units }) => {
+  const work = async ({ id, units }: Pick<typeof slots[number], 'id' | 'units'>) => {
     let attempts = 0;
     const result = await runOrganWork({
       spec, catalog, root: ctx.universeRoot, runId: id, input: { ask, context: { units } },
@@ -126,7 +126,8 @@ async function exercise(ctx: SimWorldScenarioContext, event: Event): Promise<Sim
     parts.push({ part: id, units, outcome: result.outcome, evidence: [result.runId], files: [], base: null });
     return result;
   };
-  const completed = await organTick(spec, first.state, facts, first.board, new Date(now), { assign, work });
+  const workResults = Object.fromEntries(await Promise.all(slots.map(async slot => [slot.id, await work(slot)])));
+  const completed = await organTick(spec, first.state, { ...facts, workResults }, first.board, new Date(now), { assign });
   assert.equal(completed.note?.taskElans, 5);
   assert.deepEqual(completed.note?.unitsLeft, []);
   assert.equal(parts.length, 5);

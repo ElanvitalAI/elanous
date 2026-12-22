@@ -133,12 +133,13 @@ describe('reports — who · purpose · period · KPI · budget · summary', () 
   test('budget: paid today vs daily cap with the 80 % alert; summary line', () => {
     const t = grantLlm({ provider: 'openrouter', purpose: 'work' }, deps(0));
     release(t.id, { usd: 42, billing: 'paid' }, deps(10));
-    const b = budgetView(rows(10), DEFAULT_ALLOC_POLICY, SNAP, at(10));
+    const policy = { ...DEFAULT_ALLOC_POLICY, paidDailyCapUsd: 50, providers: { ...DEFAULT_ALLOC_POLICY.providers, openrouter: { ...DEFAULT_ALLOC_POLICY.providers.openrouter, dailyUsd: 50 } } };
+    const b = budgetView(rows(10), policy, SNAP, at(10));
     expect(b.day).toBe('2026-11-27');
     expect(b.paidTodayUsd).toBe(42);
     expect(b.paidAlert).toBe('유료 오늘 $42.00/$50 (≥80%)');
     expect(b.rows.find(r => r.provider === 'codex')!.usedPct).toBe(40);
-    expect(allocSummaryLine(rows(10), DEFAULT_ALLOC_POLICY, SNAP, at(10)))
+    expect(allocSummaryLine(rows(10), policy, SNAP, at(10)))
       .toBe('예산: codex 40% · openrouter $893 (오늘 $42/$50) · 상위 소비 seat:TC 100% · 미귀속 0% · 목적 미상 0% · ⚠ 유료 오늘 $42.00/$50 (≥80%)');
   });
 });

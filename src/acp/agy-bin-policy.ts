@@ -40,7 +40,10 @@ export function probeAgyBin(path: string, timeoutMs: number, env?: NodeJS.Proces
     let aborted = false;
     const onAbort = () => { aborted = true; child.kill('SIGKILL'); };
     signal?.addEventListener('abort', onAbort, { once: true });
-    const finish = (r: Probe) => { clearTimeout(timer); signal?.removeEventListener('abort', onAbort); done(r); };
+    // The timer dies with this process: a probe macOS holds then stays for days (12-10~22 minim5: six, each keeping its folder in use).
+    const onExit = () => { child.kill('SIGKILL'); };
+    process.once('exit', onExit);
+    const finish = (r: Probe) => { clearTimeout(timer); process.off('exit', onExit); signal?.removeEventListener('abort', onAbort); done(r); };
     child.once('error', () => finish('error'));
     child.once('close', (code) => finish(timedOut ? 'gatekeeper-held' : aborted ? 'aborted' : code === 0 ? 'ok' : 'error'));
   });

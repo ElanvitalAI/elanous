@@ -163,7 +163,11 @@ export interface GraphLoopRelationsSpec {
   readonly reportsTo: string;
 }
 
+/** `before` starts only after every `mustPass` node passed on the work as it is now (src/graph-runner/gate-guard.ts). */
+export interface GraphGateSpec { readonly before: string; readonly mustPass: readonly string[] }
+
 export interface GraphTemplateSpec {
+  readonly gates?: readonly GraphGateSpec[];
   readonly loop?: { readonly title?: string; readonly description?: string; readonly root?: string; readonly parent?: string; readonly stage?: string;
     readonly relations?: GraphLoopRelationsSpec;
     readonly trigger?: { readonly cron?: string; readonly events?: readonly string[]; readonly from?: string }; readonly stopWhen?: string; readonly scope?: Readonly<Record<string, unknown>>;
@@ -972,9 +976,20 @@ export function parseGraphTemplateYaml(source: string, label = '<inline>'): Grap
       };
     }
   }
+  const gates: GraphGateSpec[] = [];
+  if (doc.gates !== undefined && (!Array.isArray(doc.gates) || !doc.gates.length)) errors.push({ path: `${label}/gates`, message: 'gates must be a non-empty list' });
+  for (const [i, row] of (Array.isArray(doc.gates) ? doc.gates : []).entries()) {
+    const at = `${label}/gates/${i}`;
+    const before = row?.before, mustPass: unknown[] = Array.isArray(row?.must_pass) ? row.must_pass : [];
+    const unknown = [before, ...mustPass].filter(id => !nodes.some(node => node.nodeId === id));
+    if (unknown.length || !mustPass.length || mustPass.includes(before))
+      errors.push({ path: at, message: `gates need { before: <node>, must_pass: [<other nodes>] }${unknown.length ? ` — not nodes of this graph: ${unknown.map(String).join(', ')}` : ''}` });
+    else gates.push({ before, mustPass: mustPass as string[] });
+  }
   if (errors.length > 0) return { errors, warnings };
   return {
     template: {
+      ...(gates.length ? { gates } : {}),
       graphId: graphId!, version: version!, ...(maxParallelNodes === undefined ? {} : { maxParallelNodes }), entryNode: entryNode!, terminalNodes, ...(terminalStatus ? { terminalStatus } : {}), nodes, edges,
       ...(doc.supervisors === undefined ? {} : { supervisors }),
       ...(unit ? { unit } : {}),

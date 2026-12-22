@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: OFFICE-DEVICE-GROUP-LEDGER
+    module: src/ux-sim/sim-world/ops/office-device-group-ledger.ts

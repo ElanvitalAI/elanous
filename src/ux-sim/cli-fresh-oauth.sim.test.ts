@@ -2,12 +2,14 @@ import { expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { prodInstanceRoot } from '../instance/resolve.js';
 import { simCli } from './in-process-cli.js';
 
 for (const command of ['ask', 'chat', 'agent']) {
   test(`${command} answers in a fresh universe with only Codex OAuth`, async () => {
     const home = mkdtempSync(join(tmpdir(), 'eln-fresh-oauth-'));
-    const stateRoot = join(home, 'state');
+    // Explicit test universes force fake LLMs (#43475); model a fresh user's home.
+    const stateRoot = prodInstanceRoot(home);
     const codexHome = join(home, 'codex');
     const entrypoint = join(home, 'cli.mjs');
     const token = `e30.${Buffer.from(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600 })).toString('base64url')}.sig`;
@@ -36,7 +38,7 @@ for (const command of ['ask', 'chat', 'agent']) {
       `);
       expect(existsSync(join(stateRoot, 'config.json'))).toBe(false);
       const result = await simCli([command, '--json', 'say ok'], {
-        mode: 'spawn', entrypoint, stateRoot, cwd: home, allowPaths: [[command]],
+        mode: 'spawn', injectTestFlag: false, entrypoint, stateRoot, cwd: home, allowPaths: [[command]],
         env: {
           HOME: home, XDG_CONFIG_HOME: join(home, 'xdg'), CODEX_HOME: codexHome,
           ELANOUS_LLM_MODE: 'real', ELANOUS_REMOTE_CODEX_ACCESS_ONLY: '1',

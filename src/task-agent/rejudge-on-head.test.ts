@@ -13,6 +13,9 @@ import { debug } from '../debug/log.js';
 import { repairReviewDigest } from './repair-review.js';
 import { listGraphRuns } from '../graph-runner/runner.js';
 import type { RepairLaunchRequest } from './repair-cycle.js';
+import { knownGithubCaller } from '../../test/known-github-caller.js';
+
+knownGithubCaller();
 
 const A = 'a'.repeat(40);
 const B = 'b'.repeat(40);

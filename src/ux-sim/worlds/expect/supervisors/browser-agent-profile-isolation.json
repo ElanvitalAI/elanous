@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-BROWSER-AGENT-PROFILE-ISOLATION-DEFAULT-PROOF": {
+      "expect": "green",
+      "reason": "Real browser open events isolate agent cookies and extensions, including subsequent user extension loads and handoff.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

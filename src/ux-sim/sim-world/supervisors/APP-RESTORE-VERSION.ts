@@ -34,7 +34,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     mkdirSync(join(sourceRoot, 'web'), { recursive: true });
     const git = (...args: string[]) => {
       const result = runGitCommand(sourceRoot, args, {
-        env: { PATH: process.env.PATH, HOME: root, GIT_CONFIG_NOSYSTEM: '1',
+        env: { NODE_ENV: 'test', PATH: process.env.PATH, HOME: root, GIT_CONFIG_NOSYSTEM: '1',
           GIT_AUTHOR_NAME: ctx.scenarioId, GIT_COMMITTER_NAME: ctx.scenarioId,
           GIT_AUTHOR_EMAIL: `seed-${ctx.seed}@invalid`, GIT_COMMITTER_EMAIL: `seed-${ctx.seed}@invalid`,
           GIT_AUTHOR_DATE: '2026-11-12T00:00:00Z', GIT_COMMITTER_DATE: '2026-11-12T00:00:00Z' },

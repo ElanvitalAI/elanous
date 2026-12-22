@@ -1,7 +1,6 @@
 import type { Metadata, Viewport } from 'next';
+import './geist.css';
 import './globals.css';
-import { Geist } from 'next/font/google';
-import { cn } from '@/lib/utils';
 import { DaemonProvider } from '@/components/providers/DaemonProvider';
 import { OperatorRoleDefault } from '@/components/providers/OperatorRoleDefault';
 import { NexusClientProvider } from '@/components/providers/NexusClientProvider';
@@ -20,7 +19,7 @@ import { UiScaleBoot } from '@/components/providers/UiScaleBoot';
 // light theme; `elanous` («Match system») follows the OS. Mirrors resolveThemeAttribute in ThemeProvider.
 const THEME_BOOT_SCRIPT = `try{var t=localStorage.getItem('elanous.pwa.theme');if(!t||(t==='catppuccin-mocha'&&localStorage.getItem('elanous.pwa.theme.explicit')!==t)){t='elanous-light'}else if(t==='selected:catppuccin-mocha'){t='catppuccin-mocha'}else if(t==='elanous'){t=matchMedia('(prefers-color-scheme: dark)').matches?'elanous-dark':'elanous-light'}document.documentElement.dataset.theme=t}catch(e){}`;
 
-const geist = Geist({ subsets: ['latin'], variable: '--font-geist' });
+const GEIST_LATIN = new URL('./fonts/geist-latin.woff2', import.meta.url).href;
 
 export const metadata: Metadata = {
   title: 'elanous',
@@ -50,8 +49,9 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <html lang="ko" className={cn('font-sans', geist.variable)} suppressHydrationWarning>
+    <html lang="ko" className="font-sans" suppressHydrationWarning>
       <head>
+        <link rel="preload" href={GEIST_LATIN} as="font" type="font/woff2" crossOrigin="" />
         <script dangerouslySetInnerHTML={{ __html: THEME_BOOT_SCRIPT }} />
       </head>
       <body className="min-h-screen bg-background text-foreground antialiased">

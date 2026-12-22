@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/BURST-DRAIN-STUCK-HOST-BLOCKS-REST": {
+      "expect": "green",
+      "greenSince": "2026-12-22 BURST-DRAIN-STUCK-HOST-BLOCKS-REST",
+      "reason": "BURST-DRAIN-STUCK-HOST-BLOCKS-REST: a burst host whose stop repeatedly fails backs off and deprioritizes behind healthy due leases and escalates once to its owner."
+    },
+    "supervisors/MAIN-RED-WAVE-669": {
+      "expect": "green",
+      "greenSince": "2026-12-22 MAIN-RED-WAVE-669",
+      "reason": "Retry escalation when the door returns and report the failed attempt."
+    },
+    "supervisors/MAIN-RED-WAVE-669-CRASH": {
+      "expect": "green",
+      "greenSince": "2026-12-22 MAIN-RED-WAVE-669-CRASH",
+      "reason": "Resolve a markerless incident on the first successful stop after interruption."
+    }
+  }
+}

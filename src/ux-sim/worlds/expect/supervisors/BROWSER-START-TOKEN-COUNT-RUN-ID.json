@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/BROWSER-START-TOKEN-COUNT-RUN-ID": {
+      "expect": "green",
+      "reason": "Measure the descriptors returned by both MCP modes. Check persisted CLI run IDs, invalid IDs before dispatch and aggregate failure after a successful action.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

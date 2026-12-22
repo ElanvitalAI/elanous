@@ -49,11 +49,12 @@ function makeSimCard(seed: number): AgentCard {
 async function runHandsActivePoolWire(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome> {
   const livePool = llmActivePool();
   if (!livePool) return fail('active-pool-policy-missing', 'graphs/policies/llm/hands.yaml');
-  if (livePool.others !== 'no-new-cell' || livePool.models['terra'] !== undefined) {
+  if (livePool.others !== 'no-new-cell' || livePool.paced !== true || !(livePool.models['terra'] > 0)) {
     return fail('active-pool-policy-unexpected', livePool);
   }
   const perModelSlots = 2;
-  const pool = { ...livePool, size: perModelSlots * 2, models: { grok: perModelSlots, 'or-glm': perModelSlots } };
+  // 81660e843e: production supply is paced; this fixture exercises explicit per-model caps.
+  const pool = { ...livePool, paced: false, size: perModelSlots * 2, models: { grok: perModelSlots, 'or-glm': perModelSlots } };
 
   const t0 = Date.UTC(2026, 11, 1, 10 + ctx.seed, 0, 0);
   const terraModel = livePool.modelSpecs['terra']?.model ?? 'terra';
@@ -103,7 +104,7 @@ async function runHandsActivePoolWire(ctx: SimWorldScenarioContext): Promise<Sim
   };
 
   const card = makeSimCard(ctx.seed);
-  const body = createBody({ stateRoot: '/tmp', card }, deps);
+  const body = createBody({ stateRoot: ctx.universeRoot, card }, deps);
   const bodyCtx: BodyCtx = { card, state: emptyAgentState(), now: new Date(t0), recall: null, level: 'live' };
   const obs = await body.observe(bodyCtx);
   const planned = body.plan(obs, bodyCtx);

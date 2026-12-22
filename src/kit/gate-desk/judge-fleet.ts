@@ -2,18 +2,20 @@ import { join } from 'node:path';
 import { readJudgeStage } from '../judge-queue/stage-owner.js';
 // Judge workers return gate-remote receipts. Only the butler has the sign port.
 import { opsNumber } from '../ops-values/reader.js';
-import { judgeEvidenceDemand } from '../stage-slots/judge-evidence.js';
+import { judgeEvidenceDemand, judgeEvidenceStart } from '../stage-slots/judge-evidence.js';
 import { hostCostClass } from '../resource-facts/cost-class.js';
 import { resourceFacts } from '../resource-facts/index.js';
+import { JUDGE_BODY_PURPOSES } from '../resource-facts/route.js';
 import { matchesHostTags, type RoomHost } from './index.js';
 
 export function judgeFleet(root: string, now: number, room: (lane: string) => readonly RoomHost[], registry: ReadonlySet<string>, raw = false) {
   const value = (key: string) => opsNumber('stage-slots.yaml#judge_evidence.' + key, root);
-  const cap = judgeEvidenceDemand(root, now)?.cap ?? Math.min(value('start'), value('max_bodies'));
+  const demand = judgeEvidenceDemand(root, now);
+  const cap = demand?.cap ?? judgeEvidenceStart(root);
   const perHost = value('per_host');
   const costs = new Map(resourceFacts({ now: new Date(now) }).hosts.map(h => [h.host, hostCostClass(h)]));
   const bodies = new Map<string, RoomHost>();
-  for (const lane of ['pregate', 'hand-placement'] as const) {
+  for (const lane of JUDGE_BODY_PURPOSES) {
     for (const h of room(lane)) {
       if (!registry.has(h.host) || h.hq || h.roles?.includes('hq') || !(h.free > 0)) continue;
       if (h.tags?.includes('role:mission-pad') || h.tags?.includes('role:judge-park')) continue;
@@ -23,8 +25,9 @@ export function judgeFleet(root: string, now: number, room: (lane: string) => re
   }
   // REVIEW-LEAD-JUDGE-STAGE-OWNER: the stage owner's recorded decision sets the body limit; raw = the policy cap (demand forecast).
   const decision = raw ? null : readJudgeStage(join(root, 'loop-agents/judge-butler'), now)?.decision;
-  const limit = decision ? decision.bodyLimit : cap;
-  return { cap: limit, bodies: limit === 0 ? [] : [...bodies.values()].sort((a, b) => (costs.get(a.host) ?? Infinity) - (costs.get(b.host) ?? Infinity)) };
+  const limit = demand?.cap === 0 ? 0 : decision ? decision.bodyLimit : cap;
+  // Facts use test-run room independently; a recorded body limit cannot close that admission door.
+  return { cap: demand?.queuedJobs ? Math.max(limit, judgeEvidenceStart(root)) : limit, factsCap: cap, bodies: limit === 0 ? [] : [...bodies.values()].sort((a, b) => (costs.get(a.host) ?? Infinity) - (costs.get(b.host) ?? Infinity)) };
 }
 
 export function liveJudgeFleet(root: string, now: number, raw = false) {

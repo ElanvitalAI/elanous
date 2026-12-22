@@ -15,7 +15,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'REVIEW-LOOP-START-STARVED',
   title: 'Review starts precede budgeted maintenance',
   async run(ctx) {
-    for (const mode of ['overrun', 'short', 'checkpoint', 'slow-reclaim'] as const) {
+    for (const mode of ['overrun', 'short', 'checkpoint', 'slow-reclaim', 'brain'] as const) {
       const root = join(ctx.universeRoot, mode); mkdirSync(root, { recursive: true });
       const card = loadCard('review-loop');
       const memory = fileAgentMemory(root, card.id, card.supervisor);
@@ -25,25 +25,29 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       let firstSlotRead = true;
       // A completed run makes settle (and its potentially slow release) real planned maintenance.
       const st = readReviewLoopState(home);
-      if (mode === 'short' || mode === 'checkpoint') st.runs.push({ pr: 52000, head: head(52000), reviewer: 'terra', startedAt: at.toISOString(), pid: null, token: 'finished', log: '', attempt: 1 });
+      const dead = (pr: number) => st.runs.push({ pr, head: head(pr), reviewer: 'terra', startedAt: at.toISOString(), pid: null, token: `finished-${pr}`, log: '', attempt: 1 });
+      if (mode === 'short') dead(52000);
+      if (mode === 'checkpoint') [52000, 52001].forEach(dead);
+      if (mode === 'brain') [52000, 52001, 52002, 52003, 52004].forEach(dead);
       writeReviewLoopState(home, st);
       const deps: ReviewLoopDeps = {
         nowMs: () => clock,
-        landRows: () => Array.from({ length: 8 }, (_, i) => ({ at: new Date(at.getTime() - (10 - i) * 60000).toISOString(), pr: 51000 + i, head: head(51000 + i), event: 'decision', cls: 'review-required' })),
+        landRows: () => Array.from({ length: mode === 'checkpoint' || mode === 'brain' ? 2 : 8 }, (_, i) => ({ at: new Date(at.getTime() - (10 - i) * 60000).toISOString(), pr: 51000 + i, head: head(51000 + i), event: 'decision', cls: 'review-required' })),
         decide: pr => ({ pr, primary: 'terra', reviewer: null, order: ['terra'], fallback: [], blocked: {}, claudeAccount: null, env: {}, slot: 0, total: 1, fingerprint: '', line: '' }),
         freeSlots: reclaim => { if (reclaim) { events.push('stale-reclaim'); clock += 120000; } if (firstSlotRead && mode === 'overrun') clock += 120000; firstSlotRead = false; return 8; },
         reclaimSlots: () => { events.push('orphan-reclaim'); clock += 120000; return { reclaimed: 1, free: 8 }; },
-        result: pr => pr === 52000 ? { verdict: 'PASS', reviewer: 'terra', mustFix: [], shouldFix: [], security: [], securityReviewed: false } : null,
+        result: pr => pr >= 52000 ? { verdict: 'PASS', reviewer: 'terra', mustFix: [], shouldFix: [], security: [], securityReviewed: false } : null,
         alive: () => false, logTail: () => '',
         start: pr => { events.push(`start:${pr}`); return { ok: true, token: `t${pr}`, pid: pr }; },
-        release: () => { events.push('release'); clock += 120000; },
+        release: () => { events.push('release'); clock += mode === 'brain' ? 200 : 120000; },
         heartbeat: () => {}, stop: () => true,
         writeTriage: () => true, post: () => null,
       };
       const body = createReviewLoopBody({ stateRoot: root, card }, deps);
       const report = await tickAgent(card, { ...body, plan: (obs, tickCtx) => {
         const planned = body.plan(obs, tickCtx);
-        if (mode === 'checkpoint') clock += 119999;
+        // The brain answers between observe and the actions and spends the rest of the tick budget (12-22: 23 dead runs, 0 settles).
+        if (mode === 'checkpoint' || mode === 'brain') clock += 300000;
         return planned;
       } }, { memory, post: () => null, beat: () => {}, llm: null }, at);
       ctx.recorder.event('review-loop:tick', { mode, events, planned: report.planned, acted: report.acted, deferred: report.deferred, phaseMs: report.phaseMs, marks: memory.readState().marks });
@@ -55,8 +59,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         return { ok: false, diff: `slow-reclaim: ${JSON.stringify({ events, report })}` };
       if (mode === 'short' && (starts.length !== 7 || events.at(-1) !== 'release' || report.acted.length !== 8 || report.phaseMs?.reclaim !== 120000))
         return { ok: false, diff: `short: ${JSON.stringify({ events, report })}` };
-      if (mode === 'checkpoint' && (starts.length !== 7 || events.includes('release') || mark !== '["settle","52000@0000cb20abab"]' || report.phaseMs?.start !== 0))
-        return { ok: false, diff: `checkpoint: ${JSON.stringify({ events, report, mark })}` };
+      const left = readReviewLoopState(home).runs.map(r => r.pr);
+      // A slow release spends the settles' own time: the first dead run is freed, the second waits for the next tick.
+      if (mode === 'checkpoint' && (events.filter(e => e === 'release').length !== 1 || !left.includes(52001) || left.includes(52000) || mark !== '["settle","52001@0000cb21abab"]'))
+        return { ok: false, diff: `checkpoint: ${JSON.stringify({ events, report, mark, left })}` };
+      // Every dead run gives its slot back in the tick whose budget the brain spent, and starts still go first.
+      if (mode === 'brain' && (starts.length !== 2 || events.filter(e => e === 'release').length !== 5 || left.some(pr => pr >= 52000) || mark !== undefined || events[0] !== starts[0]))
+        return { ok: false, diff: `brain: ${JSON.stringify({ events, report, mark, left })}` };
     }
     return { ok: true };
   },

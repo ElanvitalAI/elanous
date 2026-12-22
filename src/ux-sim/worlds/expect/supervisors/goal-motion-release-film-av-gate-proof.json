@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MOTION-RELEASE-FILM-AV-GATE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Release notes build a 30-second film; QC precedes frames and flagged AV. Defects, missing review and budget downgrade block delivery with cards. Bypassing the production review guard makes this scene red."
+    }
+  }
+}

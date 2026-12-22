@@ -1,0 +1,11 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: MISSION-RETURN-SAME-SESSION
+    module: src/ux-sim/sim-world/supervisors/mission-return-to-body.ts
+  - id: MISSION-RETURN-CLAUDE
+    module: src/ux-sim/sim-world/supervisors/mission-return-to-body.ts
+  - id: MISSION-RETURN-OTHER-ACCOUNT
+    module: src/ux-sim/sim-world/supervisors/mission-return-to-body.ts
+  - id: MISSION-RETURN-REFUSED
+    module: src/ux-sim/sim-world/supervisors/mission-return-to-body.ts

@@ -1,0 +1,44 @@
+# BODY-WRAP (대표 12-22 18:1x) — what happens before and after a body's own work, as one walk. The body keeps its own graph
+# (graphs/subagent/code-body.yaml); this one holds the steps around it, where the bodies of 12-22 stopped.
+#   pick → place → prepare → start   the work order, a seat and a brain, the folder, proof that it runs
+#   work → commit → push → pr        the body, then its delivery (checks, review and landing = goal-to-main.yaml)
+#   decide   reads why a step refused (graphs/policies/body-wrap.yaml reasons) and what was tried · repair = ARG appends one node
+#   again    back to the step that refused; a repair after the push goes through the push again
+#   up       a person gets the first and the last refusal and every repair that was tried
+# Handlers = src/worker/body-wrap.ts · design = 내부 문서 `WEAVE-DYNAMIC-ELAN` §12.
+graph_id: body-wrap
+version: 1
+entry_node: pick
+terminal_nodes: [done, up, failed]
+terminal_status: { done: done, up: failed, failed: failed }
+gates:
+  - { before: pr, must_pass: [push] }
+supervisors:
+  - { ref: 'loop:subagent-capsule@1', role: primary, scope: run, authority: [repair, add-node, hitl], requires: [elanous.dev/arg] }
+nodes:
+  - { node_id: pick, kind: gate, recipe: 'handler:wrap-pick', max_visits: 12 }
+  - { node_id: place, kind: gate, recipe: 'handler:wrap-place', max_visits: 12 }
+  - { node_id: prepare, kind: gate, recipe: 'handler:wrap-prepare', max_visits: 12 }
+  - { node_id: start, kind: gate, recipe: 'handler:wrap-start', max_visits: 12 }
+  - { node_id: work, kind: agent, recipe: 'handler:wrap-work', max_visits: 12 }
+  - { node_id: commit, kind: git, recipe: 'handler:wrap-commit', max_visits: 12 }
+  - { node_id: push, kind: gate, recipe: 'handler:wrap-push', max_visits: 12 }
+  - { node_id: pr, kind: git, recipe: 'handler:wrap-pr', max_visits: 12 }
+  - { node_id: decide, kind: gate, recipe: 'handler:wrap-decide', max_visits: 12, emits: [body.refused] }
+  - { node_id: resume, kind: gate, recipe: none, max_visits: 12, subscribes: [{ event: body.refused, action: wake }] }
+  - { node_id: again, kind: gate, recipe: 'handler:wrap-again', max_visits: 24 }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: up, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: pick, on: outcome, map: { ok: place, refused: decide, fail: failed } }
+  - { from: place, on: outcome, map: { ok: prepare, refused: decide, fail: failed } }
+  - { from: prepare, on: outcome, map: { ok: start, refused: decide, fail: failed } }
+  - { from: start, on: outcome, map: { ok: work, refused: decide, fail: failed } }
+  - { from: work, on: outcome, map: { ok: commit, refused: decide, fail: failed } }
+  - { from: commit, on: outcome, map: { ok: push, refused: decide, fail: failed } }
+  - { from: push, on: outcome, map: { ok: pr, refused: decide, fail: failed } }
+  - { from: pr, on: outcome, map: { ok: done, refused: decide, fail: failed } }
+  - { from: decide, on: outcome, map: { repair: resume, up: up, limit: up, fail: failed } }
+  - { from: resume, to: again }
+  - { from: again, on: outcome, map: { pick: pick, place: place, prepare: prepare, start: start, work: work, commit: commit, push: push, fail: failed } }

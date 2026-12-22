@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: COORD-SENDERS-REREAD-PER-MAIL, module: src/ux-sim/sim-world/supervisors/COORD-SENDERS-REREAD-PER-MAIL.ts }

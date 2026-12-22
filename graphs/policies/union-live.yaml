@@ -8,3 +8,49 @@ checks:
   - src/kit/elan-organ/elan-organ-graph.sim.test.ts
   - src/kit/elan-organ/weave-elan-union.sim.test.ts
   - src/kit/elan-organ/retry-not-silence.test.ts
+impl:
+  live_enabled: true
+  # Which body takes which member (bodies of graphs/contracts/hetero-body.yaml code_slice). Members of one role take the list in turn.
+  # A member whose body fails goes to the next different body in its list, then to the other members of code_slice in their order.
+  member_bodies:
+    research: [child-harness]
+    make: [subagent, child-harness, mission]
+    verify: [child-harness]
+    review: [child-harness]
+  # A union ends at an open PR that the check lane lands. --land asks for more, and only for PRs that system_share_pct gives to the system.
+  land_pr: false
+  exclude_tags: [role:gate, role:test, role:release-host]
+  prefer_spots: true
+  acceptance_poll_ms: 5000
+  # Roles of one wave run at the same time. The next wave starts from their merged work.
+  waves: [[research, make], [verify], [review]]
+  max_parallel: 8
+  # Members on one brain route at a time (two codex accounts, two members each).
+  max_per_brain: 4
+  # A member that finds no room waits for it. The members that got room keep running.
+  room_wait_ms: 1800000
+  room_poll_ms: 15000
+  min_members: 5
+  min_hosts: 2
+  min_body_kinds: 2
+  # A member works up to member_minutes on its host. The captain waits longer than that, so the host can still save the work.
+  member_minutes: 130
+  timeout_ms: 9000000
+  # Per-unit subscription recovery; do not consume the implementation retry ladder.
+  quota_resumes: 1
+  quota_wait_ms: 86400000
+  attempts: 2
+  push_attempts: 3
+  verbs: [watch, research, decide, make, execute, verify, remember]
+  profile: hq
+  template: dev-mission
+  # Review uses the canonical verify verb with an independent reviewer role.
+  roles: { research: research, make: make, verify: verify, review: verify }
+  bodies: [terra-default, "hq:agy"]
+
+profiles:
+  n10-hosts3:
+    goal: M5-UNION-N10-HOSTS3
+    min_members: 10
+    min_hosts: 3
+    copies: 2

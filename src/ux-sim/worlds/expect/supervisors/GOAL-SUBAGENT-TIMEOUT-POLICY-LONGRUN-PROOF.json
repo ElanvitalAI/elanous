@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SUBAGENT-TIMEOUT-POLICY-LONGRUN-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Live body timeout policy with synthetic time, retained workspace and cancellation."
+    },
+    "supervisors/GOAL-SUBAGENT-TIMEOUT-POLICY-LONGRUN-PROOF-SILENCE": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Live body timeout policy with synthetic time, retained workspace and cancellation."
+    },
+    "supervisors/GOAL-SUBAGENT-TIMEOUT-POLICY-LONGRUN-PROOF-WALL": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Live body timeout policy with synthetic time, retained workspace and cancellation."
+    },
+    "supervisors/GOAL-SUBAGENT-TIMEOUT-POLICY-LONGRUN-PROOF-PARENT-ABORT": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Live body timeout policy with synthetic time, retained workspace and cancellation."
+    }
+  }
+}

@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: M5-HETERO-M3-PR-LAND
+    module: src/ux-sim/sim-world/land/m5-hetero-m3-pr-land.ts

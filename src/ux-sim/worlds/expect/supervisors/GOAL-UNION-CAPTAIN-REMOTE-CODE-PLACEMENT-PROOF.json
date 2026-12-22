@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-UNION-CAPTAIN-REMOTE-CODE-PLACEMENT-PROOF": {
+      "expect": "green",
+      "reason": "Five CODE units use two fleet hosts, isolated union branches and captain placement rows; host loss fences then enters member autopsy.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

@@ -68,14 +68,15 @@ async function replay(state: 'down' | 'retired' | 'ready' | 'unreadable', reason
 }
 
 for (const state of ['down', 'retired'] as const) {
-  test(`installed wave with retired panel and ${state} host closes successfully and preserves its incident`, async () => {
+  test(`installed wave with retired panel and ${state} host preserves live-seat failures and its incident`, async () => {
     const { rc, stdout, saved, history } = await replay(state);
-    expect(rc).toBe(0);
-    expect(saved.phase).toBe('done');
-    expect(saved.rows.map(r => r.result)).toEqual(['skipped-unreachable', 'updated', 'skipped-unreachable', 'skipped-unreachable']);
-    expect(stdout).toContain('Done: migrated 1 · waiting 0 · unreachable 0');
-    expect(stdout).toMatch(/\nskipped-unreachable 3 .*panel.*hand/);
-    expect(history[0]?.rows.map(r => r.ok)).toEqual([true, true, true, true]);
+    const retired = state === 'retired';
+    expect(rc).toBe(retired ? 0 : 1);
+    expect(saved.phase).toBe(retired ? 'done' : 'failed');
+    const remoteResult = retired ? 'skipped-unreachable' : 'failed';
+    expect(saved.rows.map(r => r.result)).toEqual(['skipped-unreachable', 'updated', remoteResult, remoteResult]);
+    expect(stdout).toContain(retired ? 'Done: migrated 1 · waiting 0 · unreachable 0' : 'migration refused');
+    expect(history[0]?.rows.map(r => r.ok)).toEqual([true, true, retired, retired]);
   });
 }
 

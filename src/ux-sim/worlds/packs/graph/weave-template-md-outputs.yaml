@@ -3,3 +3,4 @@ world: graph
 scenarios:
   - id: WEAVE-TEMPLATE-MD-OUTPUTS
     module: src/ux-sim/sim-world/graph/weave-template-md-outputs.ts
+    tools: [typst]

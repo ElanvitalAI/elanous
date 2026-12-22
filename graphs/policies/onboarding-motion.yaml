@@ -7,3 +7,8 @@ recipes:
   signup: [Create your account, Verify your email, Open your workspace]
   chat: [Start a new chat, Send your first message, Read the reply]
 min_width: 768
+# Reviewed generic masters in docs/samples/onboarding. Recheck all tracks before changing.
+reviewed_sha256:
+  install: 17ee9f8475d3265bed211359503c71490f861cbabadc5455398a5538c23d6dc2
+  signup: 323df6026c0323589d865a0cbfe6b0a513e2926c987bc3ab63d249f6cd0a3a48
+  chat: e41df6dab4abe39336e6a9d328374133d76f5be7c34ad2711aba2a53ba21ba31

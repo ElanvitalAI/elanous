@@ -1,0 +1,5 @@
+page: https://signin.example.test/login
+other_page: https://unrelated.example.test/login
+item: 00000000-0000-4000-8000-00000000abcd
+username: synthetic-bw-user
+password: synthetic-bw-password

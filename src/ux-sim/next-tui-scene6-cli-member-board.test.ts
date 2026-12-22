@@ -11,6 +11,7 @@ test('actual default Next CLI supplies its config-root member session to Scene 6
   const cardId = 'suggestion-scene6-cli';
   const runId = 'run-scene6-cli';
   const paths: string[] = [];
+  let toolRow = 0;
   const nexus = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch(request) {
     const path = new URL(request.url).pathname;
     paths.push(path);
@@ -54,10 +55,12 @@ test('actual default Next CLI supplies its config-root member session to Scene 6
         { label: 'approval', text: 'SCENE6-CLI 제안 적용해줘',
           until: screen => screen.includes('Plugin graph approval · Request details') && screen.includes('이 제안을 격리된 앱 복사본에 적용') },
         { label: 'done', keys: 'y', until: screen => screen.includes('Turn done') },
-        // 11-23 next TUI log view: PageUp enters «● log» with every block folded; each Tab unfolds the next level —
-        // L1 for the two plan-status blocks and the two tool rows (4 Tabs), L2 then L3 for each tool (4 more). L3 shows the result body.
-        { label: 'log navigation', keys: '\x1b[5~', until: screen => screen.includes('● log') && screen.includes('▸ tool · suggest_accept') },
-        { label: 'board receipt log', keys: '\t'.repeat(8), until: screen => screen.includes('개발 진행 보드 · 배포됨') },
+        // #39877: inspect the actual tool row in one action, independent of surrounding status blocks.
+        { label: 'log navigation', keys: '\x1b[5~', until: screen => {
+          toolRow = screen.split('\n').findIndex(line => line.includes('▸ tool · suggest_accept')) + 1;
+          return screen.includes('● log') && toolRow > 0;
+        } },
+        { label: 'board receipt log', text: () => `\x1b[<0;5;${toolRow}M\x1b[<0;5;${toolRow}m`, enter: false, until: screen => screen.includes('개발 진행 보드 · 배포됨') },
       ],
     });
     const sessionName = readdirSync(join(root, 'sessions')).find(name => name.endsWith('.jsonl'));

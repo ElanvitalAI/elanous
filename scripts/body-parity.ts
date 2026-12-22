@@ -58,6 +58,9 @@ export async function verifyBody(root: string, body: string, simulation?: { hand
   return readGraphRun('body-parity', run.runId, root);
 }
 
+// One machine is one host name: case, trailing dot and the .local/.lan suffix are spelling, not identity.
+export const hostKey = (host: string) => host.trim().toLowerCase().replace(/\.+$/, '').replace(/\.(local|lan|home)$/, '');
+
 // The coordinator only accepts live evidence. SimKit uses the same checks in its own universe.
 export function parity(root: string, ids: string[], simulation?: { coordinator: string }) {
   const coordinator = simulation?.coordinator ?? hostname();
@@ -77,10 +80,11 @@ export function parity(root: string, ids: string[], simulation?: { coordinator: 
     rows.push({ body: String(result.body), runId: run.runId, host: evidence.host.trim() as string });
   }
   const missing = bodies.filter(b => !rows.some(row => row.body === b));
-  const remote = rows.filter(row => row.host !== coordinator);
-  const hosts = [...new Set(remote.map(row => row.host))];
+  const remote = rows.filter(row => hostKey(row.host) !== hostKey(coordinator));
+  const hosts = [...new Map(remote.map(row => [hostKey(row.host), row.host])).values()];
   const remoteChild = remote.some(row => contract.doors[row.body] === 'fleet-child-harness');
-  return { ok: !missing.length && remoteChild && hosts.length >= 2, missing, hosts, remoteChild, rows };
+  const ok = !missing.length && remoteChild && hosts.length >= 2;
+  return { ok, missing, hosts, remoteChild, rows, close: `${bodies.length - missing.length}/${bodies.length} · hosts ${hosts.length}` };
 }
 
 if (import.meta.main) {

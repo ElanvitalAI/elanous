@@ -33,15 +33,15 @@ function scene() {
   return { root, deps, fire };
 }
 
-test('ledger max_children = 3 → the 4th ordinary child is deferred 3/3 (YAML says 6)', async () => {
+test('ledger max_children = 4 → two own-slot shares leave 2 → the third ordinary child is deferred 2/2 (YAML says 6)', async () => {
   const { root, deps, fire } = scene();
-  expect(deps().tickLimit).toBe(6);
-  const r = await setOpsValue({ key: 'tick-spawn.yaml#max_children', value: '3', by: 'GUARDIAN', why: 'admission scene' }, { stateRoot: root });
+  expect(deps().tickLimit).toBe(4);
+  const r = await setOpsValue({ key: 'tick-spawn.yaml#max_children', value: '4', by: 'GUARDIAN', why: 'admission scene' }, { stateRoot: root });
   expect(r.ok).toBe(true);
   const d = deps();
-  expect(d.tickLimit).toBe(3);
-  for (let i = 0; i < 3; i++) expect(await fire(d, 'ordinary-' + i)).toContainEqual(expect.objectContaining({ event: 'launched' }));
-  expect((await fire(d, 'overflow')).find(e => e.event === 'deferred')?.detail).toContain('run_concurrency.tick_spawn: 3/3 children');
+  expect(d.tickLimit).toBe(2);
+  for (let i = 0; i < 2; i++) expect(await fire(d, 'ordinary-' + i)).toContainEqual(expect.objectContaining({ event: 'launched' }));
+  expect((await fire(d, 'overflow')).find(e => e.event === 'deferred')?.detail).toContain('run_concurrency.tick_spawn: 2/2 children');
 });
 
 test('ledger share cap 0 → the judge share admits no child (deferred 0/0) while ordinary children still launch', async () => {

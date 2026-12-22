@@ -1,10 +1,11 @@
 // Real doctor and repair runner. Only the ZIP transport, 5.1 answers and unrelated OS probes are fixtures.
 import assert from 'node:assert/strict';
-import { existsSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join, win32 } from 'node:path';
 import profiles from '../../../../graphs/policies/shell-profiles.yaml';
 import { applyOnboardingFixes, buildOnboardingReport, liveOnboardingFixRunner } from '../../../cli/doctor-onboarding.js';
-import { installPwshRuntime, livePwshRuntimeDoctor, pwshRuntimeArch, pwshSignatureScript } from '../../../platform/win-pwsh-runtime.js';
+import { refuseBundledPowerShell, resolvePowerShell } from '../../../platform/win-powershell-child.cjs';
+import { installPwshRuntime, livePwshRuntimeDoctor, pwshRuntimeArch, pwshRuntimeDoctor, pwshRuntimeLock, PWSH_RUNTIME_MARKER, pwshSignatureScript } from '../../../platform/win-pwsh-runtime.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 import { universe } from './win-bundled-pwsh7-runtime.js';
 
@@ -72,5 +73,42 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       ctx.recorder.event('pwsh-bundle.repaired', { fault, arch, status: after.status });
     }
     return { ok: true };
+  },
+}, {
+  id: 'WIN-PWSH7-BUNDLED-UNRECORDED-REJECTION',
+  title: 'A desktop PowerShell whose rejection cannot be written down is not used',
+  async run(ctx) {
+    const lock = pwshRuntimeLock();
+    // The resolver joins Windows paths. Answer it from the folders the real doctor worked on.
+    const app = 'C:\\Program Files\\Elanous\\pwsh', home = 'C:\\Users\\kim\\AppData\\Local';
+    const user = win32.join(home, 'Elanous', 'runtime', lock.dir);
+    const marker = JSON.stringify({ schema: 1, version: lock.version, arch: 'x64', zipSha256: lock.arch.x64.sha256 });
+    const bundled = win32.join(app, 'pwsh.exe'), flag = win32.join(user, policy.bundled_skip);
+    const env = { LOCALAPPDATA: home, [policy.bundled_env]: app, PROCESSOR_ARCHITECTURE: 'AMD64', SystemRoot: 'C:\\Windows' };
+    const pick = (o: { env?: Record<string, string>; flag?: () => boolean; stat?: string; canRecord?: boolean } = {}) =>
+      resolvePowerShell(o.env ?? env, { probe: () => null, discovered: bundled, canRecord: () => o.canRecord ?? true, fs: {
+        existsSync: file => file === bundled || (file === flag && !!o.flag?.()),
+        readFileSync: file => { if (file !== win32.join(app, PWSH_RUNTIME_MARKER)) throw new Error('ENOENT'); return marker; },
+        statSync: () => { throw Object.assign(new Error('no'), { code: o.stat ?? 'ENOENT' }); },
+      } }).file === bundled;
+    const wrong: string[] = [];
+    const see = (name: string, used: boolean, want: boolean) => { ctx.recorder.event('pwsh-bundle.used', { name, used }); if (used !== want) wrong.push(`${name}: used=${used}`); };
+
+    refuseBundledPowerShell(app, false); // each run is a new process: no earlier answer from the doctor
+    see('healthy', pick(), true);
+    see('user folder not writable', pick({ canRecord: false }), false);
+    see('flag not readable', pick({ stat: 'EACCES' }), false);
+    const { LOCALAPPDATA: _none, ...homeless } = env;
+    see('no LOCALAPPDATA', pick({ env: homeless }), false);
+
+    // The real doctor on a changed bundle, with a file where the user runtime folder should be: the flag cannot be written.
+    const blocked = join(ctx.universeRoot, 'blocked');
+    writeFileSync(blocked, 'a file, not a folder');
+    const seen = pwshRuntimeDoctor(env, { root: join(blocked, 'pwsh'), arch: 'x64', lock, baseline: () => ({ ok: true }) });
+    see('rejected, flag not written', pick(), false);
+    if (seen.status !== 'needs-app-folder') wrong.push(`doctor said ${seen.status}`);
+    assert.equal(readFileSync(blocked, 'utf8'), 'a file, not a folder');
+
+    return wrong.length ? simWorldFailure(wrong.join(' · ')) : { ok: true };
   },
 }];

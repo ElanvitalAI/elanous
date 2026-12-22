@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { catchTick } from '../../../kit/director-catch/live.js';
-import { appendJsonl, writeJsonAtomic } from '../../../kit/homeostasis/ledger.js';
+import { appendJsonl, readJson, writeJsonAtomic } from '../../../kit/homeostasis/ledger.js';
 import { readTriggerDecl } from '../../../loops/trigger-declaration.js';
 
 const roots: string[] = [];
@@ -33,7 +33,8 @@ function scene() {
     io.snapshot = { at: now + offset * minute, count: prs };
     return catchTick(root, io.snapshot.at, io);
   };
-  return { root, event, main, io, calls, tick, slow: () => count--, refuse: (v: boolean) => refused = v };
+  const episodes = () => Object.values(readJson<any>(join(root, 'loop-agents/fed-auditor/catch/heal.json')).episodes) as any[];
+  return { root, event, main, io, calls, tick, episodes, slow: () => count--, refuse: (v: boolean) => refused = v };
 }
 
 test('HQ graph runs FED-AUDITOR on the ops period. Quiet and exact thresholds stay silent', () => {
@@ -51,7 +52,7 @@ test('HQ graph runs FED-AUDITOR on the ops period. Quiet and exact thresholds st
   expect(s.calls).toEqual([]);
 });
 
-test('five landing incidents reach the inbox on the first tick, once across restart', () => {
+test('five landing findings become incidents; known recipes dispatch once and missing recipes request an owner', () => {
   const s = scene();
   s.slow();
   s.event('green-intake', { pr: 7, head, at: iso(-16) });
@@ -61,9 +62,11 @@ test('five landing incidents reach the inbox on the first tick, once across rest
   s.event('check', { verdict: 'unmeasured' });
   s.event('serve-done', { requeued: [1, 2, 3, 4] });
   s.tick();
-  expect(s.calls.map(a => a[2]).sort()).toEqual(['Batch requeue', 'Landing rate below target', 'Receipt regate spike', 'Train stalled', 'Unmeasured train checks']);
+  expect(s.calls.map(a => a[2]).sort()).toEqual(['Train stalled']);
+  expect(s.episodes().find(e => e.line === 'Landing rate below target')).toMatchObject({ owner: 'TRAIN-MANAGER', status: 'open', dispatched: true });
+  expect(s.episodes().filter(e => e.status === 'unhealable').map(e => e.line).sort()).toEqual(['Batch requeue', 'Receipt regate spike', 'Unmeasured train checks']);
   s.tick(3);
-  expect(s.calls).toHaveLength(5);
+  expect(s.calls).toHaveLength(1);
   for (const a of s.calls) expect([a[0], a[1], a[4], a[8]]).toEqual(['fail', 'submit', 'loop', 'FED-AUDITOR']);
 });
 
@@ -77,16 +80,18 @@ test('host disagreement, stale status, lane loss, growth and overdue organ. Dige
   s.main(-30); s.tick(-30);
   s.calls.length = 0;
   for (const [host, verdict] of [['left', 'green'], ['right', 'red']])
-    s.event('shard-attempt', { carsKey: JSON.stringify([[7, head]]), shard: 'tsc', host, verdict });
+    s.event('shard-attempt', { carsKey: JSON.stringify([[7, head]]), main: 'm1', shard: 'tsc', host, verdict }); // finishShard names the main it measured
   s.io.hosts = lane => lane === 'pregate' ? ['left'] : ['left', 'right'];
   const audit = join(s.root, 'elan/organs/op/landing-audit.jsonl');
   appendJsonl(audit, { at: iso(-121) });
   utimesSync(audit, new Date(iso(-121)), new Date(iso(-121)));
   s.tick(0, 32);
-  expect(s.calls.filter(a => a[0] === 'fail').map(a => a[2]).sort()).toEqual(['Gate capacity low', 'Host environment suspected', 'Main status stale', 'Open PR growth', 'Organ tick stale']);
+  expect(s.calls.filter(a => a[0] === 'fail').map(a => a[2]).sort()).toEqual(['Main status stale']);
+  expect(s.episodes().find(e => e.line === 'Gate capacity low').status).toBe('approval');
+  expect(s.episodes().filter(e => e.status === 'unhealable').map(e => e.line)).toEqual(expect.arrayContaining(['Host environment suspected', 'Open PR growth', 'Organ tick stale']));
   expect(s.calls.filter(a => a[0] === 'notify').map(a => a[2])).toEqual(['op-report']);
   s.tick(3, 32);
-  expect(s.calls).toHaveLength(6);
+  expect(s.calls).toHaveLength(2);
 });
 
 test('retry refused doors, immediate OP only for current RED, cost and CEO decisions', () => {
@@ -99,13 +104,32 @@ test('retry refused doors, immediate OP only for current RED, cost and CEO decis
   expect(s.tick(3).outcome).toBe('ok');
   s.tick(6);
   expect(s.calls.filter(a => a[0] === 'notify').map(a => a[3])).toEqual(['Main RED ' + head, 'Cost approval required bill', 'CEO decision required approval']);
-  expect(s.calls.filter(a => a[0] === 'fail')).toHaveLength(1);
+  expect(s.calls.filter(a => a[0] === 'fail')).toHaveLength(0);
+  expect(s.episodes().find(e => e.line === 'Main RED').rung).toBe(1);
+});
+
+test('WATCH-SECOND-ROUTE: a notify without an answer goes to the Director mailbox; the tick fails only when both routes do', () => {
+  const s = scene();
+  s.main(0, { status: 'red', redSince: iso(-1), failingChecks: ['test'] });
+  const door = s.io.door; let mail = 0 as number | null;
+  s.io.door = (args) => { door(args); return { rc: args[0] === 'notify' ? null : args[0] === 'msg' ? mail : 0, out: '' } as { rc: number; out: string }; };
+  expect(s.tick().outcome).toBe('ok');
+  const posts = s.calls.filter(a => a[0] === 'msg');
+  expect(posts.map(a => a[a.indexOf('--to') + 1])).toContain('DIRECTOR');
+  expect(posts[0]!.at(-1)).toBe('Main RED ' + head);
+  const t = scene();
+  t.main(0, { status: 'red', redSince: iso(-1), failingChecks: ['test'] });
+  mail = 2; t.io.door = s.io.door;
+  const failed = t.tick();
+  expect(failed.outcome).toBe('fail');
+  expect(failed.reason).toContain('no answer in');
+  expect(failed.reason).toContain('mail rc 2');
 });
 
 test('a green retry of one car does not contradict a red batch on another host', () => {
   const s = scene();
   const attempt = (host: string, verdict: string, cars: [number, string][]) =>
-    s.event('shard-attempt', { carsKey: JSON.stringify(cars), shard: 'tsc', host, verdict });
+    s.event('shard-attempt', { carsKey: JSON.stringify(cars), main: 'm1', shard: 'tsc', host, verdict });
   attempt('spot', 'red', [[7, head], [8, 'b']]);
   attempt('fixed', 'green', [[7, head]]);
   attempt('fixed', 'green', [[7, head], [8, 'c']]);
@@ -113,5 +137,23 @@ test('a green retry of one car does not contradict a red batch on another host',
   expect(s.calls).toEqual([]);
   attempt('fixed', 'green', [[7, head], [8, 'b']]);
   s.tick();
-  expect(s.calls.map(a => a[6])).toEqual(['7@' + head + '/tsc', '8@b/tsc']);
+  expect(s.episodes().filter(e => e.line === 'Host environment suspected').map(e => e.ref)).toEqual(['7@' + head + '/tsc', '8@b/tsc']);
+});
+
+test('individual landings and parked queue lines do not fire Train stalled (FAIL-STRUCT-97F3B4A70EC83C3C7335-13)', () => {
+  const s = scene();
+  s.event('green-intake', { pr: 7, head, at: iso(-20) });
+  s.event('green-intake', { pr: 8, head, at: iso(-20) });
+  appendJsonl(join(s.root, 'land-graph/train.jsonl'), { at: iso(-5), event: 'individual.landed', lane: 'individual', pr: 7, head });
+  mkdirSync(join(s.root, 'land-graph/train'), { recursive: true });
+  writeFileSync(join(s.root, 'land-graph/train/hq-lane.queue'), '8|p1 green-intake\n');
+  s.tick();
+  expect(s.calls.filter(a => a[2] === 'Train stalled')).toEqual([]);
+
+  const parked = scene();
+  parked.event('green-intake', { pr: 9, head, at: iso(-20) });
+  mkdirSync(join(parked.root, 'land-graph/train'), { recursive: true });
+  writeFileSync(join(parked.root, 'land-graph/train/hq-lane.queue'), '9|p1 green-intake · parked: review-required\n');
+  parked.tick();
+  expect(parked.calls.filter(a => a[2] === 'Train stalled')).toEqual([]);
 });

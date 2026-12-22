@@ -44,7 +44,8 @@ test('dispatch refreshes scoped cell ranks and ignores stale versions, closed ce
     addItem(version, { id: 'RANKED-P1', title: 'Earlier rank', priority: 'P1', doneCriterion: 'pregate green' });
     addItem(version, { id: 'BOARD-P0', title: 'Later rank', priority: 'P0', doneCriterion: 'pregate green' });
     writeRoster(root, { version, cells: ['CLOSED-CELL', 'OPEN-CELL', 'RANKED-P1', 'BOARD-P0'], by: 'OP', nowMs: now });
-    pass(8);
+    // one tick starts a bounded number (job-kinds admission.new_per_tick): the order holds across ticks
+    for (let tick = 0; tick < 8 && launched.length < 8; tick++) pass(8);
     expect(launched).toEqual(['6', '8', '5', '7', '1', '2', '3', '4']);
   } finally {
     resetElanousConfigDir();

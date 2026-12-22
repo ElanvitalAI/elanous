@@ -8,7 +8,7 @@
 //          판단 근거 = graphs/policies/work-pull.yaml `stimulus.supply_hole` + cellStimulus (deterministic, 0 LLM) ·
 //          수복과 인계 = kit/incident ladder climbs on expired clock; resolving closes the case when a hand claims/closes the cell.
 import type { BoardCell } from '../../steward/space/work-next.js';
-import { raise, readIncidents, resolve, type Incident, type IncidentIo, type IncidentNotice, type RaiseResult } from '../incident/index.js';
+import { raiseAll, readIncidents, resolve, type Incident, type IncidentIo, type IncidentNotice, type RaiseResult } from '../incident/index.js';
 import type { SeatRolesPolicy } from '../seat-area/index.js';
 import { cellAreaOf, cellStimulus, type StimulusPolicy } from './stimulus.js';
 import { predecessorsSatisfied } from './predecessors.js';
@@ -136,17 +136,17 @@ function syncSupplyHoleIncidentsCore(
   const notices: IncidentNotice[] = [];
   const activeKeys = new Set<string>();
 
-  for (const hole of holes) {
-    activeKeys.add(hole.key);
-    const res = raise(io, {
-      key: hole.key,
-      owner: hole.owner,
-      severity: policy.supplyHole.severity,
-      clockMin: policy.supplyHole.clockMin,
-      by: policy.supplyHole.detector,
-      detail: hole.detail,
-      refs: [`cell:${hole.cellId}`],
-    }, now);
+  for (const hole of holes) activeKeys.add(hole.key);
+  const results = raiseAll(io, holes.map(hole => ({
+    key: hole.key,
+    owner: hole.owner,
+    severity: policy.supplyHole.severity,
+    clockMin: policy.supplyHole.clockMin,
+    by: policy.supplyHole.detector,
+    detail: hole.detail,
+    refs: [`cell:${hole.cellId}`],
+  })), now);
+  for (const res of results) {
     if (res.outcome === 'opened') opened.push(res);
     else if (res.outcome === 'merged') merged.push(res);
     for (const n of res.notices) notices.push(n);

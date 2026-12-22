@@ -16,8 +16,9 @@ import { appendRxOnce, loadElanLedgerPolicy, rxPath, rxRow } from '../elan-ledge
 import { convergeSnapshotPath } from '../hand-spawn/converge-tick.js';
 import type { BrainHealth } from '../hand-spawn/spawn-health.js';
 import { councilMinutes, tableLine, type MinutesRow, type StageCapacityPolicy, type StageTable } from './index.js';
-import { meterBase, loadStageCapacity, readLatestTable, stageCapacityHome, stageCapacityTick, type DoctorBase } from './live.js';
+import { liaisonOwner, meterBase, loadStageCapacity, readLatestTable, stageCapacityHome, stageCapacityTick, type DoctorBase } from './live.js';
 import { liveOutput } from './output.js';
+import { failureOpenKpi } from '../failure-inbox/numbers.js';
 
 const MIN = 60_000; // not-policy: unit conversion
 
@@ -106,10 +107,17 @@ export async function runCapacityCouncil(context: CouncilContext, io: CouncilIo 
     const nowMs = io.now();
     if (op === 'gather') {
       const last = lastMeetingAt(root);
-      const due = last === null || nowMs - last >= (policy.council.everyMin - policy.council.slackMin) * MIN;
+      const failureKpi = failureOpenKpi(root, nowMs);
+      let previousSubjects: string[] = [];
+      if (last !== null) {
+        const previous = JSON.parse(readFileSync(join(home, 'last-tick.json'), 'utf8'));
+        previousSubjects = previous.failureKpi?.subjects ?? [];
+      }
+      const failureSummons = failureKpi.breached && failureKpi.subjects.some(id => !previousSubjects.includes(id));
+      const due = failureSummons || last === null || nowMs - last >= (policy.council.everyMin - policy.council.slackMin) * MIN;
       // CAPACITY-COUNCIL-SKIP-GOAL: every tick (meeting or not) touches checked.json — the trigger goal — so an hourly window that
       // only finds the 2h meeting not yet due is done, not «missed» (12-21 09:23Z false council incident).
-      writeFileSync(join(home, 'checked.json'), JSON.stringify({ at: new Date(nowMs).toISOString(), due: due ? 1 : 0, last: last === null ? null : new Date(last).toISOString() }));
+      writeFileSync(join(home, 'checked.json'), JSON.stringify({ at: new Date(nowMs).toISOString(), due: due ? 1 : 0, failureKpi, failureSummons, last: last === null ? null : new Date(last).toISOString() }));
       if (!due) return { outcome: 'ok', due: 0, line: `직전 회의 ${Math.round((nowMs - last!) / MIN)}분 전 — 주기 ${policy.council.everyMin}분 안` };
       const saved = readLatestTable(root, nowMs, policy.council.tableMaxAgeMin);
       let table = saved?.stages.every(s => s.lever) ? saved : stageCapacityTick(root, nowMs, io.landTarget(), { ...io.doctorBase(root), output: io.output }, policy);
@@ -122,13 +130,23 @@ export async function runCapacityCouncil(context: CouncilContext, io: CouncilIo 
           table = { ...table, requests: [...table.requests, ...extra.map((r: {stage:string;why:string}) => ({ ...r, kind:'resource', to:policy.requests.resourceTo }))] };
         }
       } catch (error) { console.error('Flow demand unavailable',error); }
-      writeFileSync(join(home, 'agenda.json'), JSON.stringify({ at: new Date(nowMs).toISOString(), chair: policy.council.chair, attendees: policy.council.attendees, agenda: policy.council.agenda, ...handHealth(root, nowMs, policy), table }));
+      writeFileSync(join(home, 'agenda.json'), JSON.stringify({ at: new Date(nowMs).toISOString(), chair: policy.council.chair, attendees: policy.council.attendees, agenda: policy.council.agenda, failureKpi, failureSummons, ...handHealth(root, nowMs, policy), table }));
       return { outcome: 'ok', due: 1, red_stages: table.stages.filter(s => s.red).length, front: table.verdict.front ?? '', line: tableLine(table) };
     }
-    const agenda = JSON.parse(readFileSync(join(home, 'agenda.json'), 'utf8')) as { at: string; table: StageTable; observedAt?: string; brains?: Record<string, BrainHealth> };
+    const agenda = JSON.parse(readFileSync(join(home, 'agenda.json'), 'utf8')) as { at: string; table: StageTable; failureKpi?: ReturnType<typeof failureOpenKpi>; observedAt?: string; brains?: Record<string, BrainHealth> };
     if (op === 'act') {
       const meetingMs = Date.parse(agenda.at);
       const rows = councilMinutes(agenda.table, policy, meetingMs);
+      if (agenda.failureKpi?.breached) {
+        const k = agenda.failureKpi;
+        const owner = liaisonOwner('failure-inbox');
+        if (!owner) throw new Error('Failure inbox owner unavailable');
+        rows.push({ key: `failure:${k.kpi}`, stage: null, owner, next: [policy.owner],
+          cause: `${k.kpi}: ${k.value} > ${k.target}`, subject: k.subjects,
+          action: 'Convene recovery triage for overdue failures; record a repair owner and closure evidence',
+          kpi: k.kpi, due: new Date(meetingMs + policy.council.dueMin * MIN).toISOString(),
+          verify: `probe:file:stage-capacity/council/checked.json#failureKpi.value<=${k.target}` });
+      }
       for (const [brain, health] of Object.entries(agenda.brains ?? {})) {
         if (!health.violated) continue;
         rows.push({ key: `zero-hands:${brain}`, stage: 'hands', owner: policy.requests.resourceTo, next: [policy.owner],
@@ -143,12 +161,13 @@ export async function runCapacityCouncil(context: CouncilContext, io: CouncilIo 
     if (op === 'minutes') {
       const act = context.outputs.act ?? {};
       const coverage = closeAgenda(root, policy.council.chair, agenda.at, agenda.table, (act.orders ?? []) as Order[]);
-      const row = { ...coverage, at: agenda.at, chair: policy.council.chair, attendees: policy.council.attendees, agenda: policy.council.agenda,
-        line: tableLine(agenda.table) + "\n" + coverage.failures.line, front: agenda.table.verdict.front, verdict: agenda.table.verdict.state,
+      const row = { ...coverage, failureKpi: agenda.failureKpi, at: agenda.at, chair: policy.council.chair, attendees: policy.council.attendees, agenda: policy.council.agenda,
+        line: tableLine(agenda.table) + "\n" + coverage.failures.line +
+          (agenda.failureKpi ? `\n${agenda.failureKpi.kpi}: ${agenda.failureKpi.value} (target <= ${agenda.failureKpi.target})` : ''), front: agenda.table.verdict.front, verdict: agenda.table.verdict.state,
         brains: agenda.brains, rates: agenda.table.rates, organs_breached: agenda.table.organs.filter(o => o.breached).map(o => `${o.actor}.${o.kpi}`),
         requests: agenda.table.requests, opened: act.opened ?? [], rows: act.rows || coverage.decisions.length };
       appendFileSync(join(home, 'minutes.jsonl'), `${JSON.stringify(row)}\n`);
-      writeFileSync(join(home, 'last-tick.json'), JSON.stringify({ ...coverage, at: row.at, line: row.line, front: row.front, opened: row.opened }));
+      writeFileSync(join(home, 'last-tick.json'), JSON.stringify({ ...coverage, failureKpi: row.failureKpi, at: row.at, line: row.line, front: row.front, opened: row.opened }));
       return { outcome: 'ok', minutes: row.line };
     }
     throw new Error(`capacity council: unknown operation ${op}`);

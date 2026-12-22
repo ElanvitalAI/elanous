@@ -55,7 +55,7 @@ test('an id with a ledger on disk or a claim is skipped · a claim is never reus
 test('a step that ends on a failure stage carries its cause into the node result (no «failed without a diagnostic»)', async () => {
   const root = tmp('si-diag-');
   const result = await driveSiPipeline({
-    engine: 'graph', runId: 'diag-1', graphStateRoot: root,
+    runId: 'diag-1', graphStateRoot: root,
     hasMainSync: () => false,
     reworkStep: async () => 'implement',
     implementStep: async () => 'aborted',

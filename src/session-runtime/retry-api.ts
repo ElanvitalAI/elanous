@@ -237,7 +237,10 @@ export async function fetchApiWithRetry(
         debug.log('llm.retry', 'abort', { provider: opts.provider, status: err.status, attempt, reason: 'provider-terminal-limit' });
         throw err;
       }
-      if (err instanceof ApiHttpError && err.status === 400 && opts.provider !== 'codex') {
+      // Upstream failures are transient even when OpenRouter wraps them in HTTP 400.
+      const openRouterUpstreamError = opts.provider === 'openrouter' && err instanceof ApiHttpError
+        && /Provider returned error/i.test(err.bodyText);
+      if (err instanceof ApiHttpError && err.status === 400 && opts.provider !== 'codex' && !openRouterUpstreamError) {
         debug.log('llm.retry', 'abort', { provider: opts.provider, status: 400, reason: 'non-retryable-format-error' });
         throw err;
       }
@@ -249,8 +252,7 @@ export async function fetchApiWithRetry(
       const retryAfter = err instanceof ApiHttpError ? err.retryAfter : undefined;
       // OpenRouter may report an upstream transient as a non-5xx HTTP status.
       // Keep the original status/error for callers, but classify this specific body as retryable.
-      const policyError = opts.provider === 'openrouter' && err instanceof ApiHttpError
-        && /Provider returned error/i.test(err.bodyText)
+      const policyError = openRouterUpstreamError
         ? Object.assign(new Error(err.message), { code: '503' }) : err;
       const decision = decideRetry(policyError, {
         attempt,

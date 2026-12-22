@@ -90,6 +90,7 @@ export async function proveBrowserPaneParts(record: (part: string) => void): Pro
   });
   const win = new Window();
   const electron = {
+    dialog: { showMessageBox: async () => ({ response: 1 }) },
     WebContentsView: class extends Container {
       webContents = new Contents();
       constructor() { super(); views.push(this); }
@@ -188,7 +189,7 @@ export async function proveBrowserPaneParts(record: (part: string) => void): Pro
     record('extensions');
 
     const item = Object.assign(new EventEmitter(), { getFilename: () => 'report.txt', setSavePath() {} });
-    session.emit('will-download', {}, item);
+    session.emit('will-download', { preventDefault() {} }, item, page.webContents);
     const downloads = () => pane.menuTemplate().find((row) => row.label === 'Downloads')?.submenu;
     const pending = downloads()?.find((row) => row.label === 'report.txt — downloading');
     assert.equal(pending?.enabled, false);

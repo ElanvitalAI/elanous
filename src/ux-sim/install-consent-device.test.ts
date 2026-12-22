@@ -9,10 +9,12 @@ test('install consent device runs the real installer refusal, e2e helper, and ve
   expect(result.verify.installerArgs).toContain('--yes');
   expect(result.e2e.installerArgs).toContain('--no-setup');
   expect(result.verify.installerArgs).toContain('--no-setup');
-  expect(INSTALL_DETERMINISTIC_SMOKE_TESTS).toEqual([
+  expect<readonly string[]>(INSTALL_DETERMINISTIC_SMOKE_TESTS).toEqual([
     'installs a working elanous and records nonempty metadata without leaving its isolated home',
     'preserves the first installation startup file across a real reinstallation',
     'does not shadow a foreign eln earlier on PATH',
+    'headless fresh install starts web first-run without requiring /dev/tty',
+    '--no-setup: a fresh headless install does not start setup',
   ]);
   expect(INSTALL_DETERMINISTIC_SMOKE_TESTS.every((name) => shouldRunInstallTest(name, 'deterministic'))).toBe(true);
   expect(shouldRunInstallTest('release installer uses the first-run bootstrap command', 'deterministic')).toBe(false);

@@ -17,11 +17,11 @@
 // Undo: when nothing was edited since the setup the original bytes come back exactly (the file was absent → absent again);
 // otherwise only what the setup added is taken out.
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, copyFileSync, existsSync, ftruncateSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { regenerateManagedBlock, removeManagedBlock } from '../../codex-config/managed-block.js';
-import { ownerOnly } from './owner-only.js';
+import { ownerOnly, ownerOnlyAsync } from './owner-only.js';
 export { parseWhoamiSid, windowsOwnerOnlyArgs } from './owner-only.js';
 
 export interface ClassLlmSetup { provider: string; apiBase: string; providerId: string; profile: string; envKey: string; model: string; wireApi: string; key: string; limit?: string; expiresAt?: string }
@@ -78,41 +78,110 @@ export function codexConfigWithClass(existing: string, s: Pick<ClassLlmSetup, 'p
   const firstTable = lines.findIndex((l) => /^\s*\[/.test(l));
   const head = firstTable === -1 ? lines.length : firstTable;
   for (let i = 0; i < head; i++) if (/^\s*(model_provider|model|profile)\s*=/.test(lines[i]!)) lines[i] = `${PREV_TAG}${lines[i]}`;
-  const ours = [`model_provider = ${q(s.providerId)} ${PROFILE_TAG}`, `model = ${q(s.model)} ${PROFILE_TAG}`];
-  return regenerateManagedBlock(bom + [...ours, ...lines].join('\n'), body, markers).content;
+  return regenerateManagedBlock(bom + [...classLines(s), ...lines].join('\n'), body, markers).content;
 }
 
-/** The config text with everything the class setup added taken out (a parked `profile =` comes back). */
-export function codexConfigWithoutClass(existing: string): string {
-  const stripped = removeManagedBlock(existing, markers).content;
-  const lines = stripped.split('\n').filter((l) => !l.endsWith(` ${PROFILE_TAG}`)).map((l) => (l.startsWith(PREV_TAG) ? l.slice(PREV_TAG.length) : l));
-  return lines.join('\n');
+/** The two lines the setup puts at the top. The state file keeps them, so the undo can tell them from the person's own. */
+const classLines = (s: Pick<ClassLlmSetup, 'providerId' | 'model'>) => [`model_provider = ${q(s.providerId)} ${PROFILE_TAG}`, `model = ${q(s.model)} ${PROFILE_TAG}`];
+const hasLine = (text: string, marker: string) => text.split('\n').some((l) => l.trimEnd() === marker);
+/** A line the setup writes inside its section. */
+const OUR_SECTION_LINE = /^(?:\[model_providers\.[^\]]+\]|name = "Class credit \(via Elanous\)"|(?:base_url|env_key|wire_api) = ".*")$/;
+/** Someone's own key inside our provider table: it cannot stay live once the table is gone, so it stays as a comment. */
+const KEPT_TAG = '# kept from the class code section # ';
+
+/** Take our section out. Lines someone wrote inside it stay, and a missing end marker never takes the lines after it. */
+function withoutSection(text: string): string {
+  while (hasLine(text, START)) {
+    const lines = text.split('\n');
+    const start = lines.findIndex((l) => l.trimEnd() === START);
+    const stop = lines.findIndex((l, i) => i > start && (l.trimEnd() === END || l.trimEnd() === START));
+    const closed = stop !== -1 && lines[stop]!.trimEnd() === END;
+    const until = stop === -1 ? lines.length : stop;
+    const body = lines.slice(start + 1, until);
+    // our own section, untouched: the shared cutter also takes the blank line it added
+    if (closed && body.every((l) => OUR_SECTION_LINE.test(l.trimEnd())) && text.indexOf(END) > text.indexOf(START)) {
+      text = removeManagedBlock(text, markers).content;
+      continue;
+    }
+    let inOurTable = true;
+    const kept = body.flatMap((l) => {
+      const ours = OUR_SECTION_LINE.test(l.trimEnd());
+      if (/^\s*\[/.test(l)) inOurTable = ours;
+      if (!inOurTable || !l.trim() || /^\s*#/.test(l)) return [l];
+      return ours ? [] : [`${KEPT_TAG}${l}`];
+    });
+    lines.splice(start, until - start + (closed ? 1 : 0), ...kept);
+    text = lines.join('\n');
+  }
+  return text;
+}
+
+/**
+ * The config text with everything the class setup added taken out (a parked `model =` / `profile =` comes back).
+ * The tag alone does not make a line ours: a file can hold an older tagged line that the person kept. `written` = the lines the
+ * setup recorded; without a record, the first live tagged line of each name above the first table, and only next to our own marks.
+ */
+export function codexConfigWithoutClass(existing: string, written?: readonly string[]): string {
+  const bom = existing.startsWith(BOM) ? BOM : '';
+  const text = existing.slice(bom.length);
+  const marked = hasLine(text, START) || text.split('\n').some((l) => l.startsWith(PREV_TAG));
+  if (!marked && !written) return existing;
+  const lines = withoutSection(text).split('\n');
+  const table = lines.findIndex((l) => /^\s*\[/.test(l));
+  for (const [i, name] of ['model_provider', 'model'].entries()) {
+    const at = lines.findIndex((l, n) => (written ? l.trimEnd() === written[i]
+      : (table === -1 || n < table) && l.startsWith(`${name} = `) && l.trimEnd().endsWith(` ${PROFILE_TAG}`)));
+    if (at !== -1) lines[at] = '\0';
+  }
+  const rest = lines.filter((l) => l !== '\0');
+  // A name the person set again after the setup wins. Their earlier line stays parked: the same key twice is not valid TOML.
+  const head = rest.findIndex((l) => /^\s*\[/.test(l));
+  const live = new Set(rest.slice(0, head === -1 ? rest.length : head).map((l) => /^\s*(model_provider|model|profile)\s*=/.exec(l)?.[1]));
+  return bom + rest.map((l) => {
+    const parked = l.startsWith(PREV_TAG) ? l.slice(PREV_TAG.length) : null;
+    return parked === null || live.has(/^\s*(model_provider|model|profile)\s*=/.exec(parked)?.[1] ?? '') ? l : parked;
+  }).join('\n');
 }
 
 const ENV_START = '# managed by elanous — class code key (`eln grant codex --undo` removes it)';
 const ENV_END = '# end elanous class code key';
-const envMarkers = { startMarker: ENV_START, endMarker: ENV_END };
 
 /** Write-then-rename. `protect` runs on the still-empty temp file, so the text (maybe a key) never sits in a readable file; on
  *  NTFS a rename in the same folder keeps the temp file's ACL. Windows: an antivirus / indexer holding the target briefly → retry. */
 function writeAtomic(path: string, text: string, protect?: (p: string) => void): void {
-  mkdirSync(dirname(path), { recursive: true });
-  const tmp = `${path}.${process.pid}.eln-tmp`;
-  writeFileSync(tmp, '', { mode: 0o600 });
+  const tmp = emptyTemp(path);
   try {
     protect?.(tmp);
-    writeFileSync(tmp, text, { mode: 0o600 });
-    for (let i = 0; ; i++) {
-      try { renameSync(tmp, path); break; } catch (e) {
-        const code = (e as NodeJS.ErrnoException)?.code;
-        if (i >= 20 || (code !== 'EPERM' && code !== 'EBUSY' && code !== 'EACCES')) throw e; // 출처: 내부 문서 `COMPUTE-GRANT` §9c — ~1 s
-        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
-      }
-    }
+    fillAndSwap(tmp, path, text);
   } catch (e) { rmSync(tmp, { force: true }); throw e; }
 }
+/** The same for the calls that run in the desktop's own process: the wait for the Windows access tools leaves the window alive. */
+async function writeKeyAtomic(path: string, text: string, protect: (p: string) => void | Promise<void>): Promise<void> {
+  const tmp = emptyTemp(path, true);
+  try {
+    await protect(tmp);
+    fillAndSwap(tmp, path, text);
+  } catch (e) { rmSync(tmp, { force: true }); throw e; }
+}
+let temps = 0;
+function emptyTemp(path: string, waits = false): string {
+  mkdirSync(dirname(path), { recursive: true });
+  const tmp = `${path}.${process.pid}${waits ? `.${++temps}` : ''}.eln-tmp`; // a file kept over a wait is never another writer's
+  writeFileSync(tmp, '', { mode: 0o600 });
+  return tmp;
+}
+function fillAndSwap(tmp: string, path: string, text: string): void {
+  writeFileSync(tmp, text, { mode: 0o600 });
+  for (let i = 0; ; i++) {
+    try { renameSync(tmp, path); break; } catch (e) {
+      const code = (e as NodeJS.ErrnoException)?.code;
+      if (i >= 20 || (code !== 'EPERM' && code !== 'EBUSY' && code !== 'EACCES')) throw e; // 출처: 내부 문서 `COMPUTE-GRANT` §9c — ~1 s
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+    }
+  }
+}
 
-interface ClassState { v: 1; /** the code (grant) whose benefit this setup is — only it may undo it */ owner?: string; config: { original: 'absent' | 'unknown' | string; written: string } | null; env: { original: 'absent' | 'unknown' | { len: number; sha: string }; written: string } | null }
+interface ClassState { v: 1; /** the code (grant) whose benefit this setup is — only it may undo it */ owner?: string; config: { original: 'absent' | 'unknown' | string; written: string; /** the two top lines we wrote */ lines?: string[] } | null; env: { original: 'absent' | 'unknown' | { len: number; sha: string }; written: string; /** the key's name */ name?: string } | null }
 function readClassState(path: string): ClassState | null {
   try { const s = JSON.parse(readFileSync(path, 'utf8')) as ClassState; return s?.v === 1 ? s : null; } catch { return null; }
 }
@@ -121,23 +190,46 @@ const readOrNull = (path: string): string | null => {
 };
 
 /** Point Codex desktop at the class key. The person's config is kept next to it (`.eln-class-backup`) and put back on undo. */
-export async function applyClassLlm(s: ClassLlmSetup, deps: CodexSetupDeps, owner?: string): Promise<{ ok: boolean; configPath: string; envSet: boolean; envPath: string; detail?: string }> {
+export function applyClassLlm(s: ClassLlmSetup, deps: CodexSetupDeps, owner?: string): Promise<{ ok: boolean; configPath: string; envSet: boolean; envPath: string; detail?: string }> {
+  return inTurn(codexConfigPath(deps.home, deps.env), () => applyInTurn(s, deps, owner));
+}
+/** One setup or undo of a Codex folder at a time in this process, in the order asked: a disconnect pressed during a setup runs after it. */
+const turns = new Map<string, Promise<unknown>>();
+function inTurn<T>(folder: string, body: () => Promise<T>): Promise<T> {
+  const mine = (turns.get(folder) ?? Promise.resolve()).then(body, body);
+  turns.set(folder, mine);
+  const done = () => { if (turns.get(folder) === mine) turns.delete(folder); };
+  mine.then(done, done);
+  return mine;
+}
+async function applyInTurn(s: ClassLlmSetup, deps: CodexSetupDeps, owner?: string): ReturnType<typeof applyClassLlm> {
   const path = codexConfigPath(deps.home, deps.env);
   const envPath = codexEnvPath(deps.home, deps.env);
   const statePath = codexClassStatePath(deps.home, deps.env);
-  const protect = deps.protect ?? ownerOnly(deps.platform);
+  const protect = deps.protect ?? ownerOnlyAsync(deps.platform);
   const fail = (detail: string) => ({ ok: false, configPath: path, envSet: false, envPath, detail });
   const homeProblem = codexHomeProblem(deps.env);
   if (homeProblem) return fail(homeProblem);
+  // Wait for the access tools first, on an empty file: everything read below is then written without another wait in between.
+  let ready: string;
+  try { ready = emptyTemp(envPath, true); } catch (e) { return fail(`could not write ${envPath}: ${String((e as Error)?.message ?? e)}`); }
+  try {
+    await protect(ready);
+    return await applyReady();
+  } catch (e) { return fail(`could not write ${s.envKey} to ${envPath}: ${String((e as Error)?.message ?? e).replaceAll(s.key, '[key]')}`); }
+  finally { rmSync(ready, { force: true }); }
+
+  async function applyReady(): ReturnType<typeof applyClassLlm> {
   let existing: string | null;
   try { existing = readOrNull(path); } catch { return fail(`cannot read ${path}`); }
   const prior = readClassState(statePath);
   const backup = `${path}.eln-class-backup`;
   // the original = what is there before our first setup (a second redeem keeps the first original)
-  const ours = existing !== null && existing.includes(START);
+  const ours = existing !== null && hasLine(existing, START);
   // ours already there but no record of what was before (state file lost): «unknown» — undo then only takes our lines out,
   // never restores or deletes by a guess (train review: «absent» here made undo delete the person's config)
-  let configOriginal: 'absent' | 'unknown' | string = prior?.config?.original ?? 'unknown';
+  // Edited since our last setup: the first original no longer holds everything the person wrote, so undo must not go back to it.
+  let configOriginal: 'absent' | 'unknown' | string = prior?.config && existing !== null && sha(existing) === prior.config.written ? prior.config.original : 'unknown';
   if (!ours) {
     configOriginal = existing === null ? 'absent' : sha(existing);
     if (existing !== null) copyFileSync(path, backup); else rmSync(backup, { force: true });
@@ -145,38 +237,57 @@ export async function applyClassLlm(s: ClassLlmSetup, deps: CodexSetupDeps, owne
   const nextConfig = codexConfigWithClass(existing ?? '', s);
   let envExisting: string | null;
   try { envExisting = readOrNull(envPath); } catch { return fail(`cannot read ${envPath}`); }
-  const envOurs = envExisting !== null && envExisting.includes(ENV_START);
+  const envOurs = envExisting !== null && hasLine(envExisting, ENV_START);
   const envOriginal: 'absent' | 'unknown' | { len: number; sha: string } =
-    envOurs ? (prior?.env ? prior.env.original : 'unknown') : envExisting === null ? 'absent' : { len: envExisting.length, sha: sha(envExisting) };
+    envOurs ? (prior?.env && sha(envExisting!) === prior.env.written ? prior.env.original : 'unknown') : envExisting === null ? 'absent' : { len: envExisting.length, sha: sha(envExisting) };
   // the key block goes at the very end (after a newline we add only when the file lacks one) — undo cuts back to the original length
-  const envBase = envOurs ? removeManagedBlock(envExisting!, envMarkers).content : (envExisting ?? '');
+  let envBase = envExisting ?? '';
+  try { if (envOurs) envBase = envWithoutClass(envBase, s.envKey); }
+  catch { return fail(`the class key section in ${envPath} is damaged — remove the lines between and including its two markers and try again`); }
   // Codex sets every .env line in order (the last one wins): a line of the person's own with the same name would fight ours
   const nameRe = new RegExp(`^\\s*(?:export\\s+)?${s.envKey.replace(/[^A-Z0-9_]/gi, '')}\\s*=`, 'm');
   if (nameRe.test(envBase)) return fail(`${s.envKey} is already set in ${envPath} by another line — remove that line (or the other tool that wrote it) and try again`);
-  const sep = envOurs || envBase === '' || envBase.endsWith('\n') ? '' : '\n';
-  const nextEnv = envOurs ? regenerateManagedBlock(envExisting!, `${s.envKey}=${s.key}`, envMarkers).content : `${envBase}${sep}${ENV_START}\n${s.envKey}=${s.key}\n${ENV_END}\n`;
+  const sep = envBase === '' || envBase.endsWith('\n') ? '' : '\n';
+  const nextEnv = `${envBase}${sep}${ENV_START}\n${s.envKey}=${s.key}\n${ENV_END}\n`;
   try {
     // key first: a config that names a provider whose key is missing would break Codex; the reverse is harmless
-    writeAtomic(envPath, nextEnv, protect);
+    fillAndSwap(ready, envPath, nextEnv);
   } catch (e) { return fail(`could not write ${s.envKey} to ${envPath}: ${String((e as Error)?.message ?? e).replaceAll(s.key, '[key]')}`); }
   try {
     writeAtomic(path, nextConfig);
-    writeAtomic(statePath, `${JSON.stringify({ v: 1, ...(owner ? { owner } : {}), config: { original: configOriginal, written: sha(nextConfig) }, env: { original: envOriginal, written: sha(nextEnv) } } satisfies ClassState)}\n`);
+    writeAtomic(statePath, `${JSON.stringify({ v: 1, ...(owner ? { owner } : {}), config: { original: configOriginal, written: sha(nextConfig), lines: classLines(s) }, env: { original: envOriginal, written: sha(nextEnv), name: s.envKey } } satisfies ClassState)}\n`);
   } catch (e) {
     // put back exactly what was there before this call (an earlier code's setup included) — not an undo by owner, which
     // would refuse while the state file still names the earlier code (Terra #44400 r2)
-    const restore = (p: string, before: string | null, prot?: (q: string) => void) => { try { if (before === null) rmSync(p, { force: true }); else writeAtomic(p, before, prot); } catch { /* reported below */ } };
-    restore(envPath, envExisting, protect);
-    restore(path, existing);
+    const restore = async (p: string, before: string | null, prot: typeof protect = () => {}) => { try { if (before === null) rmSync(p, { force: true }); else await writeKeyAtomic(p, before, prot); } catch { /* reported below */ } };
+    await restore(envPath, envExisting, protect);
+    await restore(path, existing);
     return fail(`could not write ${path}: ${String((e as Error)?.message ?? e)}`);
   }
+  // This setup starts a new undo. A record left by an earlier undo is also recognised as old there, so a failure here is harmless.
+  try { rmSync(`${statePath}.config-restored`, { force: true }); } catch { /* see above */ }
   return { ok: true, configPath: path, envSet: true, envPath };
+  }
+}
+
+/** Is this code's key in our section of `<CODEX_HOME>/.env`? False when a later code holds the Codex setup now. */
+export function classKeyOnDevice(seat: { grant: string; llm?: { envKey: string } }, deps: CodexSetupDeps): boolean {
+  const envKey = seat.llm?.envKey;
+  const env = envKey ? readOrNull(codexEnvPath(deps.home, deps.env)) : null;
+  if (!envKey || env === null) return false;
+  const owner = readClassState(codexClassStatePath(deps.home, deps.env))?.owner;
+  if (owner && owner !== seat.grant) return false;
+  const lines = env.split(/\r?\n/);
+  const start = lines.findIndex((l) => l.trimEnd() === ENV_START), end = lines.findIndex((l, i) => i > start && l.trimEnd() === ENV_END);
+  return start >= 0 && lines.slice(start + 1, end).some((l) => isKeyLine(l, envKey) && !!l.slice(l.indexOf('=') + 1).trim());
 }
 
 /** Undo: untouched since the setup → the original bytes (or no file) · edited since → our section and profile line out, a parked
  *  profile back, our key block out. */
-export async function undoClassLlm(envKey: string, deps: CodexSetupDeps, owner?: string): Promise<{ configChanged: boolean; envCleared: boolean; notOwner?: boolean; code?: 'env-cleanup-failed' }> {
-  void envKey; // the key block is found by its markers; the name stays in the signature for callers
+export function undoClassLlm(envKey: string, deps: CodexSetupDeps, owner?: string): Promise<{ configChanged: boolean; envCleared: boolean; notOwner?: boolean; code?: 'env-cleanup-failed' }> {
+  return inTurn(codexConfigPath(deps.home, deps.env), () => undoInTurn(envKey, deps, owner));
+}
+async function undoInTurn(envKey: string, deps: CodexSetupDeps, owner?: string): ReturnType<typeof undoClassLlm> {
   const path = codexConfigPath(deps.home, deps.env);
   const envPath = codexEnvPath(deps.home, deps.env);
   const statePath = codexClassStatePath(deps.home, deps.env);
@@ -186,27 +297,32 @@ export async function undoClassLlm(envKey: string, deps: CodexSetupDeps, owner?:
   const backup = `${path}.eln-class-backup`;
   const restoredMark = `${statePath}.config-restored`;
   let configChanged = false;
-  // A config restore already recorded (the previous undo put the bytes back, then the key cleanup failed): skip the
-  // config step entirely. Running it again would delete a leftover class-tagged line that was in the original.
-  // The mark is its own file: the state JSON stays byte-for-byte what the setup wrote (a marker-only failure must
-  // not rewrite it), and it goes away with the state when the key cleanup finally succeeds.
-  if (!existsSync(restoredMark)) {
-    const cfg = readOrNull(path);
-    let before = '';
-    try { before = sha(readFileSync(path)); } catch { /* unreadable: do not record a restore — the retry still does this step */ }
-    if (cfg !== null) {
-      const exact = state?.config && sha(cfg) === state.config.written;
-      if (exact && state!.config!.original === 'absent') { rmSync(path, { force: true }); configChanged = true; }
-      else if (exact && existsSync(backup) && sha(readFileSync(backup, 'utf8')) === state!.config!.original) { writeAtomic(path, readFileSync(backup, 'utf8')); rmSync(backup, { force: true }); configChanged = true; }
-      else { const next = codexConfigWithoutClass(cfg); if (next !== cfg) { writeAtomic(path, next); configChanged = true; } }
+  // The record says «the config step is done». It is written before the file changes: when it cannot be written nothing has changed
+  // yet, and when the change fails the class settings are still there, which makes the record old (`live`) and the step runs again.
+  // It is its own file so the state JSON stays byte for byte what the setup wrote.
+  const cfg = readOrNull(path);
+  const now = cfg === null ? 'absent' : sha(cfg);
+  const live = cfg !== null && (now === state?.config?.written || hasLine(cfg, START));
+  if (live || !existsSync(restoredMark)) {
+    const original = state?.config?.original;
+    let next: string | null = cfg;
+    let fromBackup = false;
+    if (cfg !== null && now !== original) {
+      const exact = now === state?.config?.written;
+      if (exact && original === 'absent') next = null;
+      else if (exact && existsSync(backup) && sha(readFileSync(backup, 'utf8')) === original) { next = readFileSync(backup, 'utf8'); fromBackup = true; }
+      else next = codexConfigWithoutClass(cfg, state?.config?.lines);
     }
-    let after = '';
-    try { after = sha(readFileSync(path)); } catch { /* gone or unreadable */ }
-    if (before !== after) writeAtomic(restoredMark, `${after === '' ? 'absent' : after}\n`);
+    if (next !== cfg) {
+      writeAtomic(restoredMark, `${next === null ? 'absent' : sha(next)}\n`);
+      if (next === null) rmSync(path, { force: true }); else writeAtomic(path, next);
+      if (fromBackup) rmSync(backup, { force: true });
+      configChanged = true;
+    }
   }
   // Config first (a failure there leaves the key and the env untouched); then the key. If the key cannot be removed the
   // restore state stays — including that the config step already finished — so the next undo retries only the key.
-  try { clearManagedEnv(envPath, state, deps); }
+  try { clearManagedEnv(envPath, state, deps, envKey); }
   catch { return { configChanged, envCleared: false, code: 'env-cleanup-failed' }; }
   rmSync(statePath, { force: true });
   rmSync(restoredMark, { force: true });
@@ -221,22 +337,81 @@ export function clearEndedClassEnv(owner: string, deps: CodexSetupDeps = localCo
   clearManagedEnv(codexEnvPath(deps.home, deps.env), state, deps);
 }
 
-function clearManagedEnv(envPath: string, state: ClassState | null, deps: CodexSetupDeps): void {
+/** First step of a disconnect: the class key itself is gone from .env before anything that can hang or fail. On Windows the full undo
+ *  starts icacls to rewrite the file; the installed app once stopped there for good and left the key on the student's PC (12-22). */
+export function eraseClassKey(deps: CodexSetupDeps, owner?: string, envKey?: string): void {
+  const state = readClassState(codexClassStatePath(deps.home, deps.env));
+  if (owner && state?.owner && state.owner !== owner) return;
+  const envPath = codexEnvPath(deps.home, deps.env);
   const env = readOrNull(envPath);
-  if (env === null || !env.includes(ENV_START)) return;
-  const o = state?.env && sha(env) === state.env.written ? state.env.original : null;
-  if (o === 'absent') return rmSync(envPath, { force: true });
-  const protect = deps.protect ?? ownerOnly(deps.platform);
-  if (o && o !== 'unknown' && sha(env.slice(0, o.len)) === o.sha) return writeAtomic(envPath, env.slice(0, o.len), protect);
-  // Edited file: splice whole marker lines without normalizing user whitespace or CRLF.
+  if (env !== null && hasLine(env, ENV_START)) eraseKeyValue(envPath, env, state?.env?.name ?? envKey);
+}
+
+/** Blank the value where it lies: same length, same file (its ACL stays), no temp file and no child process. */
+function eraseKeyValue(envPath: string, env: string, name?: string): void {
+  if (Buffer.byteLength(env) !== statSync(envPath).size) return; // not plain UTF-8: offsets would lie — the rewrite below removes it
   const lines = env.split(/(?<=\n)/);
-  const start = lines.findIndex(line => line.trimEnd() === ENV_START);
+  const start = lines.findIndex((line) => line.trimEnd() === ENV_START);
   const end = lines.findIndex((line, index) => index > start && line.trimEnd() === ENV_END);
-  if (start < 0 || end < 0) throw new Error('Incomplete class key section');
-  lines.splice(start, end - start + 1);
-  const next = lines.join('');
+  if (start < 0 || (end < 0 && !name)) return; // a damaged end marker: the key line is still found by its name
+  let at = Buffer.byteLength(lines.slice(0, start + 1).join(''));
+  const file = openSync(envPath, 'r+');
+  try {
+    for (const [i, line] of lines.slice(start + 1, end < 0 ? undefined : end).entries()) {
+      if (name ? isKeyLine(line, name) : i === 0 && line.includes('=')) {
+        const from = line.indexOf('=') + 1;
+        const value = Buffer.byteLength(line.slice(from).replace(/\r?\n$/, ''));
+        writeSync(file, Buffer.alloc(value, ' '), 0, value, at + Buffer.byteLength(line.slice(0, from)));
+      }
+      at += Buffer.byteLength(line);
+    }
+  } finally { closeSync(file); }
+}
+
+/** Is everything after `base` only what the setup added (its two markers around the one key line)? */
+function onlyOurBlock(rest: string, name?: string): boolean {
+  const lines = rest.replace(/^\r?\n/, '').split('\n');
+  return !!name && lines.length === 4 && lines[0]!.trimEnd() === ENV_START && isKeyLine(lines[1]!, name) && lines[2]!.trimEnd() === ENV_END && lines[3] === '';
+}
+
+function clearManagedEnv(envPath: string, state: ClassState | null, deps: CodexSetupDeps, envKey = state?.env?.name): void {
+  const env = readOrNull(envPath);
+  if (env === null) return;
+  if (!hasLine(env, ENV_START)) {
+    // The start marker is gone but our key may not be: never report that as cleaned.
+    if (hasLine(env, ENV_END) || (state?.env && envKey && env.split('\n').some((l) => isKeyLine(l, envKey)))) throw new Error('Incomplete class key section');
+    return;
+  }
+  const name = state?.env?.name ?? envKey;
+  eraseKeyValue(envPath, env, name);
+  // Nothing was written after our block → cut it off where it starts. No rewrite, so no icacls on Windows.
+  const o = state?.env?.original;
+  if (o === 'absent' && onlyOurBlock(env, name)) return rmSync(envPath, { force: true });
+  if (o && o !== 'absent' && o !== 'unknown' && sha(env.slice(0, o.len)) === o.sha && onlyOurBlock(env.slice(o.len), name)
+    && Buffer.byteLength(env) === statSync(envPath).size) {
+    const file = openSync(envPath, 'r+');
+    try { ftruncateSync(file, Buffer.byteLength(env.slice(0, o.len))); } finally { closeSync(file); }
+    return;
+  }
+  const next = envWithoutClass(env, envKey);
   if (!next) rmSync(envPath, { force: true });
-  else writeAtomic(envPath, next, protect);
+  // Taking the key out must not depend on a Windows access tool: when one hung, the key stayed in the file (12-22). The text left has no
+  // class key, and the file goes back to the access of its folder, as before the setup.
+  else writeAtomic(envPath, next, deps.protect ?? (deps.platform === 'win32' ? undefined : ownerOnly(deps.platform)));
+}
+
+const isKeyLine = (line: string, name: string) => line.trimStart().replace(/^export\s+/, '').split('=')[0]!.trimEnd() === name && line.includes('=');
+/** The .env text without our markers and key. Lines someone wrote between the markers stay, whitespace and CRLF as they were. */
+function envWithoutClass(env: string, name?: string): string {
+  const lines = env.split(/(?<=\n)/);
+  const start = lines.findIndex((line) => line.trimEnd() === ENV_START);
+  const end = lines.findIndex((line, index) => index > start && (line.trimEnd() === ENV_END || line.trimEnd() === ENV_START));
+  if (start < 0 || end < 0 || lines[end]!.trimEnd() !== ENV_END) throw new Error('Incomplete class key section');
+  const body = lines.slice(start + 1, end);
+  // without a recorded name the key is the line the setup put right under its marker
+  const kept = body.filter((line, i) => (name ? !isKeyLine(line, name) : i !== 0));
+  lines.splice(start, end - start + 1, ...kept);
+  return lines.join('');
 }
 
 // HTTP seat setup is independent of the class LLM and the shared local Studio server.
@@ -258,7 +433,7 @@ export function configureMeshySeat(deps: CodexSetupDeps, seat?: { relay: string;
   if (problem) throw new Error(problem);
   const path = codexConfigPath(deps.home, deps.env);
   const envPath = codexEnvPath(deps.home, deps.env);
-  const protect = deps.protect ?? ownerOnly(deps.platform);
+  const protect = deps.protect ?? (!seat && deps.platform === 'win32' ? undefined : ownerOnly(deps.platform)); // see clearManagedEnv
   const config = readOrNull(path), env = readOrNull(envPath);
   let next = meshOriginal(config), nextEnv = meshOriginal(env);
   if (seat) {

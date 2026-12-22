@@ -37,7 +37,7 @@ export function guardReceiptArch(arch: string | undefined, pr: Pick<PrInfo, 'num
 /** Parallels is the default Windows machine (대표 12-18 · Azure cost) — an x64-sensitive PR never goes to an arm64 VM and waits for
  *  an x64 host instead. Host facts only: tags carry the VM name, base snapshot name and arch · no host literal in code. */
 export function pickTarget(hosts: readonly Host[], p: ReturnType<typeof runnerPolicy>, x64: boolean): WinTarget | { reason: 'no-host' | 'x64-wait' } {
-  const usable = (h: Host) => !h.hq && (!h.paid || h.paidApproved) && h.health === 'healthy' &&
+  const usable = (h: Host) => (!h.paid || h.paidApproved) && h.health === 'healthy' &&
     (!h.registryHealth || h.registryHealth === 'ready') && /^[a-zA-Z0-9][\w.-]*$/.test(h.host) &&
     ((h.tags ?? []).includes('role:' + p.host_role) || h.roles.some(r => r === p.host_role));
   const name = /^[\w{}][\w .{}-]{0,79}$/;   // «Windows 11» allowed · prlRun quotes every argument
@@ -47,7 +47,7 @@ export function pickTarget(hosts: readonly Host[], p: ReturnType<typeof runnerPo
     if (!usable(h)) continue;
     const vm = tagValue(h, p.prl.vm_tag), snapshot = tagValue(h, p.prl.snapshot_tag), arch = tagValue(h, 'arch');
     if (vm && snapshot && name.test(vm) && name.test(snapshot)) vms.push({ kind: 'prl', host: h.host, vm, snapshot, arch });
-    else if (h.tags?.includes(p.host_tag)) plain.push({ kind: 'ssh', host: h.host, arch });
+    else if (!h.hq && h.tags?.includes(p.host_tag)) plain.push({ kind: 'ssh', host: h.host, arch });
   }
   if (!x64) return vms[0] ?? plain[0] ?? { reason: 'no-host' };
   // An x64 row needs a host CONFIRMED x86_64 (arch tag) — unknown arch is not x64 proof, and a VM never is (Apple silicon).

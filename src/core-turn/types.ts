@@ -117,6 +117,8 @@ export interface CoreTurnCallbacks {
    *  token-count / cost metrics consume this without needing to call
    *  `streamLLMWithTools` directly. */
   onUsage?(usage: LLMUsage): void;
+  /** Fires with the brain of each model call (`StreamLLMOptions.onResolvedProvider`); the last one answered. */
+  onResolvedProvider?(provider: string, model: string): void;
   /** Delivers the messages the turn loop ACCUMULATED beyond `messages`
    *  — assistant text + tool_use blocks plus matching tool_result
    *  blocks. Mirrors `StreamWithToolsHandlers.onTurnComplete`; callers

@@ -231,6 +231,6 @@ export function recordImplStageSignal(tick: PoolTick, actions: readonly string[]
     const latestDemand = tick.facts.filter(f => f.type === 'hand' && f.state === 'demand' && Date.parse(f.ts) <= now)
       .reduce<Fact | undefined>((last, f) => !last || Date.parse(f.ts) > Date.parse(last.ts) ? f : last, undefined);
     const waitMinutes = latestDemand && Date.parse(latestDemand.ts) > sinceMs ? latestDemand.waitMinutes : undefined;
-    return recordStageSignal(implSignalOf({ waiting, cap, done: endedOk + openedOk, refused, waitMinutes }, new Date(now)), { path: sigPath });
+    return recordStageSignal({ ...implSignalOf({ waiting, cap, done: endedOk + openedOk, refused, waitMinutes }, new Date(now)), inflight: tick.usage.waiting.working }, { path: sigPath });
   } catch { return false; }
 }

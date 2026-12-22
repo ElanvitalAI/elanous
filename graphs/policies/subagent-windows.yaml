@@ -1,0 +1,4 @@
+# SUBAGENT-FLEET-WIN-HOST: conservative native Windows handoff contract.
+# Long-path opt-in is not assumed. W77 supplies measured member facts.
+max_path_chars: 240
+levels: [L0, L1]

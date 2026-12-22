@@ -1,0 +1,45 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-UNION-LIVE-CLI-DOOR-PROOF": {
+      "expect": "green",
+      "reason": "CLI plan returns captain, members, hosts, bodies and slices without a receipt or execution.",
+      "greenSince": "2026-12-21 UNION-LIVE-CLI-DOOR"
+    },
+    "supervisors/GOAL-UNION-LIVE-CLI-DOOR-AVOID": {
+      "expect": "green",
+      "reason": "Strict avoid and allow filters; gate hosts excluded, spots preferred.",
+      "greenSince": "2026-12-21 UNION-LIVE-CLI-DOOR"
+    },
+    "supervisors/GOAL-UNION-LIVE-CLI-DOOR-SCOPE": {
+      "expect": "green",
+      "reason": "Out-of-scope synthetic slice refused before worktree or dispatch.",
+      "greenSince": "2026-12-21 UNION-LIVE-CLI-DOOR"
+    },
+    "supervisors/GOAL-UNION-LIVE-CLI-DOOR-EMPTY": {
+      "expect": "green",
+      "reason": "Empty decomposition refused before execution.",
+      "greenSince": "2026-12-21 UNION-LIVE-CLI-DOOR"
+    },
+    "supervisors/GOAL-UNION-LIVE-CLI-DOOR-CAPSULE": {
+      "expect": "green",
+      "reason": "Common capsule body picker and remote spot placement carry measured GB-hours.",
+      "greenSince": "2026-12-21 UNION-LIVE-CLI-DOOR"
+    },
+    "supervisors/GOAL-UNION-LIVE-CLI-DOOR-RECEIPTS": {
+      "expect": "green",
+      "reason": "CLI reads persisted member ladder levels and GB-hours.",
+      "greenSince": "2026-12-21 UNION-LIVE-CLI-DOOR"
+    },
+    "supervisors/GOAL-UNION-LIVE-CLI-DOOR-HOST-LOSS": {
+      "expect": "green",
+      "reason": "Host preempted between placement and dispatch never starts a capsule.",
+      "greenSince": "2026-12-21 UNION-LIVE-CLI-DOOR"
+    },
+    "supervisors/GOAL-UNION-LIVE-CLI-DOOR-RETURNED-SCOPE": {
+      "expect": "green",
+      "reason": "Out-of-scope returned CODE is refused before captain merge.",
+      "greenSince": "2026-12-21 UNION-LIVE-CLI-DOOR"
+    }
+  }
+}

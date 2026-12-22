@@ -12,7 +12,7 @@ import { SHA40 } from '../kit/smart-merge/delta.js';
 import { acquireLock, landHome, readLedger, type PrInfo } from './land-graph.js';
 import { winPolicy, type winStore } from './win-real-machine.js';
 import { baseSnapshot, guest, prlRun, prlVmLock, withSnapshot, type CarrierSh, type PrlRun } from './win-scenario-prlctl-transport.js';
-import { runnerPolicy, type Policy } from './win-receipt-runner-policy.js';
+import { prlTransportOptions, runnerPolicy, type Policy } from './win-receipt-runner-policy.js';
 import { pickPrTarget, type Host } from './win-receipt-runner-target.js';
 
 // HOT-FILE-SPLIT-WIN-RECEIPT-RUNNER — the policy and target sections live in their own modules; this file keeps the run.
@@ -295,7 +295,7 @@ type Endpoint = { exec(body: string, ms?: number): string; send(files: string[],
   preflight?: string };
 type Evidence = NonNullable<ReturnType<typeof parseEvidence>>;
 
-async function execute(o: Input, pr: PrInfo, p: Policy): Promise<Outcome> {
+async function execute(o: Input, pr: PrInfo, p: Policy, recheck = false): Promise<Outcome> {
   let reason = 'no-host';
   let local: string | undefined;
   const cleanups: (() => void)[] = [];
@@ -315,6 +315,10 @@ async function execute(o: Input, pr: PrInfo, p: Policy): Promise<Outcome> {
       if (r.error || (r.status !== 0 && !(args[0] === 'grep' && r.status === 1))) throw Error(reason);
       return r.stdout;
     };
+    if (recheck) {
+      try { git('cat-file', '-e', pr.head + '^{commit}'); }
+      catch { git('fetch', '--no-tags', 'origin', 'refs/pull/' + pr.number + '/head'); }
+    }
     const planned = plan(git, pr, p);
     if ('reason' in planned) return { ...planned, handoff: p.handoff.ko };
     const work: Plan = planned;   // a plain Plan: the nested run() closure does not keep the narrowing
@@ -441,7 +445,9 @@ async function execute(o: Input, pr: PrInfo, p: Policy): Promise<Outcome> {
         };
         const exec = (body: string, ms = remaining()) => {
           const name = `step-${++n}.ps1`;
-          writePs1File(join(staging, name), "$ErrorActionPreference='Stop'\n" + body);
+          const shells = parse(readFileSync(new URL('../../graphs/policies/shell-profiles.yaml', import.meta.url), 'utf8'));
+          writePs1File(join(staging, name), "$ErrorActionPreference='Stop'\n" +
+            `Set-Item -Path 'Env:${shells.powershell_child.bundled_env}' -Value '${posix.dirname(p.prl.pwsh)}'\n` + body);
           share([join(staging, name)]);
           reason = 'prl-exec';
           const r = prl(['exec', target.vm, '--current-user', p.prl.pwsh, '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
@@ -453,7 +459,7 @@ async function execute(o: Input, pr: PrInfo, p: Policy): Promise<Outcome> {
         reason = 'prl-resume';
         const out = await withSnapshot({ host, vm: target.vm, snapshot: base.id }, prl, async () => {
           reason = 'prl-guest';
-          await guest(prl, target.vm, remaining()).ready(Math.min(90_000, remaining()));
+          await guest(prl, target.vm, remaining(), undefined, { retry: prlTransportOptions(p).retry, settle: p.prl.ready_settle }).ready(Math.min(90_000, remaining()));
           return run({
             exec, reverts: true,
             // OP 12-18: only the dedicated share — a guest that sees the carrier's home (or all disks) is refused, not used.
@@ -476,7 +482,7 @@ async function execute(o: Input, pr: PrInfo, p: Policy): Promise<Outcome> {
     if ('outcome' in done) return done.outcome;
     const { evidence, pair } = done;
     reason = 'record';
-    if (o.store.decide(pr) !== 'missing') return { reason: 'already-recorded' };
+    if (!recheck && o.store.decide(pr) !== 'missing') return { reason: 'already-recorded' };
     const arch = target.arch === 'arm64' || target.arch === 'x86_64' ? target.arch : undefined;
     o.store.write({ pr: pr.number, head: pr.head, host, ...evidence, ...(arch ? { arch } : {}) });
     Object.assign(outcome, { reason: evidence.result, summary: evidence.summary, ...(arch ? { arch } : {}), ...(pair ? { pair } : {}),
@@ -498,5 +504,13 @@ export async function measureWindows(o: Input, items: import('./machine-bundles.
     const reason = prior === 'missing' ? (await execute(o, pr, runnerPolicy())).reason : prior.replace('receipt-', '');
     if (reason === 'pass' || reason === 'fail') results[item.key] = reason;
   }
+  return results;
+}
+
+/** Explicit post-land entry: validate the whole request before measuring any PR. */
+export async function runMerged(o: Input, prs: PrInfo[]) {
+  if (!prs.length || prs.some(pr => !Number.isSafeInteger(pr.number) || pr.number <= 0 || pr.state !== 'MERGED' || pr.crossRepo || !SHA40.test(pr.head))) throw Error('Expected merged same-repository PRs');
+  const results = [];
+  for (const pr of prs) results.push({ pr: pr.number, head: pr.head, ...await execute(o, pr, runnerPolicy(), true) });
   return results;
 }

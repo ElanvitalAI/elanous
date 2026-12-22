@@ -11,8 +11,6 @@ const CLI_PATH = 'src/loop-agent/cli.ts';
 const CONFLICT_PATH = 'src/loop-agent/v3/agent-yaml.ts';
 const MISSING_MAIN_PATHS = [
   'src/loop-agent/v3/evolve.ts',
-  'src/loop-agent/v3/agent-overlay.ts',
-  'src/loop-agent/chat-intents.ts',
 ] as const;
 
 const WORKTREE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..');

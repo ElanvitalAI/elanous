@@ -85,7 +85,7 @@ import {
 import { redactLogRecord } from '../mss/logging/redaction.js';
 import { isRenderCategory } from '../mss/logging/render-categories.js';
 import type { LogSource, LogLevel } from '../mss/logging/record.js';
-import { cleanupLogDir } from '../mss/logging/retention.js';
+import { claimLogCleanup, cleanupLogDir } from '../mss/logging/retention.js';
 import { LogDietGuard, type LogDietSummary } from './log-diet.js';
 import { correlateGateLog } from '../mss/logging/gate-correlation.js';
 import { inheritProvenance, validateProvenance, withProvenance, type Provenance } from '../provenance/provenance.js';
@@ -359,7 +359,7 @@ class DebugLog {
     if (maxAgeDays <= 0 && maxTotalMb <= 0) return;
     setImmediate(() => {
       try {
-        cleanupLogDir(LOG_DIR, { maxAgeDays, maxTotalMb });
+        if (claimLogCleanup(LOG_DIR)) cleanupLogDir(LOG_DIR, { maxAgeDays, maxTotalMb });
       } catch { /* startup must not block on fs errors */ }
     });
   }

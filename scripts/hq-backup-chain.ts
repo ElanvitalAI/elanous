@@ -13,6 +13,11 @@
 //
 // Invariants: SQLite is read only through `.backup` copies (journal DELETE) · HQ ledgers are never written · secrets never enter a
 // link (exclude globs) · a link counts only when its manifest and required archive are visible on that destination.
+import { recoverMirror, recoveryPolicy, boundedCopy } from './hq-mirror-recovery.js';
+import { resourceFacts } from '../src/kit/resource-facts/index.js';
+import { resourceLedgerPath } from '../src/resource-ledger/resource-ledger.js';
+import { loadGuardianBackupPlan } from './hq-survival-backup-graph.js';
+import { readHqDeclaration, standbyOf } from '../src/hq/declaration.js';
 import { createHash } from 'node:crypto';
 import { appendFileSync, closeSync, createReadStream, openSync, readSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir, hostname } from 'node:os';
@@ -36,7 +41,8 @@ export interface ChainPolicy {
     graph: string;
     extra: { tier1Sqlite: string[]; tier1Paths: string[]; tier2Sqlite: string[]; tier2Paths: string[] };
     boardDirs: boolean;
-    seatState: { root: string; maxAgeDays: number };
+    seatState: { root: string; maxAgeDays: number; keepMaxMb: number; keep: { dir: string; ext: string[] }[] };
+    hostFacts: boolean;
     hqRootPaths: string[];
     memoryDirs: string[];
     excludeGlobs: string[];
@@ -93,7 +99,9 @@ export function parseChainPolicy(text: string): ChainPolicy {
         tier2Paths: strs(x.tier2_paths, 'sets.extra.tier2_paths').map((p) => rel(p, 'sets.extra')),
       },
       boardDirs: sets.board_dirs === true,
-      seatState: { root: rel(str(sets.seat_state?.root, 'sets.seat_state.root'), 'sets.seat_state.root'), maxAgeDays: num(sets.seat_state?.max_age_days, 'sets.seat_state.max_age_days') },
+      seatState: { root: rel(str(sets.seat_state?.root, 'sets.seat_state.root'), 'sets.seat_state.root'), maxAgeDays: num(sets.seat_state?.max_age_days, 'sets.seat_state.max_age_days'),
+        keepMaxMb: num(sets.seat_state?.keep_max_mb ?? 5, 'sets.seat_state.keep_max_mb'), keep: parseKeep(sets.seat_state?.keep) },
+      hostFacts: sets.host_facts === true,
       hqRootPaths: strs(sets.hq_root_paths, 'sets.hq_root_paths').map((p) => rel(p, 'sets.hq_root_paths')),
       memoryDirs: strs(sets.memory_dirs, 'sets.memory_dirs').map((p) => rel(p, 'sets.memory_dirs')),
       excludeGlobs: strs(sets.exclude_globs, 'sets.exclude_globs'),
@@ -101,6 +109,23 @@ export function parseChainPolicy(text: string): ChainPolicy {
     },
     manifest: { timeColumns: strs(m.time_columns, 'manifest.time_columns'), jsonlTimeKeys: strs(m.jsonl_time_keys, 'manifest.jsonl_time_keys') },
   };
+}
+
+/** Directory patterns and extensions reach a shell `find`, so only plain words, `*` and `/` pass. */
+function parseKeep(raw: unknown): { dir: string; ext: string[] }[] {
+  return (Array.isArray(raw) ? raw : []).map((r: { dir?: unknown; ext?: unknown }) => {
+    const dir = str(r?.dir, 'sets.seat_state.keep.dir'); const ext = strs(r?.ext, 'sets.seat_state.keep.ext');
+    if (!/^(?:\.|[\w*-]+(?:\/[\w*-]+)*)$/.test(dir) || !ext.length || ext.some((e) => !/^[a-z0-9]+$/.test(e))) throw new Error(`invalid sets.seat_state.keep: ${dir}`);
+    return { dir, ext };
+  });
+}
+
+const SECRET_WORD = /token|key|secret|password|auth|credential|cookie|bearer/i;
+/** A config copy that is safe to read after a restore: values under a secret-looking name and long opaque strings are replaced. */
+export function redactConfig(v: unknown, name = ''): unknown {
+  if (Array.isArray(v)) return v.map((x) => redactConfig(x, name));
+  if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, redactConfig(x, SECRET_WORD.test(name) ? name : k)]));
+  return typeof v === 'string' && (SECRET_WORD.test(name) || (v.length > 40 && /^[\w\-.=+/]+$/.test(v))) ? '<redacted>' : v;
 }
 
 export type Tier = 't1' | 't2';
@@ -133,12 +158,13 @@ export function resolveSets(policy: ChainPolicy, graphYaml: string, boardPointer
   return [...out.values()].sort((a, b) => a.path.localeCompare(b.path));
 }
 
-/** fnmatch-lite: `*` within one segment, matched against every path segment (rsync-style excludes). */
+/** fnmatch-lite: `*` within one segment, matched against every path segment (rsync-style excludes) · a glob with `/` matches that run of segments. */
 export function excludedBy(relPath: string, globs: readonly string[]): boolean {
   const segs = relPath.split('/');
   return globs.some((g) => {
     const re = new RegExp('^' + g.split('*').map((s) => s.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('[^/]*') + '$');
-    return segs.some((s) => re.test(s));
+    const n = g.split('/').length;
+    return segs.some((_, i) => i + n <= segs.length && re.test(segs.slice(i, i + n).join('/')));
   });
 }
 
@@ -251,6 +277,14 @@ export function backupAges(l: Latest | null, nowMs: number): Record<LinkKind, nu
   const full = newest(t(l?.full_at)); const incr = newest(t(l?.incr_at), t(l?.full_at));
   return { full: age(full), incr: age(incr), tail: age(newest(t(l?.tail_at), t(l?.tail_checked_at), t(l?.incr_at), t(l?.full_at))) };
 }
+/**
+ * One number for every kind of copy: how old is the newest copy HQ can come back from. The critical ledgers (tier 1: mail, cells,
+ * claims) ride on every link and on the warm mirror; the whole state only on a full or an incremental.
+ */
+export function recoverable(ages: Record<LinkKind, number | null>, mirrorAge: number | null): { criticalMin: number | null; criticalFrom: string; wholeMin: number | null } {
+  const off = ages.tail; const mirror = mirrorAge !== null && (off === null || mirrorAge <= off);
+  return { criticalMin: mirror ? mirrorAge : off, criticalFrom: mirror ? 'mirror' : off === null ? 'none' : 'offsite', wholeMin: ages.incr };
+}
 export function rpoViolations(ages: Record<LinkKind, number | null>, rpo: ChainPolicy['rpo']): Violation[] {
   const lim: Record<LinkKind, number> = { tail: rpo.tailMin, incr: rpo.incrMin, full: rpo.fullMin };
   return KINDS.filter((k) => ages[k] === null || ages[k]! > lim[k]).map((k) => ({ kind: k, ageMin: ages[k], limitMin: lim[k], severity: ages[k] === null || ages[k]! > rpo.p0AfterMin ? 'P0' : 'P1' }));
@@ -265,7 +299,7 @@ export function mirrorAgeMin(ledgerText: string, nowMs: number): number | null {
   for (const line of ledgerText.split('\n')) {
     const c = line.split('\t');
     if (c[1] !== 't1' || !/^(OK|SAME-CONTENT-APPLIED)$/.test(c[3] ?? '') || !/mirror=applied/.test(line)) continue;
-    const m = /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})$/.exec(c[0]);
+    const m = /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})(?:-\d+)?$/.exec(c[0]);
     if (!m) continue;
     const at = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4] - 9, +m[5], +m[6]) + (Number(c[4]) || 0) * 1000;
     if (best === null || at > best) best = at;
@@ -320,8 +354,8 @@ const DEST_OVERRIDE = process.env.HQ_CHAIN_DEST; // test universe: local:<dir>
 const STAGE = join(WORK, 'stage');
 const STATE = join(WORK, 'state');
 
-function sh(cmd: string, args: string[], o: { cwd?: string; allowFail?: boolean } = {}) {
-  const r = spawnSync(cmd, args, { cwd: o.cwd, encoding: 'utf8', maxBuffer: 512 * 1024 * 1024 });
+function sh(cmd: string, args: string[], o: { cwd?: string; allowFail?: boolean; timeoutMs?: number } = {}) {
+  const r = spawnSync(cmd, args, { cwd: o.cwd, timeout: o.timeoutMs, encoding: 'utf8', maxBuffer: 512 * 1024 * 1024 });
   const res = { code: r.status ?? 1, out: r.stdout ?? '', err: (r.stderr ?? '') + (r.error ? String(r.error) : '') };
   if (res.code !== 0 && !o.allowFail) throw new Error(`${cmd} ${args.slice(0, 3).join(' ')} … rc=${res.code}: ${res.err.slice(0, 300)}`);
   return res;
@@ -697,15 +731,25 @@ async function syncSteps(policy: ChainPolicy, root: string, set: SetItem[], with
     const p = parseItemize(r.out); changed.push(...p.changed.map((x) => prefix + x)); deleted.push(...p.deleted.map((x) => prefix + x));
     if (r.code !== 0 && r.code !== 24 && !vanishedOnly) throw new Error(`rsync ${prefix} rc=${r.code}: ${r.err.slice(0, 200)}`);
   };
+  // rsync --delete leaves a path that became excluded in the stage, and every later full would carry it again.
+  for (const g of ex.filter((x) => x.includes('/') && !x.includes('*'))) {
+    const staged = join(root, 'elanous', g);
+    if (existsSync(staged)) { rmSync(staged, { recursive: true }); deleted.push(`elanous/${g}`); }
+  }
   const paths = set.filter((i) => i.kind === 'path' && sourceExists(join(SRC, i.path), `elanous/${i.path}`)).map((i) => i.path);
   if (paths.length) rsync(['--relative', '--delete', ...[...ex, '*.db', '*.sqlite'].flatMap((g) => ['--exclude', g]), ...paths, join(root, 'elanous') + '/'], SRC, 'elanous/');
   if (withText) {
     const seatRoot = join(HQROOT, policy.sets.seatState.root);
     if (sourceExists(seatRoot, 'seat-state')) {
-      const pruneDirs = [...ex, ...policy.sets.seatStateExcludeGlobs].filter((g) => !g.includes('.') || g === '.git').map((g) => `-name ${q(g)}`).join(' -o ');
+      const pruneDirs = [...ex, ...policy.sets.seatStateExcludeGlobs].filter((g) => !g.includes('/') && (!g.includes('.') || g === '.git')).map((g) => `-name ${q(g)}`).join(' -o ');
       const list = bash(`cd ${q(seatRoot)} && find . \\( ${pruneDirs} \\) -prune -o -type f -mtime -${policy.sets.seatState.maxAgeDays} -size -50M -print 2>/dev/null | sed 's|^\\./||'`, true).out
         .split('\n').filter((p) => p && !excludedBy(p, [...ex, ...policy.sets.seatStateExcludeGlobs]));
-      const lf = join(WORK, `seat-list-${process.pid}`); writeFileSync(lf, list.join('\n') + '\n');
+      for (const k of policy.sets.seatState.keep) {
+        const names = k.ext.map((e) => `-name '*.${e}'`).join(' -o ');
+        list.push(...bash(`cd ${q(seatRoot)} && find ./${k.dir === '.' ? '' : k.dir} -maxdepth 1 -type f \\( ${names} \\) -size -${policy.sets.seatState.keepMaxMb * 1024}k -print 2>/dev/null | sed -E 's|^\\./+||'`, true).out
+          .split('\n').filter((p) => p && !excludedBy(p, ex)));
+      }
+      const lf = join(WORK, `seat-list-${process.pid}`); writeFileSync(lf, [...new Set(list)].join('\n') + '\n');
       mkdirSync(join(root, 'seat-state'), { recursive: true });
       try { rsync([`--files-from=${lf}`, seatRoot + '/', join(root, 'seat-state') + '/'], undefined, 'seat-state/'); } finally { rmSync(lf, { force: true }); }
     }
@@ -718,7 +762,33 @@ async function syncSteps(policy: ChainPolicy, root: string, set: SetItem[], with
       rsync(['--delete', ...ex.flatMap((g) => ['--exclude', g]), join(HOME, m) + '/', join(root, 'memory', name) + '/'], undefined, `memory/${name}/`);
     }
   }
+  if (withText && policy.sets.hostFacts) {
+    for (const [name, text] of hostFacts()) {
+      const f = join(root, 'host', name);
+      if (existsSync(f) && readFileSync(f, 'utf8') === text) continue;
+      mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, text); changed.push(`host/${name}`);
+    }
+  }
   return { changed: [...new Set(changed)].sort(), deleted: [...new Set(deleted)].sort() };
+}
+
+/** A source that cannot be read is left out, never written as empty: the stage keeps the last good copy. */
+function hostFacts(): [string, string][] {
+  const out: [string, string][] = [];
+  const add = (name: string, line: string) => { const r = bash(`${line} 2>/dev/null`, true); if (r.code === 0 && r.out.trim()) out.push([name, r.out]); };
+  add('crontab.txt', 'crontab -l');
+  add('repo-local-branches.txt', `git --git-dir ${q(join(HQROOT, 'repo.git'))} for-each-ref --format='%(refname) %(objectname)' refs/heads`);
+  add('repo-stash-list.txt', `git --git-dir ${q(join(HQROOT, 'repo.git'))} stash list`);
+  add('eln-version.txt', 'eln --version');
+  add('tailscale-serve.json', 'tailscale serve status --json');
+  const config = join(SRC, 'config.json');
+  if (existsSync(config)) out.push(['config.redacted.json', JSON.stringify(redactConfig(JSON.parse(readFileSync(config, 'utf8'))), null, 1) + '\n']);
+  const agents = join(HOME, 'Library/LaunchAgents');
+  for (const f of existsSync(agents) ? readdirSync(agents).filter((n) => n.includes('elanous') && n.endsWith('.plist')) : []) {
+    const text = readFileSync(join(agents, f), 'utf8');
+    out.push(/token|api_key|secret|password/i.test(text) ? [`LaunchAgents/${f}.skipped`, 'holds inline values, not copied\n'] : [`LaunchAgents/${f}`, text]);
+  }
+  return out;
 }
 
 function leaseInfo(): { holder: string | null; gen: number | null } {
@@ -855,19 +925,38 @@ async function writeLink(asked: LinkKind) {
   }
 }
 
-function status(json: boolean, doAlert: boolean, remote: boolean) {
+async function status(json: boolean, doAlert: boolean, remote: boolean) {
   const policy = loadPolicy();
   let latest = readJson<Latest | null>(join(STATE, 'latest.json'), null);
   if (remote) { const f = join(WORK, `latest-r-${process.pid}.json`); try { destGet(recordDest(policy), 'LATEST.json', f); latest = readJson<Latest | null>(f, null); } finally { rmSync(f, { force: true }); } }
   const ages = backupAges(latest, Date.now());
   const mlf = join(HQROOT, policy.mirror.ledger);
-  const mirrorAge = existsSync(mlf) ? mirrorAgeMin(String(spawnSync('tail', ['-n', '400', mlf], { encoding: 'utf8' }).stdout ?? ''), Date.now()) : null;
+  const measure = () => existsSync(mlf) ? mirrorAgeMin(String(spawnSync('tail', ['-n', '400', mlf], { encoding: 'utf8' }).stdout ?? ''), Date.now()) : null;
+  const recovery = recoveryPolicy(parseYaml(readFileSync(POLICY_FILE, 'utf8')));
+  const mirrorRecovery = doAlert && process.env.HQ_CHAIN_NO_ALERT !== '1' ? await recoverMirror(join(STATE, 'mirror-recovery'), policy.rpo.mirrorMin,
+    recovery, {
+      now: Date.now, age: measure, hosts: () => resourceFacts({ ledgerPath: resourceLedgerPath(SRC), fresh: true }).hosts,
+      // The warm mirror lives on the warm standby. The failover order puts the cloud HQ first, which does not exist until a failover.
+      target: () => standbyOf(readHqDeclaration(SRC), ['warm']) ?? loadGuardianBackupPlan({ srcDir: SRC, repoRoot: REPO }).peer,
+      send: args => sh('eln', ['--config-dir', SRC, ...args], { allowFail: true, timeoutMs: recovery.notifyMs }),
+      copy: (host, timeoutMs) => boundedCopy(join(REPO, 'scripts/hq-survival-backup.sh'), { ...process.env,
+        HQ_BACKUP_SRC: SRC, HQ_BACKUP_HQ: HQROOT, HQ_BACKUP_PEER: host, HQ_BACKUP_LEDGER: mlf, HQ_FORCE_APPLY_MIRROR: '1' }, timeoutMs),
+    }) : 'not-run';
+  const mirrorAge = measure();
   const mv = mirrorViolation(mirrorAge, policy.rpo);
   const vio: Array<{ kind: string; ageMin: number | null; limitMin: number; severity: 'P0' | 'P1' }> = [...rpoViolations(ages, policy.rpo), ...(mv ? [mv] : []), ...copyViolations(readJson<CopyFails>(join(STATE, 'copy-fail.json'), {}))];
-  const alerts = doAlert ? vio.map((v) => alert(`hq-backup-rpo-${v.kind}`, v.severity, v.kind === 'mirror' ? `warm standby mirror age ${v.ageMin ?? '∞'}m > ${v.limitMin}m (last mirror=applied · ${policy.mirror.ledger})` : v.kind.startsWith('copy-') ? `declared copy missing: ${v.kind}` : `${v.kind} offsite backup age ${v.ageMin ?? '∞'}m > RPO ${v.limitMin}m`, `${v.kind === 'mirror' ? 'mirror_age_min' : 'backup_age_min'}=${v.ageMin ?? 99999}/${v.limitMin} min`, policy.rpo.realertMin)) : [];
-  const line = `mirror ${mirrorAge ?? '∞'}m(≤${policy.rpo.mirrorMin}) · tail ${ages.tail ?? '∞'}m(≤${policy.rpo.tailMin}) · incr ${ages.incr ?? '∞'}m(≤${policy.rpo.incrMin}) · full ${ages.full ?? '∞'}m(≤${policy.rpo.fullMin})`;
+  const rec = recoverable(ages, mirrorAge);
+  const now = `newest recoverable copy ${rec.criticalMin ?? '∞'}m (${rec.criticalFrom}) · whole state ${rec.wholeMin ?? '∞'}m`;
+  // One alarm for age, whatever kind is late: the reader needs «how old is what I can restore», not one row per kind.
+  const late = vio.filter((v) => v.kind !== 'mirror' && !v.kind.startsWith('copy-'));
+  const alerts = !doAlert ? [] : [
+    ...(late.length ? [alert('hq-backup-recoverable', late.some((v) => v.severity === 'P0') ? 'P0' : 'P1',
+      `${now} · late: ${late.map((v) => `${v.kind} ${v.ageMin ?? '∞'}m > ${v.limitMin}m`).join(', ')}`, `recoverable_age_min=${rec.criticalMin ?? 99999}/${policy.rpo.tailMin} min`, policy.rpo.realertMin)] : []),
+    ...vio.filter((v) => v.kind.startsWith('copy-')).map((v) => alert(`hq-backup-rpo-${v.kind}`, v.severity, `declared copy missing: ${v.kind}`, `backup_age_min=${v.ageMin ?? 99999}/${v.limitMin} min`, policy.rpo.realertMin))];
+  if (doAlert) alerts.push(`mirror-recovery:${mirrorRecovery}`);
+  const line = `${now} · mirror ${mirrorAge ?? '∞'}m(≤${policy.rpo.mirrorMin}) · tail ${ages.tail ?? '∞'}m(≤${policy.rpo.tailMin}) · incr ${ages.incr ?? '∞'}m(≤${policy.rpo.incrMin}) · full ${ages.full ?? '∞'}m(≤${policy.rpo.fullMin})`;
   if (doAlert || vio.length) ledgerRow('status', '-', latest?.full ?? '-', 0, 0, vio.length ? 'RPO-VIOLATION' : 'OK', null, `${line} ${vio.map((v) => `${v.kind}:${v.severity}`).join(',')} ${alerts.join(',')}`);
-  if (json) console.log(JSON.stringify({ latest, ages: { ...ages, mirror: mirrorAge }, rpo: policy.rpo, violations: vio, alerts }, null, 2));
+  if (json) console.log(JSON.stringify({ latest, recoverable: rec, ages: { ...ages, mirror: mirrorAge }, rpo: policy.rpo, violations: vio, alerts }, null, 2));
   else console.log(`hq-backup-chain · ${line} · ${vio.length ? `RPO VIOLATION ${vio.map((v) => `${v.kind}:${v.severity}`).join(',')}` : 'RPO ok'} · full=${latest?.full ?? '-'} incr=${latest?.incr.length ?? 0} tail=${latest?.tail ?? '-'}`);
   if (vio.length) process.exitCode = 2;
 }
@@ -1020,6 +1109,7 @@ async function restore(a: Map<string, string>, flags: Set<string>) {
   const hqTo = a.get('--hq-root-to') ?? join(target, '.restored', 'hq');
   if (existsSync(join(inc, 'hq'))) { mkdirSync(hqTo, { recursive: true }); sh('rsync', ['-a', join(inc, 'hq') + '/', hqTo + '/']); }
   if (existsSync(join(inc, 'memory'))) { mkdirSync(join(target, '.restored'), { recursive: true }); sh('rsync', ['-a', join(inc, 'memory') + '/', join(target, '.restored', 'memory') + '/']); }
+  if (existsSync(join(inc, 'host'))) { mkdirSync(join(target, '.restored'), { recursive: true }); sh('rsync', ['-a', join(inc, 'host') + '/', join(target, '.restored', 'host') + '/']); }
   for (const p of policy.sets.hqRootPaths) {
     if (ledgers.get(`hq/${p}`)?.present === false && !excludedBy(p, policy.sets.excludeGlobs)) {
       mirrorRoot(join(inc, 'hq', p), join(hqTo, p), policy.sets.excludeGlobs);
@@ -1083,7 +1173,7 @@ if (import.meta.main) {
   }
   try {
     if (cmd === 'full' || cmd === 'incr' || cmd === 'tail') await writeLink(cmd);
-    else if (cmd === 'status') status(flags.has('--json'), flags.has('--alert'), flags.has('--remote'));
+    else if (cmd === 'status') await status(flags.has('--json'), flags.has('--alert'), flags.has('--remote'));
     else if (cmd === 'restore') await restore(a, flags);
     else if (cmd === 'diff-state') diffState(a.get('--hq') ?? SRC, a.get('--restored') ?? fail('diff-state: --restored <stateDir> required'), flags.has('--json'));
     else { console.error('usage: hq-backup-chain.ts <full|incr|tail|status [--json] [--alert] [--remote]|restore --target <dir> …|diff-state --restored <dir>>'); process.exitCode = 2; }

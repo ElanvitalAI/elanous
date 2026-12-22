@@ -8,6 +8,7 @@ import { dirname, join } from 'node:path';
 import { parse } from 'yaml';
 import { appendRx, loadElanLedgerPolicy, readRx, rxRow } from '../elan-ledger/index.js';
 import { openMsgStore } from '../../msg/msg-store.js';
+import { resolveOrganAlias } from '../../loop-agent/organ-id.js';
 import { observeCoordinatorOrgan, prescriptionsPath, type OrganMail, type OrganMailPort } from './coordinator-observe.js';
 import { judgeStageJam, loadStageJamPolicy, parseStageJamPolicy, STAGE_JAM_POLICY_PATH } from './stage-jam.js';
 import { stageJamStep, type StageJamInputs } from './stage-jam-live.js';
@@ -82,7 +83,7 @@ test('r1 m2: no port injected → the live store of the state root gets the wake
   const o = await observeCoordinatorOrgan({ stateRoot: root, agentId: 'tc-super-agent', now, actPort: false,
     stageFacts: () => ({ facts: JAM, ageMin: 1 }), stageTargets: () => T, subTicks: () => ({}) });
   expect(o.stageJam?.result).toBe('written');
-  expect(readRx(prescriptionsPath(root, 'tc')).filter(r => r.id.includes(':stage-jam:')).map(r => r.actor)).toEqual(['JUDGE-BUTLER']);
+  expect(readRx(prescriptionsPath(root, 'tc')).filter(r => r.id.includes(':stage-jam:')).map(r => r.actor)).toEqual([resolveOrganAlias('JUDGE-BUTLER')]);
   const store = openMsgStore(join(root, 'msg', 'messages.db'));
   try { expect(store.listByRecipient('JUDGE-BUTLER', 0, 10).length).toBe(1); } finally { store.close(); }
 }));

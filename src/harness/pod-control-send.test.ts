@@ -130,7 +130,9 @@ describe('Pod control send', () => {
       });
       const exit = new Promise<number | null>((resolve) => child!.once('exit', resolve));
       let output = '';
+      if (!child.stdout || !child.stdin) throw new Error('expected piped child streams');
       child.stdout.on('data', (chunk: Buffer) => { output += chunk.toString(); });
+      if (!child.stdin) throw new Error('expected piped child stdin');
       child.stdin.end(`${encodeControlMemoFrame(memo)}\n`);
       const id = 'record-00000000000003e9-00000000-0000-0000-0000-000000000002';
       const path = join(`${inbox}.ready`, id);
@@ -165,6 +167,7 @@ describe('Pod control send', () => {
         env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ''}` }, stdio: ['pipe', 'pipe', 'pipe'],
       });
       const exit = new Promise<number | null>((resolve) => child!.once('exit', resolve));
+      if (!child.stdin) throw new Error('expected piped child stdin');
       child.stdin.end(`${encodeControlMemoFrame(memo)}\n`);
       const id = 'record-00000000000003ea-00000000-0000-0000-0000-000000000003';
       const path = join(`${inbox}.ready`, id);

@@ -24,8 +24,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           { host: 'off-vm', status: 'stopped', hourlyUsd: 1.0, inMap: true, protect: false, provider: 'gcp' },
         ];
         const hqHosts = ['hq-vm'];
+        // HOST-CLASS-FROM-LEDGER (#48811): «spot» is a host the guardian's fleet ledger says it launched, not a name shape.
+        writeFileSync(join(root, 'spot-workers', 'fleet.json'), JSON.stringify({ workers: [{ host: 'spot-vm-1' }] }));
+        const spotHosts = new Set(['spot-vm-1']);
         const policy = loadSpotPolicy();
-        const baselineCount = onDemandWorkers(vms, hqHosts).length;
+        const baselineCount = onDemandWorkers(vms, hqHosts, spotHosts).length;
         const baseMs = Date.parse('2026-12-08T07:00:00.000Z');
         const tick = (offsetMin: number) => {
           const now = new Date(baseMs + offsetMin * 60_000);
@@ -48,7 +51,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
             },
           } as unknown as SpotDeps;
           const out = nodeStepdown(deps);
-          const activeCount = onDemandWorkers(vms, hqHosts).length;
+          const activeCount = onDemandWorkers(vms, hqHosts, spotHosts).length;
           ctx.recorder.event('ops.vm-stepdown', {
             at: now.toISOString(),
             step: out.step ?? null,

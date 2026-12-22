@@ -114,6 +114,8 @@ export function runHqPartialPromoteSimulation(root: string, seed: number, option
       const r = spawnSync('sqlite3', [join(hqState, rel), `.backup '${join(mirror, rel)}'`], { encoding: 'utf8' });
       if (r.status !== 0) failures.push(`mirror backup ${rel}: ${r.stderr}`);
     }
+    // #46208 requires a redacted source config for a first promotion.
+    writeFileSync(join(mirror, 'config.redacted.json'), JSON.stringify({ telegram: { enabled: false } }), { mode: 0o600 });
     copyFileSync(join(hqState, 'federation.yaml'), join(mirror, 'federation.yaml'));
     writeFileSync(join(mirror, '.mirror-applied'), `${Number(spawnSync('date', ['+%s'], { encoding: 'utf8' }).stdout.trim()) - (options.mirrorAgeSeconds ?? 0)} ${tag}\n`);
   };

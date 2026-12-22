@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: OFFICE-ROLLOUT-PROGRESS-VIEW
+    module: src/ux-sim/sim-world/ops/office-rollout-progress-view.ts

@@ -1,0 +1,9 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: GOAL-OFFICE-ROLLOUT-MANUAL-PROOF
+    module: src/ux-sim/sim-world/desktop/goal-office-rollout-manual-proof.ts
+  - id: OFFICE-ROLLOUT-MANUAL-PRIVATE-LITERAL
+    module: src/ux-sim/sim-world/desktop/goal-office-rollout-manual-proof.ts
+  - id: OFFICE-ROLLOUT-MANUAL-UNKNOWN-COMMAND
+    module: src/ux-sim/sim-world/desktop/goal-office-rollout-manual-proof.ts

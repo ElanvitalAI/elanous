@@ -156,10 +156,12 @@ describe('(b) the three «?» KPIs read their sources · the 맥박 registers th
     expect(ids).toContain('hand-model-enforce');
     expect(ids).toContain('hand-converge');
     expect(ids).toContain('world-guide-refresh');
-    // the detector's case ladder: normalized by the act in the same pulse → no open case for the three (a refused one stays open)
+    // the detector's case ladder: normalized by the act in the same pulse → no open case for the three
     const opened = (r1.cases?.opened ?? []).join(' ');
     expect(['hand-model-enforce', 'hand-converge', 'world-guide-refresh'].filter(g => opened.includes(`supervised-unregistered:${g}`))).toEqual([]);
-    expect(opened).toContain('supervised-unregistered:res-patrol');
+    // TRIGGER-GROUP-SPLIT: res-patrol was the one refused here — the guardian's single list was full. It registers now.
+    expect(ids).toContain('res-patrol');
+    expect(opened).not.toContain('supervised-unregistered:');
     const after = liveSupervisedGraphs(REPO, h.root, [{ graph: 'hand-model-enforce', file: null, kpis: ['out_of_policy_model_tabs'] }, { graph: 'no-such-graph', file: null, kpis: [] }]);
     expect(after?.map(g => `${g.graph}:${g.status}`)).toEqual(['hand-model-enforce:registered', 'no-such-graph:no-decl']);
   });

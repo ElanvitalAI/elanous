@@ -1,0 +1,12 @@
+apiVersion: elanous.dev/simkit-assumptions/v1
+graph: browser-recipe-ab
+default: A
+sets:
+  - name: A
+    trigger: { account: account-a, row: row-a }
+    vars:
+      step-1: { target_app: FixtureBrowser, goal: Enter row-a }
+  - name: B
+    trigger: { account: account-b, row: row-b }
+    vars:
+      step-1: { target_app: UnrecordedBrowser, goal: Enter row-b }

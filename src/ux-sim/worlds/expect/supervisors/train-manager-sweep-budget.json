@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-TRAIN-MANAGER-SWEEP-BUDGET-PROOF": {
+      "expect": "green",
+      "cell": "TRAIN-MANAGER-SWEEP-BUDGET",
+      "reason": "{\"open_rows\": 700, \"tick_finished\": true, \"last_tick_written\": true, \"sweep\": \"partial\", \"mutation_off_timeout\": true}",
+      "greenSince": "2026-12-22"
+    },
+    "supervisors/GOAL-TRAIN-MANAGER-SWEEP-BUDGET-EDGE-CONCURRENT": {
+      "expect": "green",
+      "cell": "TRAIN-MANAGER-SWEEP-BUDGET",
+      "reason": "{\"rows_lost\": 0, \"rows_doubled\": 0}",
+      "greenSince": "2026-12-22"
+    },
+    "supervisors/GOAL-TRAIN-MANAGER-SWEEP-BUDGET-EDGE-EMPTY": {
+      "expect": "green",
+      "cell": "TRAIN-MANAGER-SWEEP-BUDGET",
+      "reason": "{\"sweep\": \"skipped\", \"tick_finished\": true}",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

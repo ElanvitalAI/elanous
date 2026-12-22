@@ -46,8 +46,12 @@ function ledger(cells: readonly Cell[]): string {
   db.close();
   return root;
 }
-const rx = (root: string, organ: string): Record<string, string>[] => (existsSync(prescriptionsPath(root, organ))
-  ? readFileSync(prescriptionsPath(root, organ), 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l) as Record<string, string>) : []);
+const rx = (root: string, organ: string): Array<Record<string, string> & { kpi: string }> => (existsSync(prescriptionsPath(root, organ))
+  ? readFileSync(prescriptionsPath(root, organ), 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l) as Record<string, string> & { kpi: string }) : []);
+
+// Backlog admission now exposes slot-unbound diagnostics for old cells too.
+// These assertions concern front-red prescriptions; UNBOUND below tests that other family.
+const frontRows = <T extends { kpi: string }>(rows: T[]): T[] => rows.filter(r => ['seat_cells_waiting', 'oldest_cell_wait_min'].includes(r.kpi));
 
 test('SHIPPED: tc · ux · mk organs load live, each convened by its super agent, supply = dsp', () => {
   const organs = loadOrgans().filter(o => ['tc', 'ux', 'mk'].includes(o.name));
@@ -88,14 +92,14 @@ test('BREACH → front red ⊕ one prescription · DEDUPE on the next tick', asy
     symptom: 'cell MK-11 on board 0.4.10 waits 200 min (front red) — leaves yellow or is claimed by a hand before due',
     succession: ['MK', 'OP'], step: 0, status: 'open' });   // TC-ELAN-ACTS-ON-MAIL: an organ row ends at OP (DIRECTOR reads no organ ledger)
   await observeCoordinatorOrgan({ stateRoot: root, agentId: 'mk-super-agent', now: new Date(NOW.getTime() + 5 * 60_000), organs: shipped() });
-  expect(rx(root, 'mk').map(r => r.unit)).toEqual(['MK-11@0.4.10']);
+  expect(frontRows(rx(root, 'mk')).map(r => r.unit)).toEqual(['MK-11@0.4.10']);
 });
 
 test('OK: under every target → ok, no prescription row', async () => {
   const root = ledger(mkCells(10));
   const o = await observeCoordinatorOrgan({ stateRoot: root, agentId: 'mk-super-agent', now: NOW, organs: shipped() });
   expect([o.outcome, o.kpi.seatCellsWaiting, o.prescription]).toEqual(['ok', 10, null]);
-  expect(rx(root, 'mk')).toEqual([]);
+  expect(frontRows(rx(root, 'mk'))).toEqual([]);
 });
 
 test('SYNTH-EVENT: the front red turns green → the next tick prescribes the next oldest', async () => {
@@ -107,7 +111,7 @@ test('SYNTH-EVENT: the front red turns green → the next tick prescribes the ne
   const o = await observeCoordinatorOrgan({ stateRoot: root, agentId: 'mk-super-agent', now: new Date(NOW.getTime() + 60_000), organs: shipped() });
   expect([o.outcome, o.kpi.seatCellsWaiting]).toEqual(['breach', 11]);
   // TC-STALE-PRESCRIPTION-CLOSE: the green front red's row closes «done» on the same tick (one closing line), then the next red
-  expect(rx(root, 'mk').map(r => [r.unit, r.status])).toEqual([['MK-12@0.4.10', 'open'], ['MK-12@0.4.10', 'done'], ['MK-11@0.4.10', 'open']]);
+  expect(frontRows(rx(root, 'mk')).map(r => [r.unit, r.status])).toEqual([['MK-12@0.4.10', 'open'], ['MK-12@0.4.10', 'done'], ['MK-11@0.4.10', 'open']]);
 });
 
 test('SWEEP (kit/elan-ledger): target holds again → the row is verified · due passes unmet → the organ\'s own address takes it', async () => {
@@ -118,13 +122,13 @@ test('SWEEP (kit/elan-ledger): target holds again → the row is verified · due
   db.close();
   const ok = await observeCoordinatorOrgan({ stateRoot: root, agentId: 'mk-super-agent', now: new Date(NOW.getTime() + 60_000), organs: shipped() });
   expect([ok.outcome, ok.prescription]).toEqual(['ok', null]);
-  expect(readRx(prescriptionsPath(root, 'mk')).map(r => [r.id, r.status])).toEqual([[`mk:MK-11@0.4.10@${ago(200)}`, 'verified']]);
+  expect(frontRows(readRx(prescriptionsPath(root, 'mk'))).map(r => [r.id, r.status])).toEqual([[`mk:MK-11@0.4.10@${ago(200)}`, 'verified']]);
 
   const late = ledger(mkCells(11));
   await observeCoordinatorOrgan({ stateRoot: late, agentId: 'mk-super-agent', now: NOW, organs: shipped() });
   await observeCoordinatorOrgan({ stateRoot: late, agentId: 'mk-super-agent', now: new Date(NOW.getTime() + 25 * 3_600_000), organs: shipped() });
-  expect(readRx(prescriptionsPath(late, 'mk')).map(r => [r.status, r.actor, r.step])).toEqual([['handoff', 'MK', 1]]);
-  expect(rx(late, 'mk').map(r => r.unit)).toEqual(['MK-11@0.4.10', 'MK-11@0.4.10']);   // the step line keeps the organ's unit (once-per-head reader)
+  expect(frontRows(readRx(prescriptionsPath(late, 'mk'))).map(r => [r.status, r.actor, r.step])).toEqual([['handoff', 'MK', 1]]);
+  expect(frontRows(rx(late, 'mk')).map(r => r.unit)).toEqual(['MK-11@0.4.10', 'MK-11@0.4.10']);   // the step line keeps the organ's unit (once-per-head reader)
 });
 
 test('TC: the oldest-wait target breaches on a day-old cell and the prescription names TC\'s door', async () => {
@@ -377,7 +381,7 @@ test('AUTHORITY: TC declares its decisions (brain-swap via GUARDIAN only · mail
   writeFileSync(p, Array.from({ length: cap }, (_, i) => JSON.stringify({ kind: 'rx', id: `mk:OLD-${i}@0.4.10@x`, elan: 'MK', kpi: 'seat_cells_waiting', symptom: 's', actor: 'DSP', door: 'd', due: '2026-12-10T08:00:00.000Z', verify: 'v', succession: ['MK', 'OP'], step: 0, status: 'open', at: ago(10) })).join('\n') + '\n');
   const o = await observeCoordinatorOrgan({ stateRoot: root, agentId: 'mk-super-agent', now: NOW, organs: shipped() });
   expect([o.outcome, o.prescription, o.why.endsWith(`prescription cap ${cap}/h reached`)]).toEqual(['breach', null, true]);
-  expect(new Set(rx(root, 'mk').map(r => r.id)).size).toBe(cap);   // no new prescription id (the stale OLD-* rows close · TC-STALE-PRESCRIPTION-CLOSE)
+  expect(new Set(frontRows(rx(root, 'mk')).map(r => r.id)).size).toBe(cap);   // no new prescription id (the stale OLD-* rows close · TC-STALE-PRESCRIPTION-CLOSE)
 });
 
 test('r1b m-a (#47294): sub-coordinator rows never spend the general hourly cap — subcoord rows at the cap ⊕ a new one this tick ⊕ a TC breach → both written', async () => {

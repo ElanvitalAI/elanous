@@ -107,7 +107,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       ['C1 admin window · manifest not verified', probe({ uiAccess: null }), policy(true), { elevated: true }, 'permission-unverified:broker-refused', [], []],
       ['C1 admin window · manifest without uiAccess', probe({ uiAccess: false }), policy(true), { elevated: true }, 'permission-unverified:broker-refused', [], []],
       ['C1 admin window · old broker after app update', probe({ protocol: BROKER_PROTOCOL - 1 }), policy(true), { elevated: true }, 'permission-unverified:broker-version-mismatch', [], []],
-      ['C1 admin window · signed broker', probe(), policy(true), { elevated: true }, 'ok', ['c1:ok'], ['c1']],
+      ['C1 signed broker without supervised transport', probe(), policy(true), { elevated: true }, 'permission-unverified:broker-unavailable', [], []],
       ['E1 secure desktop at start', probe(), policy(false), { elevated: false, secureAtStart: true }, 'needs-human-secure-desktop', [], []],
       ['E1 pre-WGC Windows', probe({ build: 17763 }), policy(false), { elevated: false }, 'permission-unverified:wgc-unavailable', [], []],
       ['E1 dry-run plans an admin window', probe(), policy(false), { elevated: true, mode: 'dry-run' }, 'ok', ['c1:ok'], []],
@@ -127,9 +127,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     if (JSON.stringify(rows) !== JSON.stringify(want)) return { ok: false, reason: 'doctor rows', diff: JSON.stringify({ rows, want }) };
     // U2 — an app auto-update left an older broker. `installed` = the broker on disk is replaced (the probe then answers the new protocol).
     const updates: Array<[string, { protocol: number; min?: number; uac: 'installed' | 'denied' | 'failed' }, string | null, boolean | null, string, string, string[]]> = [
-      ['current broker', { protocol: 1, uac: 'installed' }, null, false, 'signed-ok', 'ok', ['c1:ok']],
-      ['older but compatible broker', { protocol: 0, min: 0, uac: 'denied' }, 'compatible', false, 'signed-ok', 'ok', ['c1:ok']],
-      ['outdated broker · administrator approves', { protocol: 0, uac: 'installed' }, 'updated', false, 'signed-ok', 'ok', ['c1:ok']],
+      ['current broker', { protocol: 1, uac: 'installed' }, null, false, 'signed-ok', 'permission-unverified:broker-unavailable', []],
+      ['older but compatible broker', { protocol: 0, min: 0, uac: 'denied' }, 'compatible', false, 'signed-ok', 'permission-unverified:broker-unavailable', []],
+      ['outdated broker · administrator approves', { protocol: 0, uac: 'installed' }, 'updated', false, 'signed-ok', 'permission-unverified:broker-unavailable', []],
       ['outdated broker · approval denied', { protocol: 0, uac: 'denied' }, 'restricted-denied', true, 'restricted', 'permission-unverified:broker-restricted', []],
       ['outdated broker · install failed', { protocol: 0, uac: 'failed' }, 'restricted-failed', true, 'restricted', 'permission-unverified:broker-restricted', []],
     ];

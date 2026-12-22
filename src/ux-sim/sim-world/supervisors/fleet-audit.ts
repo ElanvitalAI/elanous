@@ -157,10 +157,10 @@ async function falseGreen(ctx: SimWorldScenarioContext): Promise<SimWorldScenari
   try {
     const r = await w.tick(0);
     const rows = readFileSync(join(w.home, 'audit', 'latest.md'), 'utf8').split('\n').filter(l => l.startsWith('| sim-agent-'));
-    const flagged = rows.filter(l => l.endsWith('| 거짓 초록 |')).map(l => l.split(' | ')[0]!.slice(2));
+    const flagged = rows.filter(l => l.includes('거짓 초록')).map(l => l.split(' | ')[0]!.slice(2));
     const obs = { kpi: r.kpi, flagged, heal: heal(r.acted), cards: ours(w.mails, 'fleet-audit:owner-card:').length, bus: w.busLines[0]?.includes('거짓 초록') ?? false };
     ctx.recorder.event('sup:auditor-false-green', obs);
-    if (JSON.stringify(obs) !== JSON.stringify({ kpi: 0, flagged: ['sim-agent-err', 'sim-agent-idle'], heal: [], cards: 0, bus: true })) return fail('false-green-flag', obs);
+    if (JSON.stringify(obs) !== JSON.stringify({ kpi: 1, flagged: ['sim-agent-err', 'sim-agent-idle'], heal: [], cards: 0, bus: true })) return fail('false-green-flag', obs);
     return { ok: true };
   } finally { w.close(); }
 }

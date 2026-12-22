@@ -13,7 +13,7 @@
 // edit is unsaved a frame click only selects (the canvas reads the stored board). Arrows are real `nextStepIds` edges.
 
 import { useEffect, useRef, useState } from 'react';
-import type { DesignBoard, DesignFrame } from '../../../../desktop/src/design/design-model';
+import type { DesignBoard, DesignFrame, DesignLayer } from '../../../../desktop/src/design/design-model';
 import {
   boardFlowLayout,
   canvasHref,
@@ -143,7 +143,7 @@ export function DesignBoardView({ board, onSave, onOpenFrame, locale = 'ko', now
         <div className="overflow-x-auto pb-2">
           <div
             className="grid gap-x-6 gap-y-4"
-            style={{ gridTemplateColumns: `repeat(${layout.columns.length}, minmax(9rem, 12rem))` }}
+            style={{ gridTemplateColumns: layout.columns.map(({ frame }) => frame?.verification?.screenshot ? '20rem' : 'minmax(9rem, 12rem)').join(' ') }}
           >
             <ol data-el="design.board.flow" aria-label={t.flow} className="contents">
               {layout.columns.map(({ step }, i) => {
@@ -237,7 +237,7 @@ export function DesignBoardView({ board, onSave, onOpenFrame, locale = 'ko', now
           </h3>
           <ul className="flex gap-4 overflow-x-auto pb-2">
             {layout.unassigned.map((frame) => (
-              <li key={frame.id} className="w-36 shrink-0">
+              <li key={frame.id} className={`${frame.verification?.screenshot ? 'w-80' : 'w-36'} shrink-0`}>
                 <FrameCard
                   boardId={draft.id}
                   frame={frame}
@@ -288,7 +288,20 @@ function FrameCard({
       {frame.verification?.outside.map(id => (
         <span key={id} className="rounded bg-muted px-1 text-xs">{id} · Outside contract</span>
       ))}
-      <WireframeThumb frame={frame} />
+      <span data-el="design.board.screen-comparison" className="grid min-h-0 flex-1 grid-cols-2 gap-2">
+        <span className="flex min-w-0 flex-col gap-1">
+          <span className="text-[10px] text-muted-foreground">Mockup</span>
+          <WireframeThumb frame={frame} />
+        </span>
+        <span className="flex min-w-0 flex-col gap-1">
+          <span className="text-[10px] text-muted-foreground">Captured screen</span>
+          {frame.verification?.screenshot
+            ? <img data-el="design.board.screen-capture" src={frame.verification.screenshot}
+                alt={`Captured screen for ${frame.title}`} title={`Run: ${frame.verification.runId}`}
+                className="w-full rounded border object-contain" />
+            : <span className="text-[10px] text-muted-foreground">Run a screen check to capture</span>}
+        </span>
+      </span>
     </button>
   );
 }
@@ -300,6 +313,19 @@ function FrameCard({
  */
 export function WireframeThumb({ frame }: { frame: DesignFrame }) {
   const { body, actions, omitted } = wireframeSkeleton(frame);
+  const highlight = (id: string) => {
+    const find = (layers: readonly DesignLayer[]): DesignLayer | undefined => {
+      for (const layer of layers) {
+        if (layer.id === id) return layer;
+        const nested = find(layer.children ?? []);
+        if (nested) return nested;
+      }
+    };
+    const target = find(frame.layers)?.dataEl;
+    const card = frame.verification?.cards.find(card => card.dataEl === target);
+    return card ? { 'data-screen-mismatch': target, title: card.detail,
+      style: { outline: '2px solid #d97706', outlineOffset: '2px' } } : {};
+  };
   const px = (shape: keyof typeof WIREFRAME_SHAPE_PX) => ({ height: `${WIREFRAME_SHAPE_PX[shape]}px` });
   return (
     <span aria-hidden data-el="design.board.thumb" className="flex min-h-0 flex-1 flex-col" style={{ gap: `${WIREFRAME_GAP_PX}px` }}>
@@ -307,7 +333,8 @@ export function WireframeThumb({ frame }: { frame: DesignFrame }) {
         <span
           key={item.id}
           data-shape={item.shape}
-          style={px(item.shape)}
+          {...highlight(item.id)}
+          style={{ ...px(item.shape), ...highlight(item.id).style }}
           className={`shrink-0 ${
             item.shape === 'text'
               ? 'w-2/3 rounded-sm bg-muted'
@@ -330,7 +357,8 @@ export function WireframeThumb({ frame }: { frame: DesignFrame }) {
         <span
           key={item.id}
           data-shape="action"
-          style={px('action')}
+          {...highlight(item.id)}
+          style={{ ...px('action'), ...highlight(item.id).style }}
           className={`${i === 0 ? 'mt-auto ' : ''}shrink-0 rounded-full bg-foreground`}
         />
       ))}

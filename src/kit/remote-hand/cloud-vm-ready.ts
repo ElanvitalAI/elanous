@@ -135,8 +135,18 @@ const sshSourceTree: SourceTreeExec = (host, script, args) => {
   const quote = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
   const r = spawnSync('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', host,
     `bash -s -- ${args.map(quote).join(' ')}`], { input: script, encoding: 'utf8', timeout: 600_000 });
-  return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? String(r.error ?? '') };
+  return { status: r.status, stdout: r.stdout ?? '', stderr: `${r.stderr ?? ''}${r.error ? `\n${String(r.error)}` : ''}` };
 };
+/** SPOT-FAIL-REAL-REASON: why a source-tree run failed. A reason the script named («lock-mismatch», «node-pty-build-failed: …») wins; else the last lines of stderr
+ *  (a clone fills it with «Updating files: 30%» first — keeping the head hid the real error, 12-22 spot 78113e96). */
+export function sourceTreeFailure(r: { status: number | null; stdout: string; stderr: string }): string {
+  const lines = (s: string) => s.split(/[\r\n]+/u).map(l => l.trim())
+    .filter(l => l && !/^(?:remote: )?[A-Z][a-z]+ [a-z]+: +\d+% \(/u.test(l));
+  const said = lines(r.stdout).at(-1) ?? '';
+  if (/^[a-z]+(?:-[a-z]+)+(?:: .+)?$/u.test(said)) return said.slice(0, 240);
+  const text = lines(r.stderr).slice(-3).join(' · ') || said || `exit ${r.status ?? 'none'}`;
+  return text.length > 240 ? `…${text.slice(-239)}` : text;
+}
 const SOURCE_PROBE = `set -euo pipefail
 sha() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }
 repo="$HOME/$1"; origin="$2"; max="$3"; lock="$4"; stamp="$5"
@@ -158,6 +168,7 @@ if [ "$head" != "$remote" ]; then
 fi
 [ -f "$repo/$lock" ] && [ -f "$repo/$stamp" ] && [ -x "$repo/node_modules/.bin/tsc" ] || { echo dependencies-missing; exit 1; }
 [ "$(sha "$repo/$lock")" = "$(cat "$repo/$stamp")" ] || { echo lock-mismatch; exit 1; }
+node -e 'require(process.argv[1])' "$repo/node_modules/node-pty" || { echo node-pty-load-failed; exit 1; }
 echo source-tree-fresh
 `;
 const SOURCE_PREPARE = `set -euo pipefail
@@ -181,7 +192,17 @@ cd "$repo"
 export PATH="$HOME/.bun/bin:$PATH"
 mkdir -p "$(dirname "$stamp")"
 : > "$stamp"
-bun install --frozen-lockfile
+# Several packages compile at once and each one fetches node-gyp into the same folder under /tmp. On a machine that has just started, one
+# reads it half written and dies, and bun still exits 0 (12-22: two spots without node-pty). So fetch it first, then load what was built.
+bun x --silent node-gyp --version >&2 || { echo node-gyp-unavailable; exit 1; }
+bun install --frozen-lockfile >&2
+pty() { node -e 'require(process.argv[1])' "$repo/node_modules/node-pty"; }
+if ! pty >&2; then
+  log=$(mktemp); trap 'rm -f "$log"' EXIT
+  rm -rf node_modules/node-pty
+  bun install --frozen-lockfile --verbose >"$log" 2>&1 || true
+  pty 2>>"$log" || { echo "node-pty-build-failed: $(grep -m1 -E '^Error: |gyp ERR!|error: ' "$log" || echo 'no error line')"; exit 1; }
+fi
 sha "$lock" > "$stamp"
 echo source-tree-prepared
 `;
@@ -198,7 +219,7 @@ export function sanitizeSourceTree(host: string, platform: RemoteHandPlatform, p
     if (preparation.status === 0) { r = probe(); remediated = r.status === 0; }
     else r = preparation;
   }
-  return { id: 'source_tree_fresh', ok: r.status === 0, remediated, detail: redactSecrets((r.stdout || r.stderr).trim().slice(0, 300)) };
+  return { id: 'source_tree_fresh', ok: r.status === 0, remediated, detail: redactSecrets(r.status === 0 ? r.stdout.trim().slice(0, 300) : sourceTreeFailure(r)) };
 }
 
 /** Render the persistent `systemd --user` unit for `els serve` on Linux cloud VMs (replaces ephemeral `nohup`). */

@@ -45,12 +45,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       equal(await receipt(fleetBrainRequest({ ...goal, brain: cooled }, chosen, contract)), cooled);
       for (const word of ['structural', 'implement'])
         equal(fleetBrainRequest({ id: goal.id, goal: word }, undefined, contract, () => weights).tier, 'hard');
-      // An explicit route misses its ping. Only the selected fallback consumes a pool slot.
+      // An explicit route misses its ping and the brain door's order names the next one. Only the selected fallback consumes a pool slot.
       const preferred = members.find(name => !batchBrainPayer(resolveBrain(name)?.model));
       const fallback = contract.shapes.code!.ladder.find(name => batchBrainPayer(resolveBrain(name)?.model));
       ok(preferred && fallback);
       const named = { ...goal, brain: preferred };
-      const result = await brainReceiptFor({ ...fleetBrainRequest(named, undefined, contract), who: 'simulation', what: goal.id, how_many: 1 },
+      const result = await brainReceiptFor({ ...fleetBrainRequest(named, undefined, contract), tierLadder: [fallback], who: 'simulation', what: goal.id, how_many: 1 },
         contract, { resolve: name => resolveBrain(name), seed: seedBrainEnv, now: () => 0,
           ping: async brain => ({ ok: brain.name === fallback, toolCalls: brain.name === fallback ? 1 : 0 }) }, null);
       ok(result.ok);

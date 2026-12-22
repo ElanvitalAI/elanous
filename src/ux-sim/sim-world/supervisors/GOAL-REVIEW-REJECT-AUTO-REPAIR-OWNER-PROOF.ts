@@ -36,20 +36,20 @@ import { EDGE_ONLY } from './review-triage-default-not-edge.js';
 const CORE = SAMPLES_1212.find(s => s.pr === 45845)!.findings;
 const GATE = 'FLEET-BATCH-PR-REPAIR-NO-COMMIT';
 
-interface SimPr { readonly info: PrInfo; readonly findings: readonly string[]; readonly failAgoMin: number }
-const pr = (number: number, headRef: string, title: string, findings: readonly string[], failAgoMin = 120, files = ['src/sim/feature.ts', 'src/sim/feature.test.ts']): SimPr => ({
+export interface SimPr { readonly info: PrInfo; readonly findings: readonly string[]; readonly failAgoMin: number }
+export const simPr = (number: number, headRef: string, title: string, findings: readonly string[], failAgoMin = 120, files = ['src/sim/feature.ts', 'src/sim/feature.test.ts']): SimPr => ({
   info: { number, head: String(number).padEnd(40, 'a'), base: 'main', draft: false, state: 'OPEN', title, author: 'sim-author', files, headRef }, findings, failAgoMin });
 
 export const PRS = {
-  fleet: pr(46601, 'fleet/implement-sim-open-cell', 'fix(sim): open cell work (SIM-OPEN-CELL)', CORE, 120, ['src/sim/feature.ts']),
-  hand: pr(46602, 'hand-09/sim-hand-work', '[HAND-09] SIM-HAND-CELL — hand work', CORE),
-  leased: pr(46603, 'capsule/5f1e2d3c-sim', 'fix(sim): capsule work (SIM-LEASED-CELL)', CORE),
-  capsule: pr(46608, 'capsule/abcd1234-unleased', 'fix(sim): unleased capsule (SIM-CAPSULE-CELL)', CORE),
-  edgeOnly: pr(46604, 'fleet/implement-sim-edge', 'fix(sim): edge-only verdict (SIM-EDGE-CELL)', EDGE_ONLY.findings),
-  landed: pr(46605, 'self-impl/sim-done-cell-r1', '[OP] SIM-DONE-CELL — work that landed elsewhere', CORE),
-  opGrace: pr(46606, 'OP/sim-fresh-fail', '[OP] SIM-FRESH-CELL — the OP hand is still on it', CORE, 10),
+  fleet: simPr(46601, 'fleet/implement-sim-open-cell', 'fix(sim): open cell work (SIM-OPEN-CELL)', CORE, 120, ['src/sim/feature.ts']),
+  hand: simPr(46602, 'hand-09/sim-hand-work', '[HAND-09] SIM-HAND-CELL — hand work', CORE),
+  leased: simPr(46603, 'capsule/5f1e2d3c-sim', 'fix(sim): capsule work (SIM-LEASED-CELL)', CORE),
+  capsule: simPr(46608, 'capsule/abcd1234-unleased', 'fix(sim): unleased capsule (SIM-CAPSULE-CELL)', CORE),
+  edgeOnly: simPr(46604, 'fleet/implement-sim-edge', 'fix(sim): edge-only verdict (SIM-EDGE-CELL)', EDGE_ONLY.findings),
+  landed: simPr(46605, 'self-impl/sim-done-cell-r1', '[OP] SIM-DONE-CELL — work that landed elsewhere', CORE),
+  opGrace: simPr(46606, 'OP/sim-fresh-fail', '[OP] SIM-FRESH-CELL — the OP hand is still on it', CORE, 10),
   /** REVIEW-REJECT-OWNER-IDEMPOTENT C2: an OP PR past its FAIL grace whose author keeps committing (the #46625 shape) */
-  opPushing: pr(46607, 'OP/sim-supervisor-at-work', '[OP] SIM-PUSHING-CELL — the supervisor is still pushing', CORE, 120),
+  opPushing: simPr(46607, 'OP/sim-supervisor-at-work', '[OP] SIM-PUSHING-CELL — the supervisor is still pushing', CORE, 120),
 } as const;
 
 const BOARD: Record<string, string> = { 'SIM-CAPSULE-CELL': 'yellow', 'SIM-PUSHING-CELL': 'yellow', 'SIM-OPEN-CELL': 'yellow', 'SIM-HAND-CELL': 'yellow', 'SIM-LEASED-CELL': 'yellow', 'SIM-EDGE-CELL': 'yellow', 'SIM-DONE-CELL': 'green', 'SIM-FRESH-CELL': 'yellow' };
@@ -69,7 +69,10 @@ export interface OwnerWorld {
 
 /** One isolated land state root · the waiver graph run tick by tick over the six PRs (a closed PR leaves the open list). */
 /** World options: `ownDiffId` = the identity door (default: a 40-hex odi) · `pushedAgoMin` = minutes since each PR's head commit. */
-export interface OwnerWorldOptions { readonly onlyPr?: number; readonly failFirstSpawn?: boolean; readonly activityReads?: number[][]; readonly ownDiffId?: (head: string) => string | null; readonly pushedAgoMin?: Readonly<Record<number, number>> }
+export interface OwnerWorldOptions { readonly onlyPr?: number;
+  /** The open PRs instead of `PRS` · `landsAfterPlan` = PRs that merge after the owner plan read them and before it launches. */
+  readonly prs?: readonly SimPr[]; readonly landsAfterPlan?: readonly number[];
+  readonly failFirstSpawn?: boolean; readonly activityReads?: number[][]; readonly ownDiffId?: (head: string) => string | null; readonly pushedAgoMin?: Readonly<Record<number, number>> }
 
 export function ownerWorld(root: string, o: OwnerWorldOptions = {}): OwnerWorld {
   mkdirSync(join(root, 'review-results'), { recursive: true });
@@ -77,17 +80,17 @@ export function ownerWorld(root: string, o: OwnerWorldOptions = {}): OwnerWorld 
   // a live writer on #46603's repair cell (a hand pulled LAND-REPAIR-46603 a minute ago)
   writeFileSync(join(root, 'nexus', 'cell-writer-leases.jsonl'), `${JSON.stringify({ cell: 'LAND-REPAIR-46603', version: '0.4.17', seat: 'HAND-12', worktree: '/sim/HAND-12', head: 'unknown',
     startedAt: new Date(Date.now() - 60_000).toISOString(), endedAt: null, lastReceiptAt: null, lastReceipt: null })}\n`);
-  const now = new Date('2026-12-15T03:00:00Z');
+  let now = new Date('2026-12-15T03:00:00Z');
   const hold = loadReviewHoldPolicy(); const policy = loadReviewWaiverPolicy();
-  const all = Object.values(PRS).filter(p => o.onlyPr === undefined ? p.info.number !== PRS.capsule.info.number : p.info.number === o.onlyPr);
+  const all = o.prs ?? Object.values(PRS).filter(p => o.onlyPr === undefined ? p.info.number !== PRS.capsule.info.number : p.info.number === o.onlyPr);
   const byPr = new Map(all.map(p => [p.info.number, p]));
   const failAt = (n: number) => new Date(now.getTime() - byPr.get(n)!.failAgoMin * 60_000).toISOString();
-  const closed = new Set<number>();
+  const closed = new Set<number>(); const merged = new Set<number>();
   const launches: OwnerWorld['launches'] = []; const closes: OwnerWorld['closes'] = [];
   let gate: 'yellow' | 'green' = 'yellow';
   const ledger = new DecisionLedger({ stateDir: join(root, 'decisions'), now: () => now, resolveVersion: () => ({ released: '0.4.16', dev: '0.4.17' }) as never });
   const live = liveRepairOwnerPorts({ stateRoot: root, repoCwd: root, slug: null, ownDiffId: o.ownDiffId ?? (head => head.split('').reverse().join('')) });
-  const open = () => all.filter(p => !closed.has(p.info.number)).map(p => p.info);
+  const open = () => all.filter(p => !closed.has(p.info.number) && !merged.has(p.info.number)).map(p => p.info);
   const ports: ReviewWaiverPorts = {
     now: () => now, stateRoot: root, listPrs: async () => open(),
     admission: p => reviewAdmission({ pr: p.number, head: p.head, title: p.title, labels: [], files: p.files, landHold: null,
@@ -98,7 +101,7 @@ export function ownerWorld(root: string, o: OwnerWorldOptions = {}): OwnerWorld 
     review: n => ({ securityFindings: [], mustFix: [...byPr.get(n)!.findings], reviewer: 'terra', failAt: failAt(n) }),
     securityPathContact: () => false,
     comments: async () => [], comment: async () => true,
-    prState: async n => (closed.has(n) ? 'CLOSED' : 'OPEN'), prNow: async n => (closed.has(n) ? null : byPr.get(n)?.info ?? null), prUrl: () => null,
+    prState: async n => (closed.has(n) ? 'CLOSED' : 'OPEN'), prNow: async n => { const info = closed.has(n) ? null : byPr.get(n)?.info ?? null; return info && merged.has(n) ? { ...info, state: 'MERGED' as const } : info; }, prUrl: () => null,
     diffStats: () => '2 files changed, 40 insertions(+), 4 deletions(-)',
     ledger, cardMessage: () => null, cardStatus: () => {}, crownIds: () => [],
     sendBack: async () => ({ mailed: false, commented: false }), digest: async () => true,
@@ -107,7 +110,11 @@ export function ownerWorld(root: string, o: OwnerWorldOptions = {}): OwnerWorld 
       ...live,
       // REPAIR-GATE-OPEN (12-15): the shipped policy has no gate · the scene keeps proving the gated path on a gated copy
       policy: () => { const p = loadRepairOwnerPolicy(); return { ...p, launch: { ...p.launch, gateCell: GATE } }; },
-      cellStatus: id => (id === GATE ? gate : BOARD[id] ?? null),
+      cellStatus: id => {
+        if (id !== GATE) return BOARD[id] ?? null;
+        for (const n of o.landsAfterPlan ?? []) merged.add(n); // the plan asks for the gate first
+        return gate;
+      },
       // the live door opens <dir>/batch.log before the spawn — the sim does the same (a launched request is known by it)
       launch: (argv, goalsFile, logFile) => {
         launches.push({ goalsFile, argv });
@@ -130,7 +137,10 @@ export function ownerWorld(root: string, o: OwnerWorldOptions = {}): OwnerWorld 
   const ledgerPath = join(root, 'land-graph', 'receipts.jsonl');
   return {
     root, launches, closes,
-    async tick(g) { gate = g; return runReviewWaiver(ports, policy, { root: join(root, 'graph-state') }); },
+    async tick(g) {
+      if (o.failFirstSpawn && launches.length === 1) now = new Date(+now + loadRepairOwnerPolicy().relaunch.refusedAfterMin * 60_000);
+      gate = g; return runReviewWaiver(ports, policy, { root: join(root, 'graph-state') });
+    },
     card: n => readReceiptPrCard(ledgerPath, n),
     goals(n) {
       const dir = join(root, loadRepairOwnerPolicy().launch.dir);
@@ -304,7 +314,7 @@ export async function idempotencyScene(root: string) {
       aShut: { dirs: 1, card: 'requested', launches: 0, pushingDirs: 0 }, aOpen: { launches: 1, card: 'launched', dirs: 1 },
       bShut: { dirs: 2, launches: 0 }, bUnwritable: { launches: 0 }, bOpen: { launches: 1, fromOldest: true, dirs: 2, pushingDirs: 0 },
       cOpen: { launches: 0, dirs: 2 },
-      retry: { activityReads: Array(3).fill([PRS.opGrace.info.number, pushing]), ticks: [['launch-failed', 1], ['launched', 2], ['launched', 2]], dirs: 1 },
+      retry: { activityReads: Array(3).fill([PRS.opGrace.info.number, pushing]), ticks: [['launch-failed', 1], ['relaunched', 2], ['relaunched', 2]], dirs: 2 },
     },
   };
 }

@@ -29,8 +29,9 @@ function readings(now: number, signal: string): Readings {
     doctor_state: { ok: true, value: { episodes: [] } },
     fed_kpi: { ok: true, value: {
       aux: signal === 'assign_starvation' ? { workNext: 500, claims: 4 } : { workNext: 50, claims: 30 },
-      idleWithWorkHands: 0, stalledHolders: signal === 'impl_freeze' ? [{ seat: 'A' }, { seat: 'B' }] : [],
     } },
+    dsp: { ok: true, value: { at: ago(5), kpi: 0 } },
+    hand_leases: { ok: true, rows: signal === 'impl_freeze' ? [{ cell: 'CELL-1', version: '0.4.24', seat: 'A', endedAt: null, claimAt: ago(60) }] : [] },
     job_capacity: { ok: true, value: { last: { lanes: [{ lane: 'pregate', oldestAgeMin: 2 }] } } },
     judge: { ok: true, value: { door: signal === 'judge_rerequest_missing'
       ? Object.fromEntries(['A', 'B', 'C', 'D'].map(id => [id, { reason: 'no-receipt', at: ago(120) }])) : {} } },

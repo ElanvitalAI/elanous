@@ -17,6 +17,7 @@ import {
 } from '../kit/hetero-body/contract.js';
 import type { GraphRunEnd } from './child-harness-graph.js';
 import { verbProvenance } from '../graph-runner/verb-provenance.js';
+import { checkVerbPayload, shippedVerbCatalog, standaloneVerbUnit } from '../graph-runner/verb-catalog.js';
 import { lastJsonObject } from '../graph-runner/runner-primitives.js';
 
 /** The body name the child-harness door has in the contract's doors (graphs/contracts/hetero-body.yaml). */
@@ -79,9 +80,20 @@ export function verbUnitInput(input: string, inputs: readonly string[]): string 
  */
 export function writeVerbUnitReceipt(input: { bodyId: string; artifactsDir: string; stateRoot: string; graphId: string; graphRunId: string; verb: string }): string | null {
   if (!/^[A-Za-z0-9._-]+$/.test(input.graphId) || !/^[A-Za-z0-9._-]+$/.test(input.graphRunId) || !/^[a-z][a-z0-9-]*$/.test(input.verb)) return null;
+  const { catalog } = shippedVerbCatalog();
+  const unit = catalog && standaloneVerbUnit(catalog, input.verb);
+  if (!catalog || !unit) return null;
+  let contract: { inputs: readonly string[]; outputs: readonly string[]; tools: Record<string, string> };
   let nodes: { nodeId?: unknown; ok?: unknown; output?: unknown }[];
   try {
-    const run = JSON.parse(readFileSync(join(input.stateRoot, 'graph-runs', input.graphId, `${input.graphRunId}.json`), 'utf8')) as { nodes?: unknown };
+    const graph = parseYaml(readFileSync(unit.path, 'utf8')) as {
+      graph_id: string; nodes: { node_id: string; contract?: { tools?: string } }[];
+    };
+    const run = JSON.parse(readFileSync(join(input.stateRoot, 'graph-runs', input.graphId, `${input.graphRunId}.json`), 'utf8'));
+    // A filename is not proof of run identity or successful completion.
+    if (graph.graph_id !== input.graphId || run.graphId !== input.graphId || run.runId !== input.graphRunId || run.status !== 'done') return null;
+    contract = { inputs: unit.inputs, outputs: unit.outputs,
+      tools: Object.fromEntries(graph.nodes.filter(n => n.contract?.tools).map(n => [n.node_id, n.contract!.tools!])) };
     nodes = Array.isArray(run.nodes) ? run.nodes as typeof nodes : [];
   } catch { return null; }
   const answer = [...nodes].reverse().map((n) => {
@@ -91,11 +103,14 @@ export function writeVerbUnitReceipt(input: { bodyId: string; artifactsDir: stri
     return j && Object.hasOwn(j, 'result') ? { ...j, node: String(n.nodeId) } as Record<string, unknown> & { node: string } : undefined;
   }).find(Boolean);
   if (!answer) return null;
+  // Validate the last answer, never fall back to an earlier valid result after a malformed final answer.
+  const payload = Object.fromEntries(unit.outputs.filter(k => Object.hasOwn(answer, k)).map(k => [k, answer[k]]));
+  if (checkVerbPayload(catalog, unit.verb, 'outputs', payload).length) return null;
   const name = `verb.${input.verb}`; // elan-artifact@1 ids are dotted
   mkdirSync(input.artifactsDir, { recursive: true });
   writeFileSync(join(input.artifactsDir, `${name}.json`), `${JSON.stringify({ verb: input.verb, graphId: input.graphId, runId: input.graphRunId, node: answer.node,
     ...verbProvenance(CHILD_HARNESS_BODY, input.bodyId, answer.evidence),
-    result: answer.result, evidence: answer.evidence ?? null, ...(Object.hasOwn(answer, 'undo') ? { undo: answer.undo } : {}) }, null, 2)}\n`);
+    contract, result: answer.result, evidence: answer.evidence, ...(Object.hasOwn(answer, 'undo') ? { undo: answer.undo } : {}) }, null, 2)}\n`);
   writeFileSync(join(input.artifactsDir, `${name}.artifact.json`), `${JSON.stringify({ apiVersion: 'elanous/elan-artifact@1', id: name, kind: 'doc',
     title: `${input.verb} unit result`, path: `${name}.json`, producedBy: { elan: 'child-harness', template: input.graphId, role: input.verb }, version: 1,
     facts: { verb: input.verb, run_id: input.graphRunId } }, null, 2)}\n`);

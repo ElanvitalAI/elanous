@@ -21,3 +21,19 @@ ship_timeout_sec: 600
 # A 4xx shape/peer refusal is never retried. HQ's step and reason ride back as `detail` and land in the mission's error.
 ship_attempts: 3
 ship_retry_sec: 20
+# RELAY-LAST-ANSWER-IN-REASON (12-22: no-commit-after-2-nudges was 4 of 16 fleet outcomes in an hour and the answer that said why was
+# dropped). The last answer, secrets removed, is appended to the failure reason. An answer matching a list below also marks the reason
+# «needs-decompose», which the fleet places as a split instead of running the same goal again; `prerequisite` is read first.
+last_answer:
+  max_chars: 400   # reason + answer stay inside the 600 characters the fleet ledger keeps
+  prerequisite:
+    - '선행[^.。\n]{0,40}(없|필요|아직|미착지|기다)'
+    - '\b(prerequisite|predecessor)s?\b[^.\n]{0,80}\b(missing|absent|required|remains?|needed|not|work)\b'
+    - '\b(missing|unlanded|absent)\b[^.\n]{0,40}\b(prerequisite|predecessor)s?\b'
+    - '\bmain (currently |still )?lacks\b'
+    - '\bnot (yet )?(on|in|landed on) main\b'
+  split:
+    - '\bneeds-(decompose|design)\b'
+    - '쪼개(야|서|기)|나눠야|나누어야|분해(해야|가 필요)'
+    - '\b(must|should|needs? to|has to) be (split|decomposed)\b'
+    - '\bsplit (it |this |the \w+ )?into\b'

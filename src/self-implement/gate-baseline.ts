@@ -1,3 +1,4 @@
+import { closingListRows } from '../kit/gate-desk/failure-compare.js';
 import { spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -412,6 +413,7 @@ export function extractGateTestFailures(log: string, currentFileExists?: (file: 
   const lines = stripAnsi(log).split('\n');
   let currentFile: string | undefined;
   let lastBoundary = -1;
+  const again = closingListRows(lines);
   const failRe = /^\s*(?:\(fail\)|[✗×])\s+(.+?)\s*$/u;
   const headerOf = (line: string): string | undefined =>
     line.trim().match(/^([\w@+~./-]+\.(?:test|spec)\.[cm]?[tj]sx?):$/)?.[1];
@@ -430,6 +432,10 @@ export function extractGateTestFailures(log: string, currentFileExists?: (file: 
     }
     const match = line.match(failRe);
     if (!match) continue;
+    if (again.has(i)) {
+      lastBoundary = i;
+      continue;
+    }
 
     const front: string[] = [];
     for (let k = lastBoundary + 1; k < i; k++) {

@@ -1,0 +1,16 @@
+# Atelier Motion Lecture: the adapter owns all paid calls, vault access and budget fallback.
+graph_id: motion-lecture
+version: 1
+loop:
+  title: Lecture delivery
+  description: Consent-checked recording to chapters, Korean subtitles and an extractive summary.
+  inputs: [recording, consent, durationSec]
+  trigger: { events: [manual] }
+entry_node: digest
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: digest, kind: 'kit:motion-lecture', recipe: none, max_visits: 1, input: { recording: '$input.recording', consent: '$input.consent', durationSec: '$input.durationSec' } }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: digest, on: outcome, map: { ok: done, handoff: failed, fail: failed, error: failed } }

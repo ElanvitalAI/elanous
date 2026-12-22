@@ -1,3 +1,4 @@
+import { ceoNotifyFloor, type NotifyContext } from './domains/ceo-notify-floor.js';
 // ── Telegram report channel — send-only outbound (multi-channel, 2026-07-05) ──
 //
 // elanous's Q&A bot (homeChannel) and the report channel can be served by
@@ -93,6 +94,7 @@ export interface SendReportOpts {
   /** Render `text` as markdown → Telegram HTML. Default true (reports
    *  are formatted digests). */
   markdown?: boolean;
+  notifyContext?: NotifyContext;
   /** DI seam for tests — passed through to the send-only TelegramBot. */
   fetchImpl?: typeof fetch;
   /** Purpose of the message — routes to a channel role (see `DEFAULT_KIND_ROLES`). */
@@ -103,6 +105,7 @@ export interface SendReportOpts {
 }
 
 /** Send a report to its kind's exact-role channel (or the safe legacy target).
+ *  Routine floor drops return true (accepted into the ledger, no transport).
  *  Returns false when no safe target exists; throws only on an actual
  *  Telegram API failure after a target has been selected. */
 export async function sendTelegramReport(
@@ -110,6 +113,8 @@ export async function sendTelegramReport(
   text: string,
   opts: SendReportOpts = {},
 ): Promise<boolean> {
+  const finish = ceoNotifyFloor(text, opts.kind, opts.notifyContext);
+  if (!finish) return true; // Accepted into the routine ledger; prevents fallback delivery.
   const target = resolveReportTarget(cfg, opts.kind);
   if (!text) return false;
   if (!target) {
@@ -135,6 +140,7 @@ export async function sendTelegramReport(
   const confirmed = Number.isSafeInteger(sent?.messageId) && (sent?.messageId ?? 0) > 0;
   logReport(confirmed ? 'sent' : 'unconfirmed',
     { kind: opts.kind ?? null, role: explainReportRoute(cfg, opts.kind).role, bot: botId(target.botToken), chars: text.length });
+  finish(confirmed);
   if (!confirmed) return false;
   // Mirror into the report channel's session so a follow-up question in
   // that chat can recall this alert (Fix — was surface_events-only).
@@ -147,8 +153,10 @@ export async function sendTelegramReport(
 export async function sendReportPhoto(
   cfg: UserConfig,
   photoUrl: string,
-  opts: { caption?: string; fetchImpl?: typeof fetch; kind?: string } = {},
+  opts: { caption?: string; fetchImpl?: typeof fetch; kind?: string; notifyContext?: NotifyContext } = {},
 ): Promise<boolean> {
+  const finish = ceoNotifyFloor(opts.caption ?? '', opts.kind, opts.notifyContext);
+  if (!finish) return true;
   const target = resolveReportTarget(cfg, opts.kind);
   if (!target || !photoUrl) return false;
   const { TelegramBot } = await import('./telegram.js');
@@ -158,8 +166,9 @@ export async function sendReportPhoto(
     onMessage: async () => undefined,
     ...(opts.fetchImpl ? { fetchImpl: opts.fetchImpl } : {}),
   });
-  await bot.sendPhoto(target.chatId, photoUrl, opts.caption ? { caption: opts.caption } : {});
-  return true;
+  const result = await bot.sendPhoto(target.chatId, photoUrl, opts.caption ? { caption: opts.caption } : {});
+  finish(result != null);
+  return result != null;
 }
 
 /** Send a locally-rendered PNG buffer to the report channel via
@@ -169,8 +178,10 @@ export async function sendReportPhoto(
 export async function sendReportPhotoBuffer(
   cfg: UserConfig,
   png: Buffer,
-  opts: { caption?: string; fetchImpl?: typeof fetch; kind?: string } = {},
+  opts: { caption?: string; fetchImpl?: typeof fetch; kind?: string; notifyContext?: NotifyContext } = {},
 ): Promise<boolean> {
+  const finish = ceoNotifyFloor(opts.caption ?? '', opts.kind, opts.notifyContext);
+  if (!finish) return true;
   const target = resolveReportTarget(cfg, opts.kind);
   if (!target || !png) return false;
   const { TelegramBot } = await import('./telegram.js');
@@ -185,5 +196,6 @@ export async function sendReportPhotoBuffer(
     png,
     opts.caption ? { caption: opts.caption } : {},
   );
+  finish(result != null);
   return result != null;
 }

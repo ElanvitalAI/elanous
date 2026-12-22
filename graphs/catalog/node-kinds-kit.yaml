@@ -1,4 +1,12 @@
 kinds:
+  - kind: perceive:av
+    source: kit
+    group: code
+    when: 'understand owned or consenting audio, video or sampled frames'
+    avoid: 'covert capture or unmetered paid perception'
+    inputs: [consent, kind, duration, file_id, frames, require_audio]
+    outputs: [events, provider, audio_supported, reasons, handoff]
+    example: '{ node_id: perceive_av, kind: "perceive:av", recipe: none, max_visits: 1 }'
   - kind: kit:receipt
     source: kit
     group: code
@@ -103,3 +111,11 @@ kinds:
     inputs: [repository]
     outputs: [report]
     example: "{ node_id: refs, kind: 'kit:git-ref-hygiene' }"
+  - kind: kit:motion-lecture
+    source: kit
+    group: code
+    when: 'deliver a consented lecture through perceive.av'
+    avoid: 'covert capture or subtitles inferred from frame-only evidence'
+    inputs: [recording, consent, durationSec]
+    outputs: [delivery folder or handoff card]
+    example: '{ node_id: digest, kind: "kit:motion-lecture", recipe: none, max_visits: 1 }'

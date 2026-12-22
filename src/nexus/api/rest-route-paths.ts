@@ -102,3 +102,5 @@ export const COMPANY_SPACE_JOIN_PATH = '/v1/space/company-code';
 export const MEMBER_ORG_CODE_PATH = '/v1/members/org-code';
 
 export const MISSION_WORKBENCH_PATH = '/v1/els/mission-workbench';
+
+export const DESKTOP_CAPSULE_DETAIL_PATH = '/v1/desktop/capsule-detail';

@@ -1,0 +1,6 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-BROWSER-RECIPE-SHARE-BUCKET-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-BROWSER-RECIPE-SHARE-BUCKET-PROOF.ts }
+  - { id: BROWSER-RECIPE-BUCKET-DENIED, module: src/ux-sim/sim-world/supervisors/GOAL-BROWSER-RECIPE-SHARE-BUCKET-PROOF.ts }
+  - { id: BROWSER-RECIPE-BUCKET-REVOKED, module: src/ux-sim/sim-world/supervisors/GOAL-BROWSER-RECIPE-SHARE-BUCKET-PROOF.ts }

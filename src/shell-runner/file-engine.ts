@@ -206,7 +206,7 @@ function startRun(req: ShellRequest, ctx: RunCtx, opts: FileEngineOpts): ShellHa
     const deadline = setTimeout(
       () => finishTermination(['termination deadline exceeded']), TERMINATION_DEADLINE_MS,
     );
-    void terminateTree(child, { group: true, firstSignal }).then(
+    void terminateTree(child, { group: true, descendants: true, firstSignal }).then(
       ({ terminated, errors }) => finishTermination(
         terminated || errors.length > 0 ? errors : ['process tree still present'],
       ),

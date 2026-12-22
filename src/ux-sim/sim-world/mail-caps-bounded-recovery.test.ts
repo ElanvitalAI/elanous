@@ -2,7 +2,7 @@
 //   1. Beacon (hand-raise-ladder): 3/4 cap, 10-min inclusive/exclusive boundary, recipient independence, overflow ledger preservation & recovery
 //   2. G backpressure (post-discipline + post-gate + diverted-mail): 30/31 passive queue, dynamic turns/h ceiling, backpressure.json override,
 //      drain recovery, fold ledger survival across reopen/restart
-//   3. Steward (steward-mail): 20/21 wakes/h KPI observation (never blocks urgent), next-window recovery, 1 digest wake per 10-min window
+//   3. Steward (steward-mail): policy boundary wakes/h KPI observation (never blocks urgent), next-window recovery, 1 digest wake per 10-min window
 //   4. voiceDigest (loop-agent/memory + runtime): 100/101 item cap & 256 KiB UTF-8 byte cap (3-byte Korean UTF-8), durable overflow ledger spill,
 //      order & ref preservation across restart + voiceAgent turn drain + LLM failure retention + write failure non-loss (state & overflow)
 //   5. Urgent path regression across G, steward, and voiceAgent: crown · ✋ HandRaise · P0 · question/decision needsReply · answersReceiverAsk
@@ -15,6 +15,7 @@ import { beaconHands, buildFederationLadder, openHands, type CeoCard } from '../
 import { BACKPRESSURE_DEFAULTS, backpressureVerdict, isUrgentPost, turnsCeiling } from '../../msg/post-discipline.js';
 import { gatePost, readBackpressureConfig, storeGateDeps } from '../../msg/post-gate.js';
 import { noteTurnStamp, pendingDiverted, takeDiverted } from '../../msg/diverted-mail.js';
+import { loadCosCapacity } from '../../kit/cos-capacity/index.js';
 import { classifyStewardMail, readStewardMailPolicy, shadowReport, shadowRows, type StewardMail } from '../../kit/mail-route/steward-mail.js';
 import {
   fileAgentMemory,
@@ -178,7 +179,7 @@ describe('2. G backpressure (post-discipline + post-gate): 30/31 queue · dynami
   });
 });
 
-describe('3. Steward (steward-mail): 20/21 wakes/h KPI observation · recovery · 1 digest wake per window · never blocks urgent', () => {
+describe('3. Steward (steward-mail): policy boundary wakes/h KPI observation · recovery · 1 digest wake per window · never blocks urgent', () => {
   const policy = () => readStewardMailPolicy({ override: '/nonexistent/steward-mail.yaml' });
   let seq = 5000;
   const mail = (over: Partial<StewardMail> & { min?: number } = {}): StewardMail => {
@@ -196,12 +197,13 @@ describe('3. Steward (steward-mail): 20/21 wakes/h KPI observation · recovery �
     };
   };
 
-  test('20 and 21 urgent wakes/h all remain wake-now (KPI does not block); next hour recovers; digest is 1 wake per 10-min window', () => {
+  test('At and above the policy budget, urgent wakes/h all remain wake-now (KPI does not block); next hour recovers; digest is 1 wake per 10-min window', () => {
     const p = policy();
-    expect(p.kpi.wakesPerHourMax).toBe(20);
+    // 7db87ee8e8: every OP-bound intake uses the shared cos-capacity budget.
+    expect(p.kpi.wakesPerHourMax).toBe(loadCosCapacity().budget.op_wakes_per_hour_max);
     expect(p.digestMs).toBe(600_000);
 
-    for (const count of [20, 21]) {
+    for (const count of [p.kpi.wakesPerHourMax, p.kpi.wakesPerHourMax + 1]) {
       const inputs = Array.from({ length: count }, (_, i) => mail({ body: `urgent q ${i}`, kind: 'question', min: i }));
       const report = shadowReport(shadowRows(inputs, { policy: p }), 1, p);
       expect(report.wakeNow).toBe(count);

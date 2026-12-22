@@ -7,6 +7,7 @@ import type { WorkerOwnEvent } from './contract.js';
 import { createWorkerFleet, loadWorkerFleetPolicy, parseWorkerFleetPolicy, pickByCost, type FleetDriver } from './fleet.js';
 import { screenTail } from './fleet-hand.js';
 import { loadFleetBatchPolicy, runFleetBatch } from './fleet-batch.js';
+import { createSubagentFleetDriver } from './fleet-subagent.js';
 
 const dirs: string[] = [];
 const stores: WorkerRegistryStore[] = [];
@@ -54,8 +55,8 @@ test('wallclock cap reserves cleanup time and emits capsule progress', async () 
 
 test('the repo policy declares hand and TA with these operations, bindings and refusals', () => {
   const p = loadWorkerFleetPolicy();
-  expect(Object.keys(p.drivers).sort()).toEqual(['child-harness', 'elan', 'hand', 'subagent', 'ta']);
-  expect(p.ladder).toEqual(['subagent', 'hand', 'child-harness', 'ta', 'elan']);
+  expect(Object.keys(p.drivers).sort()).toEqual(['child-harness', 'elan', 'hand', 'mission', 'subagent', 'ta']);
+  expect(p.ladder).toEqual(['subagent', 'hand', 'child-harness', 'ta', 'elan', 'mission']);
   expect(p.drivers.elan!.operations).toEqual(['spawn', 'observe', 'send', 'steer', 'collect', 'stop']);
   expect(p.drivers.elan!.contractKind).toBe('elan');
   expect(p.drivers.subagent!.operations).toEqual(['spawn', 'observe', 'steer', 'collect', 'stop']);
@@ -208,4 +209,56 @@ test('kpi: GB·hours from sampled peak rss × lifetime, worktrees left from clea
   const out = await fleet.collect('ta:k1');
   expect('cleanup' in out && out.cleanup).toEqual({ salvaged: ['p.patch'], removed: [], left: [{ path: '/w/k1', reason: 'locked' }] });
   expect(fleet.kpi({ landings: 2 })).toEqual({ capsulesEnded: 1, worktreesLeft: 1, idleRssBytes: 0, gbHours: 1, gbHoursPerLanding: 0.5, unmeasured: 0 });
+});
+
+test('CODE receipt and pid survive driver -> WorkerFleet -> batch JSON harvest', async () => {
+  const code = { kind: 'CODE' as const, branch: 'member/fixture', base: 'a'.repeat(40), head: 'b'.repeat(40), files: ['fixture.ts'],
+    tests: { head: 'b'.repeat(40), command: 'bun test fixture.test.ts', exitCode: 0, receipt: 'PASS' } };
+  const driver: FleetDriver = {
+    id: 'child-harness',
+    async spawn() { return { ref: 'code', registryId: 'capsule:code', adopt: false }; },
+    async collect() { return { result: { ok: true, summary: 'CODE done', code, pid: 123 } }; },
+    async stop() { return 'stopped'; },
+  };
+  const fleet = createWorkerFleet({ store: freshStore(), drivers: [driver] });
+  const batch = await runFleetBatch({ goals: [{ goal: 'make fixture' }], kind: 'child-harness', fleet, policy: loadFleetBatchPolicy(),
+    host: { hostname: 'synthetic', cpus: 8, load1: 0, freeRamMb: 32768, totalRamMb: 32768 }, spotHost: () => false });
+  const received = JSON.parse(JSON.stringify(batch.envelopes[0]));
+  expect(received.state).toBe('done'); expect(received.code).toEqual(code); expect(received.pid).toBe(123);
+});
+
+test('a finished subagent goal reports the shared batch process peak RSS', async () => {
+  const samples = [64 * 1024 * 1024, 128 * 1024 * 1024, 96 * 1024 * 1024];
+  const original = process.memoryUsage;
+  let i = 0;
+  process.memoryUsage = (() => ({ rss: samples[Math.min(i++, samples.length - 1)]!, heapTotal: 0, heapUsed: 0, external: 0, arrayBuffers: 0 })) as typeof process.memoryUsage;
+  try {
+    let release: () => void = () => {};
+    const hold = new Promise<void>((resolve) => { release = resolve; });
+    const driver = createSubagentFleetDriver({
+      spawn: () => ({
+        id: 'shared-1',
+        done: hold.then(() => ({ ok: true, text: 'finished the goal' })),
+      }),
+      steer: () => '',
+      abort: () => true,
+    });
+    setTimeout(release, 30);
+    const fleet = createWorkerFleet({ store: freshStore(), drivers: [driver], now: () => new Date('2026-12-22T00:00:00.000Z') });
+    const batch = await runFleetBatch({
+      goals: [{ id: 'mem', goal: 'measure the shared process' }],
+      kind: 'subagent',
+      fleet,
+      policy: { ...loadFleetBatchPolicy(), pollMs: 1 },
+      host: { hostname: 'synthetic', cpus: 4, load1: 0, freeRamMb: 8192, totalRamMb: 16384 },
+      spotHost: () => false,
+    });
+    const measurement = batch.envelopes[0]?.measurement;
+    expect(batch.envelopes[0]?.state).toBe('done');
+    expect(measurement?.rss_mb).toBe(128);
+    expect(measurement?.source).toBe('shared process');
+    expect(Number.isFinite(measurement?.minutes)).toBe(true);
+  } finally {
+    process.memoryUsage = original;
+  }
 });

@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/GOAL-SUBAGENT-KPI-OUTPUT-PER-GBH-PROOF": {
+      "expect": "green",
+      "reason": "fed kpi folds capsule ledger rows into usable output per memory-GB·h and disk-GB·h by level and body.",
+      "greenSince": "2026-12-22"
+    },
+    "elan-organ/GOAL-SUBAGENT-KPI-OUTPUT-PER-GBH-NO-OUTPUT": {
+      "expect": "green",
+      "reason": "A window with capsule cost and no accepted output reports 0 and a note.",
+      "greenSince": "2026-12-22"
+    },
+    "elan-organ/GOAL-SUBAGENT-KPI-OUTPUT-PER-GBH-EXCLUDED": {
+      "expect": "green",
+      "reason": "A capsule row with no id is excluded and does not enter the GB·h denominator.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

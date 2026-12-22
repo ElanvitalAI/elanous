@@ -43,7 +43,7 @@ wake:
   events:
     - land-graph ledger 변경(착지·거부)
     - 새 pregate 영수(PREGATE-GREEN)
-  max_wait_min: 15
+  max_wait_min: 5
 heartbeat_every_min: 15
 voice:
   per_hour_max: 6

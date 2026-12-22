@@ -36,6 +36,20 @@ export function runSmokesWith(bin: string, timeoutMs = opsNumber('rail-watch.yam
   });
 }
 
+/** SCHEDULED-TOOLS-FOUND: the tools a scheduled run calls by name, looked up on the PATH that run started with (graphs/triggers/recipes.yaml
+ *  hands it over: this CLI widens its own). A tool this host has on no path is not a fault of the build. Started by hand = not measured. */
+export function scheduledToolsSmoke(env: NodeJS.ProcessEnv = process.env, path = join(import.meta.dir, '../../graphs/policies/rail-watch.yaml')): SmokeResult[] {
+  const scheduled = env.ELANOUS_SCHEDULED_PATH;
+  if (!scheduled) return [];
+  const id = 'scheduled-tools';
+  try {
+    const { parse } = require('yaml') as typeof import('yaml');
+    const tools = (parse(readFileSync(path, 'utf8')) as { scheduled_tools: string[] }).scheduled_tools;
+    const missing = tools.filter(t => !Bun.which(t, { PATH: scheduled }) && Bun.which(t, { PATH: env.PATH ?? '' }));
+    return [{ id, ok: !missing.length, detail: missing.length ? `scheduled runs do not find ${missing.join(', ')} by name (PATH=${scheduled.slice(0, 160)})` : 'found' }];
+  } catch (e) { return [{ id, ok: false, detail: `policy unreadable: ${String(e).slice(0, 120)}` }]; }
+}
+
 /** CLI of the installed build (<install root>/current/node_modules/elanous/bin/elanous.mjs). */
 export const installedBin = (root = defaultInstallRoot()): string => join(root, 'current', 'node_modules', 'elanous', 'bin', 'elanous.mjs');
 
@@ -47,7 +61,8 @@ export function loadRailWatchRollbackPolicy(path = join(import.meta.dir, '../../
     const n = (k: string): number => { const v = r[k]; if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) throw new Error(k); return v; };
     if (typeof r.enabled !== 'boolean' || typeof r.rail_source_pattern !== 'string' || !r.rail_source_pattern) return undefined;
     new RegExp(r.rail_source_pattern);
-    return { enabled: r.enabled, confirmReads: n('confirm_reads'), maxPerDay: n('max_per_day'), cooldownMin: n('cooldown_min'), verifyMin: n('verify_min'), railSourcePattern: r.rail_source_pattern, timeoutBackoffMin: opsNumber('rail-watch.yaml#rollback.timeout_backoff_min') };
+    return { enabled: r.enabled, auto: opsNumber('rail-watch.yaml#rollback.auto') === 1, confirmReads: n('confirm_reads'), maxPerDay: n('max_per_day'), cooldownMin: n('cooldown_min'), verifyMin: n('verify_min'), railSourcePattern: r.rail_source_pattern, timeoutBackoffMin: opsNumber('rail-watch.yaml#rollback.timeout_backoff_min'),
+      cardOnly: opsNumber('rail-watch.yaml#rollback.scheduled_tools') === 1 ? [] : ['scheduled-tools'] };
   } catch { return undefined; }
 }
 
@@ -55,10 +70,12 @@ const installSourceOf = (root: string): string | null => {
   try { const p = join(root, 'install.json'); if (!existsSync(p)) return null; const v = (JSON.parse(readFileSync(p, 'utf8')) as { source?: unknown }).source; return typeof v === 'string' ? v : null; } catch { return null; }
 };
 
-/** Rail activity is a veto, including verification smokes. Never consume a baseline while busy. */
-export function railWatchBusy(stateRoot: string): boolean {
+/** Rail activity is a veto, including verification smokes. Never consume a baseline while busy. A request whose process died never gets an
+ *  end row: 73 of them, the oldest from 11-30, kept this veto on for 12 hours (12-22), so an open one counts only while it can still run. */
+export function railWatchBusy(stateRoot: string, now = new Date()): boolean {
+  const since = now.getTime() - opsNumber('rail-watch.yaml#rollback.open_max_min', stateRoot) * 60_000; // not-policy: unit conversion
   return existsSync(join(stateRoot, 'rail', RAIL_LOCK_FILENAME)) ||
-    projectRail(readRailRows(stateRoot)).entries.some(r => r.outcome === 'open');
+    projectRail(readRailRows(stateRoot)).entries.some(r => r.outcome === 'open' && !(Date.parse(r.requestedAt) < since));
 }
 
 export function previousSmokeBin(root: string): string | null {
@@ -100,7 +117,7 @@ export function defaultRailWatchDeps(over: Partial<RailWatchDeps> = {}): RailWat
     ...(policy && train.root ? { intake: { target: { slug: train.slug, cwd: train.root }, policy, owner, queue: landTrainQueuePath(stateRoot) } } : {}),
     installedSha: () => installJsonCommit(defaultInstallRoot()),
     // The installed build's own CLI (the commit install.json names), not this module's tree.
-    runSmokes: () => runSmokesWith(installedBin(), undefined, undefined, () => railWatchBusy(stateRoot)),
+    runSmokes: () => [...runSmokesWith(installedBin(), undefined, undefined, () => railWatchBusy(stateRoot)), ...scheduledToolsSmoke()],
     runPreviousSmokes: ids => { const bin = previousSmokeBin(defaultInstallRoot()); return bin ? runSmokesWith(bin, undefined, ids, () => railWatchBusy(stateRoot)) : []; },
     railBusy: () => railWatchBusy(stateRoot),
     landedBetween(from, to) {

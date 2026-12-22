@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-RTCU-DESKTOP-SCENARIO-SUITE-NEXT-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "One real-suite run per UTC day; failed rows become repair cells; handoff retry reuses evidence. Process lifecycle cases are n/a: this change reuses the existing host transport."
+    }
+  }
+}

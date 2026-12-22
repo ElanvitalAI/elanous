@@ -267,7 +267,7 @@ pr-triage-run:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" land triage run --json'
   timeout_ms: 2100000 # 13 min admission + 15 min last repair + termination, reconciliation and ledger writes
 land-rail-watch:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" land rail-watch --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
+  command: 'ELANOUS_SCHEDULED_PATH="$PATH" bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" land rail-watch --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
   timeout_ms: 420000 # 4 smokes × ≤ 60 s + one git fetch/log; same-rail ticks return at once.
 # LOOP-AGENT-DEMOTE: macrophage is a supervised graph body (graphs/triggers/macrophage-agent.yaml body: · no identity) — the shared door
 macrophage-graph-tick:
@@ -532,6 +532,12 @@ codex-mirror-targets:
 codex-mirror-push:
   command: 'bun "$ELANOUS_GRAPH_DIR/../loop-agents/guardian/nodes/codex-mirror.ts" push'
   timeout_ms: 960000 # ≤ 5 targets × one `eln codex mirror push` (ssh ⊕ install · ≤ 180 s each) + one ledger append.
+codex-mirror-relay-renew:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../loop-agents/guardian/nodes/codex-mirror.ts" relay-renew'
+  timeout_ms: 240000 # allow-listed hosts × one ssh write each, only past half of the lease's life (≤ 180 s in all).
+codex-mirror-relay-verify:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../loop-agents/guardian/nodes/codex-mirror.ts" relay-verify'
+  timeout_ms: 30000 # one file read.
 codex-mirror-verify:
   command: 'bun "$ELANOUS_GRAPH_DIR/../loop-agents/guardian/nodes/codex-mirror.ts" verify'
   timeout_ms: 30000 # one ledger read.
@@ -554,7 +560,7 @@ host-readiness-sweep:
   timeout_ms: 210000 # five 40 s waves plus writes. Leave room for verify and autopsy inside the reflex cap.
 host-readiness-verify:
   command: 'bun "$ELANOUS_GRAPH_DIR/../loop-agents/guardian/nodes/host-readiness.ts" verify'
-  timeout_ms: 5000 # one file read.
+  timeout_ms: 14000 # one file read, but the process start alone passes 5 s on a loaded HQ (12-22: 16 of 25 runs in 100 min). With sweep and autopsy it stays under the 240 s lane limit.
 host-readiness-autopsy:
   command: 'bun "$ELANOUS_GRAPH_DIR/../loop-agents/guardian/nodes/host-readiness.ts" autopsy'
   timeout_ms: 15000 # one report read ⊕ one autopsy row ⊕ GUARDIAN memory read/write.
@@ -687,15 +693,9 @@ guardian-machine-sweep:
 clear-sweep-batch:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../src/land-graph/train/clear-sweep.ts" batch'
   timeout_ms: 600000
-clear-sweep-typecheck:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/land-graph/train/clear-sweep.ts" typecheck'
-  timeout_ms: 3900000
-clear-sweep-suite:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/land-graph/train/clear-sweep.ts" suite'
-  timeout_ms: 3900000
-clear-sweep-worlds:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/land-graph/train/clear-sweep.ts" worlds'
-  timeout_ms: 3900000
+clear-sweep-checks:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/land-graph/train/clear-sweep.ts" checks'
+  timeout_ms: 900000 # starts or collects pieces on gate hosts and returns; it never waits for one
 clear-sweep-review:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../src/land-graph/train/clear-sweep.ts" review'
   timeout_ms: 600000
@@ -713,7 +713,19 @@ director-catch:
 roster-node:
   command: 'ELANOUS_ACTOR=BRD ELANOUS_TRACK=BRD bun "$ELANOUS_GRAPH_DIR/../../src/kit/supply-refill/roster.ts"'
   timeout_ms: 180000
+# One private browser attempt (CLI + status) plus readiness waves; independent of the reflex deadline.
+auth-capability-restore:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../loop-agents/guardian/nodes/host-readiness.ts" auth'
+  timeout_ms: 900000
 
 heal-tick:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../src/guardian/heal-loop.ts"'
   timeout_ms: 240000
+# M5-ELAN-CANARY-MISSION: mission template owns the 45-minute run budget.
+elan-canary-mission:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../scripts/elan-canary-mission.ts"'
+  timeout_ms: 3000000
+
+browser-device-daily:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" browser device-lane daily'
+  timeout_ms: 30000

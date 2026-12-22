@@ -3,6 +3,9 @@
 # (agy · claude · grok on a host), a remote MCP's OAuth, a compute grant «Accept». A password / 2FA page is the person's —
 # the tab joins their tabs (not shown) and the toolbar says «… needs you». Simple mode: the browser screen opens only on a click.
 oauth:
+  # Exact authorization endpoint, client_id, redirect_uri and scope ceiling.
+  # Empty by default: undeclared apps require a manual consent card.
+  allowed_apps: []
   # One run gives up after this; the daemon waits this plus slack (request_timeout_ms).
   run_timeout_ms: 110000
   request_timeout_ms: 130000

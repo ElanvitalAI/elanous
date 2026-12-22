@@ -1,5 +1,7 @@
+import { parse, stringify } from 'yaml';
+import { llmPackDir } from '../../../kit/resource-facts/llm-pack-reader.js';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, readFileSync, mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { grokAuthFilePath } from '../../../grok/credential.js';
 import { homeTestInstanceRoot } from '../../../instance/resolve.js';
@@ -7,8 +9,11 @@ import { brainReceiptFor, loadSupplyContract } from '../../../kit/brain-supply/i
 import { liveBrainSupplyPort } from '../../../kit/brain-supply/live.js';
 import { liveMixWeights, resetLivePacing, weightedPick } from '../../../kit/resource-facts/llm-mix.js';
 import { accountPinFor, capsuleLaunchEnv, loadFleetConductorPolicy } from '../../../kit/fleet-conductor/graph-nodes.js';
+import { missionBrainFor } from '../../../kit/fleet-conductor/mission-brain.js';
+import { BrainDoor, liveDoorIo } from '../../../kit/brain-door/index.js';
 import { llmUsageCachePath, writeLlmUsageSnapshot } from '../../../statusline/sources/llm-usage.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
+import { LIVE_CAPSULE_BRAIN_REFUSAL } from '../../../self-implement/implement-budget.js';
 import { stateDirSourceForChild } from '../../../instance/state-dir-source.js';
 
 const id = 'GROK-BRAIN-IN-CAPSULE-SUBAGENT';
@@ -21,6 +26,15 @@ async function exerciseWorker() {
   const home = process.env.HOME;
   if (!home || process.env.NODE_ENV !== 'test' || process.env.ELANOUS_STATE_DIR !== homeTestInstanceRoot(home))
     throw new Error('Expected an isolated capsule worker');
+  // Synthetic policy belongs only to this disposable worker, never the operating YAML.
+  const pack = join(home, 'policy');
+  cpSync(llmPackDir(), pack, { recursive: true });
+  const mixPath = join(pack, 'mix.yaml');
+  const mix = parse(readFileSync(mixPath, 'utf8'));
+  const payer = Object.keys(mix.usage_curve).find(key => key === GrokProvider.name)!;
+  mix.usage_curve[payer] = { '60': 1, '70': 0 };
+  writeFileSync(mixPath, stringify(mix));
+  process.env.LLM_POLICY_PACK_DIR = pack;
   const workdir = join(home, 'work');
   mkdirSync(workdir);
   process.env.OPENAI_API_KEY = 'fixture-parent';
@@ -44,9 +58,26 @@ async function exerciseWorker() {
   const port = liveBrainSupplyPort();
   const policy = loadFleetConductorPolicy();
   const brain = port.resolve('grok')!;
+  if (brain.provider !== 'grok') throw new Error('Expected the native Grok capsule provider');
+  // Synthetic usage enters the same snapshot reader used by live fleet placement.
+  const edge = process.argv[3];
+  const samples = edge === 'closed' ? [70, 100] : edge === 'reset' ? [100, 0, 70, 0] : [69, 70, 71, 100, 0];
+  // Only Grok is signed in on this worker: the brain door's capsule answer is Grok, or nobody.
+  const answer = () => missionBrainFor(new BrainDoor(liveDoorIo()), { backends: [], hqHost: id, relay: () => ({ why: 'no relay' }),
+    probe: (_host, agent) => agent === 'grok' ? null : 'not signed in', account: () => 'no codex mirror' }, { host: id, native: true, relay: false, capsule: true });
+  for (const usedPercent of samples) {
+    writeLlmUsageSnapshot(llmUsageCachePath(), { ts: Date.now(), accounts: [
+      { provider: brain.provider, account: id, usedPercent, status: 'ok' },
+    ] });
+    resetLivePacing();
+    const choice = answer();
+    if (('wait' in choice ? null : choice.payer) !== (usedPercent < 70 ? brain.provider : null))
+      throw new Error(`Capsule payer boundary at ${usedPercent}%: ${JSON.stringify(choice)}`);
+  }
+  if (edge) return ['edge:' + edge];
   const pin = accountPinFor(false, policy.placement.account, provider => ({
     provider, model: brain.model, verdict: 'subscription', account: null, why: 'synthetic subscription',
-  }), { order: ['grok'], hostRefusal: () => null });
+  }), undefined, answer());
   if (pin.env?.ELANOUS_LLM_PROVIDER !== 'grok' || pin.env.ELANOUS_LLM_MODEL !== brain.model) throw new Error(pin.why);
   const request = { who: id, what: id, shape: 'code', how_many: 1, brain: pin.env.ELANOUS_LLM_MODEL, tierLadder: [] };
   const contract = loadSupplyContract();
@@ -58,7 +89,6 @@ async function exerciseWorker() {
   mkdirSync(configDir, { recursive: true });
   writeFileSync(join(configDir, 'config.json'), JSON.stringify({ onboarding: { completed: true }, llm: { provider: 'auto' } }));
   process.env.ELANOUS_LLM_MODE = 'real';
-  process.env.ELANOUS_TEST_FAKE_LLM_RESPONSE = 'fixture-offline\nGOAL-COMPLETE';
   // The actual dev --implement process loads only a local streaming transport fixture.
   writeFileSync(join(workdir, 'bunfig.toml'), 'preload = ["./transport.ts"]');
   writeFileSync(join(workdir, 'transport.ts'), `
@@ -76,13 +106,18 @@ async function exerciseWorker() {
     else unlinkSync(auth);
     const boot = await seams.implement({ cwd: workdir, feature: id, runId: id });
     const provider = boot.summary.match(/\[session\s+\S+\s+([^/\s]+)\//)?.[1];
-    if (!boot.terminalStatus?.reached || boot.terminalStatus.timedOut ||
-        !boot.summary.includes(signedIn ? 'fixture-online' : 'fixture-offline'))
-      throw new Error(boot.summary);
-    events.push('boot:' + provider);
+    // CAPSULE-LIVE-BRAIN-PARITY (#49850): missing credentials must refuse a production dispatch.
+    if (!signedIn) {
+      if (boot.terminalStatus?.reached || boot.terminalStatus?.timedOut || provider ||
+          !boot.summary.includes(LIVE_CAPSULE_BRAIN_REFUSAL)) throw new Error(boot.summary);
+      events.push('boot:refused');
+    } else {
+      if (!boot.terminalStatus?.reached || boot.terminalStatus.timedOut ||
+          !boot.summary.includes('fixture-online')) throw new Error(boot.summary);
+      events.push('boot:' + provider);
+    }
   }
 
-  delete process.env.ELANOUS_TEST_FAKE_LLM_RESPONSE;
   unlinkSync(join(configDir, 'config.json'));
   // A different parent makes a dropped provider override observable in the child's verdict.
   process.env.ELANOUS_LLM_PROVIDER = OpenAIProvider.name;
@@ -94,7 +129,7 @@ async function exerciseWorker() {
   for (const closed of [false, true]) {
     if (closed) {
       writeLlmUsageSnapshot(llmUsageCachePath(), { ts: Date.now(), accounts: [
-        { provider: 'grok', account: id, usedPercent: 100, status: 'ok' },
+        { provider: 'grok', account: id, usedPercent: 70, status: 'ok' },
       ] });
       resetLivePacing();
       const refused = await brainReceiptFor(request, contract, port, null);
@@ -110,21 +145,24 @@ async function exerciseWorker() {
 
 if (import.meta.main && process.argv[2] === '--isolated-worker') console.log(JSON.stringify(await exerciseWorker()));
 
-export const simWorldScenarios: readonly SimWorldScenario[] = [{
-  id, title: 'Grok supplies a capsule and a graph subagent only while its usage curve is open',
+export function capsuleScenario(sceneId = id, edge?: 'closed' | 'reset'): SimWorldScenario { return {
+  id: sceneId, title: 'Grok supplies a capsule and a graph subagent only while its usage curve is open',
   async run(ctx) {
     const home = mkdtempSync(join(ctx.universeRoot, 'grok-worker-'));
     try {
-      const output = execFileSync(process.execPath, [import.meta.path, '--isolated-worker'], { encoding: 'utf8', env: {
+      const output = execFileSync(process.execPath, [import.meta.path, '--isolated-worker', ...(edge ? [edge] : [])], { encoding: 'utf8', env: {
         PATH: process.env.PATH, HOME: home, NODE_ENV: 'test', ELANOUS_STATE_DIR: homeTestInstanceRoot(home), ELANOUS_STATE_DIR_SOURCE: stateDirSourceForChild(homeTestInstanceRoot(home)),
         ELANOUS_HARNESS_ENTRANCE: 'fleet-child-harness',
         ELANOUS_REMOTE_CODEX_ACCESS_ONLY: '1',
       } });
       const events = JSON.parse(output.trim().split('\n').at(-1)!);
       ctx.recorder.event('grok-brain', { events });
-      if (events.join(',') !== 'ping:grok,boot:test-fake-llm,boot:grok,agent:grok,verdict:PASS,agent:openai,verdict:FAIL')
+      if (edge) return events.join(',') === 'edge:' + edge ? { ok: true } : simWorldFailure(events.join(','), 'Expected edge receipt');
+      if (events.join(',') !== 'ping:grok,boot:refused,boot:grok,agent:grok,verdict:PASS,agent:openai,verdict:FAIL')
         return simWorldFailure(events.join(','), 'Only a signed-in capsule boots live and only the open draw reaches Grok');
       return { ok: true };
     } finally { rmSync(home, { recursive: true, force: true }); }
   },
-}];
+}; }
+
+export const simWorldScenarios: readonly SimWorldScenario[] = [capsuleScenario()];

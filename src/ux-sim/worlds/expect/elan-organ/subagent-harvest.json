@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/GOAL-SUBAGENT-FLEET-HARVEST-PATCH-TO-PR-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Shared ship and handoff helpers feed local subagent commits to real nodeHarvest; PR outcome matches child harness."
+    },
+    "elan-organ/SUBAGENT-HARVEST-NO-COMMIT": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Real Git reports no commits; no-change outcome survives harvest without a PR or verified claim."
+    },
+    "elan-organ/SUBAGENT-HARVEST-PR-REFUSED": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "PR transport refuses after push; shared cleanup retains a patch and the same outcome row recovers on retry."
+    },
+    "elan-organ/SUBAGENT-LOCAL-HARVEST-PR": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Local salvage opens one draft; child and subagent harvest rows match."
+    },
+    "elan-organ/SUBAGENT-LOCAL-HARVEST-NO-COMMIT": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Git-confirmed zero commits survives local salvage as no-change."
+    },
+    "elan-organ/SUBAGENT-LOCAL-HARVEST-PR-REFUSED": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Refused local PR retains its committed patch and remote branch without output credit."
+    }
+  }
+}

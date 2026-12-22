@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/PRL-CLONE-ADMIT-LOCK-SELF-HEAL": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "A Parallels VM lock whose runner was SIGKILLed is reclaimed after ttl; live, foreign-host, unrecorded, young and tampered locks stay."
+    }
+  }
+}

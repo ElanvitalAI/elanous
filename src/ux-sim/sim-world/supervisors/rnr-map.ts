@@ -37,12 +37,12 @@ const FIXTURE_RNR = (): Y => ({
     // PIPELINE-RNR-ONE-STREAM (대표 12-02): pregate A = GATE-DESK (the dispatching door's owner) · GUARDIAN = C (supply)
     pregate: { kind: 'stage', A: 'GATE-DESK', R: ['GATE-DESK', 'HANDS'], C: ['GUARDIAN'], I: ['TRAIN-MANAGER', 'HANDS'],
       action_rights: { commands: ['eln job status', 'eln job dispatch'], ledgers: ['gate-desk-jobs', 'pregate-receipts'], policies: ['graphs/policies/job-kinds.yaml'] } },
-    리뷰: { kind: 'stage', A: 'REVIEW-LOOP', R: ['REVIEW-LOOP'], D: { '보안 실결함 HOLD': 'JUDGE-BUTLER' }, C: ['GUARDIAN'], I: ['AUTHOR'],
+    리뷰: { kind: 'stage', A: 'REVIEW-LOOP', R: ['REVIEW-LOOP'], D: { '보안 실결함 HOLD': 'REVIEW-LOOP' }, C: ['GUARDIAN'], I: ['AUTHOR'],
       action_rights: { commands: ['eln release checklist list', 'eln msg post'], ledgers: ['stage-ledger/review'], policies: ['graphs/policies/review-mix.yaml'] } },
-    판정: { kind: 'stage', A: 'JUDGE-BUTLER', R: ['JUDGE-BUTLER'], D: { '정책 밖·보안 이의': 'OP' }, C: ['REVIEW-LOOP'], I: ['BRD', 'AUTHOR'],
+    판정: { kind: 'stage', A: 'REVIEW-LOOP', R: ['REVIEW-LOOP'], D: { '정책 밖·보안 이의': 'OP' }, C: ['REVIEW-LOOP'], I: ['BRD', 'AUTHOR'],
       action_rights: { commands: ['eln release checklist status', 'eln msg post'], ledgers: ['release-checklist'], policies: ['graphs/policies/judge-standards.yaml'] } },
     착지: { kind: 'stage', A: 'TRAIN-MANAGER', R: ['TRAIN-MANAGER'], D: { '직권 착지': ['OP', 'CROWN'] }, irreversible: ['직권 착지'],
-      C: ['GUARDIAN'], I: ['JUDGE-BUTLER', 'RELEASE-ROCKET'], duty: 'landing',
+      C: ['GUARDIAN'], I: ['REVIEW-LOOP', 'RELEASE-ROCKET'], duty: 'landing',
       action_rights: { commands: ['eln work block', 'eln msg post'], ledgers: ['land-graph', 'fed-state'], policies: ['graphs/policies/ta-land.yaml'] } },
     레일: { kind: 'stage', A: 'RELEASE-ROCKET', R: ['RELEASE-ROCKET'], D: { 되돌림: 'RELEASE-ROCKET', '판 발행': 'OP' }, irreversible: ['판 발행'],
       C: ['GUARDIAN'], I: ['ALL-SEATS'], duty: 'release-supervision', space: 'release',
@@ -141,8 +141,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         배정: { owner: 'DSP', to: ['BRD', 'GUARDIAN', 'OP'] },
         구현: { owner: 'RUN-DOCTOR', to: ['TC', 'DSP'] },
         리뷰: { owner: 'REVIEW-LOOP', to: ['GUARDIAN'] },
-        판정: { owner: 'JUDGE-BUTLER', to: ['REVIEW-LOOP', 'BRD'] },
-        착지: { owner: 'TRAIN-MANAGER', to: ['GUARDIAN', 'JUDGE-BUTLER', 'RELEASE-ROCKET'] },
+        판정: { owner: 'REVIEW-LOOP', to: ['BRD'] },
+        착지: { owner: 'TRAIN-MANAGER', to: ['GUARDIAN', 'REVIEW-LOOP', 'RELEASE-ROCKET'] },
       };
       for (const seed of seeds(ctx)) {
         const id = Object.keys(want)[seed % 6]!;
@@ -157,7 +157,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         if (!same(errorsOf(drift), ['rnr-event-drift'])) return fail('drift', `seed ${seed} ${id}: ${JSON.stringify(errorsOf(drift))}`);
       }
       const stall = mapWith().events.find(e => e.kind === 'land-stall')!;
-      if (stall.owner !== 'TRAIN-MANAGER' || !same(stall.subscribers, ['GUARDIAN', 'JUDGE-BUTLER', 'RELEASE-ROCKET', 'DSP', 'BRD', 'OP'])) return fail('land-stall', JSON.stringify(stall.subscribers));
+      if (stall.owner !== 'TRAIN-MANAGER' || !same(stall.subscribers, ['GUARDIAN', 'REVIEW-LOOP', 'RELEASE-ROCKET', 'DSP', 'BRD', 'OP'])) return fail('land-stall', JSON.stringify(stall.subscribers));
       return done(ctx, 'event-ci');
     },
   },
@@ -195,8 +195,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         await prog.parseAsync(['node', 'x', 'rnr', 'show', ...args]);
         return { out, errs, code };
       };
+      const opActor = map.actors.get('OP')!;
+      const opEvents = map.events.filter(e => e.owner === 'OP' || e.subscribers.includes('OP')).map(e => `${e.kind}${e.owner === 'OP' ? '(주인)' : ''}`);
+      if (!opEvents.includes('land-stall') || !opEvents.includes('voice-folded(주인)')) return fail('op-events', JSON.stringify(opEvents));
       const OP_SHEET = [
-        '책임 지도 · OP (seat · HQ 조율 · 교통·배분·판정 · KPI 정렬 · 조직 진단) · 답함 SLA 15분 · 위 CROWN',
+        `책임 지도 · OP (${opActor.kind} · ${opActor.area}) · 답함 SLA ${opActor.slaMin}분 · 위 ${opActor.up}`,
         'A(책임) 본부 이사',
         '행동권(선언) 비실행 본부 이사(실행은 R(GUARDIAN)에 위임 · OP는 계획·이사 결정(D)만 담당)',
         'KPI —',
@@ -204,17 +207,17 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         'D(결정) 판 범위(공급) · 강제 배정(배정) · 정책 밖·보안 이의(판정) · 직권 착지(착지 · 비가역) · 판 발행(레일 · 비가역) · 편입·방출(머신 관리 · 비가역) · 이사(본부 이사 · 비가역)',
         'C(협의) —',
         'I(알림) 배정 · LLM 배분',
-        '받는 사건 land-stall · loop-read-failure · voice-folded(주인) · hand-switch-slow · rail-actor-missing · els-update-all · baton-return-missed · remote-build-lag · unregistered-ops-script',   // WIP-GUARD-AUTOPARK + RAIL-ACTOR-LEDGER + OPS-SCRIPTS-TO-GRAPHS 사건(OP 구독)
+        `받는 사건 ${opEvents.join(' · ')}`,
       ];
       const LAND = [
         'R&R · 착지 (단계)',
-        'A(책임) TRAIN-MANAGER · KPI lands_per_hour',
+        'A(책임) LAND · KPI lands_per_hour',
         '행동권(선언) 명령 eln work block · eln msg post · 원장 land-graph · fed-state · 정책 graphs/policies/ta-land.yaml',
-        'R(실행) TRAIN-MANAGER',
+        'R(실행) LAND',
         'D(결정) 직권 착지 = OP/CROWN(비가역)',
         'C(협의) GUARDIAN',
-        'I(알림) JUDGE-BUTLER · RELEASE-ROCKET',
-        '사건 land-stall → GUARDIAN · JUDGE-BUTLER · RELEASE-ROCKET · DSP · BRD · OP · land-refusal → GUARDIAN · JUDGE-BUTLER · RELEASE-ROCKET · DSP',
+        'I(알림) REVIEW · RELEASE',
+        '사건 land-stall → GUARDIAN · REVIEW · RELEASE · DISPATCH · SUPPLY · OP · land-refusal → GUARDIAN · REVIEW · RELEASE · DISPATCH',
       ];
       for (const seed of seeds(ctx)) {
         const who = seed % 2 ? 'op' : 'OP';

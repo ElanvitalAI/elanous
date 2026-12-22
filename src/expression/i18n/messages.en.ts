@@ -3,6 +3,14 @@
 import type { Messages } from './types.js';
 
 export const messagesEn: Messages = {
+  browserConditionalAccess: 'Your organization blocked this browser or device. Use an approved profile or contact your administrator, then press Done.',
+  capsuleStop: 'Stop',
+  capsuleStopping: 'Stopping…',
+  capsuleStopped: 'Stopped',
+  capsuleFinished: 'Finished',
+  capsulePending: 'Stop pending — retry to check',
+  capsuleRefused: 'Stop refused',
+  capsuleFailed: 'Could not stop — retry',
   // Action labels
   ok: 'OK',
   cancel: 'Cancel',

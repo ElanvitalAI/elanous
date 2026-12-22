@@ -47,6 +47,8 @@ export interface SecretBackupOptions {
   baseUrl: string;
   sessionFile?: string;
   identityFile: string;
+  machineIdentity?: boolean;
+  recoveryKey?: string;
 }
 
 const idPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
@@ -61,7 +63,7 @@ function decode(value: unknown, length: number): Uint8Array {
   if (bytes.length !== length || encode(bytes) !== value) throw new Error('BACKUP_IDENTITY_INVALID');
   return bytes;
 }
-function privateText(path: string): string {
+export function privateText(path: string): string {
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
   try {
     const stat = fstatSync(fd);
@@ -92,10 +94,13 @@ function writeIdentity(path: string, value: BackupIdentity, sync: (fd: number) =
       || prior.senderPublicKey !== value.senderPublicKey || prior.generation > value.generation)
       throw new Error('BACKUP_IDENTITY_CHANGED');
   }
+  writeBackupPrivate(path, JSON.stringify(value), sync);
+}
+export function writeBackupPrivate(path: string, text: string, sync = fsyncSync): void {
   const temporary = `${path}.${randomUUID()}.tmp`;
   try {
     const fd = openSync(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600);
-    try { writeFileSync(fd, JSON.stringify(value)); sync(fd); } finally { closeSync(fd); }
+    try { writeFileSync(fd, text); sync(fd); } finally { closeSync(fd); }
     chmodSync(temporary, 0o600);
     renameSync(temporary, path);
     syncParentDirectory(path, { fsync: sync });
@@ -126,6 +131,26 @@ async function identityForPush(path: string, assertHeld: () => void, scope?: str
   assertHeld();
   writeIdentity(path, value, sync); // The sender pin is durable before any upload.
   return value;
+}
+// Compact enough for the desktop recovery card. The sender pin and generation travel with the keys.
+export function recoveryText(path: string): string {
+  const v = readIdentity(path);
+  const body = ['ELN1-' + v.id, v.generation, v.recoveryPublicKey, v.recoverySecretKey, v.senderPublicKey, v.senderSecretKey].join('.');
+  return body + '.' + createHash('sha256').update(body).digest('base64url');
+}
+function recoveredIdentity(text: string): BackupIdentity {
+  const parts = text.split('.');
+  const checksum = parts.pop();
+  const [prefix, gen, rp, rs, sp, ss] = parts;
+  const id = prefix?.slice('ELN1-'.length);
+  try {
+    if (prefix?.startsWith('ELN1-') && parts.length === 6 && id && idPattern.test(id) && Number.isSafeInteger(Number(gen))
+      && Number(gen) > 0 && checksum === createHash('sha256').update(parts.join('.')).digest('base64url')) {
+      return { version: 1, id, generation: Number(gen), recoveryPublicKey: encode(decode(rp, 32)),
+        recoverySecretKey: encode(decode(rs, 32)), senderPublicKey: encode(decode(sp, 32)), senderSecretKey: encode(decode(ss, 64)) };
+    }
+  } catch { /* malformed field */ }
+  throw new Error('BACKUP_RECOVERY_KEY_INVALID');
 }
 function requestContext(options: SecretBackupOptions, deps: SecretBackupDeps) {
   const url = new URL(options.baseUrl);
@@ -266,7 +291,8 @@ export async function pushSecretBackup(options: SecretBackupOptions, deps: Secre
 }
 async function pushSecretBackupLocked(options: SecretBackupOptions, deps: SecretBackupDeps, assertHeld: () => void): Promise<{ id: string; generation: number }> {
   const { call, organization } = requestContext(options, deps);
-  let identity = await identityForPush(options.identityFile, assertHeld, organization?.ref, deps.fsyncIdentity);
+  const newIdentity = () => identityForPush(options.identityFile, assertHeld, organization?.ref, deps.fsyncIdentity);
+  let identity = existsSync(options.identityFile) ? await newIdentity() : undefined;
   const snapshot = !organization && !deps.listSecrets && !deps.getSecret && currentBackendId() === 'file'
     ? dpapiBackupSnapshot(isExportableMigrationStaticId, id => {
       (deps.output ?? console).error(`BACKUP_DPAPI_DECRYPT_FAILED\t${id}`);
@@ -284,6 +310,8 @@ async function pushSecretBackupLocked(options: SecretBackupOptions, deps: Secret
     entries[id] = value;
   }
   if (!Object.keys(entries).length) throw new Error('BACKUP_EMPTY');
+  // Created only once there is something to upload: an identity left by an empty push would hide a backup made on another machine.
+  identity ??= await newIdentity();
   const plaintext = new TextEncoder().encode(JSON.stringify({ version: 1, entries }));
   let current: Awaited<ReturnType<typeof readCurrent>> = null;
   try {
@@ -325,15 +353,48 @@ async function pushSecretBackupLocked(options: SecretBackupOptions, deps: Secret
   } finally { plaintext.fill(0); current?.plaintext.fill(0); }
 }
 
+/** Newest generation seen per backup id, kept when a recovery is given back: an account rolled back later is still refused. */
+function seenGenerations(path: string): Record<string, number> {
+  if (!existsSync(`${path}.seen`)) return {};
+  const seen = JSON.parse(privateText(`${path}.seen`)) as Record<string, number> | null;
+  if (!seen || typeof seen !== 'object' || !Object.values(seen).every(Number.isSafeInteger)) throw new Error('BACKUP_IDENTITY_INVALID');
+  return seen;
+}
+
+/** A recovery key may take over this machine only when nothing real is lost: no identity yet, the same recovery stopped half way,
+ *  or an identity whose backup never reached the account (an older empty push left those behind). */
+async function recoverOver(call: ReturnType<typeof requestContext>['call'], path: string, key: BackupIdentity): Promise<{ resumed: boolean; identity: BackupIdentity }> {
+  const recovered = { ...key, generation: Math.max(key.generation, seenGenerations(path)[key.id] ?? 0) };
+  if (!existsSync(path)) return { resumed: false, identity: recovered };
+  const prior = readIdentity(path);
+  if (prior.id === recovered.id && prior.restoreRequired && (['recoveryPublicKey', 'recoverySecretKey', 'senderPublicKey', 'senderSecretKey'] as const)
+    .every(name => prior[name] === recovered[name])) // keep the rollback floor this machine has already seen
+    return { resumed: true, identity: { ...recovered, generation: Math.max(prior.generation, recovered.generation) } };
+  if (prior.id !== recovered.id && prior.generation === 0) {
+    const uploaded = await readCurrent(call, prior);
+    if (!uploaded) return { resumed: false, identity: recovered };
+    uploaded.plaintext.fill(0);
+  }
+  throw new Error('BACKUP_IDENTITY_CHANGED');
+}
+
 export async function restoreSecretBackup(options: SecretBackupOptions & { overwrite?: boolean }, deps: SecretBackupDeps = {}): Promise<{ count: number; generation: number }> {
   return withIdentityLock(options.identityFile, deps, assertHeld => restoreSecretBackupLocked(options, deps, assertHeld));
 }
 async function restoreSecretBackupLocked(options: SecretBackupOptions & { overwrite?: boolean }, deps: SecretBackupDeps,
   assertHeld: () => void): Promise<{ count: number; generation: number }> {
   const { call, organization } = requestContext(options, deps);
-  const identity = readDurableIdentity(options.identityFile, organization?.ref, deps.fsyncIdentity);
-  const current = await readCurrent(call, identity);
-  if (!current) throw new Error('BACKUP_REMOTE_UNAVAILABLE');
+  const recovering = options.recoveryKey !== undefined;
+  if (recovering && organization) throw new Error('BACKUP_IDENTITY_CHANGED');
+  if (!recovering && options.machineIdentity && !existsSync(options.identityFile)) throw new Error('BACKUP_NOT_FOUND');
+  const recovery = recovering ? await recoverOver(call, options.identityFile, recoveredIdentity(options.recoveryKey!)) : undefined;
+  const identity = recovery ? recovery.identity
+    : readDurableIdentity(options.identityFile, organization?.ref, deps.fsyncIdentity);
+  const current = await readCurrent(call, identity).catch(error => {
+    if (recovering && error.message === 'BACKUP_RECOVERY_DENIED') throw new Error('BACKUP_RECOVERY_KEY_MISMATCH');
+    throw error;
+  });
+  if (!current) throw new Error('BACKUP_NOT_FOUND');
   const { backup, plaintext } = current;
   let entries: Record<string, string>;
   try {
@@ -348,12 +409,24 @@ async function restoreSecretBackupLocked(options: SecretBackupOptions & { overwr
       throw new Error('BACKUP_CONTENT_INVALID');
   } finally { plaintext.fill(0); }
   assertHeld();
-  const advanced = backup.generation > identity.generation;
-  if (advanced)
-    writeIdentity(options.identityFile, { ...identity, generation: backup.generation, restoreRequired: !organization || undefined }, deps.fsyncIdentity);
+  const advanced = recovering || backup.generation > identity.generation;
+  const pending = { ...identity, generation: backup.generation, restoreRequired: !organization || undefined };
+  if (recovering) writeBackupPrivate(options.identityFile, JSON.stringify(pending), deps.fsyncIdentity); // checked by recoverOver
+  else if (advanced) writeIdentity(options.identityFile, pending, deps.fsyncIdentity);
   assertHeld();
   const result = await (deps.importSecrets ?? importSecretBatchAsync)(entries, options.overwrite ?? false);
-  if (!result.imported) throw new Error('BACKUP_IMPORT_CONFLICT');
+  if (!result.imported) {
+    // Nothing was imported, so this machine never took the identity over: the next sign-in offers recovery again.
+    // A resumed recovery keeps it: its first run may have imported the keys and stopped right after.
+    if (recovery && !recovery.resumed) {
+      assertHeld();
+      writeBackupPrivate(`${options.identityFile}.seen`, JSON.stringify({ ...seenGenerations(options.identityFile), [identity.id]: backup.generation }), deps.fsyncIdentity);
+      assertHeld();
+      unlinkSync(options.identityFile);
+      syncParentDirectory(options.identityFile, { fsync: deps.fsyncIdentity ?? fsyncSync });
+    }
+    throw new Error('BACKUP_IMPORT_CONFLICT');
+  }
   if (!organization && (advanced || identity.restoreRequired)) {
     assertHeld();
     writeIdentity(options.identityFile, { ...identity, generation: backup.generation, restoreRequired: undefined }, deps.fsyncIdentity);
@@ -377,6 +450,7 @@ export async function statusSecretBackup(options: SecretBackupOptions, deps: Sec
   const match = identity && body.backups.find((item: unknown) => item && typeof item === 'object'
     && (item as { id?: unknown }).id === identity.id) as { generation?: unknown } | undefined;
   const generation = match && Number.isSafeInteger(match.generation) ? match.generation as number : null;
-  return { remote: match ? 'present' : !identity && body.backups.length ? 'unknown' : 'absent',
+  // Generation zero = this machine never uploaded, so a backup on the account comes from another machine.
+  return { remote: match ? 'present' : !identity?.generation && body.backups.length ? 'unknown' : 'absent',
     generation, localGeneration: identity?.generation ?? null };
 }

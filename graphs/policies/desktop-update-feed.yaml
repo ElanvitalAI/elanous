@@ -3,6 +3,13 @@ bucket: gs://elanous-updates-prod
 feed_prefix: feed/
 public_feed_base: https://updates.elanous.ai/feed/
 windows_stable_path: stable/win-x64/
+mac:
+  path: stable/mac-arm64/
+  manifest: latest-mac.yml
+  first_stable: 0.4.18
+promised_platforms: [win32, darwin]
+# The daily release step that publishes each platform. A RED feed check names it as the resume target.
+resume_steps: { win32: desktop-feed-publish, darwin: desktop-build }
 releases_prefix: releases/
 notes:
   index_path: notes/index.json
@@ -38,6 +45,8 @@ verify:
 # download) that has not answered by then ends as kind «timeout» — the updater frees itself, reports one menu line,
 # and the next interval checks again (DOCTOR-REMEDY-CHAOS DRC-AU-NET-SLOW-HANG · AU-TLS-INTERCEPT-AND-CHECK-TIMEOUT).
 client_check_timeout_ms: 60000
+# `eln desktop update`: the whole installer download on a slow home or class line.
+cli_download_timeout_ms: 1800000
 client:
   check_interval_ms: 14400000
   check_interval_min_ms: 600000
@@ -48,6 +57,10 @@ client:
   hint_ping_ms: 300000
   hint_jitter: 0.2
   busy_recheck_ms: 15000
+  # «Check for Updates…»: a download still running after this is answered with «downloading», not with silence.
+  asked_answer_ms: 3000
+  # A download with no progress for this long is cancelled so later checks and «Check for Updates…» can run again.
+  download_stall_ms: 120000
   auto_download_default: true
 atelier_paths:
   win32: '{key}/stable/win-x64/'

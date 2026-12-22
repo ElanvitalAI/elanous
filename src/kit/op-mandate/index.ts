@@ -41,6 +41,7 @@ export interface Mandate extends OpRanges {
   readonly hq_overload: HqOverloadPolicy;
   readonly stage_owners: Readonly<Record<string, string>>;
   readonly revival: {
+    readonly verify_within_min?: number | null; readonly stuck_owner?: string;
     readonly readback_sec: number; readonly tick_every_min: number; readonly op_stale_min: number; readonly nexus_attempts: number; readonly nexus_door: readonly string[]; readonly op_trigger?: string; readonly fallback: string;
     readonly roll_call: readonly string[]; readonly agents: Readonly<Record<string, string>>; readonly revive_door: readonly string[];
     readonly revive_ladder?: readonly (readonly string[])[]; readonly triggers?: Readonly<Record<string, string>>;
@@ -71,7 +72,7 @@ export interface HqOverloadPolicy {
 export interface HqCauseSample { readonly cause: string; readonly value: number; readonly subject?: string; readonly count?: number }
 /** held = why this order was not sent (open-cell:<id> · cooldown · declined) · msgId = the posted order's id (read back for declines) ·
  *  failed = the door's rc when the post failed (a failed post neither starts a cooldown nor counts as a repeat — the next tick retries) */
-export interface HqOrder { readonly cause: string; readonly owner: string; readonly value: number; readonly order: string; readonly argv: readonly string[]; readonly held?: string; msgId?: number; failed?: string;
+export interface HqOrder { readonly cause: string; readonly owner: string; readonly value: number; readonly order: string; readonly argv: readonly string[]; held?: string; msgId?: number; failed?: string;
   /** OP decides this one itself (owner = self_decide or a no-reader address) — kit/op-decide, never a mail */
   readonly decide?: boolean; readonly subject?: string }
 /** one process (ps) — pid/ppid let a cause look at the ancestry */
@@ -131,6 +132,13 @@ export function groupLoadCauses(p: HqOverloadPolicy, procs: readonly HqProc[], w
   return out;
 }
 
+/** pure: the busiest programs by CPU cores, one line each. */
+export function busiest(procs: readonly HqProc[], n: number): string[] {
+  const cores = new Map<string, number>();
+  for (const p of procs) { const name = p.cmd.split(/\s+/u).slice(0, 3).map(w => w.split('/').at(-1)).join(' ').slice(0, 60); cores.set(name, (cores.get(name) ?? 0) + p.pcpu / 100); } // not-policy: ps percent → cores
+  return [...cores].sort((a, b) => b[1] - a[1]).slice(0, n).map(([name, c]) => `${name} ${c.toFixed(1)}`);
+}
+
 /** pure: rank the samples by value / min (≥ 1 counts) and take the top N. */
 export function rankLoadCauses(p: HqOverloadPolicy, samples: readonly HqCauseSample[]): HqCauseSample[] {
   return samples.filter(s => p.causes[s.cause] && s.value >= p.causes[s.cause]!.min)
@@ -158,6 +166,8 @@ export interface CeoFacts {
   /** unresponsive/rebooting = the only facts that earn a standby promotion · causes = observed load causes (overload only) */
   readonly hq: {
     readonly loadPerCpu: number | null; readonly rebooting: boolean; readonly unresponsive?: boolean; readonly causes?: readonly HqCauseSample[];
+    /** The busiest processes, so an order whose cause nobody recognised still says what to look at. */
+    readonly top?: readonly string[];
     /** the causes' cells (hq_overload.causes.*.cell) that are still open — such a cause's order is held */
     readonly openCells?: readonly string[];
     /** threaded replies to earlier orders that declined with a reason (decline_match) — the cause is held for decline_hold_min */
@@ -176,14 +186,23 @@ interface Flap { readonly flap: true; readonly revived_at: string; readonly down
 export interface Deviation extends Partial<Flap> { readonly symptom: string; readonly key: string; readonly severity: number; readonly detail: string; readonly owner?: string; readonly cause?: string | null }
 export interface CeoTickRow {
   /** OP owns these undelivered orders until a matching act is available. Stored with the tick in one append. */
-  pendingOrders?: { owner: string; body: string; reason: 'no-act-door'; rc: number }[];
+  reviveRows?: import('./revival.js').ReviveRow[];
+  pendingOrders?: { owner: string; body: string; reason: 'no-act-door'; rc: number; cause?: string; carded?: true }[];
+  /** Where each order of this tick went: the owner who can act, or the cell that builds the missing act. */
+  routed?: import('../../msg/order-routes.js').Routed[];
+  /** Orders this tick made but could not post before its deadline. The next tick posts them before it reads any fact. */
+  unread?: string[];
+  unsent?: { owner: string; cause: string; argv: readonly string[]; at: string }[];
+  resent?: { owner: string; cause: string; rc: number | null }[];
   readonly at: string; readonly accountable: string;
   readonly organRevivals?: Readonly<Record<string, string>>;
   readonly flapCards?: readonly { readonly key: string; readonly revived_at: string; readonly argv: readonly string[]; sent?: boolean }[];
   readonly observe: { readonly complete: boolean; readonly missing: readonly string[] };
   readonly deviations: readonly Deviation[];
   readonly cognize: { readonly l4: { readonly symptom: string; readonly repeats: number } | null; readonly l5: string | null; readonly l6: string | null };
-  readonly heal: { readonly symptom: string; readonly key: string; readonly power: string; readonly door: string; readonly owner: string; readonly argv: readonly string[]; readonly standIn: readonly string[]; readonly revive?: readonly { readonly address: string; readonly argv: readonly string[] }[]; readonly orders?: readonly HqOrder[] } | null;
+  readonly heal: { readonly symptom: string; readonly key: string; readonly power: string; readonly door: string; readonly owner: string; readonly argv: readonly string[]; readonly standIn: readonly string[]; readonly revive?: readonly { readonly address: string; readonly argv: readonly string[] }[]; readonly orders?: readonly HqOrder[]; held?: string; failed?: string } | null;
+  /** the tick's other deviations, each sent to its own owner beside `heal` (held = sent inside the reissue cooldown) */
+  readonly also?: readonly NonNullable<CeoTickRow['heal']>[];
   readonly missingOrgans: readonly { readonly power: string; readonly door: string }[];
   readonly verify: { readonly prevSymptom: string; readonly cleared: boolean } | null;
   readonly topGoals?: string;
@@ -277,7 +296,7 @@ export function ceoTick(i: { readonly facts: CeoFacts; readonly mandate: Mandate
   else if (f.hq.loadPerCpu !== null && f.hq.loadPerCpu >= m.hq_overload.load_per_cpu) {
     const c0 = hqCauses[0];
     const owner0 = c0 ? m.hq_overload.causes[c0.cause]!.owner.replace('{subject}', c0.subject ?? '?') : m.hq_overload.no_cause.owner;
-    add('hq-overload', `HQ load/cpu ${Math.round(f.hq.loadPerCpu * 100) / 100} · causes ${hqCauses.map(c => `${c.cause}${c.subject ? `@${c.subject}` : ''}=${c.value}`).join(' · ') || 'unobserved'}`, owner0, c0 ? c0.cause : 'unobserved');
+    add('hq-overload', `HQ load/cpu ${Math.round(f.hq.loadPerCpu * 100) / 100} · causes ${hqCauses.map(c => `${c.cause}${c.subject ? `@${c.subject}` : ''}=${c.value}`).join(' · ') || 'unobserved'}${f.hq.top?.length ? ` · busiest ${f.hq.top.join(', ')}` : ''}`, owner0, c0 ? c0.cause : 'unobserved');
   }
   if (!guardianDown) {
     if (f.guardian.brainExhausted) add('guardian-brain-exhausted', 'guardian brain windows full');
@@ -316,13 +335,13 @@ export function ceoTick(i: { readonly facts: CeoFacts; readonly mandate: Mandate
 
   // ── heal ──
   const missingOrgans: { power: string; door: string }[] = [];
-  let heal: CeoTickRow['heal'] = null;
-  if (top) {
+  type Heal = NonNullable<CeoTickRow['heal']>;
+  const healOf = (top: Deviation, repeats: number, first: boolean): Heal => {
     const s = sym(top.symptom);
     const ladder = s.ladder.map(o => (o === 'from-stage' || o === 'from-cause' ? top.owner ?? (o === 'from-cause' ? m.hq_overload.no_cause.owner : 'COS') : o));
     const owner = ownerOf(ladder[Math.min(repeats, ladder.length - 1)]!);
     const power = m.powers[s.power]!;
-    for (const d of power.doors) if (d.status === 'missing') missingOrgans.push({ power: s.power, door: d.id });
+    if (first) for (const d of power.doors) if (d.status === 'missing') missingOrgans.push({ power: s.power, door: d.id });
     const live = power.doors.find(d => d.status === 'exists');
     const door = decides(owner) ? 'decide' : s.missing_organ || !live ? 'missing-organ-cell' : live.id;
     const cell = `OP-MANDATE-${(s.missing_organ ? top.symptom : `${s.power}-door`).toUpperCase()}`;
@@ -340,7 +359,7 @@ export function ceoTick(i: { readonly facts: CeoFacts; readonly mandate: Mandate
     const holdReason = (cause: string, owner: string, cellId: string | undefined): string | undefined => {
       if (cellId && f.hq.openCells?.includes(cellId)) return `open-cell:${cellId}`;
       if (rg && f.hq.declines?.some(d => d.cause === cause && i.nowMs - d.atMs <= rg.decline_hold_min * 60_000)) return 'declined'; // not-policy: unit conversion
-      if (rg && !selfCause(cause) && i.prev.some(r => i.nowMs - Date.parse(r.at) <= rg.cooldown_min * 60_000 && r.heal?.orders?.some(o => o.cause === cause && o.owner === owner && !o.held && !o.failed))) return 'cooldown'; // not-policy: unit conversion
+      if (rg && !selfCause(cause) && i.prev.some(r => i.nowMs - Date.parse(r.at) <= rg.cooldown_min * 60_000 && [r.heal, ...(r.also ?? [])].some(h => h?.orders?.some(o => o.cause === cause && o.owner === owner && !o.held && !o.failed)))) return 'cooldown'; // not-policy: unit conversion
       return undefined;
     };
     // HQ overload: one order per ranked cause (the first climbs the ladder on a repeat) · none of them a promotion
@@ -355,15 +374,26 @@ export function ceoTick(i: { readonly facts: CeoFacts; readonly mandate: Mandate
         return { cause: causeId, owner: o, value: c?.value ?? 0, order: text, ...(held ? { held } : {}), ...(decide ? { decide, ...(c?.subject ? { subject: c.subject } : {}) } : {}),
           argv: decide ? [] : fill(m.doors[door === 'decide' ? 'order' : door]!, { from: m.from, to: o, due_min: String(m.order_due_min), body: `${text} · ${top.detail}`, title: text, cell, version: i.version }) };
       }) : undefined;
-    heal = { symptom: top.symptom, key: top.key, power: s.power, door: revive ? 'revive' : door, owner, argv: revive ? revive[0]!.argv : orders ? (orders.find(o => !o.held) ?? orders[0]!).argv : argv,
+    return { symptom: top.symptom, key: top.key, power: s.power, door: revive ? 'revive' : door, owner, argv: revive ? revive[0]!.argv : orders ? (orders.find(o => !o.held) ?? orders[0]!).argv : argv,
       standIn: guardianDown ? [...(s.stand_in ?? [])] : [], ...(revive ? { revive } : {}), ...(orders ? { orders } : {}) };
-  }
+  };
+  const heal = top ? healOf(top, repeats, true) : null;
+  // CEO-TICK-EVERY-DEVIATION: the other deviations go to their own owners in the same tick. Before, a tick that revived one Elan sent
+  // nothing about the HQ load or the missed KPI beside it (12-22 14:17: three deviations, one act). A dead Elan is the revive's own job.
+  const quietMin = m.hq_overload.reissue?.cooldown_min;
+  const sentLately = (key: string, owner: string) => quietMin !== undefined && i.prev.some(r => i.nowMs - Date.parse(r.at) <= quietMin * 60_000 // not-policy: unit conversion
+    && [r.heal, ...(r.also ?? [])].some(h => h?.key === key && h.owner === owner && !h.held && !h.failed));
+  const reviving = new Set(heal?.revive?.map(r => r.address));
+  const also = dev.slice(1).filter(d => !(heal?.revive && d.symptom === 'elans-down') && !(d.symptom === 'guardian-diagnosis-missing' && reviving.has('GUARDIAN'))).map((d): Heal => {
+    const h = healOf(d, 0, false);
+    return !h.orders && sentLately(d.key, h.owner) ? { ...h, held: 'cooldown' } : h;
+  }).filter(h => h.door !== 'missing-organ-cell'); // a missing organ is one cell for the top deviation, not a row for each
   return {
     at, accountable: m.accountable,
     ...(Object.keys(organRevivals).length ? { organRevivals } : {}),
     ...(flapCards.length ? { flapCards } : {}),
     observe: { complete: missing.length === 0, missing }, deviations: dev,
-    cognize: { l4, l5: top?.symptom ?? null, l6 }, heal, missingOrgans, verify,
+    cognize: { l4, l5: top?.symptom ?? null, l6 }, heal, ...(also.length ? { also } : {}), missingOrgans, verify,
     ...(f.topGoals !== undefined ? { topGoals: f.topGoals } : {}),
   };
 }

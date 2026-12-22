@@ -11,7 +11,7 @@
 
 import { spawnSync, type SpawnSyncReturns } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync, rmSync, rmdirSync, symlinkSync, lstatSync, unlinkSync, renameSync, readlinkSync, statSync, type Dirent } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync, rmSync, rmdirSync, symlinkSync, lstatSync, unlinkSync, renameSync, readlinkSync, statSync, openSync, readSync, closeSync, type Dirent } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { gitCommand } from '../platform/git-command.js';
@@ -544,6 +544,16 @@ function withWorktreeDependencyStoreLock<T>(
   finally { releaseOwnedDependencyLock(lockPath, token); }
 }
 
+/** Hashing a sealed store takes seconds, and 52 s from a cold disk (12-22): eight capsules on two threads all waited for it. The answer is
+ *  written beside the store, so every process and thread of the host shares it while the completion marker is the same file. */
+const VERIFIED_STORE_MS = 60 * 60_000;
+function storeVerifiedAt(path: string, sealed: string): boolean {
+  try {
+    const seen = JSON.parse(readFileSync(path, 'utf8')) as { sealed?: unknown; at?: unknown }, age = Date.now() - Number(seen.at);
+    return seen.sealed === sealed && age >= 0 && age < VERIFIED_STORE_MS;
+  } catch { return false; }
+}
+
 function ensureSharedDependencyStoreCopy(
   source: string,
   directSource: string,
@@ -551,13 +561,18 @@ function ensureSharedDependencyStoreCopy(
   testHooks: WorktreeDependencyLinkDeps['testHooks'] = {},
 ): 'ready' | 'unshareable' {
   return withWorktreeDependencyStoreLock(source, () => {
-    const marker = `${source}.complete.json`;
+    const marker = `${source}.complete.json`, verified = `${source}.verified.json`;
     const manifest = join(dirname(directSource), 'package.json');
     try {
       const expected = JSON.parse(readFileSync(marker, 'utf8')) as { digest?: unknown };
-      if (lstatSync(source).isDirectory() && typeof expected.digest === 'string' && digestDependencyTree(source) === expected.digest
-        && missingManifestDependencies(source, manifest).length === 0) return 'ready';
+      const stat = lstatSync(marker), sealed = `${stat.ino}:${stat.mtimeMs}:${expected.digest}`, trusted = storeVerifiedAt(verified, sealed);
+      if (lstatSync(source).isDirectory() && typeof expected.digest === 'string' && (trusted || digestDependencyTree(source) === expected.digest)
+        && missingManifestDependencies(source, manifest).length === 0) {
+        if (!trusted) writeFileSync(verified, JSON.stringify({ sealed, at: Date.now() }));
+        return 'ready';
+      }
     } catch { /* a missing, malformed, or unreadable completion marker requires rebuilding */ }
+    rmSync(verified, { force: true });
     removeDependencyTree(source);
     rmSync(marker, { force: true });
     if (hasExternalDependencySymlink(directSource)) return 'unshareable';
@@ -596,8 +611,26 @@ export function missingManifestDependencies(nodeModules: string, manifestPath: s
   return names.filter((name) => !existsSync(join(nodeModules, name, 'package.json')));
 }
 
-function digestDependencyTree(root: string): string {
+/** Reads through one small buffer: hashing a whole store with one string per file held several GB of the capsule host's memory.
+ *  Base64 of a chunk whose length is a multiple of three equals that part of the whole file's base64, so stored digests stay valid. */
+export function digestDependencyTree(root: string, chunkBytes = 3 * 16_384): string {
   const hash = createHash('sha256');
+  const buffer = Buffer.alloc(chunkBytes);
+  const updateFile = (path: string): void => {
+    const fd = openSync(path, 'r');
+    try {
+      for (;;) {
+        let filled = 0;
+        while (filled < buffer.length) {
+          const read = readSync(fd, buffer, filled, buffer.length - filled, null);
+          if (!read) break;
+          filled += read;
+        }
+        if (filled) hash.update(buffer.toString('base64', 0, filled));
+        if (filled < buffer.length) return;
+      }
+    } finally { closeSync(fd); }
+  };
   const visit = (path: string, relative: string): void => {
     const stat = lstatSync(path);
     hash.update(`${relative}\0${stat.mode & ~0o222}\0`);
@@ -605,7 +638,7 @@ function digestDependencyTree(root: string): string {
     else if (stat.isDirectory()) {
       hash.update('dir\0');
       for (const name of readdirSync(path).sort()) visit(join(path, name), relative ? `${relative}/${name}` : name);
-    } else hash.update(`file:${readFileSync(path).toString('base64')}\0`);
+    } else { hash.update('file:'); updateFile(path); hash.update('\0'); }
   };
   visit(root, '');
   return hash.digest('hex');

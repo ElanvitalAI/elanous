@@ -13,6 +13,9 @@ import { recordTaskAgentShadowMove } from './shadow.js';
 import { advanceMission, handMission, type PieceEvidenceReader } from './mission.js';
 import { handTask, readTaskCard, type TaskLaunchContext } from './task-hand.js';
 import { createTempDirectoryScope } from '../test-utils/temp-dir-cleanup.js';
+import { knownGithubCaller } from '../../test/known-github-caller.js';
+
+knownGithubCaller();
 const tempDirectoryScope = createTempDirectoryScope();
 const mkdtempSync = tempDirectoryScope.mkdtempSync;
 

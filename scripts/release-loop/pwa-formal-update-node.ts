@@ -7,10 +7,10 @@ export async function runPwaFormalUpdateGraphNode(env: NodeJS.ProcessEnv = proce
   let version = '';
   try {
     const context = readGraphContext(env);
-    node = context.nodeId;
+    node = context.nodeId ?? '';
     version = context.input.version;
     if (node !== 'pwa-formal-update') throw new Error(`PWA update node context mismatch: ${node}`);
-    return finishNode(node, version, await runPwaFormalUpdateNode());
+    return finishNode(node, version, { ...await runPwaFormalUpdateNode() });
   } catch (error) {
     return finishNode(node, version, errorResult(error));
   }

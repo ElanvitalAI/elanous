@@ -18,7 +18,9 @@ import { asString, type ExecuteKitNodeInput } from './kit-nodes/shared.js';
 export type { ExecuteKitNodeInput } from './kit-nodes/shared.js';
 
 export const BUILTIN_KIT_NODE_NAMES = [
+  'motion-lecture',
   'receipt',
+  'perceive-av',
   'host-pick',
   'reap',
   'mail-route',

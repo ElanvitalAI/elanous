@@ -39,8 +39,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         brain: (request, signal) => brain.host.bind(request, signal),
         screen: { ledger, capture: async () => {
           if (kind === 'capture-fault') throw new Error('synthetic observation failure');
-          return { app: kind === 'window' ? otherApp : app, width: 1, height: 1,
-            pixels: new Uint8Array([ctx.seed, 0, 0, 255]), regions: [] };
+          // The frame covers the planned click (12, 34): out-of-frame clicks are a scope stop (RTCU-SCREEN-LEDGER-ALLOWLIST-LIVE).
+          return { app: kind === 'window' ? otherApp : app, width: 64, height: 64,
+            pixels: new Uint8Array(64 * 64 * 4).fill(ctx.seed), regions: [] };
         } },
         backend: { platform: 'synthetic', async apply(action, signal) {
           signal.throwIfAborted();

@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/VERIFY-L2B-PORT-PASS": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Captain entry contract with fixture workspace port; not CoW or production GC proof."
+    },
+    "elan-organ/VERIFY-L2B-PORT-TEST-CRASH": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Captain entry contract with fixture workspace port; not CoW or production GC proof."
+    },
+    "elan-organ/VERIFY-L2B-PORT-FLAKY": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Captain entry contract with fixture workspace port; not CoW or production GC proof."
+    },
+    "elan-organ/VERIFY-L2B-PORT-PERSISTENT-FLAKY": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Captain entry contract with fixture workspace port; not CoW or production GC proof."
+    },
+    "elan-organ/VERIFY-L2B-PORT-CLEANUP-FAILURE": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Captain entry contract with fixture workspace port; not CoW or production GC proof."
+    },
+    "elan-organ/VERIFY-L2B-PORT-MISSING": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Captain entry contract with fixture workspace port; not CoW or production GC proof."
+    }
+  }
+}

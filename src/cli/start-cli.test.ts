@@ -9,6 +9,9 @@ import { checkReadiness } from './doctor-readiness.js';
 import { resolveUsableLlm } from '../llm/usable-llm.js';
 import { getUserConfig } from '../user-config.js';
 import { debug } from '../debug/log.js';
+import { knownGithubCaller } from '../../test/known-github-caller.js';
+
+knownGithubCaller();
 
 const INJECTED = {
   baseUrl: 'http://127.0.0.1:45678',

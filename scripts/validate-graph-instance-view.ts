@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import Ajv2020 from 'ajv/dist/2020.js';
 
 const schemaPath = new URL('../plugins/graph-instance-view/schema/view-model.v1.schema.json', import.meta.url);
-const schema: unknown = JSON.parse(readFileSync(schemaPath, 'utf8'));
+const schema: Record<string, unknown> = JSON.parse(readFileSync(schemaPath, 'utf8'));
 const validateSchema = new Ajv2020({ strict: true }).compile(schema);
 
 interface ViewRefs {

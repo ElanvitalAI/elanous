@@ -49,8 +49,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     check('the ⋯ menu still builds', r.pane.menuTemplate().length > 0, true);
 
     // C1 · session module wired the download handler on the browser partition.
-    const saved = r.session.download('report.pdf', (path) => { mkdirSync(join(path, '..'), { recursive: true }); writeFileSync(path, 'x'); });
-    const again = r.session.download('report.pdf', (path) => writeFileSync(path, 'y'));
+    const source = r.views.find((v) => v.webContents.loads.includes('https://two.example/'))!.webContents;
+    const saved = r.session.download('report.pdf', (path) => { mkdirSync(join(path, '..'), { recursive: true }); writeFileSync(path, 'x'); }, source);
+    const again = r.session.download('report.pdf', (path) => writeFileSync(path, 'y'), source);
     check('downloads land with unique names', [basename(saved), basename(again)], ['report.pdf', 'report (1).pdf']);
 
     // C2 · «Ask about this» (page module · BROWSER-ASK-SUBJECT-MOVE): a safe page puts one chip in the chat, carrying only

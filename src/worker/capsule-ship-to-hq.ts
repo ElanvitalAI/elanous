@@ -53,6 +53,7 @@ export const isShipMode = (policy: ShipToHqPolicy | null, env: Readonly<Record<s
   !!policy && env[policy.env] === policy.value;
 
 export interface ShipLocalResult {
+  readonly noChange?: { readonly goal: string; readonly base: string };
   readonly branch: string | null;
   readonly head: string | null;
   /** One line for the end (CAPSULE_SHIP on a done end · CAPSULE_KEPT otherwise · or why nothing was kept). */
@@ -69,19 +70,24 @@ export function shipLocal(input: {
   readonly policy: ShipToHqPolicy;
   readonly repair?: { pr: number; mark: { trailer: string; value: string } };
   readonly beforeShip?: (head: string) => void;
+  /** Overlay handoff: an already-written commit in the shared object store. */
+  readonly commit?: string;
   readonly git: (args: readonly string[]) => string;
 }): ShipLocalResult {
   const { git } = input;
   const firstLine = input.goal.trim().split('\n')[0]!.slice(0, 80);
   try {
-    if (git(['status', '--porcelain']).trim()) {
+    if (!input.commit && git(['status', '--porcelain']).trim()) {
       git(['add', '-A']);
       git(['-c', 'user.name=elanous-capsule', '-c', 'user.email=capsule@elanous.invalid', 'commit', '-q', '--no-verify',
         '-m', `capsule ${input.id}: ${firstLine}`, '-m', `The capsule ended ${input.end.state} on a preemptible host; the parent committed its work for HQ to ship (SPOT-SHIP-VIA-HQ).`,
         '-m', 'Co-authored-by: fleet-batch <fleet-batch@elanous.local>']);
     }
-    const ahead = git(['rev-list', '--count', `${input.baseSha}..HEAD`]).trim();
-    if (!ahead || ahead === '0') return { branch: null, head: null, line: 'nothing to ship' };
+    const ahead = git(['rev-list', '--count', `${input.baseSha}..${input.commit ?? 'HEAD'}`]).trim();
+    if (ahead === '0') return { branch: null, head: null, line: 'nothing to ship', noChange: { goal: input.goalId, base: input.baseSha } };
+    if (!/^[1-9]\d*$/.test(ahead)) throw new Error('Invalid commit count from git');
+    if (input.commit) git(['merge-base', '--is-ancestor', input.baseSha, input.commit]);
+    if (input.commit && input.repair) throw Error('Overlay repair requires the repair adapter');
     if (input.repair && input.end.state === 'done') {
       const { pr, mark } = input.repair;
       git(['merge-base', '--is-ancestor', input.baseSha, 'HEAD']);
@@ -89,7 +95,7 @@ export function shipLocal(input: {
         '-m', `repair #${pr}: auto-repair push mark\n\n${mark.trailer}: ${mark.value}\nRepair-Of: ${input.baseSha}`]);
     }
     const branch = `${input.policy.branchPrefix}${input.id}`;
-    const head = git(['rev-parse', 'HEAD']).trim();
+    const head = input.commit ?? git(['rev-parse', 'HEAD']).trim();
     if (input.end.state === 'done') input.beforeShip?.(head);
     git(['update-ref', `refs/heads/${branch}`, head]);
     const done = input.end.state === 'done';
@@ -102,6 +108,7 @@ export function shipLocal(input: {
 /** A done end carries its CAPSULE_SHIP line in the reply (HQ reads it on the envelope) · any other end keeps its state and names the
  *  kept branch in its reason · nothing / a failure only adds its line. */
 export function endAfterShip(end: ChildHarnessContinueResult, s: ShipLocalResult): ChildHarnessContinueResult {
+  if (s.noChange) return { ...end, reply: `${end.reply}\nCAPSULE_NO_CHANGE ${s.noChange.goal} base=${s.noChange.base}` };
   if (s.line === 'nothing to ship') return end;
   if (!s.branch) return { ...end, reason: `${end.reason} · ${s.line}` };
   if (end.state === 'done') return { ...end, reply: `${end.reply}\n${s.line}` };

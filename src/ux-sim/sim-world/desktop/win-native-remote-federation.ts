@@ -111,7 +111,7 @@ function fakeSpawnChild(stdout: string, exitCode = 0): ChildProcess {
   const child = new EventEmitter() as ChildProcess;
   child.stdout = new EventEmitter() as ChildProcess['stdout'];
   child.stderr = new EventEmitter() as ChildProcess['stderr'];
-  child.stdin = { end() {} } as ChildProcess['stdin'];
+  child.stdin = Object.assign(new EventEmitter(), { end() {} }) as ChildProcess['stdin'];
   child.kill = () => true;
   queueMicrotask(() => {
     if (stdout) child.stdout?.emit('data', Buffer.from(stdout, 'utf8'));
@@ -124,7 +124,7 @@ function hangingSpawnChild(onKill: () => void): ChildProcess {
   const child = new EventEmitter() as ChildProcess;
   child.stdout = new EventEmitter() as ChildProcess['stdout'];
   child.stderr = new EventEmitter() as ChildProcess['stderr'];
-  child.stdin = { end() {} } as ChildProcess['stdin'];
+  child.stdin = Object.assign(new EventEmitter(), { end() {} }) as ChildProcess['stdin'];
   child.kill = () => {
     onKill();
     return true;
@@ -674,8 +674,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const healthMode = limitedModeFromHealth({
         limitedMode: { reasons: ['policy'], needsWslRoutes: [], winNativeCaps: ledgerCaps },
       });
-      assert.equal(healthMode?.needsWslCapabilities?.includes('remote-federation'), false);
-      assert.deepEqual(healthMode?.needsWslCapabilities, [...REMAINING_NEEDS_WSL]);
+      assert.equal(healthMode, null); // A verified ledger with no blocked routes removes the limited-mode gate.
 
       // 4. Zero secret token or host key leaked into any emitted output.
       const combined = emitted.join('\n');

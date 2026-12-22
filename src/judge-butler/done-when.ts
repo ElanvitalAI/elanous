@@ -115,6 +115,8 @@ export interface PrFacts {
   readonly scenes?: readonly string[];
   /** JUDGE-SCENE-FROM-PR-DIFF: registered scene ids the PR's own diff registers/changes (collector · sim criterion without a scene). */
   readonly diffScenes?: readonly string[];
+  /** SIGN-CACHE-SCENE-NAMES: every name that same diff could bind if it were registered later (sceneDiffNames) · absent = not known. */
+  readonly diffNames?: readonly string[];
   /** JUDGE-SCENE-FAIL-CLOSED-FU: true when the PR diff read failed (ownChange threw or returned null) — fail closed, never false sign. */
   readonly diffReadFailed?: boolean;
   /** JUDGE-SIM-TEST-IN-RECEIPT: the PR's own sim test files (sim_evidence.sim_tests) its same-head receipt's focused stage ran and passed. */

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FAIL-STRUCT-9AA42639F3500E42032A-27": {
+      "expect": "green",
+      "reason": "FAIL-STRUCT-9AA42639F3500E42032A-27: Landing rate below target routes to TRAIN-MANAGER via owner-repair without failure-inbox recurrence",
+      "greenSince": "2026-12-22 FAIL-STRUCT-9AA42639F3500E42032A-27"
+    }
+  }
+}

@@ -102,7 +102,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const input = doc.querySelector('textarea');
       const draft = input?.value === spoken && submitted.length === 0;
       if (input) await act(async () => {
-        Object.getOwnPropertyDescriptor(win.HTMLTextAreaElement.prototype, 'value')?.set?.call(input, edited);
+        Object.getOwnPropertyDescriptor(win.HTMLTextAreaElement.prototype, 'value')?.set?.call(input, `엘라누스 ${edited}`); // dictation sends only when addressed (#49601 «gate voice actions by addressee»); the wake word is stripped
         input.dispatchEvent(new win.Event('input', { bubbles: true }));
       });
       await click('Send');

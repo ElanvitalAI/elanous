@@ -33,6 +33,7 @@ import { listCodexResetCredits, type CodexResetCreditsResult } from './codex-res
 import {
   buildZaiUsageView, fetchZaiQuota, getZaiApiKey, readZaiLedger,
   type ZaiLedgerRecord, type ZaiQuotaResult, type ZaiUsageView,
+  zaiStandsBy,
 } from '../llm/zai-coding-plan.js';
 import type {
   AccountUsageRow,
@@ -208,7 +209,9 @@ async function collectAcpRows(backend: 'agy' | 'claude', deps: UnifiedUsageDeps)
     const five = value!.pools.find((p) => p.pool === pool && p.window === 'five_hour');
     const week = value!.pools.find((p) => p.pool === pool && p.window === 'week');
     const resetMs = (w: typeof five): number | null => (w?.resetAt ? Date.parse(w.resetAt) : null);
-    const lead = five ?? week;
+    // A row means the week (the caps and the curve are weekly); the session is in quotaObservations. agy's row said the session's 0% next
+    // to the week's reset (12-22: 12% of the week read as 0%), so its session leads only while it is the one that is used up.
+    const lead = backend !== 'claude' && five && five.remainingPct <= 0 ? five : week ?? five;
     const leadReset = resetMs(lead);
     return {
       provider: backend,
@@ -224,7 +227,7 @@ async function collectAcpRows(backend: 'agy' | 'claude', deps: UnifiedUsageDeps)
       accountCount: names.length,
       soleAccount: names.length === 1,
       credits: {
-        status: 'ok', usedPercent: lead ? Math.max(0, 100 - lead.remainingPct) : null, periodType: five ? 'session' : week ? 'weekly' : null,
+        status: 'ok', usedPercent: lead ? Math.max(0, 100 - lead.remainingPct) : null, periodType: !lead ? null : lead === five ? 'session' : 'weekly',
         periodStart: null, periodEnd: leadReset !== null && Number.isFinite(leadReset) ? new Date(leadReset).toISOString() : null,
         monthlyLimit: null, used: lead ? Math.max(0, 100 - lead.remainingPct) : null, onDemandCap: null, onDemandUsed: null,
         prepaidBalance: null, balance: null, hasCredits: null, unlimited: null,
@@ -361,7 +364,7 @@ function claudeSubscriptionFromWindow(window: RateWindow | undefined): Subscript
 async function collectZaiRows(deps: UnifiedUsageDeps): Promise<{ rows: AccountUsageRow[]; view: ZaiUsageView } | null> {
   // ⛔ 시험 런타임(NODE_ENV=test)은 seam 이 없으면 «env 의 ZAI_API_KEY 만» 본다 — 키 캐시 «파일»은 env 스크럽을 통과해
   //   seam 을 모르는 옛 usage 시험이 실제 Z.ai 를 치게 되기 때문이다. env 로 키를 주면 test 에서도 행이 선다.
-  const key = (deps.zaiKey ?? (process.env.NODE_ENV === 'test' ? () => process.env.ZAI_API_KEY?.trim() || undefined : () => getZaiApiKey()))();
+  const key = (deps.zaiKey ?? (process.env.NODE_ENV === 'test' ? () => process.env.ZAI_API_KEY?.trim() || undefined : () => (zaiStandsBy() ? getZaiApiKey() : undefined)))();
   if (!key) return null;
   const nowMs = (deps.now ?? Date.now)();
   // ⛔ 조회가 «던져도» usage 전체를 죽이지 않는다 — 실패는 결과값으로 바꿔 추정 표로 간다.

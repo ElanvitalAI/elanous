@@ -7,6 +7,8 @@ import { GrantStore } from '../../../kit/compute-grant/store.js';
 import { loadGrantPolicy, sha256 } from '../../../kit/compute-grant/policy.js';
 import { expectSpot, spotSeat } from '../../../kit/compute-grant/spot.js';
 import { pullPolicy, spotJobs, type SpotJob } from '../../../kit/compute-grant/spot-jobs.js';
+import relayMap from './spot-derpmap.recorded.json';
+import { loadCloudVmHandReadyPolicy } from '../../../kit/remote-hand/cloud-vm-ready.js';
 import { loadSpotPolicy, nodeLaunch, offerArg, type SpotDeps } from '../../../res-graphs/spot-workers.js';
 
 test('GUARDIAN launches isolated AWS demand with no tailnet and refuses widened SG or extra class seats', async () => {
@@ -34,25 +36,64 @@ test('GUARDIAN launches isolated AWS demand with no tailnet and refuses widened 
       *) exit 2;; esac`);
     const launch = (arg: object) => spawnSync('bash', ['scripts/res/spot-actuator.sh', 'launch', 'spot-sim-cell', JSON.stringify(arg)],
       { env: { ...process.env, HOME: root, TMPDIR: root, ELANOUS_CLOUD_CLI_DIR: root }, encoding: 'utf8' });
+    fake('curl', `cat '${join(import.meta.dir, 'spot-derpmap.recorded.json')}'`);
     writeFileSync(file('key'), 'test'); writeFileSync(file('key.pub'), 'test');
     expect(launch({ ...offerArg(aws, policy), sshKey: file('key'), meshPeers: [] }).status).toBe(0);
     expect(read('request')).toContain('HttpPutResponseHopLimit=1');
     const boot = read('boot');
-    for (const hosts of ['github', 'packages', 'derp']) {
+    for (const hosts of ['github', 'packages']) {
       for (const name of gateway.egress[hosts] as string[]) expect(boot).toContain(name);
+    }
+    // Package mirrors are closed once the firewall is up: what the worker setup needs from them is installed before it.
+    const beforeFirewall = boot.slice(0, boot.indexOf('/usr/local/sbin/spot-egress'));
+    expect(beforeFirewall).toMatch(/apt-get .*install -y -qq \$PK /);
+    const install = beforeFirewall.match(/^PK=(.*)$/m)![1]!.replaceAll('\\ ', ' ').split(' ');
+    for (const name of loadCloudVmHandReadyPolicy().goldenImagePackages) expect(install).toContain(name);
+    // The firewall must admit the relay servers that exist: the names come from the published map, only of the policy regions.
+    const allowed = (text: string) => /^names='(.*)'$/m.exec(text)![1]!.split(' ');
+    const relayNames = (regions: string[]) => Object.values(relayMap.Regions).filter(r => regions.includes(r.RegionCode)).flatMap(r => r.Nodes.map(n => n.HostName)).sort();
+    const inRegions = relayNames(gateway.egress.derp_regions as string[]);
+    const relaysOf = (text: string) => allowed(text).filter(n => /^derp\d/.test(n)).sort();
+    expect(inRegions).not.toEqual([]);
+    expect(relaysOf(boot)).toEqual(inRegions);
+    expect(allowed(boot)).toContain('controlplane.tailscale.com');
+    // Map unreadable, or answering something else: the listed names, said so in the launch result. A retired name in the list fails here.
+    for (const body of ['exit 22', 'echo "<html>"', `echo '{"Regions":{"1":{"RegionCode":"tok","Nodes":[{"HostName":"*.example.com"}]}}}'`]) {
+      fake('curl', body);
+      const listed = launch({ ...offerArg(aws, policy), sshKey: file('key'), meshPeers: [] });
+      expect(JSON.parse(listed.stdout).relays).toBe('list');
+      expect(relaysOf(read('boot'))).toEqual(inRegions);
     }
     expect(boot.indexOf('systemctl enable --now spot-egress')).toBeLessThan(boot.indexOf('tailscale up'));
     // Exercise the actual generated guest program with synthetic DNS and a recording kernel boundary.
     fake('getent', 'if [[ $1 == group ]]; then echo s:x:123:; else printf "10.1.2.3 STREAM\\n1.2.3.4 STREAM\\n"; fi');
     fake('nft', 'cat > "$HOME/rules"');
-    const run = spawnSync('bash', [], { input: boot.split("<<'FIREWALL'\n")[1]!.split('\nFIREWALL')[0],
+    const refresh = () => spawnSync('bash', [], { input: boot.split("<<'FIREWALL'\n")[1]!.split('\nFIREWALL')[0]!.replace('/run/spot-egress.seen', file('seen')),
       env: { ...process.env, PATH: root + ':' + process.env.PATH, HOME: root } });
-    expect(run.status).toBe(0);
+    expect(refresh().status).toBe(0);
     const rules = read('rules');
     expect(rules).toContain('hook output priority filter; policy drop');
     expect(rules).toContain('hook forward priority filter; policy drop');
     expect(rules).toContain('meta skgid 123 ip daddr 169.254.169.254');
     expect(rules).toMatch(/10\.0\.0\.0\/8.*169\.254\.0\.0\/16.*counter drop\s+ip daddr \{ 1\.2\.3\.4,10\.1\.2\.3 \} tcp dport 443 accept/);
+    // SPOT-EGRESS-KEEPS-LIVE-ADDRESSES: DNS answers with another part of the same pool. The address a live connection uses stays open,
+    // a failed lookup closes nothing, and an address no answer has named for an hour is closed.
+    const open = () => /ip daddr \{ ([0-9.,]+) \} tcp dport 443 accept/.exec(read('rules'))![1]!.split(',').sort();
+    fake('getent', 'if [[ $1 == group ]]; then echo s:x:123:; else printf "5.6.7.8 STREAM\\n"; fi');
+    expect(refresh().status).toBe(0);
+    expect(open()).toEqual(['1.2.3.4', '10.1.2.3', '5.6.7.8']);
+    fake('getent', 'if [[ $1 == group ]]; then echo s:x:123:; else exit 2; fi');
+    expect(refresh().status).toBe(0);
+    expect(open()).toEqual(['1.2.3.4', '10.1.2.3', '5.6.7.8']);
+    writeFileSync(file('seen'), read('seen').replace(/^1\.2\.3\.4 .*$/m, '1.2.3.4 1'));
+    expect(refresh().status).toBe(0);
+    expect(open()).toEqual(['10.1.2.3', '5.6.7.8']);
+    // Only allowed names are ever looked up, and everything the list does not hold still meets the final drop.
+    fake('getent', 'if [[ $1 == group ]]; then echo s:x:123:; else shift; echo "$*" > "$HOME/asked"; case "$1" in *evil*) echo "9.9.9.9 STREAM";; *) echo "5.6.7.8 STREAM";; esac; fi');
+    expect(refresh().status).toBe(0);
+    expect(read('asked').trim().split(' ')).toEqual(allowed(boot));
+    expect(open()).not.toContain('9.9.9.9');
+    expect(read('rules')).toMatch(/tcp dport 443 accept\s+counter drop\s+\}/);
     mkdirSync(file('spot-workers'));
     writeFileSync(file('spot-workers/facts.json'), JSON.stringify({ at: now.toISOString(), monthSpendUsd: 0,
       spotMonthUsd: 0, leases: [], load: {}, autoscale: null }));

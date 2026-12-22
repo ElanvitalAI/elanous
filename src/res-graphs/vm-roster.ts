@@ -11,7 +11,7 @@
  *            exception = lease reason «keep:» with endsAt in the future → decisions.json · outcome stop | none
  *   stop     stage live: actuator `roster-stop` (cloud-vm.sh --apply · meter ledger · refuses PROTECT) + one guardian incident ·
  *            stage ≠ live: shadow receipt only. A protected host is refused here too (two layers).
- *   report   «클라우드 오늘 $N (VM별)» from the samples · over daily_cost_cap_usd = one incident a day · last-report.json (graph goal)
+ *   report   «클라우드 오늘 $N (VM별)» from the samples · near the approved daily cap = one notice, over it = one incident a day · last-report.json (graph goal)
  */
 import { liveStepdownHold } from './od-stop-door.js';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
@@ -26,7 +26,7 @@ export function vmRosterPolicyPath(repo = resolve(HERE, '..', '..')): string { r
 export interface VmRosterPolicy {
   ownerlessMin: number; idleMin: number; sampleMin: number;
   cpuBusyRatio: number; workProcesses: string[];
-  dailyCostCapUsd: number; protect: string[]; keepReasonPrefix: string;
+  cost: { warnAtRatio: number; warnSeverity: string }; protect: string[]; keepReasonPrefix: string;
   incident: { owner: string; coordinator: string; severity: string };
   /** VM-MANUAL-START-LEASED: a hand-started VM (no lease ⊕ work) is adopted under a TTL lease and judged by job processes */
   manualStart: { leaseTtlMin: number; renewBeforeMin: number; requester: string; reasonPrefix: string; jobProcesses: string[] };
@@ -53,7 +53,7 @@ export function parseVmRosterPolicy(raw: string): VmRosterPolicy {
   return {
     ownerlessMin: num(d.timing, 'ownerless_min', 'timing'), idleMin: num(d.timing, 'idle_min', 'timing'), sampleMin: num(d.timing, 'sample_min', 'timing'),
     cpuBusyRatio: num(d.work_signal, 'cpu_busy_ratio', 'work_signal'), workProcesses: strList(d.work_signal?.processes, 'work_signal.processes'),
-    dailyCostCapUsd: num(d.cost, 'daily_cost_cap_usd', 'cost'), protect: strList(d.protect, 'protect'),
+    cost: { warnAtRatio: num(d.cost, 'warn_at_ratio', 'cost'), warnSeverity: str(d.cost, 'warn_severity', 'cost') }, protect: strList(d.protect, 'protect'),
     keepReasonPrefix: str(d as Record<string, unknown>, 'keep_reason_prefix', 'root'),
     incident: { owner: str(d.incident, 'owner', 'incident'), coordinator: str(d.incident, 'coordinator', 'incident'), severity: str(d.incident, 'severity', 'incident') },
     manualStart: { leaseTtlMin: num(d.manual_start, 'lease_ttl_min', 'manual_start'), renewBeforeMin: num(d.manual_start, 'renew_before_min', 'manual_start'),
@@ -154,7 +154,7 @@ export function parseWorkSignal(stdout: string, pol: VmRosterPolicy): { busy: bo
 }
 
 /** Cost line from the samples of one KST day. */
-export function costLine(samples: ReadonlyArray<{ ts: string; host: string; hourlyUsd: number }>, pol: VmRosterPolicy, day: string): { total: number; line: string } {
+export function costLine(samples: ReadonlyArray<{ ts: string; host: string; hourlyUsd: number }>, pol: VmRosterPolicy, day: string, capUsd: number): { total: number; line: string } {
   const per = new Map<string, { n: number; usd: number }>();
   for (const s of samples) {
     if (kstDay(new Date(s.ts)) !== day) continue;
@@ -162,7 +162,7 @@ export function costLine(samples: ReadonlyArray<{ ts: string; host: string; hour
   }
   const total = [...per.values()].reduce((a, p) => a + p.usd, 0);
   const rows = [...per.entries()].sort((a, b) => b[1].usd - a[1].usd).map(([h, p]) => `${h} ${(p.n * pol.sampleMin / 60).toFixed(1)}h $${p.usd.toFixed(1)}`);
-  return { total, line: `클라우드 오늘 $${total.toFixed(1)} (${rows.join(' · ') || '켜진 VM 0'}) · 한도 $${pol.dailyCostCapUsd}(제안)` };
+  return { total, line: `클라우드 오늘 $${total.toFixed(1)} (${rows.join(' · ') || '켜진 VM 0'}) · 한도 $${Math.round(capUsd)}` };
 }
 
 // ── graph nodes ─────────────────────────────────────────────────────────────────────────────────────────────────
@@ -173,6 +173,8 @@ export interface RosterDeps {
   now: Date; live: boolean; root: string; seatState: string; leases: () => Lease[];
   actuate: (step: string, host: string, tag: string) => ActResult;
   incident: { raise(input: { key: string; owner: string; coordinator: string; severity: string; detail: string; by: string; refs: string[] }, now: Date): string; resolve?(key: string, why: string, now: Date): string } | null;
+  /** The approved daily cap · absent = the live ledger value the spot launcher obeys (one number, read by both). */
+  dailyCapUsd?: () => number;
   policy: VmRosterPolicy; shadow: (would: Record<string, unknown>) => Record<string, unknown> & { outcome: string };
 }
 type Out = Record<string, unknown> & { outcome: string };
@@ -335,18 +337,34 @@ function closeManualLease(d: RosterDeps, host: string): void {
   receipt(d.root, { kind: 'lease-stop-requested', lease: l.id, host, by: 'graph:vm-roster' }, d.now);
 }
 
+/** guardian-spot-workers.yaml#budget.stage_daily_cap_usd (0 = the day's share of the month's cap). Loaded here: spot-workers imports this file. */
+export function approvedDailyCapUsd(stateRoot?: string): number {
+  return (require('./spot-workers.js') as typeof import('./spot-workers.js')).loadSpotPolicy(undefined, stateRoot).budget.stageDailyCapUsd;
+}
+
 export function rosterReport(d: RosterDeps): Out {
   const day = kstDay(d.now);
   const samples = existsSync(join(dir(d), 'samples.jsonl'))
     ? readFileSync(join(dir(d), 'samples.jsonl'), 'utf8').split('\n').filter(Boolean).flatMap(l => { try { return [JSON.parse(l)]; } catch { return []; } })
     : [];
-  const { total, line: text } = costLine(samples, d.policy, day);
+  const cap = (d.dailyCapUsd ?? approvedDailyCapUsd)();
+  const { total, line: text } = costLine(samples, d.policy, day, cap);
   writeFileSync(join(dir(d), 'TODAY.txt'), `${text}\n`);
   let capIncident = 'none';
-  if (total > d.policy.dailyCostCapUsd && d.live) {
+  const near = `vm-roster-cap-near:${day}`;
+  // The last report remembers the notice it left open, so a graph that was down for days still closes it.
+  let notice = rj<{ capNotice?: string | null } | null>(join(dir(d), 'last-report.json'), null)?.capNotice ?? null;
+  if (d.live && notice && notice !== near) { d.incident?.resolve?.(notice, 'that day is over', d.now); notice = null; }
+  if (total >= cap * d.policy.cost.warnAtRatio && total <= cap && d.live) {
+    notice = near;
+    capIncident = d.incident?.raise({ key: near, owner: d.policy.incident.owner, coordinator: d.policy.incident.coordinator, severity: d.policy.cost.warnSeverity,
+      detail: `Cloud cost is near the approved daily cap · ${text}`, by: 'graph:vm-roster', refs: ['graphs/policies/vm-roster.yaml'] }, d.now) ?? 'no-incident-door';
+  }
+  if (total > cap && d.live) {
+    d.incident?.resolve?.(near, 'the cap itself is passed: its own incident is open', d.now); notice = null;
     capIncident = d.incident?.raise({ key: `vm-roster-cap:${day}`, owner: d.policy.incident.owner, coordinator: d.policy.incident.coordinator,
       severity: d.policy.incident.severity, detail: `[CLOUD-VM-ROSTER 사건] 일 한도 초과 · ${text}`, by: 'graph:vm-roster', refs: ['graphs/policies/vm-roster.yaml'] }, d.now) ?? 'no-incident-door';
   }
-  wj(join(dir(d), 'last-report.json'), { ts: d.now.toISOString(), line: text, capIncident });
+  wj(join(dir(d), 'last-report.json'), { ts: d.now.toISOString(), line: text, capIncident, capNotice: notice });
   return { outcome: 'ok', line: text, capIncident };
 }

@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVIEW-WAIT-FOR-HOST-ROOM": {
+      "expect": "green",
+      "greenSince": "2026-12-22 REVIEW-WAIT-FOR-HOST-ROOM",
+      "reason": "Three ticks with every host full start nothing and charge nothing. Three free places start three of the four waiting heads."
+    },
+    "supervisors/REVIEW-WAIT-CURRENT-HEAD": {
+      "expect": "green",
+      "greenSince": "2026-12-22 REVIEW-WAIT-FOR-HOST-ROOM",
+      "reason": "A head replaced while it waited is reviewed on the current head of the PR. An unreadable remote keeps the asked head."
+    },
+    "supervisors/REVIEW-WAIT-KEEPS-BOUND-HEAD": {
+      "expect": "green",
+      "greenSince": "2026-12-22 REVIEW-WAIT-FOR-HOST-ROOM",
+      "reason": "A judgment on a landed head starts on that head after a later push. A GREEN on a replaced head starts nothing."
+    },
+    "supervisors/REVIEW-UNREAD-RUN-NOT-CHARGED": {
+      "expect": "green",
+      "greenSince": "2026-12-22 REVIEW-WAIT-FOR-HOST-ROOM",
+      "reason": "Runs that ended with no host or on a replaced head do not count toward the same-head cap. The PR keeps starting."
+    },
+    "supervisors/REVIEW-UNREAD-RUN-RETURNED": {
+      "expect": "green",
+      "greenSince": "2026-12-22 REVIEW-WAIT-FOR-HOST-ROOM",
+      "reason": "A PR held at the cap by three runs that read nothing starts again on the first tick. A PR held by three real failures stays held."
+    }
+  }
+}

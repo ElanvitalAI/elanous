@@ -43,7 +43,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const now = new Date('2026-12-05T03:25:00Z');
       const row = { at: now.toISOString(), pr: pr.number, head, mode: 'live' as const };
       appendLedger(stateRoot, { ...row, event: 'refused', cls: 'merge-conflict', autoMerge: true });
-      appendLedger(stateRoot, { ...row, event: 'smart-merge', result: 'semantic-conflict', why: refused.card });
+      // f6c5424fa7: only a refusal recorded under this engine remains a semantic cache hit.
+      appendLedger(stateRoot, { ...row, event: 'smart-merge', result: 'semantic-conflict', why: refused.card, engineHash: policy.engineHash });
       const notices: { to: string; body: string }[] = [];
       const lane = await repairRun({
         now, stateRoot, prs: [pr], policy, incident,

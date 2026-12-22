@@ -36,6 +36,10 @@ slots:
   # less. 12-13: m7g.2xlarge (32 GB) at 24.5 GB available sat under the 25 GB floor (9 tsc ⊕ 16) and could never take a tsc; with 8 the
   # floor is 17 and cap = floor((total − 8) / 9) = 2. Kind = resource facts (`preemptible` ⊕ roles) — never a host name.
   mem_reserve_gate_spot_gb: 8
+  # CHECK-MEMORY-BOX (scripts/land/check-box.sh): the most one check may use. Over it the check dies alone and is «not measured (memory)».
+  # Clamped on the host to MemTotal − mem_reserve_gb (at least half of it). 24 = above the heaviest honest check (one tsc, 9) and the
+  # 20.8 GB a single tsgo reached on 12-22, below what a 63 GB host has left beside its reserve.
+  box_gb: 24
   mem_gb:
     ratchet: 9                # preserve the existing remote ratchet probe budget independently of tsc
     tsc: 9                    # one full `tsc --noEmit` of this repo (7–9 GB measured 12-03 · NODE_OPTIONS 12 GB ceiling)
@@ -63,6 +67,7 @@ capacity:
   min_free_cores: 4           # ncpu − load1 below this = busy (skipped)
   max_load_per_cpu: 0.85      # load1 / ncpu above this = busy (skipped)
   max_fact_age_min: 15        # an older load fact counts as unmeasured (ranked after the measured hosts, never dropped)
+  cpu_span_min_sec: 20        # BUSY-CORES-NOT-LOAD: two CPU readings closer than this say nothing
   min_mem_avail_gb: 12        # free RAM below this = busy (one full tsc needs 7–9 GB ⊕ headroom)
   local_bonus_cores: 8        # LOCAL-FIRST-PLACEMENT (대표 12-21 로컬 > 스팟 > 고정): a local host ranks as if it had this many more free cores
 

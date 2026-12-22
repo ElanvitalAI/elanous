@@ -82,7 +82,9 @@ export function registerReleaseCurrentCommands(release: Command): void {
   current.command('show', { isDefault: true }).description('현재 판 기록과 어긋남을 보인다(읽기 전용)').option('--json', 'JSON')
     .action((opts: { json?: boolean }) => {
       const r = currentBoardReport();
-      console.log(opts.json ? JSON.stringify(r) : renderCurrentBoard(r));
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const elsewhere = r.record ? null : (require('../hq/ledger-read-view.js') as typeof import('../hq/ledger-read-view.js')).ledgerNotHere('release current');
+      console.log(opts.json ? JSON.stringify({ ...r, ...(elsewhere ? { hqLedger: elsewhere } : {}) }) : `${renderCurrentBoard(r)}${elsewhere ? `\n  ⚠ ${elsewhere.say}` : ''}`);
     });
   current.command('set <version>').description('손 수술: 현재 판을 <version> 으로 옮긴다(되돌리기 포함 · 이유 기록)')
     .requiredOption('--by <seat>', '누가').requiredOption('--cause <why>', '왜')

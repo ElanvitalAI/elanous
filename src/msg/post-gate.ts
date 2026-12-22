@@ -116,10 +116,12 @@ export function gatePost(input: PostGateInput, deps: PostGateDeps): PostGateOutc
     if (env.to === 'RUN-DOCTOR' && ['OP', 'COS'].includes(env.from) && /\bHAND-[A-Z0-9-]+\b/.test(env.body) &&
         handBlockReport(env.body) && !env.refs?.some(r => /^(act|lever):/.test(r)))
       env = { ...env, refs: [...(env.refs ?? []), 'act:stuck-hand-reap'] };
+    // The documented self pulse beat (OP → OP, `[pulse <window>]`) is OP's own heartbeat record, not an order to a door (#40900).
+    const ownPulseBeat = env.to.toUpperCase() === 'OP' && isPulseBeat({ from: env.from, to: env.to, kind: resolved.kind, body: env.body });
     const ref = orderRef(env.to, env.refs ?? []);
     const doors = doorsFor(env.to);
     const strict = (deps.prescription !== undefined ? deps.prescription : readPrescriptionMailPolicy())?.requestDuty.senders.includes(env.from.trim().toUpperCase());
-    if (ref ? !ref.owned : (strict && doors) || (env.intent === 'request' && deps.prescription !== null && deps.isOrgan?.(env.to))) {
+    if (!ownPulseBeat && (ref ? !ref.owned : (strict && doors) || (env.intent === 'request' && deps.prescription !== null && deps.isOrgan?.(env.to)))) {
       const list = [...(doors ?? [])].sort().join(', ');
       const error = ref
         ? `no-act-door: ${env.to} has no door ${ref.id} · doors: ${list}`

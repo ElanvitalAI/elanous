@@ -92,6 +92,49 @@ export function deriveSystemSenders(sources: SystemSenderSources, root: string =
   return out;
 }
 
+// The coordinator lane needs immediate card changes without enumerating the card tree for every mail.
+// Track directories as well as files: directory metadata catches additions, removals and renames.
+let loopCardCache: { root: string; stamps: Map<string, string>; set: ReadonlySet<string> } | null = null;
+const stamp = (path: string): string => {
+  const s = statSync(path, { bigint: true });
+  return `${s.dev}:${s.ino}:${s.mode}:${s.size}:${s.mtimeNs}:${s.ctimeNs}`;
+};
+
+export function liveLoopCardSenders(root: string = PACKAGE_ROOT): ReadonlySet<string> {
+  const dir = join(root, 'graphs/loop-agents');
+  try {
+    if (loopCardCache?.root === root && [...loopCardCache.stamps].every(([path, previous]) => stamp(path) === previous)) return loopCardCache.set;
+  } catch { /* an entry disappeared or became unreadable; rebuild rather than use stale senders */ }
+  const stamps = new Map<string, string>();
+  const set = new Set<string>();
+  try {
+    const visit = (path: string, depth: number): void => {
+      stamps.set(path, stamp(path));
+      for (const name of readdirSync(path)) {
+        const child = join(path, name);
+        const s = statSync(child);
+        if (s.isDirectory()) { if (depth > 0) visit(child, depth - 1); }
+        else if (/\.ya?ml$/u.test(name)) {
+          stamps.set(child, stamp(child));
+          // Do not cache a partial snapshot when a file cannot be read.
+          const content = readFileSync(child, 'utf8');
+          let doc: unknown;
+          try { doc = parseYaml(content) as unknown; } catch { doc = null; }
+          for (const a of cardAddresses(doc)) set.add(a);
+        }
+      }
+    };
+    visit(dir, 2);
+    const book = readMailAddressBook();
+    for (const a of [...set]) for (const old of oldAddressesOf(a, book)) set.add(old);
+    loopCardCache = { root, stamps, set };
+    return set;
+  } catch {
+    loopCardCache = null;
+    return new Set();
+  }
+}
+
 let cache: { key: string; at: number; set: ReadonlySet<string> } | null = null;
 
 /** The live set (sources from steward-mail.yaml `systemSenders` · cached `cacheSeconds`). Never throws: failure = empty set. */

@@ -124,6 +124,8 @@ export function readEdgeFailure(root: string, playId: string): EdgeFailure | und
 export async function runEdgeScenarios(input: {
   readonly yaml: string; readonly root: string; readonly set: PlayAssumptionSet; readonly count: number; readonly seed: number;
   readonly policy?: WeavePlayPolicy; readonly batch?: string;
+  /** Observe actual boundary answers before the report reduces them to invariants. */
+  readonly onPlayed?: (scenario: EdgeScenario, detail: PlayDetail) => void;
   /** IR graphs: the recipes sidecar (commands are stubbed by node in sim). */
   readonly recipes?: string;
   /** COEVO-WEAVE-RECIPE-GRAPH: recorded screen brains for `computer-use.run@1` nodes — each edge Play replays them (dry-run · input 0). */
@@ -149,12 +151,30 @@ export async function runEdgeScenarios(input: {
         invariants: { settled: false, visitsWithinCap: true, effectsOnce: true }, pass: false, playId, error: out.error });
       continue;
     }
+    input.onPlayed?.(scenario, out.detail);
     const invariants = judgeEdgeInvariants(out.play.status, out.detail);
     rows.push({ id: scenario.id, seed: scenario.seed, axis: scenario.axis, target: scenario.target, status: out.play.status,
       invariants, pass: invariants.settled && invariants.visitsWithinCap && invariants.effectsOnce, playId });
   }
   const passed = rows.filter(r => r.pass).length;
-  return { count: rows.length, seed: input.seed, passed, rate: rows.length ? passed / rows.length : 0, rows };
+  const completed = rows.filter(r => r.pass && r.status === 'done').length;
+  const repairs = rows.filter(r => !r.pass || r.status !== 'done').map(r => ({
+    scenario: r.id, target: r.target, playId: r.playId,
+    suggestion: `${r.target}: ${edgeRepairSuggestion(r.axis)}. Replay this edge after repairing the recipe.`,
+  }));
+  return { count: rows.length, seed: input.seed, passed, rate: rows.length ? passed / rows.length : 0, rows,
+    robustness: { completed, total: rows.length, label: `Robustness ${completed}/${rows.length}` }, repairs };
+}
+
+/** Suggestions contain only graph references; no recording frames or commands are copied. */
+export function edgeRepairSuggestion(axis: EdgeAxis): string {
+  switch (axis) {
+    case 'node-fail': return 'stop and re-plan the failed step while preserving completed steps';
+    case 'node-timeout': return 'wait for the expected screen state and stop if it does not appear';
+    case 'flaky-boundary': return 're-observe the screen before retrying the failed step';
+    case 'empty-trigger': return 'require the goal inputs before starting';
+    case 'clock-skew': return 'check the screen state instead of relying on the wall clock';
+  }
 }
 
 /** A ledger badge counts invariant passes, including safe stops at a confirmation. */

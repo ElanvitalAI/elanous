@@ -29,7 +29,7 @@ async function completeOAuthSignup(world: ReturnType<typeof createFakeMemberOidc
     headers: { cookie: sessionCookie, origin: WEB_ORIGIN },
   }));
   expect(me?.status).toBe(200);
-  const body = await me!.json() as { member: { id: string; email: string; name: string } };
+  const body = await me!.json() as { member: { id: string; email: string; name: string; handle: string } };
   return { member: body.member, sessionCookie };
 }
 
@@ -47,9 +47,10 @@ describe('SIGNUP-SESSION-PERSIST (3 consecutive E2E boundary runs)', () => {
       });
       worlds.push(world);
 
-      // 1) Signup + handle claim + refresh/revisit persistence.
+      // 1) Signup auto-claims a handle; confirming it is idempotent across refresh/revisit.
       const alice = await completeOAuthSignup(world);
-      const aliceHandle = `alicecycle${runIndex}`;
+      const aliceHandle = alice.member.handle;
+      expect(aliceHandle).toMatch(/^[a-z][a-z0-9]{2,19}$/);
       const claimRes = await world.membersApi.handle(new Request(`${API_ORIGIN}/v1/members/handle`, {
         method: 'PUT',
         headers: { cookie: alice.sessionCookie, origin: WEB_ORIGIN, 'content-type': 'application/json' },

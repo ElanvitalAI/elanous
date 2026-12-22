@@ -43,16 +43,18 @@ export async function runOrderReceipt({ universeRoot }: { universeRoot: string }
     if (typeof kindOnly !== 'string' || !kindOnly.startsWith('no-act-door: JUDGE-BUTLER has no door judge-unknown-door') || count() !== 2)
       return simWorldFailure(JSON.stringify({ kindOnly, rows: count() }), 'kind-only requests must respect door ownership');
 
-    const hand = send('HAND-01', 'DSP', [], 'cli', true);
+    // #49641: an organ needs an act ref. This case checks an unnamed seat request's reply receipt.
+    const hand = send('HAND-01', 'HAND-02', [], 'cli', true);
     if (typeof hand !== 'number') return simWorldFailure(hand, 'expected hand request');
-    store.post({ from: 'DSP', to: 'HAND-01', replyTo: hand, kind: 'reply', body: 'Assigned' });
-    await tick('DSP');
+    store.post({ from: 'HAND-02', to: 'HAND-01', replyTo: hand, kind: 'reply', body: 'Assigned' });
+    await tick('HAND-02');
     if (!receipts(hand).includes('accepted:replied') || count() !== 4)
       return simWorldFailure(JSON.stringify({ states: receipts(hand), rows: count() }), 'expected receiver reply receipt');
 
-    const bypass = store.post({ from: 'OP', to: 'JUDGE-BUTLER', intent: 'request', kind: 'request',
-      needsAck: true, refs: ['act:judge-scene-request', 'act:judge-unknown-door'], body: 'Legacy order' }).id;
-    await tick('JUDGE-BUTLER');
+    // #49137: JUDGE-BUTLER aliases REVIEW-LOOP. Use the active owner for the multi-ref rejection case.
+    const bypass = store.post({ from: 'OP', to: 'TRAIN-MANAGER', intent: 'request', kind: 'request',
+      needsAck: true, refs: ['act:land-order-pin', 'act:judge-unknown-door'], body: 'Legacy order' }).id;
+    await tick('TRAIN-MANAGER');
     if (!receipts(bypass).includes('rejected:no-act-door:judge-unknown-door') || count() !== 5)
       return simWorldFailure(JSON.stringify(receipts(bypass)), 'expected legacy rejection');
 
@@ -103,9 +105,14 @@ export async function runOrderReceipt({ universeRoot }: { universeRoot: string }
     if (noDuty.action !== 'post') return simWorldFailure(noDuty.action, 'null prescription must disable strict senders');
 
     return await withOrderDoorPolicies(join(universeRoot, 'missing-policies'), async () => {
-      const open = send('OP', 'JUDGE-BUTLER', [], 'tool');
-      if (typeof open !== 'number') return simWorldFailure(open, 'missing policy must allow requests');
-      await tick('JUDGE-BUTLER');
+      // #49641: missing door policy cannot turn an organ request into an unnamed order.
+      const before = count();
+      const closed = send('OP', 'TRAIN-MANAGER', [], 'tool');
+      if (typeof closed !== 'string' || !closed.startsWith('no-act-door: TRAIN-MANAGER acts only through doors') || count() !== before)
+        return simWorldFailure(JSON.stringify({ closed, rows: count() }), 'missing policy must keep organ orders closed');
+      const open = send('OP', 'HAND-02', [], 'tool');
+      if (typeof open !== 'number') return simWorldFailure(open, 'missing policy must allow unnamed seat requests');
+      await tick('HAND-02');
       const seen = receipts(open);
       if (!seen.includes('seen:') || seen.some(r => /^(accepted:act:|rejected:)/.test(r)))
         return simWorldFailure(JSON.stringify(seen), 'missing policy must preserve seen without a door decision');

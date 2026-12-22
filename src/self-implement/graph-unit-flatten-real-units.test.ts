@@ -63,7 +63,11 @@ describe('real graph unit completion boundary (graphs/journey/ta-journey.yaml + 
       'reflect__reflect',
       'remember__stage',
       'rework',
+      'si__ask-for-help',
+      'si__autopsy__classify',
+      'si__decide-recovery',
       'si__gate',
+      'si__gate-stop',
       'si__implement',
       'si__main-sync',
       'si__merge',
@@ -71,9 +75,12 @@ describe('real graph unit completion boundary (graphs/journey/ta-journey.yaml + 
       'si__regate',
       'si__review',
       'si__rework',
+      'si__verify',
     ]);
     expect(flat.nodes.some((node) => node.call !== undefined)).toBe(false);
     const edgeOf = (from: string) => flat.edges.find((edge) => edge.from === from);
+    expect(edgeOf('si__gate')?.map?.rework).toBe('si__decide-recovery');
+    expect(edgeOf('si__gate-stop')?.map?.continue).toBe('si__autopsy__classify');
     expect(edgeOf('entry__intake')).toEqual({
       from: 'entry__intake',
       on: 'outcome',

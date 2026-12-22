@@ -3,6 +3,30 @@
 # New resident setInterval timers without a registry row fail pregate RED. Burn down via `bun run scripts/ratchets/setinterval-hidden-sched.ts --update`.
 version: 1
 entries:
+  - file: src/worker/residence-live.ts
+    count: 1
+    status: registered
+    reason: RESIDENCE-HEADLESS — one 50 ms pulse per resident process; its longest gap is the stall every neighbour feels, written with each beat and logged above 0.5 s. Cleared when the residence closes.
+  - file: src/ux-sim/sim-world/fleet/subagent-no-stall.ts
+    count: 1
+    status: registered
+    reason: SUBAGENT-NO-STALL — the scene's own 5 ms pulse that measures how long the event loop was held; cleared in the scene's finally.
+  - file: src/worker/body-lease.ts
+    count: 1
+    status: registered
+    reason: BODY-LEASE — one timer per running body reads the age of its lease mark and stops the body when HQ was silent for fleet-conductor.yaml placement.body_lease stop_min; cleared when the body ends.
+  - file: src/worker/child-harness-checkpoint.ts
+    count: 1
+    status: registered
+    reason: CHILD-HARNESS-CHECKPOINT-RESUME — one unref timer per standalone child graph; durable context and workspace evidence at child-harness-checkpoint.yaml every_ms; cleared on completion or failure.
+  - file: src/kit/elan-organ/union-members.ts
+    count: 2
+    status: registered
+    reason: SUBAGENT-FLEET-UNION-MEMBER — tick the existing fleet-pool only while members are pending; renew each running attempt lease until completion or cancellation. Cadences come from fleet-pool.yaml tick_s and ttl_s. Both timers are cleared when their run ends.
+  - file: src/graph-runner/subagent-watchdog.ts
+    count: 1
+    status: registered
+    reason: SUBAGENT-WATCHDOG-SUPERVISOR — per-attempt idle/heap sampling at subagent-watchdog.yaml poll_ms; cleared on completion, abort, restart and escalation.
   - file: src/land-graph/train/main-refresh.ts
     count: 2
     status: registered

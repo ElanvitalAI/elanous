@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: JUDGE-LANDED-CELL-EVIDENCE-PROOF
+    module: src/ux-sim/sim-world/judge/judge-landed-cell-evidence.ts

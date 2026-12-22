@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-BROWSER-COMPLETION-NO-HINT-KPI-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21 BROWSER-COMPLETION-NO-HINT-KPI",
+      "reason": "Public CLI reads persisted synthetic receipts: one row per UTC start-day cohort, no double counting, hinted and unfinished tasks lower the rate, empty days are unmeasured. Mutation: ignore assistance and the pinned 1/8 becomes 4/8 (RED). Process lifecycle cases are n/a: no child processes are introduced."
+    }
+  }
+}

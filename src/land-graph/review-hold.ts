@@ -818,7 +818,12 @@ function reviewAdmissionOf(f: ReviewHoldFacts, policy: ReviewHoldPolicy): Review
     const last = others.at(-1);
     // open core = a classified core finding not fixed · an unclassified / unreadable FAIL is unconfirmed → it needs the delta verdict too
     const openCore = (r: ReviewRecord) => !!r.demotedCore || !r.proof || r.proof.invalidFindings === true || unknown(r) || !!r.proof.findings?.some(x => x.class === 'core' && x.fixed !== true);
-    if (last && isFail(last) && openCore(last)) {
+    // REVIEW-FAIL-NEW-HEAD: `isFail` leaves out a FAIL with 0 security findings and no classes, so #50404 landed on a new head with four open
+    // core findings (12-22 18:22). The security-only FAILs that the post-land window owns stay out.
+    // Without classes, only a FAIL whose every must is a security finding is theirs; one other must is unconfirmed core.
+    const onlySecurity = (r: ReviewRecord) => postLandSecurityFail(r) && r.must !== undefined && r.must <= (r.security ?? 0);
+    const postLandOwns = (r: ReviewRecord) => r.settled === true || (nonSecurityFail(r) && (!!r.proof || onlySecurity(r)));
+    if (last && (isFail(last) || (policy.failVerdicts.includes(verdict(last)) && !postLandOwns(last))) && openCore(last)) {
       return { admit: false, cls: 'review-required', ...(opCoreRefused ? { opCoreRefused } : {}), openCore: true, why: `core fix awaiting delta verdict — review ${last.verdict} by ${last.reviewer} on ${last.head.slice(0, 12)} left core open · this head has no verdict yet (the absence delegation does not admit it)`.slice(0, 240) };
     }
   }

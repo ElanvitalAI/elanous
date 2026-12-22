@@ -13,3 +13,8 @@ single_pid:
 fleet_idle:
   seat_count: 10
   max_total_cpu_percent: 50.0
+# TUI-BUSY-CPU (12-22): a turn that only waits for the model or a tool. The status rows reread the worker ledger at this pace, not once per
+# frame. max_cpu_percent = one waiting turn over a ledger the size of HQ's (minim5 12-22: 3,346 workers · 4,151 PTY rows).
+busy_turn:
+  subagent_status_ms: 1000
+  max_cpu_percent: 15

@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-STAGE-KNOB-EFFECT-BY-THROUGHPUT-PROOF": {
+      "expect": "green",
+      "reason": "Real stage gate and conductor reader: cooldown, inflow, recovered room, external loss and repeated idle windows. Mutation: disable work evaluation / room recovery / outside cause. Process lifecycle edges n/a: no process changes.",
+      "greenSince": "2026-12-22 STAGE-KNOB-EFFECT-BY-THROUGHPUT"
+    },
+    "supervisors/STAGE-KNOB-ROOM": {
+      "expect": "green",
+      "reason": "Real stage gate and conductor reader: cooldown, inflow, recovered room, external loss and repeated idle windows. Mutation: disable work evaluation / room recovery / outside cause. Process lifecycle edges n/a: no process changes.",
+      "greenSince": "2026-12-22 STAGE-KNOB-EFFECT-BY-THROUGHPUT"
+    },
+    "supervisors/STAGE-KNOB-OUTSIDE": {
+      "expect": "green",
+      "reason": "Real stage gate and conductor reader: cooldown, inflow, recovered room, external loss and repeated idle windows. Mutation: disable work evaluation / room recovery / outside cause. Process lifecycle edges n/a: no process changes.",
+      "greenSince": "2026-12-22 STAGE-KNOB-EFFECT-BY-THROUGHPUT"
+    },
+    "supervisors/STAGE-KNOB-IDLE": {
+      "expect": "green",
+      "reason": "Real stage gate and conductor reader: cooldown, inflow, recovered room, external loss and repeated idle windows. Mutation: disable work evaluation / room recovery / outside cause. Process lifecycle edges n/a: no process changes.",
+      "greenSince": "2026-12-22 STAGE-KNOB-EFFECT-BY-THROUGHPUT"
+    }
+  }
+}

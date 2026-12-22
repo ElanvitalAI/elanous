@@ -35,8 +35,8 @@ import type { SimWorldScenario, SimWorldScenarioContext } from '../types.js';
 
 export const CELL = 'WEAVE-PALETTE-NO-HQ-KITS-1213';
 const AGENTS_DIR = resolve(import.meta.dir, '../../../../graphs/loop-agents');
-/** The cards the mbpo capture showed on a fresh install. */
-const ORGANS_SEEN = ['dsp', 'guardian', 'judge-butler', 'review-loop', 'run-doctor', 'bottleneck-doctor', 'fed-auditor'];
+/** The captured organs after TC absorbed bottleneck-doctor (#49137). */
+const ORGANS_SEEN = ['dsp', 'guardian', 'judge-butler', 'review-loop', 'run-doctor', 'tc-super-agent', 'fed-auditor'];
 
 let pluginRuns = 0;
 
@@ -88,10 +88,16 @@ export async function runPaletteNoHqKitsScene(
   });
   const checks: Record<string, boolean> = {
     'E1 every row says its audience': kinds.every((row) => row.audience === 'product' || row.audience === 'hq'),
-    'E1 today the daemon lists the kits (both groups)': kitCount(kinds) === BUILTIN_KIT_KINDS.length * 2,
+    'E1 both groups list each built-in once with its declared audience': ['workflow', 'harness'].every(graph =>
+      BUILTIN_KIT_KINDS.every(kit => {
+        const rows = kinds.filter(row => row.graph === graph && row.kind === kit.kind);
+        return rows.length === 1 && rows[0]!.audience === (kit.audience ?? 'hq')
+          && normalKinds.some(row => row.graph === graph && row.kind === kit.kind) === (kit.audience === 'product');
+      })),
     'E1 normal palette: kit:* 0': kitCount(normalKinds) === 0,
     'E1 normal palette keeps every core kind': JSON.stringify(coreKinds(normalKinds, 'harness')) === JSON.stringify([...HARNESS_CORE_KINDS].sort())
       && JSON.stringify(coreKinds(normalKinds, 'workflow')) === JSON.stringify([...WORKFLOW_CORE_KINDS].sort()),
+    'E1 the retired doctor is absent': !cards.some(card => card.id === 'bottleneck-doctor'),
     'E1 the captured organ cards are hq': ORGANS_SEEN.every((id) => cards.some((card) => card.id === id && card.audience === 'hq')),
     'E1 normal editor: organ cards 0': normalCards.filter((card) => card.audience === 'hq').length === 0
       && ORGANS_SEEN.every((id) => !normalCards.some((card) => card.id === id)),

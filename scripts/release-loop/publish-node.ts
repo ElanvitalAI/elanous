@@ -152,7 +152,8 @@ export function runPublish(run: CommandRunner = runCommand, prodFreezeRoot?: str
     if (node === 'pwa' && signedPwa) continue;
     if (context.outputs[node]?.outcome !== 'ok') return { outcome: 'fail' as const, verdict: 'fail' as const, summary: `publish blocked: ${node} outcome is not ok` };
   }
-  if (nodeOutput(context, 'prepare', 'commit') !== nodeOutput(context, 'version-release', 'commit')) throw new Error('prepare commit differs from release commit');
+  const cut = releaseCutRecord(context);
+  if (nodeOutput(context, 'prepare', 'commit') !== cut?.commit) throw new Error('prepare commit differs from release commit');
   const out = nodeOutput(context, 'prepare', 'out');
   const branch = nodeOutput(context, 'docs', 'branch');
   if (branch !== `release-docs/${version}`) throw new Error('docs branch/version mismatch');
@@ -181,6 +182,18 @@ export function runPublish(run: CommandRunner = runCommand, prodFreezeRoot?: str
   try {
     const file = join(dir, 'notes.md');
     writeFileSync(file, body);
+    const expectedBranch = `release/${version}`;
+    if (context.input.branchCut === true) {
+      if (cut?.branch !== expectedBranch) {
+        return { outcome: 'fail' as const, verdict: 'fail' as const, summary: `publish blocked: release branch identity differs from ${expectedBranch}` };
+      }
+      const ref = `refs/heads/${expectedBranch}`;
+      const remote = run('git', ['ls-remote', '--exit-code', '--heads', 'origin', ref]);
+      const [tip, advertisedRef] = remote.stdout.trim().split(/\s+/);
+      if (remote.status !== 0 || advertisedRef !== ref || !tip || !/^[0-9a-f]{40}$/.test(tip) || tip !== cut.commit) {
+        return { outcome: 'fail' as const, verdict: 'fail' as const, summary: `publish blocked: release cut SHA differs from ${ref}` };
+      }
+    }
     // Same in-flight marker as merges: `freeze on` waits for a publication that already passed this check.
     // Unlike a merge, a frozen publication is not queued: it fails, and the release run is run again after `freeze off`.
     const landing = beginLandingMerge(undefined, undefined, prodFreezeRoot);

@@ -9,6 +9,7 @@
 // so `eln logs --category tool.watchdog` shows every intervention.
 // Screen: one status line through the active turn's status sink (the Next
 // TUI REPL child installs it per streaming turn).
+import { workLimits, type WorkLimits } from '../worker/work-limits.js';
 import { debug } from '../debug/log.js';
 import { terminateGraceMs } from '../shell-primitive/terminate-tree.js';
 
@@ -36,6 +37,7 @@ export const SHELL_SNAPSHOT_REPLY_TIMEOUT_MS = 5_000;
 export const SHELL_STALL_ENV = 'ELANOUS_SHELL_STALL_MS';
 
 /** Effective stall line: explicit option › env override › product constant. Non-positive disables. */
+// A number given on purpose (the caller's option, a person's environment; 0 = off) stays as given; the shared floor raises only the built-in one.
 export function resolveShellStallMs(explicit?: number, env: NodeJS.ProcessEnv = process.env): number {
   if (typeof explicit === 'number' && Number.isFinite(explicit)) return explicit;
   const raw = env[SHELL_STALL_ENV];
@@ -43,12 +45,18 @@ export function resolveShellStallMs(explicit?: number, env: NodeJS.ProcessEnv = 
     const parsed = Number(raw);
     if (Number.isFinite(parsed)) return parsed;
   }
-  return SHELL_STALL_NO_OUTPUT_MS;
+  return Math.max(SHELL_STALL_NO_OUTPUT_MS, (workLimits(env).command_silent_sec ?? 0) * 1000);
 }
 
-export function clampShellTimeoutMs(requested: number | undefined, fallback = SHELL_DEFAULT_TIMEOUT_MS): number {
+/** The default and the most one shell command gets here: the product numbers, raised by the shared floors (work-limits.yaml). */
+export function shellTimeLimits(limits: WorkLimits = workLimits()): { defaultMs: number; maxMs: number } {
+  const defaultMs = Math.max(SHELL_DEFAULT_TIMEOUT_MS, (limits.command_default_sec ?? 0) * 1000);
+  return { defaultMs, maxMs: Math.max(SHELL_MAX_TIMEOUT_MS, defaultMs, (limits.command_max_sec ?? 0) * 1000) };
+}
+
+export function clampShellTimeoutMs(requested: number | undefined, fallback = shellTimeLimits().defaultMs): number {
   const value = typeof requested === 'number' && Number.isFinite(requested) ? requested : fallback;
-  return Math.min(Math.max(SHELL_MIN_TIMEOUT_MS, value), SHELL_MAX_TIMEOUT_MS);
+  return Math.min(Math.max(SHELL_MIN_TIMEOUT_MS, value), shellTimeLimits().maxMs);
 }
 
 export type ShellWatchdogStatus = 'timeout' | 'stalled';

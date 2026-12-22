@@ -43,9 +43,10 @@ test('GUARDIAN borrows idle fixed pads for REVIEW, parks through receipt and han
       file('fleet-conductor', 'ledger', { goals: queued ? { wave: { status: 'verified' } } : {}, batches: active ? { batch: { host, state: 'placed' } } : {} });
       // JUDGE-FIXEDPAD-STAGE-SHARE-JOIN: since #49532 the evidence share is sized per waiting cell (one slot per cell at the wait
       // target). Two cells — REVIEW's facts (butler lane) and CELL's evidence — at the target give the pad two judge slots.
+      // The first row is the cell waiting on the facts of #101/#102 — the very jobs asked below, so they add no third unit.
       const since = new Date(now - 10 * minute).toISOString();
       file('judge-butler', 'last-tick', { at: iso(), queue: demand
-        ? [{ cell: 'PR-FACTS', lane: 'butler', since }, { cell: 'CELL', lane: 'evidence', since }] : [] });
+        ? [{ cell: 'PR-FACTS', lane: 'butler', since, waitsOn: [101, 102] }, { cell: 'CELL', lane: 'evidence', since }] : [] });
       const judge = liveJudgeDemand(root, now);
       expect(judge?.queueDepth).toBe(2 * Number(demand));
       return reconcileFixedJudges(root, now, judge, liveStageSlotsPolicy().snapshotMaxAgeMin);
@@ -64,14 +65,15 @@ test('GUARDIAN borrows idle fixed pads for REVIEW, parks through receipt and han
     tick();
     expect(fact().tags).toContain('role:mission-pad');
     now += 9 * minute;
-    const first = ask('101');
     tick();
     expect(fact().tags).toContain('role:mission-pad');
-    expect(dispatch()).toHaveLength(0);
     now += minute;
     probe(true);
+    // No row and no queued job = no demand (a queued job alone is demand since #49852, so the ask comes after this check).
     tick(false, false);
     expect(fact().tags).toContain('role:mission-pad');
+    const first = ask('101');
+    expect(dispatch()).toHaveLength(0);
     tick();
     expect(fact().tags).toContain('role:judge-body');
     expect(fact().tags).not.toContain('role:mission-pad');

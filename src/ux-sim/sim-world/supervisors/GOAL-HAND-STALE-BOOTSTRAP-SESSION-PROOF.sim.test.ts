@@ -53,7 +53,7 @@ for (const scene of ['identity', 'github-tls', 'old-login', 'fresh', 'changed ho
       tabRoots: { root, seatRoot: root }, ssh: async (_, script) => {
         expect(script).toContain(holderProbe);
         return { status: 0, startMs: start, endMs: start, stderr: '', stdout: 'hand_tab=' + JSON.stringify(facts) };
-      } }, { host } as Parameters<typeof sweepHost>[1]);
+      } }, { host, roles: ['hand'], paid: false, paidApproved: false, hq: false, health: 'healthy', priority: 1, ncpu: 8, note: null, source: 'policy' });
     const tabs = tabFacts(root, new Date(start)), f = tabs.get(seat)!;
     expect(tabDir(f, 'seats')).toBe(dir);
     expect(f.result).toBe(failed ? scene : scene === 'fresh' ? '' : 'old-login');

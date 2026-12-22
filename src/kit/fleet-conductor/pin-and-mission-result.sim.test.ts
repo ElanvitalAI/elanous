@@ -4,10 +4,10 @@
 // ② a native mission's prompt said «Submit the result line» without the line, and harvest read only a LAST line ^CHILD_RESULT —
 //    six mission PRs on 12-11 (#45240 #45276 #45283 #45286 #45296 #45328) were carded «unclassified» and never queued for pregate.
 import { expect, test } from 'bun:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { batchGoalFromRow, loadFleetConductorPolicy, nodeHarvest, nodePlace, readLedger, type BatchGoalRow, type ConductorPorts, type GoalRow } from './graph-nodes.js';
+import { conductorTestDir } from './conductor-test-dir.js';
 import { missionDoorFor, type MissionLaunch } from './mission-door.js';
 
 const now = new Date('2026-12-11T09:00:00Z');
@@ -28,7 +28,7 @@ const basePorts = (over: Partial<ConductorPorts>): ConductorPorts => ({
 });
 
 test('PIN-AND-MISSION-RESULT C1: a DSP row with a pin reaches the capsule batch goals row with the same files', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'fleet-pin-pass-'));
+  const dir = conductorTestDir('fleet-pin-pass-');
   try {
     const goal = dspRow('REVIEW-NO-RUN-REASON-REQUIRED');
     writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals: { [goal.id]: goal }, batches: {} }));
@@ -52,7 +52,7 @@ test('PIN-AND-MISSION-RESULT E1: a row without files (conductor-authored) still 
 });
 
 test('PIN-AND-MISSION-RESULT C2: the native mission prompt names the CHILD_RESULT line · a reply with a note after it is harvested', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'fleet-mission-result-'));
+  const dir = conductorTestDir('fleet-mission-result-');
   try {
     const goal = dspRow('TRAIN-BOARD-RATCHETLESS-RECEIPT');
     writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals: { [goal.id]: goal }, batches: {} }));
@@ -62,6 +62,7 @@ test('PIN-AND-MISSION-RESULT C2: the native mission prompt names the CHILD_RESUL
     let prompt = '';
     const ports = basePorts({
       missionAvailable: () => missionDoorFor({ nativeLogin: true, relayCli: false, relayEnabled: false, relayUrl: null }),
+      readMission: () => ({ status: 'running', id: 'm-1' }),
       launchMission: (_h: string, _b: string, text: string, _l: MissionLaunch) => { prompt = text; return { ok: true, id: 'm-1' }; },
     });
     const d = { now, dir, policy, ports, runId: 'sim' };

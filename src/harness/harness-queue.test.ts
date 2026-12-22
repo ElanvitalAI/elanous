@@ -1336,7 +1336,7 @@ test('shadow throw and logging throw leave 0/10/31-minute launch, wait and skip 
       authorShadow: (stateRoot: string, now: Date) => runAuthorDepthShadow(stateRoot, now, options => {
         attempted.push(options!.now!.toISOString());
         if (fail) throw Error('shadow offline');
-        return { seats: [], unreadable: [], receiptCounts: { held: 0, queuedForAuthor: 0 }, receiptFailures: 0 };
+        return { proposals: [], seats: [], unreadable: [], receiptCounts: { held: 0, queuedForAuthor: 0 }, receiptFailures: 0 };
       }) };
     await addHarnessQueue({ seat: 'TC', say: 'launch me' }, deps);
     await addHarnessQueue({ seat: 'TC', say: 'wait behind me' }, deps);

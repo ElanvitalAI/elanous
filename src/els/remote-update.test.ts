@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { loadHostRegistry, registeredHostAtExecution, type FederatedHost } from './hosts.js';
 import { invokeCliRemoteUpdate } from '../cli/els-cli.js';
 import { remoteProgressLines, remoteRefusal, remoteUpdateActor, remoteUpdateCommand, runRemoteUpdate, translateRemoteRows } from './remote-update.js';
-import { loadUpdateAllPolicy, updateResultsTable, updateSummary } from './update-all.js';
+import { loadUpdateAllPolicy, updateRemoteHost, updateResultsTable, updateSummary } from './update-all.js';
 import { MIGRATE_SLICE_MS } from './update-all-graph.js';
 
 test('synthetic remote runtime survives translation and is counted as other runtime', () => {
@@ -299,7 +299,7 @@ test('a silent remote host times out within the policy budget (named) instead of
   const host = { name: 'host-a', baseUrl: 'http://127.0.0.1:18793', update: { sshTarget: 'u@127.0.0.1', knownHostsFile: pin, catchUpSeat: 'TC' as const } };
   const started = Date.now();
   await expect(runRemoteUpdate(host, [{ address: 'host-a:w/t/p', host: 'host-a', reach: 'up', seat: 'HAND-01', state: 'working', cwd: '/tmp' }], 'a'.repeat(40),
-    undefined, 'OP', { timeoutMs: 300, sshCommand: fakeSsh })).rejects.toThrow('host-a: remote update timed out after 0s (update-all.yaml remote_update_timeout_ms)');
+    undefined, 'OP', { timeoutMs: 300, sshCommand: fakeSsh })).rejects.toThrow('host-a: remote seat step timed out after 0s (update-all.yaml remote_seat_timeout_ms)');
   expect(Date.now() - started).toBeLessThan(10_000);
 });
 
@@ -321,4 +321,39 @@ test('a stale 31-minute SSH override cannot outlive the rail node', () => {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+
+test('a verified service with no seat tabs is current, not a migration failure', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'empty-els-'));
+  try {
+    const known = join(root, 'known_hosts'); writeFileSync(known, '', { mode: 0o600 });
+    const desired = 'a'.repeat(40);
+    const result = await runRemoteUpdate({ name: 'peer', baseUrl: 'http://127.0.0.1',
+      update: { sshTarget: 'u@127.0.0.1', knownHostsFile: known, catchUpSeat: 'TC' } }, [], desired, undefined, 'OP', {
+      transport: async () => ({ code: 1, stderr: '', stdout: `ELS_UPDATE_ALL_BEFORE={"commit":"${desired}"}\nELS_UPDATE_ALL_RESULT=${JSON.stringify({ ok: false, reason: 'no-tabs', desired, installed: desired, rows: [], requested: 0 })}\n` }),
+    });
+    expect(result).toMatchObject({ result: 'updated', panes: [], requested: 0 });
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+
+test('seat batching preserves whole-host OP and unknown-identity refusal before any SSH effect', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'els-identity-'));
+  try {
+    const known = join(root, 'known_hosts'); writeFileSync(known, '', { mode: 0o600 });
+    for (const seat of [undefined, 'OP']) {
+      let effects = 0;
+      const host = { name: 'peer', reach: 'up', baseUrl: 'http://127.0.0.1',
+        update: { sshTarget: 'u@127.0.0.1', knownHostsFile: known, catchUpSeat: 'TC' as const } };
+      const panes = ['TC', seat].map((s, i) => ({ address: `peer:w/t/${i}`, host: 'peer', reach: 'up', seat: s, state: 'idle', cwd: '/seats/unknown' }));
+      const result = await updateRemoteHost({ now: () => 0, sleep: async () => {},
+        remoteUpdate: async (_, selected, desired) => runRemoteUpdate(host, selected, desired, undefined, 'OP', {
+          transport: async () => { effects++; throw new Error('unexpected SSH effect'); },
+        }),
+      }, host, panes, 'a'.repeat(40));
+      expect(effects).toBe(0);
+      expect(result.rows[0]?.detail).toContain(seat ? 'remote OP seat' : 'remote seat identity unavailable');
+    }
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

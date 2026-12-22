@@ -1,0 +1,7 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: IMMUNE-MEMORY-LLM-ZERO-REINJECT-V2, module: src/ux-sim/sim-world/supervisors/immune-memory-llm-zero-reinject-v2.ts }
+  - { id: IMMUNE-MEMORY-LLM-ZERO-REINJECT-V2-FAILED-WRITE, module: src/ux-sim/sim-world/supervisors/immune-memory-llm-zero-reinject-v2.ts }
+  - { id: IMMUNE-MEMORY-LLM-ZERO-REINJECT-V2-FALSE-POSITIVE, module: src/ux-sim/sim-world/supervisors/immune-memory-llm-zero-reinject-v2.ts }
+  - { id: GOAL-IMMUNE-MEMORY-LLM-ZERO-REINJECT-V3-PROOF, module: src/ux-sim/sim-world/supervisors/immune-memory-llm-zero-reinject-v2.ts }

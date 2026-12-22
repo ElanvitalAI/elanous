@@ -1,13 +1,15 @@
 // COORD-QUESTION-LANE — policy · who asks · the queue rank right after a person · the 10-min SLA reply to the asker (never COS ·
 // never «from OP»). Literal expectations (rule 11): seats, ranks and minutes are written out.
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, test, spyOn } from 'bun:test';
+import * as fs from 'node:fs';
 import { mkdtempSync } from 'node:fs';
+import { liveLoopCardSenders } from '../kit/mail-route/system-senders.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openMsgStore } from '../msg/msg-store.js';
 import { replyMatch } from '../msg/msg-wait-contract.js';
 import { createNextTuiQueue } from './core/queue.js';
-import { coordQuestionPolicyFrom, isCoordQuestion, readCoordQuestionPolicy, sweepCoordQuestionSla, type CoordSenders } from './coord-question-lane.js';
+import { coordQuestionPolicyFrom, isCoordQuestion, isLiveCoordQuestion, readCoordQuestionPolicy, sweepCoordQuestionSla, type CoordSenders } from './coord-question-lane.js';
 
 const SENDERS: CoordSenders = { subCoordinators: new Set(['TC', 'BRD', 'JUD', 'UX', 'MK']), loopAgents: new Set(['GUARDIAN', 'DSP']) };
 
@@ -31,6 +33,39 @@ describe('isCoordQuestion', () => {
     const q = (from: string, kind: string | null, intent: string | null, to = 'OP') => isCoordQuestion({ from, to, kind, intent }, p, SENDERS);
     expect([q('TC', 'request', null), q('GUARDIAN', null, 'decision'), q('cos', 'question', null), q('BRD', 'consult', null)]).toEqual([true, true, true, true]);
     expect([q('HAND-04', 'request', null), q('TC', 'info', 'info'), q('TC', 'request', null, 'UX'), q('OP-QUEUE', 'request', null), q('OP', 'request', null)]).toEqual([false, false, false, false, false]);
+  });
+});
+
+describe('live card reads', () => {
+  test('ordinary mail does not read cards; 100 candidate mails enumerate at most once', () => {
+    const reads = spyOn(fs, 'readdirSync');
+    try {
+      const cardReads = () => reads.mock.calls.filter(([path]) => String(path).includes('graphs/loop-agents')).length;
+      for (let i = 0; i < 100; i++) expect(isLiveCoordQuestion({ from: 'HAND-04', to: 'OP', kind: 'info' })).toBe(false);
+      expect(cardReads()).toBe(0);
+      for (let i = 0; i < 100; i++) isLiveCoordQuestion({ from: 'GUARDIAN', to: 'OP', kind: 'request' });
+      const rootReads = reads.mock.calls.filter(([path]) => String(path).endsWith('/graphs/loop-agents')).length;
+      expect([0, 1]).toContain(rootReads);
+    } finally { reads.mockRestore(); }
+  });
+
+  test('card edits, additions, and removals invalidate the snapshot immediately', () => {
+    const root = mkdtempSync(join(tmpdir(), 'cql-cards-'));
+    const dir = join(root, 'graphs/loop-agents');
+    fs.mkdirSync(dir, { recursive: true });
+    const card = join(dir, 'one.yaml');
+    const added = join(dir, 'two.yaml');
+    try {
+      fs.writeFileSync(card, 'address: FIRST\n');
+      expect([...liveLoopCardSenders(root)]).toContain('FIRST');
+      fs.writeFileSync(card, 'address: SECOND\n');
+      expect([...liveLoopCardSenders(root)]).toContain('SECOND');
+      expect([...liveLoopCardSenders(root)]).not.toContain('FIRST');
+      fs.writeFileSync(added, 'address: THIRD\n');
+      expect([...liveLoopCardSenders(root)]).toContain('THIRD');
+      fs.unlinkSync(added);
+      expect([...liveLoopCardSenders(root)]).not.toContain('THIRD');
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
   });
 });
 

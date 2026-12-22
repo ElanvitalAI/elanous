@@ -46,6 +46,7 @@ powers:
   orders:    { what: "오더 — 각 엘란에 미션/처방 발행(역할 주소 · 기한 · 검증)", doors: [{ id: order, status: exists }, { id: missing-organ-cell, status: exists }] }
   limit:     { what: "한계 — 되돌릴 수 없는 것(돈 · 보안 · 삭제)만 대표 카드", doors: [{ id: crown-card, status: exists }] }
 doors:   # argv for the installed eln · placeholders {to} {from} {due_min} {body} {title} {cell} {version}
+  revive-stuck: ['msg', 'post', '--from', '{from}', '--to', '{to}', '--kind', 'alert', '--ref', 'act:run-cancel-stale', '--body', '[Stuck run · exact pid {pid}] {body}']
   report-request: ['msg', 'post', '--from', '{from}', '--to', '{to}', '--kind', 'request', '--body', '[OP · 보고 요청] {body}']
   order: ['msg', 'post', '--from', '{from}', '--to', '{to}', '--kind', 'request', '--body', '[OP · 오더 · 기한 {due_min}분 · 다음 틱 검증] {body}']   # msg kind vocabulary = src/msg (no «order» kind) — the tag carries «order»
   missing-organ-cell: ['release', 'checklist', 'add', '{cell}', '{title}', '--version', '{version}', '--owner', '{to}', '--body', '{body}']
@@ -124,6 +125,8 @@ stage_owners: { review: REVIEW-LOOP, pregate: GATE-DESK, land: TRAIN-MANAGER, su
 #    `roll_call` (tick freshness). R3 the dead are revived in roll-call order through revive_door (guardian = body ⊕ brain supply first,
 #    then COS = demand and priority, then the run doctor, then the rest). R4 the next tick verifies (fresh ticks · diagnosis · KPI).
 revival:
+  verify_within_min: null # twice the target cadence, clamped to [1 minute, target run timeout]
+  stuck_owner: RUN-DOCTOR
   tick_every_min: 15     # the op-ceo-tick cadence (graphs/triggers/op-ceo-tick.yaml */15) — MTTR is counted in these steps
   op_stale_min: 30
   nexus_attempts: 2

@@ -1,14 +1,18 @@
 // kit/brain-door/probe — the guardian's cheap probes for the brain ledger (GUARDIAN-BRAIN-ROUTER ②). Run on the host they describe
 // (the guardian graph runs it locally and on each world host over the host-exec kit):
-//   sign-in  = the product's own provider detection (llm/provider-detect · `claude auth status` · agy · codex/grok stores) — no LLM
+//   sign-in  = the product's own provider detection (llm/provider-detect · `claude auth status` · agy · codex/grok stores) — no LLM ·
+//              once a turn was refused for its login, only an answered turn (ping) says «signed in» again
 //   ping     = one tiny tool-free turn for an ACP brain that is signed in OR whose sign-in is unknown (agy answers null) and whose
 //              last ok/fail fact is older than facts.stale_after_min
 //              (that is how «Claude at its limit until 12-09» is learned before an Elan spends a run on it)
 // Every result is a brain-observed fact through the door (ledger ⊕ view). Never throws: a probe that cannot run says so in its row.
+import { claudeHomes, claudeLoginId, readClaudeHomeUsage } from './claude-logins.js';
+import { classifyBrainError } from './door.js';
+import { ALL_MODELS, LOGIN_FAULTS } from './ledger.js';
 import type { BrainDoor } from './live.js';
 import type { BrainDoorPolicy } from './policy.js';
 
-export interface ProbeRow { readonly provider: string; readonly signedIn: boolean | null; readonly via: string; readonly ping: 'ok' | 'fail' | 'skipped'; readonly detail: string | null }
+export interface ProbeRow { readonly provider: string; readonly signedIn: boolean | null; readonly via: string; readonly ping: 'ok' | 'fail' | 'skipped'; readonly detail: string | null; /** the vendor account of the default login, as a short one-way name */ readonly login?: string | null }
 
 /** detected provider name (provider-detect) → usage provider (the ledger's vocabulary). */
 const DETECT_USAGE: Readonly<Record<string, string>> = { 'openai-codex': 'codex', grok: 'grok', openrouter: 'openrouter' };
@@ -26,7 +30,9 @@ export interface ProbePorts {
    *  only, never a token). Absent = not asked. 12-13: the door knew one host-wide '*' Claude sign-in → «default» (~/.claude · spent
    *  · «unusable») — every claude-acp review ran on it while `third` (~/.claude-third) had room and was never offered.
    *  Every declared account is listed: loggedIn false records «not signed in» so a logged-out home stops being offered. */
-  claudeAccounts?(): readonly { readonly account: string; readonly loggedIn: boolean }[];
+  claudeAccounts?(): readonly { readonly account: string; readonly loggedIn: boolean; readonly login?: string | null }[];
+  /** Is the default login of this vendor out of its window now (its own status command, no model turn)? A turn on it could be paid. */
+  full?(provider: string): Promise<boolean>;
 }
 
 export async function probeHere(door: BrainDoor, policy: BrainDoorPolicy, host: string, ports: ProbePorts, opts: { ping: boolean; nowMs: number }): Promise<ProbeRow[]> {
@@ -39,7 +45,14 @@ export async function probeHere(door: BrainDoor, policy: BrainDoorPolicy, host: 
     if (!provider || seen.has(provider)) continue;
     seen.add(provider);
     let signedIn = d.agent ? d.agent.loggedIn : d.available;
-    if (signedIn !== null) door.signin(host, provider, signedIn, 'brain-door.probe');
+    let homes: readonly { account: string; loggedIn: boolean; login?: string | null }[] = [];
+    if (provider === 'claude' && ports.claudeAccounts) try { homes = ports.claudeAccounts(); } catch { homes = []; }
+    const login = homes.find(h => h.account === 'default')?.login ?? null;
+    // SIGNIN-BY-A-REAL-WORD: `auth status` says «signed in» on an expired session too (minih 12-22 · its hold was lifted every other
+    // probe). After a turn here was refused for its login, only an answered turn says it is back.
+    const doubted = signedIn !== false && !!d.agent && door.status({ host }).some(x => x.provider === provider && x.factAccount === '*' && !!x.loginRefusedAt);
+    if (doubted) signedIn = null;
+    if (signedIn !== null) door.signin(host, provider, signedIn, 'brain-door.probe', undefined, login);
     // Per-account sign-in: every codex account with a stored credential here is signed in on THIS host (the door then picks the
     // account with room · forHostRoute keeps only accounts whose own sign-in fact is on the host).
     if (provider === 'codex' && signedIn === true && ports.codexAccounts) {
@@ -50,10 +63,8 @@ export async function probeHere(door: BrainDoor, policy: BrainDoorPolicy, host: 
     // REVIEW-CLAUDE-THIRD-1213: each Claude account home with its own login is signed in on THIS host (independent of the default
     // home's `claude auth status` — a named home is its own login).
     if (provider === 'claude' && ports.claudeAccounts) {
-      let homes: readonly { account: string; loggedIn: boolean }[] = [];
-      try { homes = ports.claudeAccounts(); } catch { homes = []; }
       const seenAccounts = new Set<string>();
-      for (const h of homes) if (h.account && !seenAccounts.has(h.account)) { seenAccounts.add(h.account); door.signin(host, provider, h.loggedIn, 'brain-door.probe', h.account); }
+      for (const h of homes) if (h.account && !seenAccounts.has(h.account)) { seenAccounts.add(h.account); door.signin(host, provider, h.loggedIn, 'brain-door.probe', h.account, h.login); }
     }
     let ping: ProbeRow['ping'] = 'skipped'; let detail: string | null = null;
     const model = ports.pingModel(provider, policy);
@@ -61,19 +72,21 @@ export async function probeHere(door: BrainDoor, policy: BrainDoorPolicy, host: 
     if (opts.ping && signedIn !== false && d.agent && model) {
       const book = door.status({ host }).filter(r => r.provider === provider);
       const lastMs = Math.max(-Infinity, ...book.flatMap(r => [r.lastOkAt, r.lastFail?.at].filter((x): x is string => !!x).map(x => Date.parse(x))));
-      if (opts.nowMs - lastMs > policy.staleAfterMin * 60_000) {
+      const due = doubted || opts.nowMs - lastMs > policy.staleAfterMin * 60_000;
+      if (due && await ports.full?.(provider).catch(() => false)) detail = 'window full — no turn sent (it could be paid extra usage)';
+      else if (due) {
         const err = await ports.ping(model, policy.pingTimeoutSec).catch((e: unknown) => String(e));
-        // agy can report an unknown sign-in before its ACP turn reveals the login failure.
-        // The body-specific signal belongs to this host, not to the account's quota.
-        if (provider === 'agy' && err && /\bSilent sign-in failed\b/iu.test(err)) {
-          signedIn = false;
-          door.signin(host, provider, false, 'brain-door.probe');
+        // The turn decides, whatever the CLI's own status said: a login failure belongs to this host, not to the account's quota.
+        const loginFault = err !== null && (/\bSilent sign-in failed\b/iu.test(err) || LOGIN_FAULTS.has(classifyBrainError(err, policy, new Date(opts.nowMs)).class));
+        if (loginFault || (doubted && err === null)) {
+          signedIn = !loginFault;
+          door.signin(host, provider, signedIn, 'brain-door.probe', undefined, login);
         }
         door.report({ host, candidate: { id: `probe:${provider}`, provider }, result: err === null ? { ok: true } : { ok: false, error: err }, consumer: 'brain-door.probe' });
         ping = err === null ? 'ok' : 'fail'; detail = err ? err.slice(0, 160) : null;
       }
     }
-    rows.push({ provider, signedIn, via: d.agent ? `${d.agent.cli} cli` : d.provider, ping, detail });
+    rows.push({ provider, signedIn, via: d.agent ? `${d.agent.cli} cli` : d.provider, ping, detail, ...(login ? { login } : {}) });
   }
   return rows;
 }
@@ -90,7 +103,13 @@ export function liveProbePorts(): ProbePorts {
       const { accountHome, loadClaudeHandsPolicy } = require('../claude-hands/index.js') as typeof import('../claude-hands/index.js');
       const { homeLoggedIn } = require('../review-mix/claude-fuel.js') as typeof import('../review-mix/claude-fuel.js');
       const policy = loadClaudeHandsPolicy();
-      return Object.keys(policy.accounts).map(account => ({ account, loggedIn: homeLoggedIn(accountHome(account, policy), account === 'default') }));
+      return Object.keys(policy.accounts).map(account => ({ account, loggedIn: homeLoggedIn(accountHome(account, policy), account === 'default'),
+        login: claudeLoginId({ home: accountHome(account, policy), isDefault: account === 'default' }) }));
+    },
+    async full(provider) {
+      if (provider !== 'claude') return false;
+      const home = claudeHomes().find(h => h.isDefault);
+      return !!home && (await readClaudeHomeUsage(home)).some(w => w.pool === ALL_MODELS && w.remainingPct <= 0);
     },
     pingModel(provider, policy) {
       // brain-door.yaml providers.<p>.ping_route — the ACP route a body of that vendor would think with

@@ -94,6 +94,7 @@ describe('desktop_browser_* tools', () => {
     expect(DESKTOP_BROWSER_RUNTIMES.map((r) => r.id)).toEqual([
       'desktop_browser_open', 'desktop_browser_state', 'desktop_browser_snapshot', 'desktop_browser_screenshot', 'desktop_browser_print_pdf',
       'desktop_browser_credential_recipe',
+      'desktop_browser_recipe',
       'desktop_browser_click', 'desktop_browser_press_key', 'desktop_browser_hover', 'desktop_browser_select_option', 'desktop_browser_wait', 'desktop_browser_type', 'desktop_browser_scroll', 'desktop_browser_evaluate', 'desktop_browser_pick',
       'desktop_browser_handoff', 'desktop_browser_takeover', 'desktop_browser_fill_credential', 'desktop_browser_capture_secret',
       'desktop_browser_import_session', 'desktop_browser_fill_otp', 'desktop_browser_oauth',
@@ -346,11 +347,12 @@ describe('WIN-NATIVE-BROWSER · win32 bridge discovery seam', () => {
       home: localHome,
       file: 'browser-bridge.json',
       maxBodyBytes: 65536,
-      handler: async (action) => {
+      handler: async (action, args) => {
         if (action === 'state') {
           return { open: true, agentTab: true, url: 'https://example.test/win', title: 'Windows Native' };
         }
         if (action === 'snapshot') {
+          expect(args.selector).toBe('main');
           return { snapshot: 'heading "Windows Native"\n  button "Continue"', truncated: false, url: 'https://example.test/win', title: 'Windows Native' };
         }
         throw new Error(`unexpected action ${action}`);
@@ -393,7 +395,7 @@ describe('WIN-NATIVE-BROWSER · win32 bridge discovery seam', () => {
     expect(observedFiles.some((p) => p.startsWith('C:\\Users\\홍길동\\.elanous\\desktop\\browser-bridge-'))).toBe(true);
     expect(JSON.stringify(state)).not.toContain(bridge.discovery.token);
 
-    const snap = await rt('desktop_browser_snapshot').run({}, { surface: 'mcp' }) as Record<string, unknown>;
+    const snap = await rt('desktop_browser_snapshot').run({ selector: 'main' }, { surface: 'mcp' }) as Record<string, unknown>;
     expect(snap.ok).toBe(true);
     expect(JSON.parse(String(snap.output))).toMatchObject({ trust: 'untrusted', data: { snapshot: 'heading "Windows Native"\n  button "Continue"', url: 'https://example.test/win' } });
 
@@ -414,4 +416,19 @@ describe('WIN-NATIVE-BROWSER · win32 bridge discovery seam', () => {
     expect(liveFixtureLines.length).toBeGreaterThan(0);
     expect(liveFixtureLines.filter((line) => /["']?pid["']?\s*:\s*1\b/.test(line))).toEqual([]);
   });
+});
+
+
+test('recipe tool exposes replay facts and propagates a stopped replay as a failure', async () => {
+  let outcome = 'done';
+  const replay = { runId: 'recipe-test', revision: 2, modelCalls: 0 };
+  const dir = home(true);
+  setDesktopBrowserDeps({ home: () => dir, fetchImpl: (async (url: string | URL | Request) => {
+    expect(new URL(String(url)).pathname).toBe('/v1/browser/recipe');
+    return new Response(JSON.stringify({ ok: true, outcome, replay }), { status: 200 });
+  }) as typeof fetch });
+  const result = await rt('desktop_browser_recipe').run({ recipe: '{}', runId: replay.runId }, { surface: 'mcp' }) as Record<string, unknown>;
+  expect(result).toMatchObject({ ok: true, replay });
+  outcome = 'needs-human';
+  expect(await rt('desktop_browser_recipe').run({ recipe: '{}', runId: replay.runId }, { surface: 'mcp' })).toMatchObject({ ok: false });
 });

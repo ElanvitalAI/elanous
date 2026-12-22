@@ -195,14 +195,15 @@ export async function runMacHelperProtocolScene(seed: () => number, mutation?: M
     const refused = await startHandSession(engine);
     same('missing helper → refused', refused.ok ? 'started' : [refused.reason, refused.detail], ['no_target_app', 'helper_missing']);
     const paths: string[] = [];
-    const launch = async (team: string | null) => launchNativeHand('darwin', 'TEAM1', undefined, {
+    const launch = async (team: string | null) => launchNativeHand('darwin', 'TEAMAAAAAA', undefined, {
       macHand: { packaged: true, resourcesPath: '/App.app/Contents/Resources', env: { NODE_ENV: 'test', ELANOUS_MAC_HAND_PATH: '/tmp/other' }, exists: () => true },
+      verifyMacCode: async () => {},
       spawnMac: file => { paths.push(file); return lineHelper('macos', scriptedMacChild(window, { team }).child); },
     });
-    const sameTeam = await launch('TEAM1');
+    const sameTeam = await launch('TEAMAAAAAA');
     same('packaged helper path ignores the env override', paths[0], '/App.app/Contents/MacOS/elanous-hand');
-    same('helper Team ID read from identity op', sameTeam.identity, { app: 'TEAM1', helper: 'TEAM1' });
-    const other = await launch('TEAM2');
+    same('helper Team ID read from identity op', sameTeam.identity, { app: 'TEAMAAAAAA', helper: 'TEAMAAAAAA' });
+    const other = await launch('TEAMBBBBBB');
     const mismatch = await startHandSession(options(other.helper, { record, identity: other.identity }).engine);
     same('other Team ID → identity-mismatch', mismatch.ok ? 'started' : mismatch.reason, 'identity-mismatch');
     const adhoc = await launch(null);

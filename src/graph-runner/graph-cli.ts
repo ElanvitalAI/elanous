@@ -1,3 +1,4 @@
+import { CHILD_CHECKPOINT_ENV, runCheckpointedChildGraph } from '../worker/child-harness-checkpoint.js';
 import { requiresTrustedApprovalResume } from './capability-providers/app-build-publish-approval.js';
 import type { Command } from 'commander';
 import { existsSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
@@ -612,7 +613,10 @@ export function registerGraphCommands(program: Command, runsDeps: {
           dryRun: Boolean(opts.dryRun),
           ...(opts.resume ? { resumeRunId: opts.resume } : {}),
         });
-        const state = await runGraph(file, { ...(opts.resume ? { resumeRunId: opts.resume } : { dryRun: opts.dryRun }),
+        const childCheckpointFile = process.env[CHILD_CHECKPOINT_ENV];
+        // Only this capsule entry owns the checkpoint; nested graph/tool processes must not inherit it.
+        delete process.env[CHILD_CHECKPOINT_ENV];
+        const state = await runCheckpointedChildGraph(file, { ...(opts.resume ? { resumeRunId: opts.resume } : { dryRun: opts.dryRun }),
           ...(opts.correction !== undefined ? { resumeCorrection: opts.correction } : {}),
           ...(budgetUsd === undefined ? {} : { budgetUsd }), ...(opts.launchKey === undefined ? {} : { launchKey: opts.launchKey }), ...(opts.from && !pendingResume ? { fromNodeId: opts.from } : {}), ...(pendingResume ? { fromVisitId: pendingResume.executionId } : opts.fromVisit ? { fromVisitId: opts.fromVisit } : {}), useCurrentGraph: opts.useCurrentGraph, ...(input === undefined ? {} : { input }),
           ...(verifiedOwnerId ? { verifiedOwnerId } : {}),
@@ -622,7 +626,7 @@ export function registerGraphCommands(program: Command, runsDeps: {
             callLLM: runsDeps.callLLM ?? (async (prompt: string) => {
               const { buildCliWorkflowDeps } = await import('../cli/workflow.js');
               return buildCliWorkflowDeps().callLLM({ prompt });
-            }) } });
+            }) } }, childCheckpointFile ? { file: childCheckpointFile, workspace: process.cwd() } : undefined);
         emitGraphLoopEvent('stop', { graphId: state.graphId, runId: state.runId, status: state.status });
         if (opts.json) await writeStdoutJson(JSON.stringify(state) + '\n');
         else console.log(`${state.graphId} ${state.runId}: ${state.status} (${(state.plannedPath ?? state.path).join(' → ')}, executed: ${state.executed})${state.pending ? ` — ${state.pending.message}` : ''}`);
@@ -958,7 +962,8 @@ export function registerGraphCommands(program: Command, runsDeps: {
       }
     });
   const runs = graph.command('runs').description('List and inspect persisted graph runs');
-  runs.command('verb-matrix')
+  // Keep the run-ledger route compatible while exposing the first-class dashboard.
+  for (const parent of [graph, runs]) parent.command('verb-matrix')
     .description('Count completed verb runs by body, hand runtime and observed brain')
     .option('--json', 'Print all cells and receipt diagnostics as JSON')
     .option('--m1', 'Fold hand runtimes into the M1 view: 7 verbs × hand tab and child harness, with missing cells')

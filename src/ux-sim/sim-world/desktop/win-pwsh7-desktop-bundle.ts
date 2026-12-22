@@ -168,7 +168,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       manifestSha256: 'f'.repeat(64), files: 3, signer: real.signer, verifiedAt: '2026-12-18T00:00:00Z' };
     const volume = fakeVolume({ [win32.join(dir, PWSH_RUNTIME_MARKER)]: JSON.stringify(good), [win32.join(dir, 'pwsh.exe')]: 'MZ' });
     const probes: string[] = [];
-    const picked = resolvePowerShell({ ...env, PROCESSOR_ARCHITECTURE: 'AMD64', SystemRoot: 'C:\\Windows' },
+    const picked = resolvePowerShell({ ...env, LOCALAPPDATA: 'C:\\Users\\kim\\AppData\\Local', PROCESSOR_ARCHITECTURE: 'AMD64', SystemRoot: 'C:\\Windows' },
       { fs: volume, probe: file => { probes.push(file); return { status: null }; } });
     assert.deepEqual(picked, { file: win32.join(dir, 'pwsh.exe'), version });
     assert.deepEqual(probes, [], 'the bundled pick spawns no probe');

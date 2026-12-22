@@ -35,32 +35,28 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'CHAIN-CUT-UX-SIM-WORLD-3',
   title: 'GitHub remote calls preserve their outcomes without a simulation-world dependency',
   async run({ recorder }) {
-    // Execute only pregate's output function, PR lookup expression, and top-level exception handler.
-    // The gh subprocess is replaced with a deterministic quota failure; no pregate or network runs.
+    // Run the real PR lookup and launcher with the snapshot and GitHub process isolated.
     const python = `
-import ast, json, subprocess, sys
-from pathlib import Path
-source = Path(sys.argv[1]).read_text()
-tree = ast.parse(source)
-output = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'output')
-main = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'main')
-lookup = next(n for n in ast.walk(main) if isinstance(n, ast.Assign) and ast.unparse(n.value).startswith("json.loads(output(['gh', 'pr', 'view', target"))
-guard = next(n for n in tree.body if isinstance(n, ast.If) and ast.unparse(n.test) == "__name__ == '__main__'")
-class PregateSignalled(Exception): pass
-_GUARD = None
+import runpy, subprocess, sys
+from unittest.mock import patch
+module = runpy.run_path(sys.argv[1])
+launcher = module['launcher_entry']
 def quota(args, **kwargs):
     assert args[:4] == ['gh', 'pr', 'view', '43058']
-    raise subprocess.CalledProcessError(1, args, stderr='API rate limit exceeded for GitHub REST core')
-subprocess.check_output = quota
-exec(compile(ast.Module(body=[output], type_ignores=[]), sys.argv[1], 'exec'))
-def main():
-    exec(compile(ast.Module(body=[lookup], type_ignores=[]), sys.argv[1], 'exec'), globals(), {'target': '43058'})
-exec(compile(ast.Module(body=[guard], type_ignores=[]), sys.argv[1], 'exec'), dict(globals(), __name__='__main__'))
+    return subprocess.CompletedProcess(args, 1, '', sys.argv[2])
+with patch.dict(launcher.__globals__, main=lambda: module['pr_info']('43058'), local_pr_info=lambda pr: None), patch.object(subprocess, 'run', quota):
+    launcher()
 `;
-    const quota = spawnSync('python3', ['-c', python, resolve(sourceRoot, '../seat-state/RES/tools/pregate.py')], { encoding: 'utf8' });
-    recorder.event('github.pregate.quota', { exit: quota.status, stderr: quota.stderr.trim() });
-    if (quota.status !== 2 || quota.stderr.trim() !== '{"status": "INPUT_OR_TRANSPORT_RED", "reason": "CalledProcessError"}') {
-      return { ok: false, diff: `quota: exit=${quota.status} stderr=${quota.stderr.trim()}` };
+    for (const [kind, message, exit, status, reason] of [
+      ['quota', 'API rate limit exceeded for GitHub REST core', 75, 'GITHUB_HOLD', 'github unavailable rc=1'],
+      ['input', 'invalid request', 2, 'INPUT_OR_TRANSPORT_RED', 'CalledProcessError'],
+    ] as const) {
+      const result = spawnSync('python3', ['-c', python, resolve(sourceRoot, '../seat-state/RES/tools/pregate.py'), message], { encoding: 'utf8' });
+      const stderr = result.stderr.trim();
+      recorder.event(`github.pregate.${kind}`, { exit: result.status, stderr });
+      if (result.status !== exit) return { ok: false, diff: `${kind}: exit=${result.status} stderr=${stderr}` };
+      const report = JSON.parse(stderr);
+      if (report.status !== status || report.reason !== reason || stderr.includes(message)) return { ok: false, diff: stderr };
     }
     const audit = auditDependencies();
     recorder.event('github.remote-call.dependencies', audit);

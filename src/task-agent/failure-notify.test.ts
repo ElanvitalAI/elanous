@@ -9,6 +9,9 @@ import type { RunLedgerEntry } from '../self-implement/run-ledger.js';
 import { refreshCardRunBinding, type CardRunEvidenceDeps } from './card-evidence.js';
 import { remoteLedgerMirrorDir } from './parent-host.js';
 import { handTask, readTaskCard, updateTaskCard } from './task-hand.js';
+import { knownGithubCaller } from '../../test/known-github-caller.js';
+
+knownGithubCaller();
 
 const child = 'run-0199ffff-bbbb-7ccc-8ddd-eeeeeeeeeeee';
 const at = '2026-10-13T06:00:00.000Z';

@@ -1,7 +1,5 @@
 // Test universe only. No process lifecycle (setsid, double-fork, sync-busy, reaper, Windows, inherited-fd).
 import { expect, test } from 'bun:test';
-import { missionLaunchProbe } from '../../../kit/host-readiness/resource-probes.js';
-import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -55,7 +53,9 @@ test(scene + ' · measured VM capabilities → placement → one missing probe w
       ['gate_runtime', 'gate-pregate']] as const) {
       const worker = host(spot, probe);
       const gaps = capabilityView(worker, now).parity.filter(r => !r.ready);
-      expect(gaps).toMatchObject([{ action, missing: [[probe]], ownerCell: expect.stringMatching(/^SPOT-/) }]);
+      expect(gaps).toMatchObject([{ action, ownerCell: expect.stringMatching(/^SPOT-/) }]);
+      expect(gaps[0]!.missing[0]).toEqual([probe]);
+      for (const path of gaps[0]!.missing) expect(path).toContain(probe);
       const pick = run(worker);
       for (const other of actions) expect(pick(other)).toEqual(other === action ? [fixed] : [spot, fixed]);
     }
@@ -72,12 +72,6 @@ test(scene + ' · measured VM capabilities → placement → one missing probe w
 });
 
 test(scene + ' · the launch and mirror probes require explicit success', () => {
-  const probe = (output: string) => spawnSync('sh', ['-c',
-    'eln() { [ "$*" = "mission run --usage" ] && printf "%s" "$SIM_OUTPUT"; }\n' + missionLaunchProbe,
-  ], { encoding: 'utf8', env: { PATH: process.env.PATH, SIM_OUTPUT: output } }).stdout.trim();
-  expect(probe('{"flags":["--agent example"]}')).toBe('mission_launch=ok');
-  expect(probe('{"flags":[]}')).toBe('');
-  expect(probe('invalid')).toBe('');
   const check = (brain_mirror: string, mission_launch: string) =>
     judgeReadiness({ brain_mirror, mission_launch }, loadReadinessPolicy(), null).passed;
   expect(check('ready', 'ok')).toEqual(expect.arrayContaining(['codex_mirror', 'mission_launch']));

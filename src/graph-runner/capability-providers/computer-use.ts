@@ -1,3 +1,6 @@
+import { ledgeredComputerUse, tokenUsage, type RunCostDeps, type TokenUsage } from '../../rtcu/run-cost-ledger.js';
+import { openTaskCheckpoint } from '../../rtcu/task-checkpoint.js';
+import { createUnifiedRecipeProvider, type UnifiedRecipeHost } from './unified-recipe.js';
 import { createBrowserRecipeProvider, type BrowserRecipeHost } from './browser-recipe.js';
 export type { BrowserRecipeHost } from './browser-recipe.js';
 import { spawn } from 'node:child_process';
@@ -16,6 +19,8 @@ import {
   attachComputerUseSupervisor, type ComputerUseSupervisor, type SupervisorClock, type SupervisorDeps,
   type SupervisorVerdict,
 } from './computer-use-supervisor.js';
+import { keyboardShortcutPlan } from './computer-use-shortcuts.js';
+import { authorComputerUseScenario } from './computer-use-scenario.js';
 import { computerUseExecutionGate } from './computer-use-execution-gate.js';
 
 type Fields = Record<string, unknown>;
@@ -107,9 +112,11 @@ function unpack(reply: McpToolCallResult): Fields {
   return value;
 }
 
-export function createComputerUseProvider(host?: ComputerUseHost | BrowserRecipeHost): GraphCapabilityProvider {
-  if (!host || !('recipe' in host)) return standardProvider(host);
-  return createBrowserRecipeProvider(host);
+export function createComputerUseProvider(host?: ComputerUseHost | BrowserRecipeHost | UnifiedRecipeHost, costs?: RunCostDeps): GraphCapabilityProvider {
+  if (host && 'sequence' in host) return ledgeredComputerUse(createUnifiedRecipeProvider(host), costs);
+  if (!host || !('recipe' in host))
+    return ledgeredComputerUse(standardProvider(host), costs ?? host?.supervisor);
+  return ledgeredComputerUse(createBrowserRecipeProvider(host), costs);
 }
 
 function standardProvider(host?: ComputerUseHost): GraphCapabilityProvider {
@@ -118,17 +125,23 @@ function standardProvider(host?: ComputerUseHost): GraphCapabilityProvider {
     const request = nodeInput ?? input;
     let execution: 'drive' | 'background' | undefined;
     const lines: string[] = [];
+    const layerCounts = { api: 0, dom: 0, a11y: 0, screen: 0 };
     // Only expose the bounded recipe protocol, never arbitrary brain command IDs.
     const recipeIds: (string | null)[] = [];
     const frameHashes: string[] = [];
+    let usage: TokenUsage | null = null;
+    const frames: string[] = [];
     const finish = (outcome: 'rejected' | 'needs-human' | 'failed' | 'done', stopReason: string,
       supervision?: Fields) => {
       const evidence = { mode: execution ?? 'dry-run', confirmations: true,
         confirmationsOverridden: record(request) && request.confirmations === false,
-        lines, frameHashes, stopReason, startedAt, endedAt: new Date().toISOString(),
+        lines, layerCounts: { ...layerCounts }, frameHashes, tokenUsage: usage, stopReason, startedAt, endedAt: new Date().toISOString(),
         ...(supervision && { supervisor: supervision }) };
+      const scenario = outcome === 'done' && !execution && record(request)
+        ? authorComputerUseScenario({ graphId, runId, nodeId, targetApp: String(request.target_app).trim(), lines, frames })
+        : undefined;
       // A handled domain outcome must reach the graph's outcome map, including rejection.
-      return { ok: true, outcome, result: { outcome, ...evidence, ...(recipeIds.some(Boolean) && { recipeIds }) }, evidence };
+      return { ok: true, outcome, result: { outcome, ...evidence, ...(scenario && { scenario }), ...(recipeIds.some(Boolean) && { recipeIds }) }, evidence };
     };
     if (!record(request)) return finish('rejected', 'invalid request');
     if (request.mode !== undefined && request.mode !== 'dry-run') {
@@ -192,6 +205,7 @@ function standardProvider(host?: ComputerUseHost): GraphCapabilityProvider {
     const deadline = timeout(timeoutMs);
     // The supervisor's own deadline cuts any stalled wait (bind · tool call · poll), not only the gaps between polls.
     const abort = AbortSignal.any([...signal ? [signal] : [], deadline, supervisor.deadline]);
+    let checkpoint: ReturnType<typeof openTaskCheckpoint> | undefined;
     let session: Awaited<ReturnType<ComputerUseHost['bind']>> | undefined;
     let client: ComputerUseTransport | undefined;
     let running = false;
@@ -213,6 +227,13 @@ function standardProvider(host?: ComputerUseHost): GraphCapabilityProvider {
     const halt = (verdict: SupervisorVerdict) => decision('needs-human', 'supervisor: ' + verdict.kind, verdict);
     const run = async () => {
       abort.throwIfAborted();
+      if (execution) {
+        try {
+          checkpoint = openTaskCheckpoint(host.supervisor?.stateRoot,
+            [graphId, runId, nodeId, goal, target_app, irreversible, execution], request.resume === true);
+        } catch { return decision('needs-human', 'Screen task checkpoint unavailable; inspect before resuming'); }
+        if (checkpoint.done) return decision('done', 'Screen task already completed');
+      }
       const transportBegan = clockNow();
       const binding = host.bind(create, abort, execution);
       binding.then(late => { if (abort.aborted && !session) return late.close(); }).catch(() => {});
@@ -248,13 +269,18 @@ function standardProvider(host?: ComputerUseHost): GraphCapabilityProvider {
       if (!frame.length || frame.toString('base64') !== image.data) return decision('failed', 'invalid frame');
       const frameHash = createHash('sha256').update(frame).digest('hex');
       frameHashes.push(frameHash);
+      frames.push(image.data);
       watch(() => supervisor.frame(Number.isSafeInteger(seen.seq) ? seen.seq as number : undefined, frameHash));
       const provider = 'openai-compatible:' + model;
       abort.throwIfAborted();
       running = true;
       const inferenceBegan = clockNow();
       const { task_id } = unpack(await call('freefall_run_task', {
-        text: JSON.stringify({ goal, target_app, irreversible }), mode: 'dry-run', provider, decider: provider,
+        text: JSON.stringify({ goal, target_app, irreversible,
+          keyboard_shortcuts: keyboardShortcutPlan(record(host.inputEngine) ? host.inputEngine.platform : undefined), ...(checkpoint?.count ? {
+          resume: { completedCommands: checkpoint.count, completedPrefix: checkpoint.prefix,
+            instruction: 'Restate completedPrefix exactly (keep redacted placeholders), then plan the remaining work from the current screen. The client skips the acknowledged prefix. Do not repeat completed work in the tail.' },
+        } : {}) }), mode: 'dry-run', provider, decider: provider,
       }));
       if (typeof task_id !== 'number' || !Number.isSafeInteger(task_id)) throw new Error('bad task');
       const bound = session;
@@ -271,7 +297,12 @@ function standardProvider(host?: ComputerUseHost): GraphCapabilityProvider {
         }
         if (commands.length < reviewed) return decision('failed', 'command stream rewound');
         for (const cmd of commands.slice(reviewed) as { cmd_id: string; line: string; mode?: string; frame_seq?: number }[]) {
-          reviewed++;
+          const index = reviewed++;
+          if (checkpoint && index < checkpoint.count) {
+            if (!checkpoint.matches(index, cmd.line)) return decision('needs-human', 'Screen task resume prefix differs');
+            continue;
+          }
+          abort.throwIfAborted();
           if (cmd.mode !== undefined && cmd.mode !== 'dry-run') return decision('rejected', 'unsafe command');
           if (!cmd.line.trim() || /[\r\n]/.test(cmd.line)) return decision('failed', 'invalid command line');
           // Plan → supervisor verdict → single delivery. A command the supervisor stops or cannot judge never
@@ -283,9 +314,12 @@ function standardProvider(host?: ComputerUseHost): GraphCapabilityProvider {
             ? (/^recipe:(tail|restate):[1-9]\d{0,15}$/.test(cmd.cmd_id) ? cmd.cmd_id : 'invalid') : null);
           lines.push(execution ? '[supervised action]' : redactSecretText(cmd.line.replaceAll(key, '[redacted]')));
           // The run's abort signal (caller · host deadline · supervisor deadline) cancels the execution itself.
+          checkpoint?.begin();
           inflight = bound.execute(next, abort);
           const outcome = await wait(inflight);
           if (!record(outcome) || outcome.ok !== true) return decision('failed', 'command failed');
+          checkpoint?.acknowledge(cmd.line);
+          layerCounts.screen++;
         }
         return undefined;
       });
@@ -297,6 +331,9 @@ function standardProvider(host?: ComputerUseHost): GraphCapabilityProvider {
         if (early) return early;
         const task = unpack(await call('freefall_task_status', { id: task_id }));
         if (task.task_id !== task_id) throw new Error('wrong task');
+        // Optional cumulative task usage. Replace snapshots; never sum repeated polls.
+        // The pinned runner may omit this extension: keep unknown instead of estimating.
+        usage = tokenUsage(task.tokenUsage);
         if (task.state === 'done') break;
         if (task.state !== 'active' && task.state !== 'queued') return decision('failed', 'task stopped');
         await delay(pollMs, undefined, { signal: abort });
@@ -307,6 +344,10 @@ function standardProvider(host?: ComputerUseHost): GraphCapabilityProvider {
       const last = await review();
       if (last) return last;
       abort.throwIfAborted();
+      if (checkpoint && reviewed < checkpoint.count) return decision('needs-human', 'Screen task resume prefix incomplete');
+      if (checkpoint && (lines.length || checkpoint.count)) {
+        return decision('done', 'task completed');
+      }
       return lines.length ? decision('done', 'task completed') : decision('failed', 'missing plan');
     };
     let result: ReturnType<typeof decision>;
@@ -335,6 +376,11 @@ function standardProvider(host?: ComputerUseHost): GraphCapabilityProvider {
       });
       if (client) await stage('dispose', () => client!.dispose());
       if (session) await stage('close', () => session!.close());
+      try {
+        if (incomplete) checkpoint?.begin();
+        else if (result!.outcome === 'done') checkpoint?.finish();
+      } catch { incomplete = true; }
+      finally { try { checkpoint?.close(); } catch { incomplete = true; } }
     }
     const settled = incomplete && result.outcome === 'done'
       ? decision('failed', '정리 미완') : result;
@@ -347,7 +393,7 @@ function standardProvider(host?: ComputerUseHost): GraphCapabilityProvider {
   };
 }
 
-export function createComputerUseCapabilityRegistry(host?: ComputerUseHost | BrowserRecipeHost, base = emptyGraphCapabilityRegistry()) {
+export function createComputerUseCapabilityRegistry(host?: ComputerUseHost | BrowserRecipeHost | UnifiedRecipeHost, base = emptyGraphCapabilityRegistry()) {
   const id = 'computer-use.run@1';
   const registry = registerGraphCapabilityContract(base, {
     id, input: { type: 'object' }, output: { type: 'object', required: ['outcome', 'lines'] },

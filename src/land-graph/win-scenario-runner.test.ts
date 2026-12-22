@@ -184,7 +184,9 @@ test.skipIf(process.platform === 'win32')('WIN-LEASE-SSH-ALIAS: a leased host wi
     writeFileSync(join(bin, 'ssh'), `#!/bin/sh\nprintf '%s\\n' "$@" > '${argv}'\nexit 1\n`, { mode: 0o755 });
     process.env.PATH = bin + ':' + env.PATH;
     const { transport: _, hosts, ...args } = replay(root, 12, []);
-    expect((await runScenario({ ...args, hosts: [hosts[1]!] })).result).toBe('fail');
+    expect(await runScenario({ ...args, hosts: [hosts[1]!] })).toMatchObject({
+      result: 'needs-human', reason: 'no reachable Windows test host',
+    });
     expect(readFileSync(argv, 'utf8').split('\n').slice(0, 2)).toEqual(['-F', config]);
   } finally {
     process.env.PATH = env.PATH;

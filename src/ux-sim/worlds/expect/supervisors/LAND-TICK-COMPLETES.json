@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-TICK-COMPLETES": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A page that asks merge state for 655 PRs fails; the list itself must not."
+    },
+    "supervisors/LAND-TICK-COMPLETES-MERGE-DOWN": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Merge state is a hint: its failure never drops the snapshot."
+    },
+    "supervisors/LAND-TICK-COMPLETES-SLOT": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "The landing lead and the land graph own one tick slot each."
+    }
+  }
+}

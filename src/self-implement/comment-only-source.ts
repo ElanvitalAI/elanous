@@ -10,7 +10,8 @@ export function isCommentOnlySourceChange(before: string, after: string, path: s
     : /\.(?:[cm]?js)$/.test(path) ? tsApi.ScriptKind.JS : tsApi.ScriptKind.TS;
   const collect = (source: string): { masked: string; comments: string[] } | null => {
     const file = tsApi.createSourceFile(path, source, tsApi.ScriptTarget.Latest, true, kind);
-    if (file.parseDiagnostics.length) return null;
+    // `parseDiagnostics` is set by the parser but left out of the public type.
+    if ((file as unknown as { parseDiagnostics: readonly unknown[] }).parseDiagnostics.length) return null;
     const ranges = new Map<number, TS.CommentRange>();
     const add = (found: TS.CommentRange[] | undefined) => {
       for (const range of found ?? []) ranges.set(range.pos, range);

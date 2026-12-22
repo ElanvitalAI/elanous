@@ -121,3 +121,20 @@ export function rekeyStaleWaits<W extends { pr: number; head: string }>(waits: r
   });
   return { waits: out, keep };
 }
+
+/** REVIEW-WAIT-FOR-HOST-ROOM: a PR that got a push while it waited is keyed by the head it has now, before a review starts
+ *  (12-22 measured: 2 of the first 4 starts of the new build reviewed a head that was already replaced and recorded nothing).
+ *  A PR absent from `heads`, one in another repository, or a judgment asked for a landed head keeps its head. A moved row that repeats
+ *  a row on that head is dropped. */
+export function onCurrentHeads<W extends ReviewWait>(waits: readonly W[], heads: ReadonlyMap<number, string> | null): W[] {
+  if (!heads?.size) return [...waits];
+  const movedTo = (w: W) => { const now = w.trainRepo || w.postLand ? undefined : heads.get(w.pr); return now && !now.startsWith(w.head) ? now : null; };
+  const seen = new Set(waits.filter(w => !movedTo(w)).map(w => `${w.pr}@${w.head}`));
+  return waits.flatMap(w => {
+    const head = movedTo(w);
+    if (!head) return [w];
+    if (seen.has(`${w.pr}@${head}`)) return [];
+    seen.add(`${w.pr}@${head}`);
+    return [{ ...w, head }];
+  });
+}

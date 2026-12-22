@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-MISSION-WAVE-VERIFY-COLLECT-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-MISSION-WAVE-VERIFY-COLLECT-PROOF.ts

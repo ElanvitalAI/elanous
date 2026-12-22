@@ -1,0 +1,5 @@
+{"schema":1,"entries":{
+  "fleet/GOAL-CAPSULE-SUBAGENT-FIRST-SCHEDULER-PROOF":{"expect":"green","greenSince":"2026-12-22","reason":"Forty mixed items enter conductor placement; at least 70% use subagents. Isolation timeout escalates without an attempt; RED stays on repair."},
+  "fleet/CAPSULE-SUBAGENT-FIRST-PRESSURE":{"expect":"green","greenSince":"2026-12-22","reason":"Host memory pressure shrinks slots while preserving lightest-first order."},
+  "fleet/CAPSULE-SUBAGENT-FIRST-STORM":{"expect":"green","greenSince":"2026-12-22","reason":"Repeated L2 isolation failures emit one cohort proposal, never an applied floor."}
+}}

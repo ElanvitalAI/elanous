@@ -1,0 +1,7 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: SUBAGENT-REAL-BRAIN
+    module: src/ux-sim/sim-world/fleet/subagent-real-brain.ts
+  - id: CHILD-HARNESS-REAL-BRAIN
+    module: src/ux-sim/sim-world/fleet/subagent-real-brain.ts

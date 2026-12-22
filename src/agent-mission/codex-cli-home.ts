@@ -1,29 +1,14 @@
-// CODEX-CLI-BODY-ACCOUNT-HOME (P0 · 12-13 14:2x 실측).
-//
-// S: a remote hand host runs the codex CLI body (`codex exec` — the fleet capsule's agent-mission body and the
-//    `eln mission run --agent codex` worker with --approve-for-me). The placement picks an account (ELANOUS_CODEX_ACCOUNT), but the
-//    child CLI was spawned with the host's ~/.codex — the default login. 24 h: msb1 569 · minim5 130 · minih 30 sessions, every one
-//    default (team/third 0) · msb1's 279 --approve-for-me sessions too (15.2 M uncached tokens · 35 %).
-// C: the account name reached the env; the CLI reads only CODEX_HOME. Nothing mapped one to the other on the CLI side.
-// Q: one rule that turns «this account» into «this CODEX_HOME» on the host that runs the CLI — and, with no pin, picks one?
-// A: `chooseCodexCliHome` (pure) — the account → home map is llm/accounts.yaml `providers.openai-codex.accounts.<a>.homes`
-//    ⊕ this host's overlay (<state>/resource-facts/llm-accounts.yaml) · none declared = the resource-facts last resort
-//    (defaults.ts DEFAULT_CODEX_ACCOUNT_HOMES · logged «default used») · ~ = this host's home · no literal here; a home counts
-//    only while it holds a login (auth.json). Order:
-//      1. pinned ⊕ ELANOUS_CODEX_ACCOUNT_HOME → that home (the caller named it)
-//      2. pinned ⊕ the account has a login home on this host → it
-//      3. no pin ⊕ CODEX_HOME already set → left as is (the caller chose the home)
-//      4. otherwise (no pin · or the pinned account has no login here) → the logged-in account with the LOWEST pace
-//         (mix.yaml pace · unknown pace = 0 = subscription first · ties = pack order) — the reason says why
-//      5. no login home at all → unchanged (the CLI's own default) with the reason
-//    Each host logs in on its own (device-code) — this never copies a token or shares a login between hosts.
-// 세 얼굴: 관측 = `elanous logs --category codex-cli-home` (event pick · account · home · source · why) / 판단 근거 =
-//          llm/accounts.yaml homes ⊕ the host's auth.json ⊕ mix.yaml pace / 수복과 인계 = a missing login falls to the lowest-pace
-//          logged-in account (one line why) · no login at all = the CLI default, said in the line.
-import { mirrorHome } from '../secret/codex-cli-mirror.js';
+// Pad and HQ CLI launches share llmAccountDecision (levels, ranked overrides, pace).
+// Resolve only the selected account's verified access-only mirror; missing or denied pins refuse launch.
+// Observation: codex-cli-home/pick records the account and policy revision.
+// Judgment: subscription capacity precedes L3 credit spending; policy overrides remain authoritative.
+// Recovery: choose another eligible verified account, or return an explicit refusal to the caller.
+import { CODEX_LEASE_REMOTE_DIR, codexMirrorHomes, mirrorHome, mirrorRefusal } from '../secret/codex-cli-mirror.js';
 import { accessSync, constants } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import type { LlmAccountDecision } from '../kit/resource-facts/llm-decide.js';
+import { codexAccountRefusal, liveCodexRefusalPorts, type CodexRefusalPorts } from '../kit/resource-facts/codex-account-refusal.js';
 import { debug } from '../debug/log.js';
 
 export const CODEX_PROVIDER_ID = 'openai-codex';
@@ -77,8 +62,11 @@ export function codexCliHomePatch(c: CodexCliHomeChoice): Record<string, string>
 }
 
 export interface LiveCodexHomePorts {
+  readonly decision?: () => LlmAccountDecision;
+  /** CODEX-PAID-REFUSE-UNREAD facts (default live): has this host read HQ's decision · may the account bill credits */
+  readonly refusal?: Pick<CodexRefusalPorts, 'hqUnread' | 'mayBill'>;
   /** pack accounts of openai-codex in order, with their declared homes (~ allowed) */
-  readonly accounts: () => ReadonlyArray<{ readonly account: string; readonly homes: readonly string[] }>;
+  readonly accounts: () => ReadonlyArray<{ readonly account: string; readonly homes: readonly string[]; /** may bill paid credits (accounts.yaml credits) */ readonly credits?: boolean }>;
   readonly pace: () => Readonly<Record<string, { readonly pace: number | null }>>;
   readonly hasLogin: (home: string) => boolean;
   readonly home: () => string;
@@ -98,8 +86,19 @@ export function codexHomeCandidates(ports: LiveCodexHomePorts): CodexHomeCandida
   });
 }
 
+/** The account a CODEX_HOME belongs to on this host: its managed mirror or one of its declared homes · null = nobody's. */
+export function codexAccountOfHome(codexHome: string | null | undefined, ports: LiveCodexHomePorts = liveCodexHomePorts()): string | null {
+  if (!codexHome?.trim()) return null;
+  const h = ports.home(), at = (x: string): string => resolve(expand(x.trim(), h)), wanted = at(codexHome);
+  return ports.accounts().find(({ account, homes }) => join(h, CODEX_LEASE_REMOTE_DIR, 'codex-accounts', account) === wanted || homes.some(x => at(x) === wanted))?.account ?? null;
+}
+
+const refusalOf = (ports: LiveCodexHomePorts, decision: LlmAccountDecision, account: string): string | null =>
+  codexAccountRefusal(account, { ...liveCodexRefusalPorts, ...ports.refusal, decision: () => decision }, decision);
+
 /* eslint-disable @typescript-eslint/no-require-imports */
 export const liveCodexHomePorts = (homeDir: string = homedir()): LiveCodexHomePorts => ({
+  decision: () => (require('../kit/resource-facts/llm-decide.js') as typeof import('../kit/resource-facts/llm-decide.js')).llmAccountDecision('codex-cli-home'),
   accounts: () => {
     const acc = require('../kit/resource-facts/llm-accounts.js') as typeof import('../kit/resource-facts/llm-accounts.js');
     const provider = acc.loadLlmAccountPack().pack?.providers[CODEX_PROVIDER_ID];
@@ -109,9 +108,10 @@ export const liveCodexHomePorts = (homeDir: string = homedir()): LiveCodexHomePo
     const { DEFAULT_CODEX_ACCOUNT_HOMES } = require('../kit/resource-facts/defaults.js') as typeof import('../kit/resource-facts/defaults.js');
     return names.map(n => {
       const declared = rows[n]!.homes;
-      if (declared.length || !DEFAULT_CODEX_ACCOUNT_HOMES[n]) return { account: n, homes: declared };
+      const credits = rows[n]!.credits !== false;
+      if (declared.length || !DEFAULT_CODEX_ACCOUNT_HOMES[n]) return { account: n, homes: declared, credits };
       debug.log('codex-cli-home', 'default used', { account: n, homes: DEFAULT_CODEX_ACCOUNT_HOMES[n] });
-      return { account: n, homes: DEFAULT_CODEX_ACCOUNT_HOMES[n]! };
+      return { account: n, homes: DEFAULT_CODEX_ACCOUNT_HOMES[n]!, credits };
     });
   },
   pace: () => (require('../kit/resource-facts/llm-mix.js') as typeof import('../kit/resource-facts/llm-mix.js')).livePaceById(),
@@ -128,12 +128,39 @@ export const liveCodexHomePorts = (homeDir: string = homedir()): LiveCodexHomePo
 export function applyCodexCliHome(env: Record<string, string | undefined>, pinSource: Readonly<Record<string, string | undefined>> = env, portsIn?: LiveCodexHomePorts): CodexCliHomeChoice {
   const home = pinSource.HOME || env.HOME;
   const account = pinSource.ELANOUS_CODEX_ACCOUNT?.trim() || undefined;
-  const mirrored = home && mirrorHome(home, account, env.CODEX_HOME);
-  if (mirrored) {
-    env.CODEX_HOME = mirrored;
-    return { account: account ?? null, home: mirrored, source: 'mirror', why: 'Verified access-only CLI mirror' };
+  const ports = portsIn ?? liveCodexHomePorts(home?.trim() || homedir());
+  if (ports.decision) {
+    const decision = ports.decision();
+    if (!decision.revision) throw new Error('Codex launch refused: account policy unavailable');
+    const rows = decision.accounts.filter(a => a.provider === CODEX_PROVIDER_ID);
+    const managed = codexMirrorHomes(ports.home(), rows.map(a => a.account));
+    const mirrors = managed?.homes ?? null;
+    const local = mirrors === null ? codexHomeCandidates(ports) : [];
+    const homes = mirrors ?? Object.fromEntries(local.map(c => [c.account, c.home]));
+    const pinnedHome = pinSource.ELANOUS_CODEX_ACCOUNT_HOME?.trim();
+    if (mirrors === null && account && pinnedHome && ports.hasLogin(pinnedHome)) homes[account] = pinnedHome;
+    const refusals = new Map(rows.map(a => [a.account, refusalOf(ports, decision, a.account)] as const));
+    const allowed = (a: typeof rows[number]) => a.routable && !refusals.get(a.account);
+    const eligible = rows.filter(a => allowed(a) && homes[a.account]);
+    const order = decision.route[CODEX_PROVIDER_ID] ?? [];
+    const ranked = eligible.sort((a, b) => Number(a.level === 'L3') - Number(b.level === 'L3') || order.indexOf(a.account) - order.indexOf(b.account));
+    const picked = account ? rows.find(a => a.account === account) : ranked[0];
+    if (!picked || !allowed(picked) || !homes[picked.account]) {
+      // A managed mirror that is expired, revoked or invalid is the reason, not «no eligible account»: name it
+      // (the same refusal mirrorHome throws) so the owner host renews the access-only mirror.
+      if (managed && (!picked || allowed(picked))) {
+        const blamed = (picked ? [picked] : rows.filter(allowed).sort((a, b) => order.indexOf(a.account) - order.indexOf(b.account)))
+          .map(a => managed.status[a.account]).find(st => st !== undefined && st !== 'ready' && st !== 'absent');
+        if (blamed) throw mirrorRefusal(blamed);
+      }
+      const why = (picked && refusals.get(picked.account)) ?? (picked?.skip.value ? picked.skip.winner?.why : picked?.credits.winner?.why);
+      throw new Error(`Codex launch refused: ${account ?? 'no eligible account'} — ${why ?? 'policy denied or verified login unavailable'}`);
+    }
+    const choice: CodexCliHomeChoice = { account: picked.account, home: homes[picked.account]!, source: mirrors ? 'mirror' : account ? 'pinned' : 'pace', why: `HQ account decision ${decision.revision}: ${picked.id} ${picked.level}` };
+    Object.assign(env, codexCliHomePatch(choice));
+    try { debug.log('codex-cli-home', 'pick', choice); } catch { /* observation only */ }
+    return choice;
   }
-  const ports = portsIn ?? liveCodexHomePorts(pinSource.HOME?.trim() || env.HOME?.trim() || homedir());
   let choice: CodexCliHomeChoice;
   try {
     choice = chooseCodexCliHome({
@@ -148,6 +175,50 @@ export function applyCodexCliHome(env: Record<string, string | undefined>, pinSo
   Object.assign(env, codexCliHomePatch(choice));
   try { debug.log('codex-cli-home', 'pick', { account: choice.account, home: choice.home, source: choice.source, why: choice.why }); } catch { /* observation only */ }
   return choice;
+}
+
+/** What the brain door chose for a mission (`doorChosen` = nobody named this body or this account). */
+export interface MissionCodexChoice { readonly account?: string | undefined; readonly doorChosen?: boolean | undefined }
+
+/**
+ * MISSION-RUN-REFUSE-MISSING-BODY: the CODEX_HOME of an `eln mission run` codex child. 12-22: an agy mission whose sign-in was
+ * missing moved to codex with no account named, the managed mirror answered with its `codex-default` home, and the run billed
+ * paid credits. With no account named, an account that may bill credits is used only when nothing else is signed in here AND the
+ * caller asked for codex itself; a codex the door chose never lands on it (throws).
+ */
+export function applyMissionCodexHome(env: Record<string, string | undefined>, pinSource: Readonly<Record<string, string | undefined>>, choice: MissionCodexChoice = {}, portsIn?: LiveCodexHomePorts): CodexCliHomeChoice {
+  const host = pinSource.HOME?.trim() || env.HOME?.trim() || homedir();
+  const mirrorDir = join(host, CODEX_LEASE_REMOTE_DIR);
+  const ports = portsIn ?? liveCodexHomePorts(host);
+  const decision = ports.decision?.();
+  const refused = (account: string): string | null => decision ? refusalOf(ports, decision, account) : null;
+  if (!choice.doorChosen) {
+    if (pinSource.ELANOUS_CODEX_ACCOUNT?.trim()) return applyCodexCliHome(env, pinSource, portsIn);
+    const caller = env.CODEX_HOME?.trim();
+    // a home outside the mirror is the caller's own choice — the mirror's default must not replace it
+    const owned = caller ? codexHomeCandidates(ports).find(c => c.home === caller) : undefined;
+    const name = owned?.account ?? (choice.account?.trim() || null);
+    const ban = name ? refused(name) : null;
+    if (ban) throw new Error(`Codex launch refused: ${name} — ${ban}`);
+    if (caller?.startsWith(`${mirrorDir}/`)) return applyCodexCliHome(env, choice.account ? { ...pinSource, ELANOUS_CODEX_ACCOUNT: choice.account } : pinSource, portsIn);
+    // CODEX-MISSION-NAMED: a home no declared account owns = nobody can say who pays (12-22: an unnamed run billed `default`)
+    if (caller && !name && ports.accounts().length) throw new Error(`Codex launch refused: CODEX_HOME ${caller} belongs to no declared account, so nobody can say who pays. Name one — ELANOUS_CODEX_ACCOUNT=<${ports.accounts().filter(a => !a.credits).map(a => a.account).join(' | ') || 'account'}> elanous mission run --agent codex … — or unset CODEX_HOME and the policy picks a named one`);
+    if (caller) return { account: name, home: name ? caller : null, source: 'caller-codex-home', why: `caller CODEX_HOME kept (${name ?? caller})` };
+  }
+  const paying = new Set(ports.accounts().filter(a => a.credits).map(a => a.account));
+  const mirrorErrors: string[] = [];
+  const free = codexHomeCandidates(ports).filter(c => !paying.has(c.account) && !refused(c.account)).map((c) => {
+    try { return { ...c, home: mirrorHome(host, c.account) ?? c.home }; }
+    catch (e) { mirrorErrors.push(`${c.account}: ${String((e as Error).message)}`); return { ...c, home: null }; }
+  });
+  const picked = chooseCodexCliHome({ pinned: choice.account ?? null, pinnedHome: null, callerCodexHome: null, candidates: free });
+  if (!picked.home) {
+    if (choice.doorChosen) throw new Error(`not signed in: no codex account without paid credits has a login on this host${mirrorErrors.length ? ` (${mirrorErrors.join(' · ')})` : ''} — name one with ELANOUS_CODEX_ACCOUNT`);
+    return applyCodexCliHome(env, pinSource, portsIn);
+  }
+  Object.assign(env, codexCliHomePatch(picked));
+  try { debug.log('codex-cli-home', 'pick', { account: picked.account, home: picked.home, source: picked.source, why: picked.why }); } catch { /* observation only */ }
+  return picked;
 }
 
 /**

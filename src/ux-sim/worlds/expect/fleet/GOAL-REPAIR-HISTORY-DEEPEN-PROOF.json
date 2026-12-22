@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GOAL-REPAIR-HISTORY-DEEPEN-PROOF": {
+      "expect": "green",
+      "reason": "12-22 minim5: the host has two commits of main and the PR left it four days ago. The history is fetched and the agent starts. RED before: unrelated histories.",
+      "greenSince": "2026-12-22 REPAIR-HISTORY-DEEPEN"
+    },
+    "fleet/GOAL-REPAIR-HISTORY-DEEPEN-PROOF-RECENT-PR": {
+      "expect": "green",
+      "reason": "L2: the branch point is already here. Nothing extra is fetched and the agent starts.",
+      "greenSince": "2026-12-22 REPAIR-HISTORY-DEEPEN"
+    },
+    "fleet/GOAL-REPAIR-HISTORY-DEEPEN-PROOF-OLDER-THAN-WINDOW": {
+      "expect": "green",
+      "reason": "L2: the PR is older than the fetched window. No agent starts and the failure is the host's, so another host takes the goal.",
+      "greenSince": "2026-12-22 REPAIR-HISTORY-DEEPEN"
+    },
+    "fleet/GOAL-REPAIR-HISTORY-DEEPEN-PROOF-FULL-HISTORY": {
+      "expect": "green",
+      "reason": "L2: a host with full history starts as before.",
+      "greenSince": "2026-12-22 REPAIR-HISTORY-DEEPEN"
+    }
+  }
+}

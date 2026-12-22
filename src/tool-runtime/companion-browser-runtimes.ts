@@ -59,6 +59,7 @@ export async function callCompanion(name: CompanionBrowserToolName, args: Record
     const payload = name === 'companion_browser_fill_credential' ? {
       ...(typeof args.tabId === 'number' ? { tabId: args.tabId } : {}),
       ...(typeof args.submit === 'boolean' ? { submit: args.submit } : {}),
+      ...(typeof args.rotate === 'boolean' ? { rotate: args.rotate } : {}),
       ...(typeof args.cursorMember === 'string' ? { cursorMember: args.cursorMember } : {}),
     } : args;
     const res = await deps.fetchImpl(`http://127.0.0.1:${hub.port}/v1/companion/${ACTION[name]}`, {
@@ -96,8 +97,9 @@ function summarize(name: CompanionBrowserToolName, b: Record<string, unknown>): 
     case 'companion_browser_click': return `clicked ${String(b.clicked)}${where}`;
     case 'companion_browser_type': return `typed ${String(b.typed)} chars into ${String(b.into)}${b.submitted ? ' and pressed Enter' : ''}${where}`;
     case 'companion_browser_fill_credential': {
+      if (typeof b.notice === 'string') return b.notice;
       const fields = Array.isArray(b.filled) ? (b.filled as string[]) : [];
-      return `filled the saved ${fields.join(' and ')} for ${String(b.host)}${b.submitted ? ' and submitted the form' : ''}${where} — you never see the values; take a snapshot to see where the page went`;
+      return `filled the saved ${fields.join(' and ')} for ${String(b.host)}${b.submitted ? ' and submitted the form' : ''}${where} — you never see the values; take a snapshot to see where the page went${b.pendingRotation ? '. An earlier password change here is not confirmed, so this was the old password: call again with rotate to ask the person whether the site accepted the new one' : ''}`;
     }
     case 'companion_browser_navigate': return `opened ${String(b.url)}${b.title ? ` «${String(b.title)}»` : ''} in shared tab ${String(b.tabId)}`;
     default: return `ok${where}`;
@@ -124,7 +126,7 @@ const obj = (properties: Record<string, unknown>, required: string[] = []) => ({
 const SPECS: Record<CompanionBrowserToolName, LLMToolSpec> = {
   companion_browser_state: { name: 'companion_browser_state', description: "Is the Elanous extension in the person's own browser connected, which browser, and how many tabs they shared. Read-only.", parameters: obj({}) },
   companion_browser_tabs: { name: 'companion_browser_tabs', description: "The tabs the person shared with Elanous from their own browser (id · url · title). Unshared tabs are never visible or touchable. Read-only.", parameters: obj({}) },
-  companion_browser_snapshot: { name: 'companion_browser_snapshot', description: 'Accessibility snapshot of a shared tab as «role "name"» lines. Field values are never included. Read-only.', parameters: obj(tabId) },
+  companion_browser_snapshot: { name: 'companion_browser_snapshot', description: 'Accessibility snapshot of a shared tab as «role "name"» lines. Field values are never included. Pass selector for a relevant region in the top document; omit for the full page. Request a screenshot separately only when visual context is needed. Read-only.', parameters: obj({ ...tabId, selector: { type: 'string', description: 'Optional CSS region selector (first match).' } }) },
   companion_browser_screenshot: { name: 'companion_browser_screenshot', description: 'PNG screenshot of a shared tab; returns the saved file path. Read-only.', parameters: obj(tabId) },
   companion_browser_click: { name: 'companion_browser_click', description: "Click the element matching a CSS selector in a shared tab of the person's browser (real mouse events).", parameters: obj({ ...tabId, selector: { type: 'string', description: 'CSS selector' } }, ['selector']) },
   companion_browser_scroll: {
@@ -136,7 +138,7 @@ const SPECS: Record<CompanionBrowserToolName, LLMToolSpec> = {
   companion_browser_fill_credential: {
     name: 'companion_browser_fill_credential',
     description: "Sign in on a shared tab with the person's saved sign-in from the Elanous vault (site:<host>:username / site:<host>:password). Elanous asks the person in the side panel once per site and fills the page itself — you never see the values and must never type credentials yourself. https only. Refused (with what to tell the person) when the tab is not shared, the site has no saved sign-in, or the person says no.",
-    parameters: obj({ ...tabId, submit: { type: 'boolean', description: 'Submit the sign-in form after filling' } }),
+    parameters: obj({ ...tabId, rotate: { type: 'boolean', description: 'Generate and fill new-password fields with fresh consent. The saved sign-in keeps the old password until you call again with rotate and the person confirms that the site accepted the new one; the vault keeps both.' }, submit: { type: 'boolean', description: 'Submit the form after filling' } }),
   },
   companion_browser_navigate: { name: 'companion_browser_navigate', description: 'Open an http/https URL in a shared tab (the tab stays shared). Browser-internal and web-store pages are refused.', parameters: obj({ ...tabId, url: { type: 'string' } }, ['url']) },
 };

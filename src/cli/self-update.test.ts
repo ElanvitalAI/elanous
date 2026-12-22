@@ -2094,7 +2094,7 @@ describe('self-update --dev and --rollback (temp install root only)', () => {
       const result = await runSelfUpdate({ dev: true, from: checkout, skipPwaBuild: true }, withEnvCapture(devDeps(root), envs, (args) =>
         args[0] === 'merge-base' && args[1] === '--is-ancestor' && args[2] === releaseCommit && args[3] === 'HEAD' ? { status: 0, stdout: '' } : undefined));
       expect(result.exitCode, result.reason).toBe(0);
-      expect(envs).toEqual([{ [DEV_OVER_RELEASE_ENV]: '0.2.16' }]);
+      expect(envs).toEqual([{ ELANOUS_DEV_STAGE: expect.any(String), [DEV_OVER_RELEASE_ENV]: '0.2.16' }]);
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
@@ -2108,7 +2108,7 @@ describe('self-update --dev and --rollback (temp install root only)', () => {
         if (args[0] === 'merge-base' && args[1] === '--is-ancestor' && args[2] === 'HEAD') return { status: 0, stdout: '' }; // HEAD before the release
         return undefined;
       }));
-      expect(envs).toEqual([undefined]);
+      expect(envs).toEqual([{ ELANOUS_DEV_STAGE: expect.any(String) }]);
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
@@ -2616,7 +2616,7 @@ describe('self-update --dev and --rollback (temp install root only)', () => {
     }
   });
 
-  test('PWA-RUNTIME-LEAN: dev install rebuilds a checkout PWA whose marker is another commit, skips a matching or marker-less one, and installs with the stale PWA when that rebuild fails', async () => {
+  test('PWA-RUNTIME-LEAN: dev install rebuilds a checkout PWA whose marker is another commit, or that has none, skips a matching one, and installs with the stale PWA when that rebuild fails', async () => {
     const scratch = mkdtempSync(join(tmpdir(), 'elanous-dev-pwa-stale-'));
     mkdirSync(join(scratch, 'scripts'), { recursive: true });
     copyFileSync(join(checkout, 'scripts/install.sh'), join(scratch, 'scripts/install.sh'));
@@ -2659,12 +2659,13 @@ describe('self-update --dev and --rollback (temp install root only)', () => {
       expect((await runSelfUpdate({ dev: true, from: scratch }, fresh.deps)).exitCode).toBe(0);
       expect(builds(freshCalls)).toBe(0);
 
-      // No marker (built before markers existed): kept as before — no build here.
+      // No marker (built before markers existed · HQ kept packing its 11-16 screen on 12-22): rebuilt like any other commit's.
       rmSync(join(out, 'elanous-pwa-build.json'));
       const legacyCalls: string[][] = [];
-      const legacy = depsFor({ calls: legacyCalls });
+      const legacy = depsFor({ calls: legacyCalls, markerCommit: sha });
       expect((await runSelfUpdate({ dev: true, from: scratch }, legacy.deps)).exitCode).toBe(0);
-      expect(builds(legacyCalls)).toBe(0);
+      expect(builds(legacyCalls)).toBe(1);
+      expect(readFileSync(join(out, 'elanous-pwa-build.json'), 'utf8')).toContain(sha);
 
       // Stale and the rebuild fails → install still proceeds with the older PWA and says so.
       writeFileSync(join(out, 'elanous-pwa-build.json'), JSON.stringify({ commit: 'c'.repeat(40) }));

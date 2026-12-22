@@ -1,0 +1,6 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-SUBAGENT-BODY-TOOLS-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-SUBAGENT-BODY-TOOLS-PROOF.ts }
+  - { id: SUBAGENT-BODY-TOOLS-WORKDIR, module: src/ux-sim/sim-world/supervisors/GOAL-SUBAGENT-BODY-TOOLS-PROOF.ts }
+  - { id: SUBAGENT-BODY-TOOLS-ABORT, module: src/ux-sim/sim-world/supervisors/GOAL-SUBAGENT-BODY-TOOLS-PROOF.ts }

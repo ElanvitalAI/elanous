@@ -63,11 +63,11 @@ export function registerCoreKinds(): void {
         registerNodeKind({
           graph,
           kind: item.kind,
-          plugin: 'kit',
+          plugin: item.kind.split(':')[0],
           description: item.description,
           core: false,
           run: { kit: { name: item.kit } },
-          audience: 'hq',
+          audience: item.audience ?? 'hq',
         });
       }
     }

@@ -1,0 +1,25 @@
+schema: 1
+world: land
+scenarios:
+  - id: GOAL-TO-MAIN-GREEN
+    module: src/ux-sim/sim-world/land/goal-to-main.ts
+  - id: GOAL-TO-MAIN-REPAIR-RECHECKS
+    module: src/ux-sim/sim-world/land/goal-to-main.ts
+  - id: GOAL-TO-MAIN-LADDER-THEN-PERSON
+    module: src/ux-sim/sim-world/land/goal-to-main.ts
+  - id: GOAL-TO-MAIN-CONFLICT-MERGES
+    module: src/ux-sim/sim-world/land/goal-to-main.ts
+  - id: GOAL-TO-MAIN-WAITS
+    module: src/ux-sim/sim-world/land/goal-to-main.ts
+  - id: GOAL-TO-MAIN-HEAD-MOVES
+    module: src/ux-sim/sim-world/land/goal-to-main.ts
+  - id: GOAL-TO-MAIN-SHADOW-RED
+    module: src/ux-sim/sim-world/land/goal-to-main.ts
+  - id: GOAL-TO-MAIN-DESK-ENDED
+    module: src/ux-sim/sim-world/land/goal-to-main.ts
+  - id: GOAL-TO-MAIN-FLEET-TO-CONFIRM
+    module: src/ux-sim/sim-world/land/goal-to-main.ts
+  - id: GOAL-TO-MAIN-FLEET-NO-PR
+    module: src/ux-sim/sim-world/land/goal-to-main.ts
+  - id: GOAL-TO-MAIN-REPAIR-BUSY
+    module: src/ux-sim/sim-world/land/goal-to-main.ts

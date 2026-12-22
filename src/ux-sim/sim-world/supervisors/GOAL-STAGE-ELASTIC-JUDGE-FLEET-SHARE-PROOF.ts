@@ -25,7 +25,7 @@ import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'GOAL-STAGE-ELASTIC-JUDGE-FLEET-SHARE-PROOF',
-  title: '80 evidence cells lease fleet bodies in one tick and release after draining',
+  title: 'evidence cells lease fleet bodies within desk admission limits and release after draining',
   async run(ctx) {
     const root = ctx.universeRoot, now = Date.now(), head = 'a'.repeat(40);
     const env = { RESOURCE_FACTS_POLICY: join(root, 'hosts.json'), RESOURCE_FACTS_LEDGER: resourceLedgerPath(root),
@@ -82,16 +82,33 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const launched: string[] = [];
       const dispatch = () => liveDispatch(root, now, { room, launch: job => { launched.push(job.host!); return process.pid; } });
       const first = dispatch();
-      assert.equal(first.launched.length, 80, JSON.stringify(first));
-      assert.equal(first.running, 80);
-      assert.deepEqual(launched.slice(0, 4), Array(4).fill('z-owned'));
-      assert.equal(new Set(launched).size, 20);
+      // #49845: the desk bounds concurrency even when the fleet has more bodies.
+      const admissionCap = Math.min(queue.length, fleet.cap, kinds.desk.admission?.laneCap ?? fleet.cap);
+      assert.equal(first.launched.length, admissionCap, JSON.stringify(first));
+      assert.equal(first.running, admissionCap);
+      assert.deepEqual(launched.slice(0, hosts[0]!.free), Array(hosts[0]!.free).fill('z-owned'));
+      for (const { host, free } of hosts) assert.ok(launched.filter(h => h === host).length <= free);
       assert.equal(dispatch().launched.length, 0);
-      assert.equal(store.list().filter(j => j.status === 'running').length, 80);
-      for (const j of store.list()) {
-        assert.equal(finish(store, j.key, j.attempt + 1, { rc: 0 }, now)?.status, 'running');
-        finish(store, j.key, j.attempt, { rc: 0 }, now);
+      const completed = new Set<string>();
+      let batch = first;
+      while (completed.size < queue.length) {
+        assert.ok(batch.launched.length > 0, JSON.stringify(batch));
+        assert.ok(batch.running <= admissionCap);
+        const running = store.list().filter(j => j.status === 'running');
+        assert.equal(running.length, batch.launched.length);
+        for (const j of running) {
+          assert.ok(!completed.has(j.key), 'a completed job must never be launched twice');
+          assert.equal(finish(store, j.key, j.attempt + 1, { rc: 0 }, now)?.status, 'running');
+          const done = finish(store, j.key, j.attempt, { rc: 0 }, now)!;
+          assert.equal(done.status, 'done');
+          // The fake launcher owns no process group: release its liveness sentinel on completion.
+          store.write({ ...done, runner: undefined });
+          completed.add(j.key);
+        }
+        if (completed.size < queue.length) batch = dispatch();
       }
+      assert.equal(completed.size, queue.length);
+      assert.equal(store.list().filter(j => j.status === 'done').length, queue.length);
       // Overlapping, differently sized sign passes contend on the existing cell fence.
       const actions: Action[] = queue.map(r => ({ kind: 'sign', cell: r.cell, why: 'receipt', evidence: [],
         expected: { title: r.cell, status: 'yellow', evidence: '' }, doneBy: null }));

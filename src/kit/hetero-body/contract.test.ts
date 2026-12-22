@@ -30,6 +30,15 @@ describe('hetero-body@1 contract', () => {
     expect('errors' in broken && broken.errors).toEqual(expect.arrayContaining(['handoff.hash: sha256', 'doors: body → door']));
   });
 
+  test('an old contract that lists its slice bodies still launches them in that order, and an unknown shape is refused', () => {
+    const shipped = readFileSync(HETERO_BODY_CONTRACT_PATH, 'utf8');
+    const withSlice = (value: string) => parseHeteroBodyContract(shipped.replace(/^code_slice:\n(?:[ #].*\n)+/m, `code_slice: ${value}\n`));
+    expect(withSlice('[subagent, child-harness]')).toMatchObject({ contract: { codeSlice: ['subagent', 'child-harness'], members: [{ body: 'subagent', state: 'on' }, { body: 'child-harness', state: 'on' }] } });
+    for (const bad of ['[subagent, nobody]', 'subagent', '3']) {
+      const got = withSlice(bad);
+      expect('errors' in got && got.errors).toContain('code_slice: body → row, or a list of bodies that have a door');
+    }
+  });
   test('a non-code goal walks its completion work graph · code stays on the code runtime · unknown deliverable refused', () => {
     expect(workGraphFor(c, { deliverable: 'document' })).toEqual({ kind: 'work-graph', completion: 'content', path: 'graphs/work/content.yaml', runtime: 'work-graph' });
     expect(workGraphFor(c, { completion: 'watch-brief', deliverable: 'document' })).toMatchObject({ kind: 'work-graph', path: 'graphs/work/watch-brief.yaml' });

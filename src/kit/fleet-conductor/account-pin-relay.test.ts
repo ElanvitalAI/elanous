@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test';
+import { afterAll, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
@@ -6,11 +6,13 @@ import { getElanousConfigDirOverride, getElanousConfigDirOverrideSource, resetEl
 import { loadRelayPolicy } from '../../llm/brain-relay/policy.js';
 import { liveRelayPinFacts, readRelayUrl, relayPinFacts, writeRelayUrl } from '../../llm/brain-relay/serve-facts.js';
 import { STATIC_LEASE_RECORD_FORMAT, writeStaticLeaseRecord, type StaticLeaseRecord } from '../../secret/static-lease.js';
-import { accountPinFor, loadFleetConductorPolicy } from './graph-nodes.js';
+import { recordBrainObservation } from '../../resource-ledger/resource-ledger.js';
+import { BrainDoor } from '../brain-door/index.js';
+import { accountPinFor, loadFleetConductorPolicy, type RelayPinFacts } from './graph-nodes.js';
+import { missionBrainFor } from './mission-brain.js';
 
 const { policy, errors } = loadRelayPolicy(resolve(import.meta.dir, '../../../graphs/policies/llm/mix.yaml'));
 const acc = loadFleetConductorPolicy().placement.account;
-const draw = { order: ['openai-codex'], hostRefusal: () => null };
 const pick: Parameters<typeof accountPinFor>[2] = (payer) => payer === 'openrouter'
   ? { verdict: 'credits', provider: payer, account: null, model: 'fixture/fallback', why: 'credits available' }
   : { verdict: 'subscription', provider: payer, account: 'fixture-account', model: null, why: 'window open' };
@@ -18,9 +20,20 @@ const url = 'http://100.64.0.8:7841';
 // the relayed brain = the first enabled backend of the live hq_relay.order (HQ-RELAY-SESSIONS-AGY-FIRST 12-11: agy first, was claude) —
 // read from mix.yaml so a policy reorder does not break the placement scenes below
 const first = policy.order.find(id => policy.backends[id]?.enabled)!;
+// This host has no vendor login of its own: an HQ relay session, else the mirrored codex account.
+const root = mkdtempSync(resolve(tmpdir(), 'fleet-relay-door-'));
+afterAll(() => rmSync(root, { recursive: true, force: true }));
+const ledgerPath = resolve(root, 'door.jsonl');
+const door = new BrainDoor({ ledgerPath, now: () => Date.parse('2026-12-22T01:30:00Z'), gradeSteps: () => [], append: f => { recordBrainObservation(f, ledgerPath); },
+  buildFacts: () => ({ usage: [], pace: {}, caps: {}, defaultCapPct: 95, curvePolicy: null, routerUses: {}, routerRoutes: {} }) });
+door.signin('hq', 'agy', true, 'sim');
+door.signin('hq', 'claude', true, 'sim');
+const place = (facts: RelayPinFacts) => accountPinFor(false, acc, pick, facts, missionBrainFor(door, {
+  backends: policy.order.map(id => ({ id, provider: id })), hqHost: 'hq', probe: () => 'not signed in', relay: () => facts.url ? { url: facts.url } : { why: facts.why },
+}, { host: 'hand-a', native: true, relay: true, capsule: true }));
 const pin = (onHq: boolean, mode: 'off' | 'remote' | 'all' = 'remote', serving: string | null = url, why?: string) =>
-  accountPinFor(false, acc, pick, draw,
-    relayPinFacts(serving, { ...policy, bodies: { ...policy.bodies, 'fleet-capsule': mode } }, why, { kind: 'fleet-capsule', onHq }));
+  place(relayPinFacts(serving, { ...policy, bodies: { ...policy.bodies, 'fleet-capsule': mode } }, why, { kind: 'fleet-capsule', onHq }));
+const codexBecause = (why: string) => ({ account: 'team', why: expect.stringContaining(`HQ relay: ${why}`), ladder: ['terra-team', 'grok'] });
 
 describe('permanent fleet capsule relay placement', () => {
   test('the shipped remote policy applies on a remote host even when the spot policy is off', () => {
@@ -28,9 +41,8 @@ describe('permanent fleet capsule relay placement', () => {
     expect(policy.bodies['fleet-capsule']).toBe('remote');
     const facts = relayPinFacts(url, { ...policy, bodies: { ...policy.bodies, 'spot-capsule': 'off' } }, undefined,
       { kind: 'fleet-capsule', onHq: false });
-    expect(accountPinFor(false, acc, pick, draw, facts)).toEqual({
-      account: null,
-      why: `relay fleet-capsule → ${first} · relay http://100.64.0.8:7841 · ${first}`,
+    expect(place(facts)).toMatchObject({
+      account: null, brain: { route: 'gemini-acp-medium', payer: 'agy', relay: true },
       env: {
         ELANOUS_LLM_PROVIDER: 'openrouter',
         ELANOUS_LLM_MODEL: `hq:${first}`,
@@ -41,23 +53,14 @@ describe('permanent fleet capsule relay placement', () => {
   });
 
   test('remote keeps the HQ draw, all also relays on HQ, and off keeps the remote draw', () => {
-    expect(pin(true)).toEqual({
-      account: 'fixture-account',
-      why: 'mix hand-medium → openai-codex · window open | skipped: hq-relay: hq_relay.bodies.fleet-capsule = remote and this body runs on HQ',
-    });
+    expect(pin(true)).toMatchObject(codexBecause('hq_relay.bodies.fleet-capsule = remote and this body runs on HQ'));
     expect(pin(true, 'all').env?.ELANOUS_LLM_MODEL).toBe(`hq:${first}`);
-    expect(pin(false, 'off')).toEqual({
-      account: 'fixture-account',
-      why: 'mix hand-medium → openai-codex · window open | skipped: hq-relay: hq_relay.bodies.fleet-capsule is off',
-    });
+    expect(pin(false, 'off')).toMatchObject(codexBecause('hq_relay.bodies.fleet-capsule is off'));
   });
 
   test('no usable token preserves the existing draw with a reason', () => {
     const facts = relayPinFacts(url, policy, undefined, { kind: 'fleet-capsule', onHq: false }, () => false);
-    expect(accountPinFor(false, acc, pick, draw, facts)).toEqual({
-      account: 'fixture-account',
-      why: 'mix hand-medium → openai-codex · window open | skipped: hq-relay: no usable brain-relay token for this host',
-    });
+    expect(place(facts)).toMatchObject(codexBecause('no usable brain-relay token for this host'));
   });
 
   test('live pin facts use the latest active lease metadata for the target host', () => {
@@ -91,9 +94,6 @@ describe('permanent fleet capsule relay placement', () => {
 
   test('a stale serving PID preserves the draw and records the skip', () => {
     const serving = readRelayUrl(`${url}\n1234\n`, () => false);
-    expect(pin(false, 'remote', serving.url, serving.why)).toEqual({
-      account: 'fixture-account',
-      why: 'mix hand-medium → openai-codex · window open | skipped: hq-relay: relay process 1234 is gone (stale url file)',
-    });
+    expect(pin(false, 'remote', serving.url, serving.why)).toMatchObject(codexBecause('relay process 1234 is gone (stale url file)'));
   });
 });

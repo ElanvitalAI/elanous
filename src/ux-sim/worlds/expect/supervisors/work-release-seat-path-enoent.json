@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/WORK-RELEASE-SEAT-PATH-ENOENT": {
+      "expect": "green",
+      "greenSince": "2026-12-19",
+      "reason": "The CLI returns the writer and finds the HQ hand only for a production stamp. An isolated missing hand reports one error."
+    }
+  }
+}

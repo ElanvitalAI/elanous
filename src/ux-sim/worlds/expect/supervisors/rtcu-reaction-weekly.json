@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-RTCU-SCENARIO-REACTION-BENCH-WEEKLY-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21 RTCU-SCENARIO-REACTION-BENCH-WEEKLY",
+      "reason": "Synthetic reaction events at the real store and registered CLI: UTC week boundaries, undated exclusion, empty week, invalid dates, read-only reporting. Removing week filtering makes this scene RED. Process lifecycle edges are n/a: no subprocess is created."
+    }
+  }
+}

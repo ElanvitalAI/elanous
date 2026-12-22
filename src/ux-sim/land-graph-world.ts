@@ -285,31 +285,32 @@ export const SCENARIOS: Scenario[] = [
   // ── INCIDENT-ONE-OWNER-CLOCK (대표 11-29 16:0x) — one refusal = one case · named owner · clock · ladder · no flood ───────
   // The hand seat is built from parts (the resource-facts ratchet counts hand-seat literals in src/).
   { id: 'incident-one-owner-request', expected: 'case 1 · request 1 to branch-seat · deadline yes · card mail 0', run: async s => {
-    const w = new LandWorld(s, { incident: incidentPolicy() }); w.add({ number: 60, base: 'feat/x', headRef: 'tc-h-cx-6/stack-child' }); await w.tick();
+    const w = new LandWorld(s, { incident: incidentPolicy(), landResult: () => ({ rc: 7, text: 'STOP merge rc=1' }) }); w.add({ number: 60, headRef: 'tc-h-cx-6/stack-child' }); await w.tick();
     const q = w.requests();
     const r = `case ${w.cases().length} · request ${q.length} to ${seatName(q[0]?.to)} · deadline ${w.posts.find(p => p.opts)?.opts?.deadlineAt ? 'yes' : 'no'} · card mail ${w.posts.filter(p => !p.opts && p.body.includes('[land-graph · ')).length}`;
     w.dispose(); return r; } },
   { id: 'incident-same-pr-rerefused-once', expected: 'ticks 3 · requests 1 · cases 1', run: async s => {
-    const w = new LandWorld(s, { incident: incidentPolicy() }); w.add({ number: 61, base: 'feat/x', headRef: 'ux/one' }); await w.tick(); await w.tick(); await w.tick();
+    const w = new LandWorld(s, { incident: incidentPolicy(), landResult: () => ({ rc: 7, text: 'STOP merge rc=1' }) }); w.add({ number: 61, headRef: 'ux/one' }); await w.tick(); await w.tick(); await w.tick();
     const r = `ticks 3 · requests ${w.requests().length} · cases ${w.cases().length}`; w.dispose(); return r; } },
   { id: 'incident-no-owner-coordinator', expected: 'owner TC · basis coordinator', run: async s => {
-    const w = new LandWorld(s, { incident: incidentPolicy() }); w.add({ number: 62, base: 'feat/x' }); await w.tick();
+    const w = new LandWorld(s, { incident: incidentPolicy(), landResult: () => ({ rc: 7, text: 'STOP merge rc=1' }) }); w.add({ number: 62 }); await w.tick();
     const c = w.cases()[0];
     const r = `owner ${c?.owner ?? '-'} · basis ${/owner by (\S+)/u.exec(c?.history[0]?.why ?? '')?.[1] ?? '-'}`; w.dispose(); return r; } },
   { id: 'incident-pr-body-writer-wins', expected: 'owner UX · basis pr-body', run: async s => {
-    const w = new LandWorld(s, { incident: incidentPolicy() }); w.add({ number: 63, base: 'feat/x', headRef: 'tc/x', body: '요약\n작성: UX\n' }); await w.tick();
+    const w = new LandWorld(s, { incident: incidentPolicy(), landResult: () => ({ rc: 7, text: 'STOP merge rc=1' }) }); w.add({ number: 63, headRef: 'tc/x', body: '요약\n작성: UX\n' }); await w.tick();
     const c = w.cases()[0];
     const r = `owner ${c?.owner ?? '-'} · basis ${/owner by (\S+)/u.exec(c?.history[0]?.why ?? '')?.[1] ?? '-'}`; w.dispose(); return r; } },
   { id: 'incident-owner-silent-escalates', expected: 'ladder branch-seat,TC,OP · after 0 · state escalated', run: async s => {
-    const w = new LandWorld(s, { incident: incidentPolicy() }); w.add({ number: 64, base: 'feat/x', headRef: 'tc-h-cx-6/y' });
+    const w = new LandWorld(s, { incident: incidentPolicy(), landResult: () => ({ rc: 7, text: 'STOP merge rc=1' }) }); w.add({ number: 64, headRef: 'tc-h-cx-6/y' });
     await w.tick(); w.wait(121); await w.tick(); w.wait(121); await w.tick(); const n = w.requests().length; w.wait(300); await w.tick();
     const r = `ladder ${w.requests().slice(0, 3).map(q => seatName(q.to)).join(',')} · after ${w.requests().length - n} · state ${w.cases()[0]?.state ?? '-'}`; w.dispose(); return r; } },
   { id: 'incident-owner-push-resolves', expected: 'resolved · landed · acted 1/1', run: async s => {
-    const w = new LandWorld(s, { incident: incidentPolicy() }); const p = w.add({ number: 65, base: 'feat/x', headRef: 'ux/z' }); await w.tick();
-    p.base = 'main'; p.head = h('e'); p.receiptHead = p.head; const res = await w.tick() as { incidents?: { acted: number; expired: number } };
+    let resolved = false;
+    const w = new LandWorld(s, { incident: incidentPolicy(), landResult: () => (resolved ? null : { rc: 7, text: 'STOP merge rc=1' }) }); const p = w.add({ number: 65, headRef: 'ux/z' }); await w.tick();
+    resolved = true; p.head = h('e'); p.receiptHead = p.head; const res = await w.tick() as { incidents?: { acted: number; expired: number } };
     const r = `${w.cases()[0]?.state ?? '-'} · ${w.merges.has(65) ? 'landed' : 'not'} · acted ${res.incidents?.acted ?? 0}/${(res.incidents?.acted ?? 0) + (res.incidents?.expired ?? 0)}`; w.dispose(); return r; } },
   { id: 'incident-flood-cap', expected: 'tick1 8 · tick2 4 · deferred 4', run: async s => {
-    const w = new LandWorld(s, { incident: incidentPolicy() }); for (let i = 0; i < 12; i++) w.add({ number: 70 + i, base: 'feat/x', headRef: 'ux/f' });
+    const w = new LandWorld(s, { incident: incidentPolicy(), landResult: () => ({ rc: 7, text: 'STOP merge rc=1' }) }, 12); for (let i = 0; i < 12; i++) w.add({ number: 70 + i, headRef: 'ux/f' });
     const a = await w.tick() as { incidents?: { deferred: number } }; const t1 = w.requests().length; await w.tick();
     const r = `tick1 ${t1} · tick2 ${w.requests().length - t1} · deferred ${a.incidents?.deferred ?? 0}`; w.dispose(); return r; } },
   { id: 'ready-excludes-gate-refused', expected: 'ready 0 · gate-refused 1 · cause kept', run: async s => {

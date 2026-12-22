@@ -1,0 +1,65 @@
+# CAPSULE-ISOLATION-LADDER-V2: structure only; operating values live in ops-value.
+levels: [L0, L1, L2a, L2b, L3]
+# Logical keys map to capsule-isolation.yaml#<key> in the ops-value registry.
+max_subagent: { key: capsule.isolation.max_subagent_level, min: 0, max: 3 }
+duration: { key: capsule.isolation.long_minutes, min: 1, max: 30 }
+# What one read-only call on an L1 snapshot may return.
+snapshot_tools: { max_lines: 2000, max_chars: 200000, max_columns: 400, timeout_ms: 30000, max_buffer_bytes: 67108864 }
+tags:
+  verb:watch: { key: capsule.isolation.floor.verb.watch, min: 0, max: 4 }
+  verb:decide: { key: capsule.isolation.floor.verb.decide, min: 0, max: 4 }
+  verb:remember: { key: capsule.isolation.floor.verb.remember, min: 0, max: 4 }
+  verb:research: { key: capsule.isolation.floor.verb.research, min: 0, max: 4 }
+  verb:verify: { key: capsule.isolation.floor.verb.verify, min: 1, max: 4 }
+  verb:make: { key: capsule.isolation.floor.verb.make, min: 2, max: 4 }
+  verb:execute: { key: capsule.isolation.floor.verb.execute, min: 4, max: 4 }
+  repo:read: { key: capsule.isolation.floor.path.repo, min: 1, max: 4 }
+  path:src: { key: capsule.isolation.floor.path.src, min: 3, max: 4, glob: 'src/**' }
+  path:host: { key: capsule.isolation.floor.path.host, min: 4, max: 4, glob: '/**' }
+  path:env: { key: capsule.isolation.floor.path.env, min: 4, max: 4, glob: '**/.env*' }
+  risk:security4: { key: capsule.isolation.floor.risk.security4, min: 4, max: 4 }
+  risk:host-env: { key: capsule.isolation.floor.risk.host-env, min: 4, max: 4 }
+  risk:long: { key: capsule.isolation.floor.risk.long, min: 4, max: 4 }
+  risk:none: { key: capsule.isolation.floor.risk.none, min: 0, max: 4 }
+  kind:doc: { key: capsule.isolation.floor.kind.doc, min: 0, max: 4 }
+  kind:code: { key: capsule.isolation.floor.kind.code, min: 3, max: 4 }
+  size:small: { key: capsule.isolation.floor.size.small, min: 0, max: 4 }
+  size:large: { key: capsule.isolation.floor.size.large, min: 4, max: 4 }
+# Declared slots permit audited writes; null is not an operating value or a seeded default.
+capsule:
+  isolation:
+    max_subagent_level: null
+    long_minutes: null
+    floor:
+      verb: { watch: null, decide: null, remember: null, research: null, verify: null, make: null, execute: null }
+      path: { repo: null, src: null, host: null, env: null }
+      risk: { security4: null, host-env: null, long: null, none: null }
+      kind: { doc: null, code: null }
+      size: { small: null, large: null }
+# L2a/L2b share the worktree lifecycle until overlay promotion is available.
+scheduler:
+  levels: [L0, L1, L2b, L3]
+  max_escalations: 2
+  # Tags for a goal that names neither tags nor a verb, by its conductor kind. A kind missing here stays on a child harness.
+  kinds:
+    implement: ['verb:make', 'kind:code']
+    sim-scene: ['verb:make', 'kind:code']
+    cleanup: ['verb:make', 'kind:code']
+    main-red: ['verb:make', 'kind:code']
+    review: ['verb:verify']
+    cheap-check: ['verb:verify']
+  # What a goal of this kind must name before a subagent may write code for it. Without it the goal goes to a child harness.
+  brief:
+    implement: [file, test]
+    main-red: [test]
+  insufficient: 'workspace-tool-refused|workspace-requires-child-harness|command forbidden at level|env change needed|test resource overrun|long-run timeout|snapshot-port-unavailable|pre-push-[\w-]+-red|done without artifact'
+  # The next body reads what stopped the lighter one before the goal text.
+  promotion:
+    reason_chars: 1500
+    preface: >-
+      CONTINUE FROM A LIGHTER BODY — a subagent ({from}) worked on this goal and could not deliver it. Fix this first, then finish the goal below:
+  content: 'RED test|test.*(?:failed|failure)|review.*FAIL'
+  heavy_share: null
+  min_samples: null
+  raise_rate: null
+  lower_rate: null

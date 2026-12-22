@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GOAL-SUBAGENT-RESULT-SECURITY-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A subagent result that changes a security file, or that cannot be judged, is not pushed, shipped or opened as a PR, and continues on a child harness. A security change that main already holds does not count."
+    }
+  }
+}

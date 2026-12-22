@@ -184,8 +184,12 @@ describe('POD-GROK-VALIDITY-FIT — the Pod launch bar follows the Job, not the 
 
   test('a host credential relay or an unknown expiry keeps the requested deadline', () => {
     const now = Date.now();
-    expect(fitPodDeadlineToGrok({ requestedSeconds: 10_800, expiresAtMs: now + 2 * H, nowMs: now, relay: true }).deadlineSeconds).toBe(10_800);
-    expect(fitPodDeadlineToGrok({ requestedSeconds: 10_800, expiresAtMs: null, nowMs: now, relay: false }).deadlineSeconds).toBe(10_800);
+    const relay = fitPodDeadlineToGrok({ requestedSeconds: 10_800, expiresAtMs: now + 2 * H, nowMs: now, relay: true });
+    if (relay.refused) throw new Error('expected requested deadline to be accepted');
+    expect(relay.deadlineSeconds).toBe(10_800);
+    const unknownExpiry = fitPodDeadlineToGrok({ requestedSeconds: 10_800, expiresAtMs: null, nowMs: now, relay: false });
+    if (unknownExpiry.refused) throw new Error('expected requested deadline to be accepted');
+    expect(unknownExpiry.deadlineSeconds).toBe(10_800);
   });
 
   test('20 min left → refused with remaining time, the bar and the next action', () => {

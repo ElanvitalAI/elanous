@@ -5,6 +5,8 @@
 // <config dir>/browser-contract/friction.jsonl / judge = need order ⊕ demotion after repeated failures ⊕ sticky page body /
 // repair & hand-off = the next body in order takes a failed step; when none can, the answer says what the person can do.
 
+import { runBrowserEscalation, type BrowserTask, type BrowserTaskEffects } from '../browser-shared/browser-escalation.js';
+import { dispatchWebFetch } from '../skills/tools/webfetch.js';
 import { appendFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -123,6 +125,25 @@ export interface FrictionRow { at: string; body: string; action: string; code: s
 
 /** The one browser contract. One instance per process (sticky page body + recent failures live here). */
 export class BrowserContract {
+  /** Actor/graph task door. Effects bind the validated recipe and the agent to the same task/session. */
+  async task(request: BrowserTask, effects: BrowserTaskEffects, target: Omit<ActRequest, 'action' | 'args'> = {}) {
+    const url = new URL(request.url);
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password ||
+        !request.goal.trim() || typeof request.readOnly !== 'boolean') throw new Error('Invalid browser task.');
+    return runBrowserEscalation(request, {
+      ...effects,
+      fetch: async task => {
+        try {
+          const value = await dispatchWebFetch({ url: task.url, prompt: task.goal });
+          return { status: 'done', value: { ...value, trust: 'untrusted' } };
+        } catch { return { status: 'retryable' }; } // Read-only fetch has no browser actions to repeat.
+      },
+      handoff: (task, rows) => this.act({ ...target, action: 'handoff', args: {
+        reason: 'agent-request', prompt: [task.goal, ...rows.map(row => row.reason)].join(' '),
+      } }),
+    });
+  }
+
   private sticky: { body: string; at: number; signedIn?: true; tabId?: number; profile?: string; host?: string } | null = null;
   private failures: Array<{ body: string; at: number }> = [];
 

@@ -17,7 +17,7 @@
 
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, closeSync, fsyncSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 
 export interface WorktreeFact {
@@ -69,11 +69,15 @@ export function listWorktrees(repoGit: string): Array<Pick<WorktreeFact, 'path' 
   if (!r.ok) throw new Error(`git worktree list failed in ${repoGit}`);
   return parsePorcelain(r.out);
 }
-/** Every process cwd on this host (one lsof) · null = unknown (then nothing is reclaimed). */
+/** Pure: the absolute paths named on `ps` command lines — a process that runs a file of a tree uses that tree wherever its cwd is. */
+export const commandPaths = (ps: string): string[] => [...new Set(ps.split(/[\s="']+/u).filter(t => t.startsWith('/') && t.length > 1))];
+/** Every place a process of this host stands in or has a file open (lsof), or runs from (ps command line) · null = unknown (then nothing is reclaimed). */
 export function processCwds(strict = false): string[] | null {
-  const r = spawnSync('lsof', ['-a', '-d', 'cwd', '-Fn'], { encoding: 'utf8', timeout: 30_000, maxBuffer: 64 * 1024 * 1024 });
+  const ps = spawnSync('ps', ['-axww', '-o', 'command='], { encoding: 'utf8', timeout: 30_000, maxBuffer: 64 * 1024 * 1024 });
+  if (ps.status !== 0 || !ps.stdout) return null;
+  const r = spawnSync('lsof', ['-nP', '-Fn'], { encoding: 'utf8', timeout: 30_000, maxBuffer: 64 * 1024 * 1024 });
   if (r.status !== 0 && (strict || !r.stdout)) return null;
-  return String(r.stdout ?? '').split('\n').filter(l => l.startsWith('n/')).map(l => l.slice(1));
+  return [...String(r.stdout ?? '').split('\n').filter(l => l.startsWith('n/')).map(l => l.slice(1)), ...commandPaths(ps.stdout)];
 }
 /** Is the tree's work already in origin/main? An ancestor — or (squash landing) every file the branch changed since its merge base
  *  is byte-identical in origin/main now. A file main changed again after the landing differs → «not merged» (the tree is kept). */
@@ -104,6 +108,27 @@ export function isMergedWorktree(
 
 interface WorktreeSalvage { readonly head: string; readonly bundle: string; readonly shallow?: string }
 export interface ReclaimRun { readonly repoGit?: string; readonly salvaged?: readonly WorktreeSalvage[]; readonly at: string; readonly total: number; readonly judged: number; readonly removed: readonly string[]; readonly kept: Readonly<Record<string, number>>; readonly apply: boolean }
+// WORKTREE-RECLAIM-NEVER-REMOVED: git calls a tree with ignored files clean and `worktree remove` deletes them without a word. Only what a
+// build or a debug run writes again may go that way; anything else keeps the tree until someone looks.
+const REGENERABLE = new Set(['node_modules', 'dist', '.next', '__pycache__', '.elanous-test']);
+/** Ignored files that are neither regenerable nor a debug log (first few) · null = unreadable (the tree is kept). */
+export function ignoredWork(tree: string, statusIgnored: string): string[] | null {
+  const found: string[] = [];
+  const walk = (rel: string): void => {
+    if (found.length >= 3 || REGENERABLE.has(basename(rel))) return;
+    const st = lstatSync(join(tree, rel));
+    if (st.isSymbolicLink()) return; // a link holds nothing of its own (`log/latest`)
+    if (st.isDirectory()) { for (const n of readdirSync(join(tree, rel))) walk(join(rel, n)); return; }
+    if (!/\.(log|tsbuildinfo)$/u.test(rel)) found.push(rel);
+  };
+  try {
+    for (const l of statusIgnored.split('\0')) if (l.startsWith('!! ')) walk(l.slice(3).replace(/\/$/u, ''));
+    return found;
+  } catch { return null; }
+}
+
+/** Pure: the run removed nothing because no process cwd could be read — it never judged a tree. */
+export const reclaimBlind = (r: Pick<ReclaimRun, 'removed' | 'kept'>): boolean => r.removed.length === 0 && (r.kept['process cwd unknown'] ?? 0) > 0;
 export interface ReclaimWorktreesInput {
   readonly repoGit: string;
   readonly originMain: string;
@@ -236,11 +261,17 @@ export function reclaimWorktrees(i: ReclaimWorktreesInput): ReclaimRun {
     }
     const st = git(t.path, ['status', '--porcelain'], source?.gitTimeoutMs ?? 20_000, true);
     const merged = i.source ? true : t.head ? isMergedWorktree(i.repoGit, t.head, i.originMain, i.mergedHeads) : null;
-    const liveNow = i.cwds && !i.source
-      ? (() => { const cur = i.cwds(); return cur === null ? null : cwdInside(cur.map(canonicalPath), t.path); })()
-      : false;
-    const v = judgeWorktree({ ...t, inUse: liveNow, dirty: st.ok ? st.out.trim() !== '' : null, merged }, i.nowMs, policy);
+    const v = judgeWorktree({ ...t, inUse: false, dirty: st.ok ? st.out.trim() !== '' : null, merged }, i.nowMs, policy);
     if (!v.reclaim) { kept[v.why] = (kept[v.why] ?? 0) + 1; continue; }
+    if (!i.source) {
+      const ig = git(t.path, ['status', '--porcelain', '-z', '--ignored'], 20_000, true);
+      const work = ig.ok ? ignoredWork(t.path, ig.out) : null;
+      if (work === null || work.length) { kept['ignored files to look at'] = (kept['ignored files to look at'] ?? 0) + 1; continue; }
+      // read again just before the removal: a process can enter a tree while the trees before it are judged
+      const cur = readCwds();
+      const now = judgeWorktree({ ...t, inUse: cur === null ? null : cwdInside(cur.map(canonicalPath), t.path), dirty: false, merged: true }, i.nowMs, policy);
+      if (!now.reclaim) { kept[now.why] = (kept[now.why] ?? 0) + 1; continue; }
+    }
     if (!i.apply) { removed.push(`(dry) ${t.path}`); continue; }
     if (i.source) {
       const bundle = salvageHead(t.path, t.head!, join(i.stateRoot, i.source.salvageDir), i.source.gitTimeoutMs);

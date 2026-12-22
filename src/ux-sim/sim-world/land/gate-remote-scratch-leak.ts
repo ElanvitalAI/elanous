@@ -59,8 +59,7 @@ exec perl -MCwd=realpath -e 'exit 1 unless -e $ARGV[0]; print realpath($ARGV[0])
       });
       // Redirect the production script's disk root into the scene; keep its cleanup and locking intact.
       const isolatedScript = script.replace('TMPDIR=/var/tmp', 'TMPDIR="$HOME/scratch"')
-        .replace('mktemp -d /var/tmp/elanous-gate-remote-XXXXXXXX', 'mktemp -d "$TMPDIR/elanous-gate-remote-XXXXXXXX"')
-        .replace('realpath -e /var/tmp', 'realpath -e "$TMPDIR"');
+        .replaceAll('/var/tmp', '$TMPDIR');
       if (isolatedScript.includes('/var/tmp')) return { ok: false, diff: 'Gate scratch root could not be isolated' };
       const result = spawnSync('sh', ['-s'], {
         cwd: home, env, encoding: 'utf8', timeout: 15_000, input: isolatedScript,

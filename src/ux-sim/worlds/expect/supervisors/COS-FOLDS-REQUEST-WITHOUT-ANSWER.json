@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COS-FOLDS-REQUEST-WITHOUT-ANSWER": {
+      "expect": "green",
+      "reason": "A hand question goes to its owner as its own mail and closes only after the hand is answered.",
+      "greenSince": "2026-12-22 COS-FOLDS-REQUEST-WITHOUT-ANSWER"
+    }
+  }
+}

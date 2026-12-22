@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { rmSync } from 'node:fs';
 import { join } from 'node:path';
+import { conductorTestDir } from './conductor-test-dir.js';
 import { runDiedBatch } from '../../ux-sim/sim-world/fleet/fleet-died-prelaunch-no-hold.js';
 
 const dirs: string[] = [];
@@ -13,7 +13,7 @@ test.each([
   { remote: 'prelaunch' as const, held: false },
   { remote: 'dead-pid' as const, held: true },
 ])('harvest of a $remote batch leaves host held=$held', ({ remote, held }) => {
-  const dir = mkdtempSync(join(tmpdir(), 'fleet-died-'));
+  const dir = conductorTestDir('fleet-died-');
   dirs.push(dir);
   const result = runDiedBatch(dir, remote);
   expect(result.state).toBe('refused');

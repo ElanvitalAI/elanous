@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-UNION-PATTERN-TEAMMATES-PROOF": {
+      "expect": "green",
+      "reason": "Teammates get their own bodies by need; pipeline loops a failing verify back to make",
+      "greenSince": "2026-12-22 UNION-PATTERN-TEAMMATES"
+    },
+    "supervisors/UNION-TEAM-NO-CAPABILITY": {
+      "expect": "green",
+      "reason": "L2: a role needing a capability no host has is refused before launch",
+      "greenSince": "2026-12-22 UNION-PATTERN-TEAMMATES"
+    },
+    "supervisors/UNION-TEAM-HOST-LOST": {
+      "expect": "green",
+      "reason": "L2: a host lost between preflight and open refuses that member, no lease or PR left",
+      "greenSince": "2026-12-22 UNION-PATTERN-TEAMMATES"
+    },
+    "supervisors/UNION-PIPELINE-BOUNDED-ROUNDS": {
+      "expect": "green",
+      "reason": "L2: oversized retry is clamped and an empty role list is refused",
+      "greenSince": "2026-12-22 UNION-PATTERN-TEAMMATES"
+    }
+  }
+}

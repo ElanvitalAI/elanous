@@ -1,0 +1,7 @@
+# Initial defaults; operating changes go through eln ops-value, not PR literals.
+warm_count: 0
+disk_budget_bytes: 21474836480
+build_reserve_bytes: 4294967296
+ttl_ms: 86400000
+lock_wait_ms: 300000
+lock_poll_ms: 25

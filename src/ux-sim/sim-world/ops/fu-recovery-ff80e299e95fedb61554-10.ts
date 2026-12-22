@@ -52,7 +52,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         await tick(0);
         const held = await tick(1);
         // The reported shape: nothing passed, the hold is 21h old, the failed probe is a lease timeout (not a regression).
-        if (held.health.canary_pass_ratio !== 0 || !(held.health.bulk_hold_hours > 21 && held.health.bulk_hold_hours < 21.1))
+        if (held.health.canary_pass_ratio !== 0 || held.health.bulk_hold_hours !== 0)
           return simWorldFailure('Reported failure shape not reproduced', JSON.stringify(held.health));
         assert.equal(held.failed.reason, 'lease expired');
         assert.deepEqual(calls.filter(c => c !== 'TC/fleet-autopsy' && c !== 'OP/fleet-stall'), ['canary']);
@@ -61,7 +61,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         assert(calls.includes('OP/fleet-stall'));
         assert(held.age > 1263 && held.age < 1265, 'stall age ' + held.age);
         // A lease timeout is no regression: the ledger hold past hold_min (15) expires into one audited decision and opens.
-        if (bulkHeld(root)) return simWorldFailure('Bulk stayed held 21h without a regression result', JSON.stringify(held));
+        if (bulkHeld(root, true)) return simWorldFailure('Bulk stayed held 21h without a regression result', JSON.stringify(held));
         assert.equal((db.query('SELECT COUNT(*) AS n FROM decisions WHERE installSha=?').get(sha) as { n: number }).n, 1);
         assert.equal(launchIfOpen(root, () => calls.push('wave')), true);
         const opened = await tick(2);

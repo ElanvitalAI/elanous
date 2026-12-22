@@ -8,6 +8,7 @@
  *   (`state.shot_sources`). 없으면 «없다»고 말한다(vlog 원장과 같은 규율: 사람이 준 것이 SSOT).
  * ⛔ 음악(Epidemic)은 MCP 로만 받는다 — 이 러너에선 못 부른다. 받아서 `state.track_path` 로 준다.
  */
+import { socialReframeQA } from './social-qa.js';
 import { spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { extname, isAbsolute, join, relative, resolve } from 'node:path';
@@ -509,6 +510,7 @@ export const perRatioComposition: Recipe = async (ctx) => {
 
 // ── social · reframe-social ───────────────────────────────────────────────
 export const reframeSocial: Recipe = async (ctx) => {
+  if (ctx.state.social_reframe !== undefined) return socialReframeQA(ctx);
   const plan = planOf(ctx.state);
   const src = ctx.state.shot_sources as Record<string, string> | undefined;
   const ink = ctx.state.ink as Record<string, Ink> | undefined;

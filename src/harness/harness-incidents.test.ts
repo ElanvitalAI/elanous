@@ -603,7 +603,7 @@ test('POD-TERMINAL-EVIDENCE-JOIN sim separates provider credential skip from mal
   const dir = root();
   process.env.ELANOUS_STATE_DIR = dir;
   const at = '2026-10-28T00:00:00Z';
-  const seedChild = (parentRunId: string, childRunId: string, job: string, shardFailure: string | null,
+  const seedChild = (parentRunId: string, childRunId: string, job: string, shardFailure: NonNullable<Parameters<typeof appendRunLedgerEntry>[0]['shardIdentityReadFailure']> | 'unknown' | null,
     status: 'crashed' | 'pr-opened', options: { priorShardFailure?: boolean; sameAttemptPriorShardFailure?: boolean; providerSkip?: boolean } = {}) => {
     const attempt = 1;
     if (options.priorShardFailure) {

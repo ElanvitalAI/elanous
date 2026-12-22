@@ -1,0 +1,140 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GOAL-SUBAGENT-CODE-MEMBER-FINISH-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A subagent that ends early is asked to finish and delivers its CODE branch from the given base."
+    },
+    "fleet/SUBAGENT-CODE-MEMBER-NEVER-FINISHES": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A subagent that never delivers stops at the continue cap and its last line is reported."
+    },
+    "fleet/SUBAGENT-CODE-MEMBER-WRONG-BASE": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A delivery from another base commit is refused with both commits named, then redone from the given base."
+    },
+    "fleet/SUBAGENT-CODE-MEMBER-HIDDEN-BASE": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A branch that left its base but claims it is refused by the files it did not list."
+    },
+    "fleet/CHILD-HARNESS-CODE-MEMBER-FINISH": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A child harness that says done without a CODE delivery is asked to finish in the same session."
+    },
+    "fleet/SUBAGENT-PR-GOAL-FINISH": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A subagent that ends its turn without naming its pull request is asked to finish in the same session."
+    },
+    "fleet/SUBAGENT-PR-GOAL-NO-CHANGE": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A subagent that reports there is nothing to change is not asked again."
+    },
+    "fleet/SUBAGENT-PR-GOAL-TOOLS-OUT": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A subagent whose tool calls ran out is asked to go on instead of being read as finished without a PR."
+    },
+    "fleet/SUBAGENT-PR-GOAL-TOOLS-NEVER": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A subagent that always says its tool calls ran out stops at the continue cap and fails."
+    },
+    "fleet/SUBAGENT-SHIP-GOAL-FINISH": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "On a host that ships through HQ, a subagent that ends without a change is asked to finish and its commit is shipped."
+    },
+    "fleet/SUBAGENT-PUSH-REPAIR": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "When the capsule's push is refused, the same subagent session gets the diagnostics, repairs the checkout and the pull request opens."
+    },
+    "fleet/SUBAGENT-PUSH-REPAIR-SESSION-GONE": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "When the session is gone the refusal and the body's whole last answer stay on the receipt and no pull request opens."
+    },
+    "fleet/CAPSULE-PUSH-CHECK-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A push that skipped the capsule check is checked by the parent, and a refused one is not a success."
+    },
+    "fleet/CAPSULE-PUSH-CHECK-PROOF-CLEAN": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A push that skipped the check but passes it when the parent runs it still counts."
+    },
+    "fleet/BODY-WRAP-PUSH-REPAIR": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A push refused after the work spent its turns still goes back to the same session, and the repaired head gets its PR."
+    },
+    "fleet/BODY-WRAP-PUSH-CLEAN": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A push that is not refused still leaves the walk's record, up to the number of its PR; the steps before the walk are named as done before it."
+    },
+    "fleet/BODY-WRAP-PUSH-NO-EFFECT": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Two repairs that remove no error are undone, the second is told of the first, and the run ends with the real error."
+    },
+    "fleet/BODY-WRAP-PR-FAILS": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A push nobody refused that still gave no PR goes up; it is not recorded as done."
+    },
+    "fleet/BODY-WRAP-CHILD-SAME-SESSION": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A body in a process of its own repairs in the session it worked in."
+    },
+    "fleet/BODY-WRAP-CHILD-NO-SESSION": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A body without a session leaves its record and goes up; no new agent is started under its name."
+    },
+    "fleet/SUBAGENT-CODE-MEMBER-FLEET-PUSHES": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A member commits its slice and the fleet pushes it through the push check."
+    },
+    "fleet/CHILD-HARNESS-CODE-MEMBER-FLEET-PUSHES": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A child harness commits its slice and the fleet pushes it through the push check."
+    },
+    "fleet/CHILD-HARNESS-CODE-MEMBER-BLOCKED-STAYS": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A body that ends blocked stays blocked, and its commit is not pushed."
+    },
+    "fleet/CHILD-HARNESS-CODE-MEMBER-RECEIPT-FIRST": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A receipt that does not hold keeps the commit on the host until the same session corrects it."
+    },
+    "fleet/CHILD-HARNESS-CODE-MEMBER-PUSH-RED": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "The type check of the fleet's push refuses a slice: origin has no branch and the same session gets the diagnostics."
+    },
+    "fleet/CHILD-HARNESS-CODE-MEMBER-GRAPH": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A graph run that committed its slice has it pushed by the fleet too."
+    },
+    "fleet/CHILD-HARNESS-CODE-MEMBER-OWN-FOLDER": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A slice committed in a checkout below the body's folder is pushed from there, and the receipt names the brain that answered."
+    }
+  }
+}

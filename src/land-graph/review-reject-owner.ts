@@ -48,6 +48,7 @@ import type { InProcessHandler, InProcessHandlerResult } from '../graph-runner/i
 import type { GoalContract } from '../kit/goal-contract/index.js';
 import type { PrInfo } from './land-graph.js';
 import { repairCellContract } from './repair-cell.js';
+import { recordLaunchOutcome, verifyRepairLaunch, failedLaunch } from './repair-launch-verification.js';
 import { ROUND_FREE, readRepairAttempt, type RepairAttempt } from './repair-attempt.js';
 
 export const REVIEW_REJECT_OWNER_POLICY_FILE = resolve(import.meta.dir, '../../graphs/policies/review-reject-repair-owner.yaml');
@@ -204,6 +205,10 @@ export interface HeadRequest {
   readonly lastStranded?: RepairAttempt | null;
   /** C2: this head's stranded repair was already handed on (the handoff mark in a request dir). */
   readonly handed?: boolean;
+  /** REPAIR-PATH-UNIVERSE-REALPATH: handed on once, only because the launch refused HQ's own linked state folder. That refusal was a
+   *  defect, so the head gets one more series of launches. The second handoff is final: by its mark, or by the
+   *  card's `exhausted` row when the mark could not be written (the card folds a second `handed` row into the first). */
+  readonly reopened?: boolean;
   /** ②: launches of this head stopped by their wallclock. */
   readonly timeoutTries?: number;
   /** ③: launches of this head whose every worker lease was lost ⊕ the hosts lost under them. */
@@ -219,6 +224,8 @@ export interface OwnerDecision { readonly kind: OwnerKind; readonly pr: number; 
   readonly attempt?: RepairAttempt;
   /** C2: the stranded launch a relaunch still retries (its goal keeps the commit and the host). */
   readonly stranded?: RepairAttempt;
+  /** REPAIR-PATH-UNIVERSE-REALPATH: the handoff of a reopened head — it is not reopened again. */
+  readonly final?: true;
   /** ②: timeouts of this head already — the relaunch's wallclock grows by timeout.factor_pct per step. */
   readonly timeoutStep?: number;
   /** ③: hosts whose worker lease was lost under this head — the relaunch avoids them while another host has room. */
@@ -258,7 +265,7 @@ export function decideOwner(f: OwnerFacts, p: RepairOwnerPolicy, now: Date): Own
   const last = f.request?.launched ? f.request.last ?? null : null;
   const again = last && ROUND_FREE.has(last.kind) ? last : null;
   // C2 · E1: handed once — by the dir mark, or by the card when the mark could not be written
-  if (again && (f.request?.handed || f.card?.s === 'handed')) return d('assigned', `${again.kind} repair of this head already handed to ${p.handoff.to}`, { cls: cls.name });
+  if (again && (f.request?.handed || f.card?.s === (f.request?.reopened ? 'exhausted' : 'handed'))) return d('assigned', `${again.kind} repair of this head already handed to ${p.handoff.to}`, { cls: cls.name });
   if (!again) {
     if (f.request?.launched) return d('assigned', `request ${f.request.batch} was launched${last && last.kind !== 'running' ? ` · ${last.batch} ended ${last.kind}` : ''}`, { cls: cls.name });
     if (f.request && !f.gateOpen && (!f.card || f.card.s === 'requested')) return d('assigned', `request ${f.request.batch} waits on the gate`, { cls: cls.name });
@@ -270,7 +277,10 @@ export function decideOwner(f: OwnerFacts, p: RepairOwnerPolicy, now: Date): Own
   if (p.close.enabled && cells.length && cells.every(c => f.cellStatus[c] === 'green')) {
     return d('landed', `every named cell is green (${cells.join(' · ')}) — landed through another PR`, { cls: cls.name, cells });
   }
-  if (again) return carryRelaunchState(againDecision(again, f, p, now, cls.name, d), f);
+  if (again) {
+    const dec = carryRelaunchState(againDecision(again, f, p, now, cls.name, d), f);
+    return dec.kind === 'handoff' && f.request?.reopened ? { ...dec, final: true } : dec;
+  }
   // a `requested` card / an unlaunched request of this head is the same round (the gate opened) — not a new one
   const requested = f.card?.s === 'requested' || !!f.request;
   // E1: an earlier head whose every launch was refused or stranded took no round
@@ -369,15 +379,18 @@ export function existingRequest(stateRoot: string, p: RepairOwnerPolicy, pr: num
   if (!mine.length) return null;
   const attempts = mine.flatMap(n => {
     // The live port opens the log before spawn. An empty log alone can also mean a quiet, running child.
-    if (card?.s === 'launch-failed' && card.batch === n) {
+    if (card?.s === 'launch-failed' && card.batch === n && !failedLaunch(join(root, n))) {
       try { if (statSync(join(root, n, 'batch.log')).size === 0) return []; } catch { /* keep unreadable evidence */ }
     }
     const a = readRepairAttempt(root, n);
     return a ? [a] : [];
   });
+  const marked = mine.filter(n => existsSync(join(root, n, HANDOFF_MARK)));
+  const cause = marked.length === 1 ? attempts.find(a => a.batch === marked[0]) : undefined;
+  const reopened = cause?.kind === 'refused' && cause.detail.includes('universe-mismatch');
   return { batch: mine[0]!, launched: attempts.length > 0, last: attempts.at(-1) ?? null, strandedTries: attempts.filter(a => a.kind === 'stranded').length,
-    refusedTries: attempts.filter(a => a.kind === 'refused').length, lastStranded: attempts.filter(a => a.kind === 'stranded').at(-1) ?? null,
-    handed: mine.some(n => existsSync(join(root, n, HANDOFF_MARK))), timeoutTries: attempts.filter(a => a.kind === 'timeout').length,
+    refusedTries: attempts.filter(a => a.kind === 'refused' && (!reopened || a.batch > marked[0]!)).length, lastStranded: attempts.filter(a => a.kind === 'stranded').at(-1) ?? null,
+    handed: marked.length > 0 && !reopened, ...(reopened ? { reopened } : {}), timeoutTries: attempts.filter(a => a.kind === 'timeout').length,
     leaseLostTries: attempts.filter(a => a.kind === 'lease-lost').length, lostHosts: [...new Set(attempts.flatMap(a => a.lostHosts ?? []))] };
 }
 
@@ -453,6 +466,8 @@ export interface RepairOwnerPorts {
   repairCard(pr: number, head: string): { stage: RepairStage | null; rounds: number };
   /** One `repair` row on the PR card (the receipt ledger's write door) → its id · or why it was not written. */
   recordCard(row: RepairCardRow): { id: string } | { error: string };
+  /** The PR as it is now, asked right before a launch · null = could not be read. The waiver graph passes its own reader. */
+  prNow?(pr: number): Promise<PrInfo | null>;
   /** The fleet batch door, detached (`eln <argv> --goals-file <goalsFile>` · output to `logFile`) → its pid · or why not. */
   launch(argv: readonly string[], goalsFile: string, logFile: string): { ok: true; pid: number } | { ok: false; detail: string };
   /** Close the PR with this comment → closed? */
@@ -505,6 +520,9 @@ export function repairOwnerHandlers(input: {
           const cellStatus = Object.fromEntries(cells.map(c => [c, ports.cellStatus(c)]));
           const card = ports.repairCard(r.pr, r.head);
           const request = existingRequest(input.stateRoot, policy, r.pr, r.head, card.stage);
+          if (request?.last) {
+            verifyRepairLaunch(join(input.stateRoot, policy.launch.dir, request.last.batch), now.toISOString());
+          }
           const freeRounds = roundFreeHeads(input.stateRoot, policy, r.pr, r.head);
           const pushedAt = pushes?.get(r.pr) ?? null;
           dec = decideOwner({ repair: r, cells, cellStatus, liveHolder: ports.liveHolder([...cells, `${policy.launch.cellPrefix}${r.pr}`]), card: card.stage, rounds: card.rounds, gateOpen, request, freeRounds, pushedAt }, policy, now);
@@ -549,7 +567,7 @@ export function repairOwnerHandlers(input: {
           try { writeFileSync(join(input.stateRoot, policy.launch.dir, a.batch, HANDOFF_MARK), `${input.now().toISOString()} ${a.kind} ${strandedRef(a)}\n`); } catch { /* the card row still names it */ }
           const ho = policy.handoff;
           const s = a.stranded;
-          const id = record('handed', ho.to, a.batch, `${a.kind === 'stranded' ? '' : `${a.kind}: `}${strandedRef(a)}`);
+          const id = record(dec.final ? 'exhausted' : 'handed', ho.to, a.batch, `${a.kind === 'stranded' ? '' : `${a.kind}: `}${strandedRef(a)}`);
           if (ports.notice) {
             const vars = { pr: String(dec.pr), head12: dec.head.slice(0, 12), host: s?.host ?? a.host ?? '?', branch: s?.branch ?? '?', commit: s?.commit ?? '?', gate: s?.gate ?? '?',
               batch: a.batch, count: String(policy.relaunch.maxRefusals), detail: a.detail.slice(0, 200) };
@@ -578,6 +596,12 @@ export function repairOwnerHandlers(input: {
           }
           input.owners.push({ pr: dec.pr, head: dec.head, kind: 'exhausted', why: dec.why, status: 'exhausted', ...(id ? { card: id } : {}) });
           continue;
+        }
+        // The list may be minutes old: a PR that landed, closed or moved since then gets no repair, and an unread one waits for the next run.
+        if (ports.prNow) {
+          const live = await ports.prNow(dec.pr).catch(() => null);
+          const gone = !live ? 'PR state could not be read' : live.state !== 'OPEN' ? `PR is ${live.state}` : live.head !== r.head && live.head !== r.info.head ? `head moved to ${live.head.slice(0, 12)}` : null;
+          if (gone) { input.owners.push({ pr: dec.pr, head: dec.head, kind: 'skip', why: `${gone} — nothing launched` }); continue; }
         }
         // assign: the goals file (the fleet batch door's input) first — the card names it whether or not the gate lets it run now
         // REPAIR-PLACEMENT-NEEDS-PR-READ: a relaunch / retry is a new request dir of the same head (each launch keeps its own batch.log)
@@ -614,6 +638,12 @@ export function repairOwnerHandlers(input: {
           continue;
         }
         const l = ports.launch(policy.launch.argv, goalsFile, join(dir, 'batch.log'));
+        try {
+          recordLaunchOutcome(dir, l);
+          verifyRepairLaunch(dir, input.now().toISOString());
+        } catch (e) {
+          input.event?.({ event: 'review-reject-owner.launch-verification-failed', pr: dec.pr, batch, why: String(e).slice(0, 200) });
+        }
         if (!l.ok) {
           const failed = record('launch-failed', policy.launch.owner, batch, ref);
           try { input.event?.({ event: 'review-reject-owner.launch-failed', pr: dec.pr, batch, detail: l.detail.slice(0, 300) }); } catch { /* observation only */ }
@@ -715,7 +745,7 @@ export function sweepRepairAttempts(stateRoot: string, p: RepairOwnerPolicy, now
   return { added, rereviewed };
 }
 
-export interface RepairKpi { readonly attempts: number; readonly pushed: number; readonly byResult: Readonly<Record<string, number>>;
+export interface RepairKpi { readonly repairedPrs: number; readonly attempts: number; readonly pushed: number; readonly byResult: Readonly<Record<string, number>>;
   readonly rereview: { readonly pass: number; readonly fail: number; readonly pending: number }; readonly line: string }
 
 /** «자동 수리 성공 n/m» — n = launches that pushed a new head to their PR branch · m = finished launches (since `sinceIso`, by launch
@@ -727,9 +757,14 @@ export function repairKpi(rows: readonly RepairLedgerRow[], sinceIso?: string): 
   for (const r of atts) byResult[r.result] = (byResult[r.result] ?? 0) + 1;
   const verdicts = new Map(rows.filter((r): r is RepairRereviewRow => r.kind === 'rereview').map(r => [r.batch, r.verdict]));
   const pushed = atts.filter(r => r.result === 'pushed');
+  // Count PRs, not launches: require a PASS receipt for this exact pushed head.
+  const receiptKey = (r: { batch: string; pr: number; newHead: string | null }) => JSON.stringify([r.batch, r.pr, r.newHead]);
+  const headVerdicts = new Map(rows.filter((r): r is RepairRereviewRow => r.kind === 'rereview').map(r => [receiptKey(r), r.verdict]));
+  const repairedPrs = new Set(pushed.filter(a => a.newHead && a.newHead !== a.head &&
+    headVerdicts.get(receiptKey(a)) === 'PASS').map(a => a.pr)).size;
   const pass = pushed.filter(r => verdicts.get(r.batch) === 'PASS').length;
   const fail = pushed.filter(r => verdicts.get(r.batch) === 'FAIL').length;
   const rest = Object.entries(byResult).filter(([k]) => k !== 'pushed').map(([k, v]) => `${k} ${v}`).join(' · ');
-  return { attempts: atts.length, pushed: pushed.length, byResult, rereview: { pass, fail, pending: pushed.length - pass - fail },
-    line: `자동 수리 성공 ${pushed.length}/${atts.length} · 재리뷰 PASS ${pass} · FAIL ${fail} · 대기 ${pushed.length - pass - fail}${rest ? ` · ${rest}` : ''}` };
+  return { repairedPrs, attempts: atts.length, pushed: pushed.length, byResult, rereview: { pass, fail, pending: pushed.length - pass - fail },
+    line: `Elan repaired PRs ${repairedPrs} (pushed head with PASS) · repair launches pushed ${pushed.length}/${atts.length} · re-review PASS ${pass} · FAIL ${fail} · pending ${pushed.length - pass - fail}${rest ? ` · ${rest}` : ''}` };
 }

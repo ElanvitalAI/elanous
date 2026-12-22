@@ -17,7 +17,7 @@
 // 세 얼굴: 관측 = `elanous logs --category guardian.fuel` (state-stale · phase-failed · phase-probe-failed) ⊕
 //          `eln policy explain llm-accounts` («⚠ STALE») ⊕ `<state>/cases/incident.jsonl` / 판단 근거 = levels.state_max_age_min /
 //          수복과 인계 = RUN-DOCTOR diagnoses (`eln loop agent lint guardian` · the phase-failed line) → the ladder climbs to OP / 대표.
-import { validLlmPolicyEvent, type LlmStateEvent } from '../../resource-ledger/llm-policy-events.js';
+import { validLlmPolicyEvent, type LlmStateEvent, type LlmOverrideSet } from '../../resource-ledger/llm-policy-events.js';
 import { hqLlmStateSync } from '../remote-hand/hq-ledger.js';
 import type { IncidentIo } from '../incident/index.js';
 
@@ -96,10 +96,13 @@ export function resetStateWatchMemo(): void { consumerLast = 0; }
 
 /** The guardian snapshot travels as a ledger event, with its original observation time. Remote
  *  consumers treat a failed read as unknown, explain why, and retry through the HQ read memo. */
-export function readHqGuardianState(hqEln: string, read = hqLlmStateSync): { state: LlmStateEvent | null; warning: string | null } {
+export function readHqGuardianState(hqEln: string, read = hqLlmStateSync): { state: LlmStateEvent | null; overrides?: LlmOverrideSet[]; warning: string | null } {
   try {
     const row = read(hqEln);
     if (row === null) return { state: null, warning: null };
+    if (typeof row === 'object' && !Array.isArray(row) && 'state' in row && 'overrides' in row && Array.isArray(row.overrides) && row.overrides.every(o => o && o.event === 'llm-override' && o.op === 'set' && validLlmPolicyEvent(o)) && (row.state === null || (typeof row.state === 'object' && !Array.isArray(row.state) && (row.state as { event?: unknown }).event === 'llm-state' && validLlmPolicyEvent(row.state as Record<string, unknown>)))) {
+      return { state: row.state as LlmStateEvent | null, overrides: row.overrides as LlmOverrideSet[], warning: null };
+    }
     if (typeof row === 'object' && !Array.isArray(row) && 'event' in row &&
         row.event === 'llm-state' && validLlmPolicyEvent(row as Record<string, unknown>)) {
       return { state: row as LlmStateEvent, warning: null };

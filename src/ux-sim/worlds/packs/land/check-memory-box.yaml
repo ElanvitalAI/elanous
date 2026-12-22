@@ -1,0 +1,9 @@
+schema: 1
+world: land
+scenarios:
+  - id: CHECK-MEMORY-BOX-OVER
+    module: src/ux-sim/sim-world/land/check-memory-box.ts
+  - id: CHECK-MEMORY-BOX-SMALL-HOST
+    module: src/ux-sim/sim-world/land/check-memory-box.ts
+  - id: CHECK-MEMORY-BOX-NO-SCOPE
+    module: src/ux-sim/sim-world/land/check-memory-box.ts

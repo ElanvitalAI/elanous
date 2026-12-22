@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: LLM-KEY-ISSUER-CHECK-ALL-PROVIDERS
+    module: src/ux-sim/sim-world/supervisors/LLM-KEY-ISSUER-CHECK-ALL-PROVIDERS.ts

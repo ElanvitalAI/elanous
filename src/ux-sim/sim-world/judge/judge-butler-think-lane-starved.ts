@@ -31,20 +31,21 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       ctx.recorder.event('trigger.tick', { graphId, events });
       return events;
     }
+    const limit = deps.tickLimit!;
     try {
       if (judge.lane === 'reflex') return { ok: false, diff: 'Judge must retain think timeouts' };
-      for (let i = 0; i < 6; i++) {
+      for (let i = 0; i < limit; i++) {
         await fire('ordinary-' + i);
-        if (started[i] !== 'ordinary-' + i) return { ok: false, diff: 'Failed to fill six ordinary slots' };
+        if (started[i] !== 'ordinary-' + i) return { ok: false, diff: 'Failed to fill the ordinary slots' };
       }
       const events = await fire('judge-butler');
-      if (started[6] !== 'judge-butler' || !events.some(e => e.event === 'launched'))
-        return { ok: false, diff: 'Expected judge launch at 6/6, got ' + JSON.stringify(events) };
+      if (started[limit] !== 'judge-butler' || !events.some(e => e.event === 'launched'))
+        return { ok: false, diff: 'Expected judge launch at the full limit, got ' + JSON.stringify(events) };
       const overflow = await fire('overflow');
-      return started.length === 7 && overflow.some(e => e.event === 'deferred' &&
-        e.detail?.includes('run_concurrency.tick_spawn: 6/6 children'))
+      return started.length === limit + 1 && overflow.some(e => e.event === 'deferred' &&
+        e.detail?.includes(`run_concurrency.tick_spawn: ${limit}/${limit} children`))
         ? { ok: true }
-        : { ok: false, diff: 'Ordinary overflow must still defer at 6/6' };
+        : { ok: false, diff: 'Ordinary overflow must still defer at the full limit' };
     } finally {
       db.close();
     }

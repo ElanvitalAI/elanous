@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/FLEET-DESKTOP-STOP-CAPSULE": {
+      "expect": "green",
+      "reason": "Desktop Fleet screen sends one stop request via the official door and refreshes the row; finished is no-op and non-owner is refused.",
+      "greenSince": "FLEET-DESKTOP-STOP-CAPSULE"
+    }
+  }
+}

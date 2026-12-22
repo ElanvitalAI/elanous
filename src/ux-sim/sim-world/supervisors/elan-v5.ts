@@ -313,7 +313,7 @@ const S3 = async (seed: number, root: string): Promise<Verdict[]> => {
   const world1 = worldFromGuide(federationGuide(liveMap(text)));
   const board1 = SIGNAL_KINDS.map(k => signalRow(world1, `elan-${seed}`, k, `s${seed}`));
   // receptors: each supervisor reads the rows addressed to it
-  const responders = ['GUARDIAN', 'COS', 'RUN-DOCTOR', 'TRAIN-MANAGER', 'JUDGE-BUTLER'];
+  const responders = ['GUARDIAN', 'COS', 'RUN-DOCTOR', 'TRAIN-MANAGER', 'REVIEW-LOOP'];
   const answered = Object.fromEntries(responders.map(r => [r, board1.filter(b => b.to === r).length]));
   writeFileSync(join(root, 'board.jsonl'), board1.map(b => JSON.stringify(b)).join('\n') + '\n');
   // org change: 착지 A moves to LAND-STEWARD and the R&R map gains «연방 용량: A COS» → the NEXT wake follows (no elan change).
@@ -329,14 +329,14 @@ const S3 = async (seed: number, root: string): Promise<Verdict[]> => {
   const board0 = SIGNAL_KINDS.map(k => signalRow(worldFromGuide(federationGuide(liveMap(orphanText))), `elan-${seed}`, k, `s${seed}`));
   const firstClass1 = board0.filter(b => b.firstClass);
   return [
-    v('S3.a', '세계 안내 질의 → 정규화 세계 모델 → 신호 주인(엘란 코드에 주소 0)', own(board1, 'need-resource').to === 'GUARDIAN' && own(board1, 'pr-ready').to === 'TRAIN-MANAGER' && own(board1, 'evidence').to === 'JUDGE-BUTLER' && own(board1, 'health').to === 'RUN-DOCTOR',
+    v('S3.a', '세계 안내 질의 → 정규화 세계 모델 → 신호 주인(엘란 코드에 주소 0)', own(board1, 'need-resource').to === 'GUARDIAN' && own(board1, 'pr-ready').to === 'TRAIN-MANAGER' && own(board1, 'evidence').to === 'REVIEW-LOOP' && own(board1, 'health').to === 'RUN-DOCTOR',
       'proto', '넥서스 «세계 안내» 질의 API(world-guide/1 · 주인 수호자) + 신호→R&R 도메인 표 YAML(M)', '', `owners ${board1.map(b => `${b.signal}→${b.to}`).join(' ')}`),
     v('S3.b', '주인 해석의 원천 = 실제 R&R 지도(liaison-map rnr · A 하나)', accountableOf(liveMap(text).rnr, '머신 관리') === 'GUARDIAN', 'now', '', 'R&R 도메인 이름이 한국어 자유 문자열(신호 어휘와 직접 매칭 불가 → 표 필요)', 'accountableOf(머신 관리)'),
     v('S3.c', '용량 신호 → COS 가 받는다', own(board1, 'capacity').to === 'COS', 'partial', 'liaison-map rnr 에 «연방 용량» 도메인(A COS) 한 줄(S)', 'COS 용량 결정은 steward-mail 스레드에만 있고 R&R 도메인이 없음',
       `capacity → ${own(board1, 'capacity').to}${own(board1, 'capacity').firstClass ? ' (first-class)' : ''}`),
     v('S3.d', '조직 줄을 바꾸면 다음 깨움부터 주인이 바뀜', own(board2, 'pr-ready').to === 'LAND-STEWARD' && own(board2, 'capacity').to === 'COS' && !own(board2, 'capacity').firstClass, 'partial',
       '깨움마다 안내 재질의(캐시 60초 존중)(S)', '', `pr-ready ${own(board1, 'pr-ready').to}→${own(board2, 'pr-ready').to} · capacity ${own(board1, 'capacity').to}→${own(board2, 'capacity').to}`),
-    v('S3.e', '주인 없는 신호 = OP 일급 사건 1 · 나머지는 각 감독자가 수용', firstClass1.length === 1 && firstClass1[0]!.to === 'OP' && answered.GUARDIAN === 1 && answered['RUN-DOCTOR'] === 1 && answered['TRAIN-MANAGER'] === 1 && answered['JUDGE-BUTLER'] === 1,
+    v('S3.e', '주인 없는 신호 = OP 일급 사건 1 · 나머지는 각 감독자가 수용', firstClass1.length === 1 && firstClass1[0]!.to === 'OP' && answered.GUARDIAN === 1 && answered['RUN-DOCTOR'] === 1 && answered['TRAIN-MANAGER'] === 1 && answered['REVIEW-LOOP'] === 1,
       'proto', '상태판 신호 줄 + 감독자 수용체(구독) 배선(M)', '', `first-class ${firstClass1.map(b => b.signal).join(',')} · answered ${JSON.stringify(answered)}`),
   ];
 };
@@ -621,7 +621,7 @@ const S13 = async (seed: number, root: string): Promise<Verdict[]> => {
   const bound = registry.listWorkers().filter(w => w.parent === `colony-${seed}`).length;
   const world = worldFromGuide(federationGuide(liveMap()));
   const signals = parts.map(id => signalRow(world, id, 'evidence', 'part-done'));
-  const joined = signals.length === 3 && signals.every(s => s.to === 'JUDGE-BUTLER');
+  const joined = signals.length === 3 && signals.every(s => s.to === 'REVIEW-LOOP');
   for (const id of [...parts, `colony-${seed}`]) registry.deleteWorker(id);
   const left = registry.listWorkers().length;
   registry.close();

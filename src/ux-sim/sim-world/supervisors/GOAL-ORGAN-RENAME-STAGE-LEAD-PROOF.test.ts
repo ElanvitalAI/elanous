@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { MsgStore, canonicalMessageAddress } from '../../../msg/msg-store.js';
@@ -60,7 +60,7 @@ test('stage leads share mail, installed bodies, authority and historical pull li
 const legacy = 'REVIEW-LOOP';
 const lead = 'JUDGE-LEAD';
 for (const address of [legacy, lead]) {
-  test(`live prescription via ${address} requests evidence and closes the row`, () => {
+  test(`live prescription addressed to ${address} is executed once by the canonical lead`, () => {
     const root = mkdtempSync(join(tmpdir(), 'lead-rx-'));
     try {
       const now = new Date('2026-12-17T05:00:00Z');
@@ -71,7 +71,14 @@ for (const address of [legacy, lead]) {
       const id = 'tc:stage-jam:judge:judge-queue-jam@2026-12-17T04:10:00.000Z';
       appendRx(file, [rxRow({ id, actor: address, elan: 'TC', kpi: 'judge_queue_median_wait', symptom: 'jam', door: 'judge',
         due: '2026-12-17T06:00:00.000Z', verify: 'judge_queue_median_wait measured', succession: ['COS', 'OP'] }, now, loadElanLedgerPolicy())]);
-      expect(liveSubRxTick(root, address, now).result?.pulled.map(p => [p.rx, p.lever])).toEqual([[id, 'judge-evidence-rerequest']]);
+      // #49258: aliases route mail; only the canonical actor executes its TC prescription.
+      if (address !== legacy) {
+        const pending = readRx(file);
+        expect(liveSubRxTick(root, address, now)).toEqual({ result: null, why: null });
+        expect(readRx(file)).toEqual(pending);
+        expect(existsSync(leverLogPath(root, legacy))).toBe(false);
+      }
+      expect(liveSubRxTick(root, legacy, now).result?.pulled.map(p => [p.rx, p.lever])).toEqual([[id, 'judge-evidence-rerequest']]);
       expect(readRx(file).map(r => r.status)).toEqual(['done']);
       expect(readFileSync(file, 'utf8')).not.toContain('-LEAD');
       expect(readFileSync(join(root, 'elan', 'rx-levers', 'REVIEW-LOOP.jsonl'), 'utf8')).not.toContain('-LEAD');

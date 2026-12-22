@@ -72,12 +72,12 @@ const runGraph: typeof runGraphActual = (path, options = {}) => {
           return { ...result, stdout: JSON.stringify(output) };
         } catch { /* Preserve malformed fixture output so the graph still fails closed. */ }
       }
-      // DESKTOP-WIN-SIGN-RAIL: historical fixtures have no Windows signing host; default desktop-win-sign to its unsigned_fallback (partial) route unless the fixture explicitly returns signed: true.
+      // DESKTOP-WIN-SIGN-RAIL: historical fixtures have no Windows signing host; default desktop-win-sign to its skip_windows (partial) route unless the fixture explicitly returns signed: true.
       if (context?.graphId === 'release-loop' && context.nodeId === 'desktop-win-sign' && result.exitCode === 0) {
         try {
           const output = JSON.parse(result.stdout) as Record<string, unknown>;
           if (output.outcome === 'ok' && output.signed !== true) {
-            return { ...result, stdout: JSON.stringify({ ...output, outcome: 'partial', signed: false, fallback: 'unsigned_fallback' }) + '\n' };
+            return { ...result, stdout: JSON.stringify({ ...output, outcome: 'partial', signed: false, fallback: 'skip_windows' }) + '\n' };
           }
         } catch { /* Preserve malformed fixture output so the graph still fails closed. */ }
       }
@@ -311,7 +311,7 @@ test('mac-smoke fail and error are warning-only: the graph continues to pwa and 
         stdout: JSON.stringify(body.includes('mac-smoke-node.ts') ? { outcome, verdict: 'fail', summary: '측정 불가' } : { outcome: 'ok', verdict: 'pass', summary: 'fake' }) + '\n', stderr: '',
       }) } });
       expect(state.status).toBe('done');
-      expect(state.path).toEqual(['traffic-prep', 'cut-branch', 'gate-image-prebuild', 'readiness-countdown', 'traffic-cut-start', 'cutoff', 'pre-gate-join', 'cloud-approval-check', 'cloud-join', 'pod-reuse-prep', 'gate', 'cloud-leave-ok', 'gate-cutover-switch', 'receipt-audit', 'traffic-gate-passed', 'pre-prepare-join', 'prepare', 'upgrade', 'tui', 'docs', 'known-issues', 'notes-check', 'auto-approve', 'publish', 'npm-publish', 'traffic-npm-published', 'release-post-publish-join', 'verify', 'desktop-build', 'desktop-win-sign', 'desktop-assets-upload', 'desktop-feed-release', 'traffic-verify-complete', 'pwa-formal-update', 'vault-note', 'release-story', 'ops-upgrade', 'release-showcase', 'done']);
+      expect(state.path).toEqual(['traffic-prep', 'cut-branch', 'gate-image-prebuild', 'readiness-countdown', 'traffic-cut-start', 'cutoff', 'pre-gate-join', 'cloud-approval-check', 'cloud-join', 'pod-reuse-prep', 'gate', 'cloud-leave-ok', 'gate-cutover-switch', 'receipt-audit', 'traffic-gate-passed', 'pre-prepare-join', 'prepare', 'upgrade', 'tui', 'docs', 'known-issues', 'notes-check', 'auto-approve', 'publish', 'npm-publish', 'traffic-npm-published', 'release-post-publish-join', 'verify', 'desktop-build', 'desktop-win-sign', 'desktop-assets-upload', 'desktop-feed-release', 'traffic-verify-complete', 'pwa-formal-update', 'vault-note', 'release-story', 'ops-upgrade', 'release-showcase', 'desktop-win-verdict', 'done']);
     } finally { rmSync(root, { recursive: true, force: true }); }
   }
 });
@@ -494,7 +494,7 @@ test('ops-upgrade runs after verify and a failed host does not undo publication 
   expect(graph.nodes.find((node) => node.node_id === 'pwa-formal-update')).toMatchObject({ kind: 'gate', recipe: 'cmd:pwa-formal-update' });
   expect(graph.edges.find((edge) => edge.from === 'pwa-formal-update')?.map).toEqual({ ok: 'vault-note', fail: 'traffic-failed-restore', error: 'traffic-failed-restore' });
   expect(graph.edges.find((edge) => edge.from === 'ops-upgrade')?.map).toEqual({ ok: 'release-showcase', fail: 'release-showcase', error: 'release-showcase' });
-  expect(graph.edges.find((edge) => edge.from === 'release-showcase')?.map).toEqual({ ok: 'done', fail: 'done', error: 'done' });
+  expect(graph.edges.find((edge) => edge.from === 'release-showcase')?.map).toEqual({ ok: 'desktop-win-verdict', fail: 'desktop-win-verdict', error: 'desktop-win-verdict' });
   expect(recipes['ops-upgrade']).toEqual({ command: 'bun scripts/release-loop/ops-upgrade-node.ts', timeout_ms: 1_200_000 });
   const root = mkdtempSync(join(tmpdir(), 'release-ops-failed-'));
   try {
@@ -505,7 +505,7 @@ test('ops-upgrade runs after verify and a failed host does not undo publication 
         : { outcome: 'ok', verdict: 'pass', summary: 'fake' }) + '\n', stderr: '',
     }) } });
     expect(state.status).toBe('done');
-    expect(state.path.slice(-16)).toEqual(['publish', 'npm-publish', 'traffic-npm-published', 'release-post-publish-join', 'verify', 'desktop-build', 'desktop-win-sign', 'desktop-assets-upload', 'desktop-feed-release', 'traffic-verify-complete', 'pwa-formal-update', 'vault-note', 'release-story', 'ops-upgrade', 'release-showcase', 'done']);
+    expect(state.path.slice(-17)).toEqual(['publish', 'npm-publish', 'traffic-npm-published', 'release-post-publish-join', 'verify', 'desktop-build', 'desktop-win-sign', 'desktop-assets-upload', 'desktop-feed-release', 'traffic-verify-complete', 'pwa-formal-update', 'vault-note', 'release-story', 'ops-upgrade', 'release-showcase', 'desktop-win-verdict', 'done']);
     expect(state.fanOuts?.['traffic-npm-published:ok']?.branches['version-dev-bump']).toMatchObject({ status: 'done' });
     expect(JSON.parse(String(state.nodes.find((node) => node.nodeId === 'ops-upgrade')?.output))).toMatchObject({ outcome: 'fail', hosts: [{ host: 'msb1', ok: false }] });
   } finally { rmSync(root, { recursive: true, force: true }); }
@@ -602,7 +602,7 @@ test('release story follows vault note and every outcome continues to ops upgrad
         stdout: JSON.stringify(body.includes('release-story/draft.ts') ? { outcome, verdict: outcome === 'ok' ? 'pass' : 'fail', summary: 'injected story result' } : { outcome: 'ok', verdict: 'pass' }) + '\n', stderr: '',
       }) } });
       expect(state.status).toBe('done');
-      expect(state.path.slice(-5)).toEqual(['vault-note', 'release-story', 'ops-upgrade', 'release-showcase', 'done']);
+      expect(state.path.slice(-6)).toEqual(['vault-note', 'release-story', 'ops-upgrade', 'release-showcase', 'desktop-win-verdict', 'done']);
     } finally { rmSync(root, { recursive: true, force: true }); }
   }
 });
@@ -639,7 +639,7 @@ test('0.2.14 published graph executes the real story recipe into the isolated re
     for (let i = 0; i < 2; i++) {
       const state = await runGraph(graphPath, { input: { version, previousVersion: '0.2.13' }, deps: { root, runBash } });
       expect(state.status).toBe('done');
-      expect(state.path.slice(-5)).toEqual(['vault-note', 'release-story', 'ops-upgrade', 'release-showcase', 'done']);
+      expect(state.path.slice(-6)).toEqual(['vault-note', 'release-story', 'ops-upgrade', 'release-showcase', 'desktop-win-verdict', 'done']);
       expect(JSON.parse(String(state.nodes.find((node) => node.nodeId === 'release-story')?.output))).toMatchObject({ outcome: 'ok', status: 'drafted' });
     }
     const announcement = readFileSync(join(story, 'announcement.md'), 'utf8');
@@ -679,7 +679,7 @@ test('graph recipes carry fail notices and measured long-node timeouts', () => {
     ['gate', 4], ['cloud-leave-ok', 4], ['cloud-leave-fail', 4], ['cloud-leave-error', 4], ['cloud-leave-join-fail', 4],
     ['gate-cutover-switch', 4], ['emergency-switch', 4], ['receipt-audit', 3], ['residual-run', 3], ['receipt-audit-recheck', 3], ['gate-triage', 3],
   ]);
-  expect(graph.nodes.filter((node) => notifyOnValues(node.notify).length > 0 && notifyOnValues(node.notify).every((value) => value === 'fail')).map((node) => node.node_id)).toEqual(['gate', 'pwa', 'prepare', 'pwa-formal-update']);
+  expect(graph.nodes.filter((node) => notifyOnValues(node.notify).length > 0 && notifyOnValues(node.notify).every((value) => value === 'fail')).map((node) => node.node_id)).toEqual(['gate', 'pwa', 'prepare', 'pwa-formal-update', 'desktop-win-verdict']);
   expect(recipes.gate?.timeout_ms).toBe(14_400_000);
   expect(recipes.pwa?.timeout_ms).toBe(1_800_000);
   expect(recipes['pwa-formal-update']?.timeout_ms).toBe(1_800_000);
@@ -1080,7 +1080,7 @@ describe('RELEASE-GRAPH-SELFHEAL: TDD 무대: 같은 production graph runner를 
   const graphPath = join(import.meta.dir, '../../graphs/release/release-loop.yaml');
   const fullPassPath = ['traffic-prep', 'cut-branch', 'gate-image-prebuild', 'readiness-countdown', 'traffic-cut-start', 'cutoff', 'pre-gate-join', 'cloud-approval-check', 'cloud-join', 'pod-reuse-prep', 'gate', 'cloud-leave-ok', 'gate-cutover-switch', 'receipt-audit', 'traffic-gate-passed',
     'pre-prepare-join', 'prepare', 'upgrade', 'tui', 'docs', 'known-issues', 'notes-check', 'auto-approve', 'publish',
-    'npm-publish', 'traffic-npm-published', 'release-post-publish-join', 'verify', 'desktop-build', 'desktop-win-sign', 'desktop-assets-upload', 'desktop-feed-release', 'traffic-verify-complete', 'pwa-formal-update', 'vault-note', 'release-story', 'ops-upgrade', 'release-showcase', 'done'];
+    'npm-publish', 'traffic-npm-published', 'release-post-publish-join', 'verify', 'desktop-build', 'desktop-win-sign', 'desktop-assets-upload', 'desktop-feed-release', 'traffic-verify-complete', 'pwa-formal-update', 'vault-note', 'release-story', 'ops-upgrade', 'release-showcase', 'desktop-win-verdict', 'done'];
 
   function loadGraph() {
     return yaml(readFileSync(graphPath, 'utf8')) as {
@@ -1211,10 +1211,10 @@ test('approval resumes through publish, docs land, verify and dev bump with fake
     decideGraphApproval(first.graphId, first.runId, 'approved', 'fake-approver', root);
     const resumed = await runGraph(graph, { resumeRunId: first.runId, deps: { root, runBash: fake } });
     expect(resumed.status).toBe('done');
-    expect(resumed.path.slice(-17)).toEqual(['approve-publish', 'publish', 'npm-publish', 'traffic-npm-published', 'release-post-publish-join', 'verify', 'desktop-build', 'desktop-win-sign', 'desktop-assets-upload', 'desktop-feed-release', 'traffic-verify-complete', 'pwa-formal-update', 'vault-note', 'release-story', 'ops-upgrade', 'release-showcase', 'done']);
-    // Source: the release-loop route adds one Showcase command after the existing 40 commands.
-    expect(commands).toHaveLength(41);
-    expect(commands.at(-1)).toContain("release-showcase.ts");
+    expect(resumed.path.slice(-18)).toEqual(['approve-publish', 'publish', 'npm-publish', 'traffic-npm-published', 'release-post-publish-join', 'verify', 'desktop-build', 'desktop-win-sign', 'desktop-assets-upload', 'desktop-feed-release', 'traffic-verify-complete', 'pwa-formal-update', 'vault-note', 'release-story', 'ops-upgrade', 'release-showcase', 'desktop-win-verdict', 'done']);
+    // Source: the release-loop route adds the Showcase and Windows verdict commands after the existing 40 commands.
+    expect(commands).toHaveLength(42);
+    expect(commands.at(-2)).toContain("release-showcase.ts");
     expect(commands.some((command) => command.includes('publish-node.ts'))).toBe(true);
     expect(commands.some((command) => command.includes('npm-publish-node.ts'))).toBe(true);
     expect(commands.some((command) => command.includes('version-node.ts dev-bump'))).toBe(true);
@@ -1322,7 +1322,7 @@ if (tool === 'git') {
       }
       // Desktop build/upload/feed (RELEASE-DESKTOP-ASSETS-IN-GRAPH) run electron-builder and cloud uploads; their own tests cover them.
       if (body.includes('desktop-build-node.ts') || body.includes('desktop-assets-upload-node.ts') || body.includes('desktop-feed-release-node.ts')) {
-        return { exitCode: 0, stdout: JSON.stringify({ outcome: 'ok', verdict: 'pass', summary: 'isolated desktop release fixture' }) + '\n', stderr: '' };
+        return { exitCode: 0, stdout: JSON.stringify({ outcome: 'ok', verdict: 'pass', signed: true, summary: 'isolated desktop release fixture' }) + '\n', stderr: '' };
       }
       if (body.includes('node-verdict.ts') || body.includes('gate-node.ts') || body.includes('gate-file-receipt-audit-node.ts') || body.includes('export-check-node.ts') || body.includes('pwa-formal-update-node.ts')) {
         return { exitCode: 0, stdout: JSON.stringify({ outcome: 'ok', verdict: 'pass', summary: 'isolated costly check' }) + '\n', stderr: '' };

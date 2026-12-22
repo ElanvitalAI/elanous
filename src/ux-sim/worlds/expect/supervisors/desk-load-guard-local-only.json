@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-DESK-LOAD-GUARD-LOCAL-ONLY-PROOF": {
+      "expect": "green",
+      "reason": "At HQ load 60 remote facts launch and the waiting cell is signed; work that runs on HQ stays held.",
+      "greenSince": "2026-12-22 DESK-LOAD-GUARD-LOCAL-ONLY"
+    },
+    "supervisors/GOAL-DESK-LOAD-GUARD-LOCAL-ONLY-PROOF-COLLECT": {
+      "expect": "green",
+      "reason": "A finished remote run is collected at HQ load 60; a lane that offers HQ itself is held.",
+      "greenSince": "2026-12-22 DESK-LOAD-GUARD-LOCAL-ONLY"
+    }
+  }
+}

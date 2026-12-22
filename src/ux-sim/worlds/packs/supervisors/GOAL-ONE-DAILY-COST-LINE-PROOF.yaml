@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-ONE-DAILY-COST-LINE-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-ONE-DAILY-COST-LINE-PROOF.ts }

@@ -45,7 +45,10 @@ function deps(s: string, w: World, posts: string[], o: Partial<LandDeps> = {}): 
   };
 }
 const lines: string[] = [];
-const ports = (s: string) => ({ memory: fileMemory(s), channel: (l: string) => { lines.push(l); } });
+// KPI-COUNT-DEFINITIONS (#43969): lands/h is counted from main's first-parent «(#N)» log — the scene's main has no lands in its hour
+// (an empty log), never the real checkout's history.
+const emptyMainLog = () => ({ status: 0, stdout: '', stderr: '' });
+const ports = (s: string) => ({ memory: fileMemory(s), channel: (l: string) => { lines.push(l); }, runLandGit: emptyMainLog });
 
 describe('seed A — 11-27 08:4x queue (the stopgap runner list)', () => {
   const w: World = {
@@ -121,7 +124,9 @@ describe('seed C — KPI breach line (signal diet)', () => {
     fileMemory(s).setLevel('shadow', 'TC', 'sim');
     const r4 = await stewardTick(deps(s, w, posts, { now: () => new Date(NOW.getTime() + 70 * 60_000) }), ports(s), cards);
     expect([r4.level, lines.length]).toEqual(['shadow', 5]);
-    expect(() => fileMemory(s).setLevel('off', 'UX', 'x')).toThrow(/only TC\/OP\/CLAUDE-OP may/u);
+    // SEAT-RENAME-DIRECTOR (#48126): the DIRECTOR seat joined the seats that may change the level · any other seat is refused by name
+    expect(() => fileMemory(s).setLevel('off', 'UX', 'x')).toThrow(/^only .+ may change the land-steward level \(got UX\)$/u);
+    expect(() => fileMemory(s).setLevel('shadow', 'DIRECTOR', 'sim')).not.toThrow();
   });
 });
 

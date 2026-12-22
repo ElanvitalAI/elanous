@@ -16,7 +16,7 @@ export async function podSpawnWithSiWarm(base: PodSpawnOptions,
   try { configEnabled = base.warmReuseConfig?.()?.ta === true; }
   catch { /* An unreadable config must not open the warm transport. */ }
   if (env.ELANOUS_SI_WARM_REUSE !== '1' && !configEnabled) return podSelfImplementSpawn(base);
-  const hooks = adapter ?? await import('./pod-si-warm-host.js').then(({ acquireSiWarmChild, postprocessSiWarmChild }) => ({
+  const hooks: NonNullable<typeof adapter> = adapter ?? await import('./pod-si-warm-host.js').then(({ acquireSiWarmChild, postprocessSiWarmChild }) => ({
     acquire: acquireSiWarmChild,
     postprocess: postprocessSiWarmChild,
   }));

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LLM-KEY-ISSUER-CHECK-ALL-PROVIDERS": {
+      "expect": "green",
+      "reason": "Drives the shipped OpenAI, Anthropic and Gemini request paths, picked by name and from the config, with only the network faked. RED when a key in another company's format is offered or sent, and when the company's own key stops working.",
+      "greenSince": "2026-12-22 LLM-KEY-ISSUER-CHECK-ALL-PROVIDERS"
+    }
+  }
+}

@@ -18,6 +18,15 @@ capacity_knobs:
     integer: true
     default: land-checks-remote.yaml capacity.min_free_cores
     means: ncpu − load1 below this = busy for capacity ranking.
+  # BUSY-CORES-NOT-LOAD (0.4.25 P0 · 12-22 20:02): two workers read load 11.0 and 6.1 of 8 while 2.7 and 2.9 cores were in use, so
+  # placement left them out as overloaded. 1 = every reader of load1 gets the cores in use instead (disk waits count as use) ·
+  # no fresh reading = the load average, as before · the RAM and disk lines do not change.
+  cpu_by_use:
+    min: 0
+    max: 1
+    integer: true
+    default: 0 (the load average)
+    means: judge this host by the cores in use, not by its load average. Turn on one host first and watch its free RAM.
   mem_reserve_gb:
     min: 2
     max: 128

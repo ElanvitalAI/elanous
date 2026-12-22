@@ -386,6 +386,12 @@ export function deriveHostsFromWorldLedger(opts: DeriveWorldHostsOptions): HostR
   const worldByName = new Map((facts?.hosts ?? []).map((h) => [h.host.toLowerCase(), h]));
   const elsUrls = readWorldElsBaseUrls(opts);
   const retiredNames = new Set((facts?.retiredHosts ?? []).map((h) => h.host.toLowerCase()));
+  const seatHosts = new Set<string>();
+  try {
+    const config = parseWorkspaceConfig(readFileSync(fedPath, 'utf8'), fedPath).config;
+    for (const seat of Object.values(config?.seats ?? {})) if (seat.tab !== false) seatHosts.add(seat.host.toLowerCase());
+  } catch { /* An unreadable declaration is not evidence of a seat. */ }
+  const hasEls = (key: string) => worldByName.get(key)?.tags?.includes('role:els') || elsUrls.has(key) || seatHosts.has(key);
   const noElsUrlHosts = new Set<string>();
   const notAPeer = (name: string): boolean => {
     const key = name.toLowerCase();
@@ -397,7 +403,7 @@ export function deriveHostsFromWorldLedger(opts: DeriveWorldHostsOptions): HostR
     // «aws2: cannot derive tailnet baseUrl» — aws2 is a live world host (gate·review·hand · codex mirror) declared in
     // federation.yaml only for ssh, and it runs no els (rail els-refresh: no-service). The world ledger says who is an els
     // peer: `role:els` or an elsBaseUrl. A host it gives neither is not an els peer, so a missing URL is not an error.
-    if (w.tags?.includes('role:els') || elsUrls.has(key)) return false;
+    if (hasEls(key)) return false;
     noElsUrlHosts.add(key);
     return true;
   };
@@ -421,6 +427,7 @@ export function deriveHostsFromWorldLedger(opts: DeriveWorldHostsOptions): HostR
   const pushHost = (host: FederatedHost) => {
     const key = host.name.toLowerCase();
     if (seen.has(key) || retired.has(key) || selfNames.has(key)) return;
+    if (facts && worldByName.has(key) && !hasEls(key)) { noElsUrlHosts.add(key); return; }
     seen.add(key);
     hosts.push(host);
   };
@@ -434,6 +441,7 @@ export function deriveHostsFromWorldLedger(opts: DeriveWorldHostsOptions): HostR
   for (const fact of facts?.hosts ?? []) {
     const key = fact.host.toLowerCase();
     if (retired.has(key) || seen.has(key) || selfNames.has(key)) continue;
+    if (!hasEls(key)) { noElsUrlHosts.add(key); continue; }
     const peer = fact.preemptible && fact.roles.includes('hand') && fact.spotProfile?.tailnetIp;
     const rawElsUrl = elsUrls.get(key);
     if (!rawElsUrl && peer && /^[0-9.]+$/.test(peer) && isTailnetOrLoopback(peer) && peer.startsWith('100.')) {
@@ -445,7 +453,7 @@ export function deriveHostsFromWorldLedger(opts: DeriveWorldHostsOptions): HostR
     }
     const candidateUrl = rawElsUrl
       ? tailnetOrigin(rawElsUrl)
-      : fact.tags?.includes('role:els') && domain
+      : hasEls(key) && domain
         ? tailnetOrigin(`http://${fact.host}.${domain}:${port}`)
         : undefined;
     if (!candidateUrl) {

@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-SPOT-SINGLE-VOLUME-DATA-DISK-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-SPOT-SINGLE-VOLUME-DATA-DISK-PROOF.ts }

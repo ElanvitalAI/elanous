@@ -15,7 +15,7 @@ const fail = (reason: string, diff: string): SimWorldScenarioOutcome => ({ ok: f
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'RAIL-GCP1-RC-NONZERO',
-  title: 'Rail names the failed update-all step, then the next regular tick finishes rc=0',
+  title: 'Rail ledger names the failed update-all step without failing the window, then the next regular tick finishes rc=0',
   async run(ctx) {
     const root = join(ctx.universeRoot, `rail-${ctx.engine}-${ctx.seed}`);
     mkdirSync(root, { recursive: true });
@@ -40,20 +40,23 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       return { stdout: `${JSON.stringify(result)}\n`, stderr: '', exitCode: 0 };
     } } as never;
 
+    const expected = ['fetch', 'install', 'trigger-register', 'ledger-rc', 'update-all', 'els-restart', 'all-hosts'];
+    // Graph rule (graphs/ops/rail.yaml, update-all edge): ledger-rc already verified the install, so a failed update-all
+    // does not fail the rail — the step ledger keeps its rc=1 and the window still finishes (els-restart → done).
     const first = await runGraph(GRAPH, { quiet: true, deps });
     const marker = join(root, 'ops-graphs/rail.done');
-    if (first.status !== 'failed' || existsSync(marker) || incidents.length !== 1
-      || incidents[0]?.owner !== 'RELEASE-ROCKET'
-      || !incidents[0].detail.includes('update-all(fail rc=1)'))
-      return fail('failed tick', JSON.stringify({ status: first.status, marker: existsSync(marker), incidents }));
+    const ledgerRows = (): Array<{ runId: string; nodeId: string; rc: number; event?: string }> =>
+      readFileSync(join(root, 'ops-graphs/rail.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line) as { runId: string; nodeId: string; rc: number; event?: string });
+    const firstUpdateAll = ledgerRows().find(row => row.runId === first.runId && row.nodeId === expected[4]);
+    if (first.status !== 'done' || !existsSync(marker) || incidents.length !== 0 || firstUpdateAll?.rc !== 1)
+      return fail('failed tick', JSON.stringify({ status: first.status, marker: existsSync(marker), incidents, firstUpdateAll }));
     tick = 2;
     const second = await runGraph(GRAPH, { quiet: true, deps });
-    const rows = readFileSync(join(root, 'ops-graphs/rail.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line) as { runId: string; nodeId: string; rc: number; event?: string });
+    const rows = ledgerRows();
     const secondRows = rows.filter(row => row.runId === second.runId);
-    const expected = ['fetch', 'install', 'trigger-register', 'ledger-rc', 'update-all', 'els-restart'];
     const secondCalls = calls.filter(call => call.tick === 2).map(call => call.node);
     if (second.status !== 'done' || !existsSync(marker)
-      || existsSync(join(root, 'ops-graphs/locks/rail')) || incidents.length !== 1
+      || existsSync(join(root, 'ops-graphs/locks/rail')) || incidents.length !== 0
       || JSON.stringify(secondCalls) !== JSON.stringify(expected)
       || secondRows.find(row => row.nodeId === expected[4])?.rc !== 0
       || !secondRows.some(row => row.rc === 0 && row.event === 'done'))

@@ -3,6 +3,7 @@
 // local host or a failing majority of remotes leaves the run failed, so the rail door
 // restores the previous pin; a failing remote minority is isolated (rail-ledger-cli
 // worldInstallVerdict · RAIL-INSTALL-FAIL-NO-REASON).
+import { PWA_BUILD_MARKER } from '../../cli/pwa-build.js';
 import { execFile } from 'node:child_process';
 import { homedir } from 'node:os';
 import { promisify } from 'node:util';
@@ -10,7 +11,9 @@ import type { HostFact, ResourceFacts } from '../resource-facts/types.js';
 import type { HostInstallCall, HostInstallOutcome } from './rail-desired.js';
 
 /** `transportRc` = ssh's own exit code (255 · the host did not answer) — set only by the ssh transport, never parsed from text. */
-export type RailInstallOutcome = HostInstallOutcome & { readonly patchPath?: string; readonly transportRc?: number };
+export type RailInstallOutcome = HostInstallOutcome & { readonly patchPath?: string; readonly transportRc?: number;
+  /** The commit the host's web screen was built from · null = no readable marker. */
+  readonly screenSha?: string | null };
 
 /** One device step that failed: the step's exit code and whether ssh carried it (rc 255 over ssh = transport, not the step). */
 class RailStepError extends Error {
@@ -110,13 +113,16 @@ export function createRailInstallDevice(localHost: string, pinRepo: string | und
       if (boundary) return boundary.run(host, argv, timeout);
       try {
         if (host === localHost) return (await exec(bin, args, { cwd: homedir(), timeout })).stdout;
-        return (await exec(transport.sshCommand ?? 'ssh', ['-n', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', '--', host,
+        return (await exec(transport.sshCommand ?? 'ssh', ['-n', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10',
+          // RAIL-LEFT-HOSTS: a host that stops answering in the middle of a step leaves this rail in 30 s, not at the step's 800 s limit.
+          '-o', 'ServerAliveInterval=10', '-o', 'ServerAliveCountMax=3', '--', host,
           remoteStepScript(argv)], { timeout })).stdout;
       } catch (error) {
         // execFile includes argv in errors. Keep origin and environment values out of receipts.
         const code = (error as { code?: string | number; signal?: string }).code
           ?? (error as { signal?: string }).signal ?? 'unknown error';
-        throw new RailStepError(`${bin === 'env' ? 'self-update' : bin} failed (${code})`, code, host !== localHost);
+        const printed = bin === 'env' ? String((error as { stdout?: unknown }).stdout ?? '') + String((error as { stderr?: unknown }).stderr ?? '') : '';
+        throw new RailStepError(`${bin === 'env' ? 'self-update' : bin} failed (${code})${printed.includes('PWA 빌드 실패') ? ' · the web screen did not build' : ''}`, code, host !== localHost);
       }
     };
     let patchPath: string | undefined;
@@ -128,7 +134,10 @@ export function createRailInstallDevice(localHost: string, pinRepo: string | und
         await run(['git', 'clone', '--no-checkout', '--filter=blob:none', '--', url, checkout], 180_000);
       } else {
         try { patchPath = await preserveDirtyRailCheckout(run, checkout); }
-        catch { throw new Error('rail dirty checkout preservation failed; save its changes and retry'); }
+        catch (error) {
+          if (error instanceof RailStepError && error.viaSsh && error.code === 255) throw error; // the host went away, not the checkout
+          throw new Error('rail dirty checkout preservation failed; save its changes and retry');
+        }
       }
       await run(['git', '-C', checkout, 'fetch', '--', url, 'main'], 180_000);
       await run(['git', '-C', checkout, 'checkout', '--detach', sha], 120_000);
@@ -147,7 +156,10 @@ export function createRailInstallDevice(localHost: string, pinRepo: string | und
       if (!verified && installedSha && /^[a-f0-9]{40}$/iu.test(installedSha)) {
         verified = await run(['git', '-C', checkout, 'merge-base', '--is-ancestor', sha, installedSha]).then(() => true, () => false);
       }
-      return { ok: verified, installedSha, ...(patchPath ? { patchPath } : {}), ...(verified ? {} : { detail: 'installed SHA mismatch' }) };
+      // The updater installs with the web screen it already had when the new one does not build, and still ends rc 0.
+      const marker = verified ? await run(['cat', `${checkout}/apps/pwa/out/${PWA_BUILD_MARKER}`]).catch(() => '') : '';
+      const screenSha = /"commit":\s*"([0-9a-f]{40})"/u.exec(marker)?.[1] ?? null;
+      return { ok: verified, installedSha, ...(verified ? { screenSha } : {}), ...(patchPath ? { patchPath } : {}), ...(verified ? {} : { detail: 'installed SHA mismatch' }) };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       const transport = error instanceof RailStepError && error.viaSsh && error.code === 255;

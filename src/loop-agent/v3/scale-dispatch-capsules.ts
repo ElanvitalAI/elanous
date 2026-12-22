@@ -20,7 +20,7 @@ export function withReviewSlots(runner: CapsuleDoorRunner, slots: import('../../
 /** The repo a capsule door runs in (cwd ⊕ GH_REPO) — the land repo the in-tick review uses · {} = unresolved (fail-open: as before). */
 export function capsuleRepoContext(): { cwd?: string; env?: Record<string, string> } {
   try {
-    const { resolveLandRepo } = require('../../cli/land-graph-cli.js') as typeof import('../../cli/land-graph-cli.js');
+    const { resolveLandRepo } = require('../../land-graph/land-repo.js') as typeof import('../../land-graph/land-repo.js'); // not the land CLI: the desk reads this every pass
     const { HQ_REPO_DIR } = require('../../release-loop/green-triage.js') as typeof import('../../release-loop/green-triage.js');
     const repo = resolveLandRepo({ defaultRoot: HQ_REPO_DIR });
     return { ...(repo.root ? { cwd: repo.root } : {}), ...(repo.slug ? { env: { GH_REPO: repo.slug } } : {}) };

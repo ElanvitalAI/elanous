@@ -28,6 +28,12 @@ describe('failedRunReason (pure)', () => {
     expect(failedRunReason([{ nodeId: 'check', ok: true, output: '{"outcome":"fail"}' }], 'failed')).toBe('no-reason: node check routed to failed (outcome fail) without a reason');
     expect(failedRunReason([], 'failed')).toBe('no-reason: run ended at failed before any node ran');
   });
+  test('GRAPH-FAIL-DETAIL-LOST: a failing step may say why in `detail`, and the detail of an ok step is never the cause', () => {
+    expect(failedRunReason([
+      { nodeId: 'install', ok: true, output: '{"outcome":"fail","detail":"approved-desired-changed\\n  retry"}' },
+      { nodeId: 'unlock', ok: true, output: '{"outcome":"ok","detail":"lock released"}' },
+    ], 'failed')).toBe('install: approved-desired-changed retry');
+  });
   test('TRIGGER-HEALTH-1208 scene: a cleanup node routed to failed — the earlier node whose outcome sent the run there is named', () => {
     // res-burst-lease 12-07: route → pool_pick → pool_start {"outcome":"fail"} (exit 0) → fail (marks host failed · ok) → failed.
     // The card said «no-reason: node fail routed to failed (outcome ok)» ten times; the cause was pool_start on a deleted VM.

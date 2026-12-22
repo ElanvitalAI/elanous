@@ -73,6 +73,11 @@ describe('ACP hand turn against a fake agy acp server (sim seeds 1-9)', () => {
     expect(result.failure?.message).toContain('protocol version mismatch');
     expect(events.filter((event) => event.kind === 'turn.terminal')).toHaveLength(1);
   });
+  test('code task with a text-only wire reply is interrupted', async () => {
+    const { result, events } = await turn('6', { requireTools: true });
+    expect(result.ok).toBe(false);
+    expect(events.at(-1)?.payload).toMatchObject({ status: 'interrupted', reason: 'no_tool_calls' });
+  });
   test('unknown extension fields are ignored', async () => {
     const { result } = await turn('6');
     expect(result.ok).toBe(true);
@@ -90,7 +95,7 @@ describe('ACP hand turn against a fake agy acp server (sim seeds 1-9)', () => {
     expect(result.text).toBe('README 첫 줄은 브랜드 마크 이미지입니다.');
     expect(result.usage).toEqual({ inputTokens: 28224, outputTokens: 328, cachedReadTokens: 23749, cachedWriteTokens: 0, thoughtTokens: 206, totalTokens: 52301 });
     expect(result.context).toEqual({ used: 26321, size: AGY_CONTEXT_WINDOW });
-    expect(kinds).toEqual(['session.updated', 'turn.started', 'usage.updated', 'usage.updated', 'tool.updated', 'tool.updated', 'plan.updated',
+    expect(kinds).toEqual(['session.updated', 'turn.started', 'usage.updated', 'turn.provider_started', 'usage.updated', 'tool.updated', 'tool.updated', 'plan.updated',
       'message.delta', 'message.delta', 'usage.updated', 'usage.updated', 'turn.terminal']);
     expect(events.at(-1)!.payload).toMatchObject({ hand: 'fake-agy-hand', sessionId: 'fake-agy-session-1', status: 'completed', disposition: 'reusable', stopReason: 'end_turn' });
   });

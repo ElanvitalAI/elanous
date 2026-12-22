@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/RECOVERY-NEEDS-DETAIL": {
+      "expect": "green",
+      "greenSince": "0.4.24 RECOVERY-NEEDS-DETAIL",
+      "reason": "A failure record that only names its instance opens no repair and its queued goal is held on both launch doors, with the hold and its owner on the tick; once the record names an error the goal goes out."
+    }
+  }
+}

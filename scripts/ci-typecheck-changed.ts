@@ -1078,8 +1078,12 @@ export type GateIo = {
   affectedRoots?: (cwd: string, changed: ReadonlySet<string>) => AffectedRoots;
   /** TSC-RADIUS: narrow the PWA env pass to the affected roots. Default = on for real runs, off under an injected runTscCmd (those seams pin commands). */
   narrowPwaEnv?: boolean;
+  /** Test seam: the .d.ts overlay of an affected program (live: buildOverlay over the base main's declarations). */
+  overlayFor?: (roots: readonly string[], extendsConfig: string, sourcePrefixes: readonly string[]) => { dir: string; config: string } | undefined;
   /** TSC-RADIUS: the tsgo script to judge with first (seam). Default = the pinned tsgo installed in the tree; none under injected runTscCmd. */
   tsgoScript?: string;
+  /** The host slot door (seam). Default = the real ledger; none under an injected runTscCmd. */
+  withSlot?: typeof withTscSlot;
   log: (message: string) => void;
   warn: (message: string) => void;
   error: (message: string) => void;
@@ -1432,9 +1436,17 @@ export function runGate(io: Partial<GateIo> = {}): void {
   // An injected runTscCmd (unit seams) runs without the ledger.
   const slotKind = (config: string): SlotKind => config === TYPECHECK_GATE_CONFIG || config.startsWith('tsconfig.gate-desktop.') ? 'gate-full'
     : config === 'tsconfig.pwa-env.json' || config === 'apps/pwa/tsconfig.json' ? 'pwa-env' : 'affected';
+  // One full wait per gate: a refusal already waited wait_sec, so later compilers and configs ask once and do not queue again
+  // (12-22 minih: 5 GB never came free, and one gate queued for 44 min, 600 s at a time).
+  let slotRefused = false;
+  const inSlot = (config: string, cmd: string, compiler: 'tsc' | 'tsgo') => {
+    const r = (io.withSlot ?? withTscSlot)(slotKind(config), `pregate:${(head ?? 'head').slice(0, 12)}`, () => runTscCmd(cmd), log, compiler, slotRefused ? 0 : 'required');
+    if ('refused' in r) slotRefused = true;
+    return r;
+  };
   const slottedRun = (config: string) => (cmd: string): TscRun => {
-    if (io.runTscCmd) return runTscCmd(cmd);
-    const r = withTscSlot(slotKind(config), `pregate:${(head ?? 'head').slice(0, 12)}`, () => runTscCmd(cmd), log);
+    if (io.runTscCmd && !io.withSlot) return runTscCmd(cmd);
+    const r = inSlot(config, cmd, 'tsc');
     return 'refused' in r ? { out: '', ran: false, why: `tsc slot 없음 — ${r.refused} (호스트 RAM 상한 · 다른 호스트로 다시)` } : r;
   };
   // TSC-RADIUS judge: tsgo (graphs/policies/tsc-radius.yaml `compiler:` · pinned version installed in this tree) runs first; a tsgo
@@ -1470,8 +1482,8 @@ export function runGate(io: Partial<GateIo> = {}): void {
     const fullScope = promotion !== undefined;
     if (tsgoBin && command.includes(tscBin)) {
       const fastCommand = command.replace(tscBin, tsgoBin);
-      const fast = io.runTscCmd ? runTscCmd(fastCommand) : (() => {
-        const r = withTscSlot(slotKind(config), `pregate:${(head ?? 'head').slice(0, 12)}`, () => runTscCmd(fastCommand), log, 'tsgo');
+      const fast = io.runTscCmd && !io.withSlot ? runTscCmd(fastCommand) : (() => {
+        const r = inSlot(config, fastCommand, 'tsgo');
         return 'refused' in r ? { out: '', ran: false, why: `tsgo slot 없음 — ${r.refused}` } as TscRun : r;
       })();
       const fastBaseline = fast.ran ? promotion?.(tsgoBin) : undefined;
@@ -1488,7 +1500,7 @@ export function runGate(io: Partial<GateIo> = {}): void {
     return { ...measured, promotionBaseline };
   };
   const checkedTscOnly = (command: string, config: string, scope: ReadonlySet<string>, excluded: readonly string[], included: readonly string[], fullScope: boolean, promotionBaseline?: BaselineDiagnostics, excludeTests = false): TscRun => {
-    if (!cacheEnabled) return slottedRun(config)(command);
+    if (!cacheEnabled || config.startsWith('tsconfig.gate-source.')) return slottedRun(config)(command);
     return runIncrementalCachedTsc({
       cwd, base, head, changed, config, command, cacheDir: cacheDir!, run: slottedRun(config), log,
       decision: (result) => result.ran && inspectTscResult(result, scope, baseline, () => {}, () => {}, fullScope, excluded, included, promotionBaseline, excludeTests, installedCompilerCanMeasure, changed),
@@ -1535,7 +1547,7 @@ export function runGate(io: Partial<GateIo> = {}): void {
   // TSC-RADIUS .d.ts overlay (scripts/land/tsc-dts-overlay.ts): an affected program reads its roots as source and every other src/scripts
   // module as the .d.ts of the base main (cached per host · ancestor reuse · one emit per main) — the land preflight measured 45–55 s →
   // ~3 s with it. Real runs only (no injected runTscCmd / resolveTscScript); no cache → the program in place, as before.
-  const overlayFor = (() => {
+  const overlayFor = io.overlayFor ?? (() => {
     if (io.runTscCmd || io.resolveTscScript || rootPlan.mode !== 'affected' || !/^[0-9a-f]{40}$/.test(base)) return undefined;
     try {
       const policy = loadTscRadiusPolicy();
@@ -1550,6 +1562,26 @@ export function runGate(io: Partial<GateIo> = {}): void {
     } catch (cause) { log(`[tsc-gate] overlay 없음 — 제자리 프로그램으로 (${String(cause).slice(0, 120)})`); return undefined; }
   })();
   const inOverlay = (ov: { dir: string; config: string }) => `cd ${shellArg(ov.dir)} && ${tscBin} --noEmit -p ${ov.config}`;
+  // TSC-RED-FROM-SOURCE: a .d.ts drops what the source says about literals (a returned 'a' | 'b' does not widen there), so an overlay
+  // can report an error the program does not have (12-22 #49848: TS2769, 0 in the source). Its RED is confirmed on the files it names,
+  // read with all their imports from source, by tsc: every RED here is tsc's, and tsgo may miss an error tsc has. Only a RED pays for
+  // this; a source run that cannot be measured is not a verdict.
+  const confirmFromSource = (overlayRun: JudgedRun, extendsConfig: string, ambient: readonly string[], scope: ReadonlySet<string>, excluded: readonly string[], excludeTests = false): JudgedRun => {
+    const quiet = () => {};
+    if (!overlayRun.ran || inspectTscResult(overlayRun, scope, baseline, quiet, quiet, false, excluded, [], overlayRun.promotionBaseline, excludeTests, installedCompilerCanMeasure, changed)) return overlayRun;
+    const files = [...new Set(parseTypecheckErrors(overlayRun.out).map((d) => normalizeTypecheckPath(d.file)))].filter((file) => scope.has(file) && existsSync(join(cwd, file)));
+    if (!files.length) return overlayRun;
+    const config = `tsconfig.gate-source.${process.pid}.${Date.now()}.json`;
+    log(`[tsc-gate] .d.ts 로 읽은 RED — 파일 ${files.length}개를 원본으로 다시 잰다 (${extendsConfig}).`);
+    writeFileSync(join(cwd, config), JSON.stringify({ extends: `./${extendsConfig}`, include: ambient, files }, null, 2), { flag: 'wx' });
+    try {
+      const source = { ...checkedTscOnly(`${tscBin} --noEmit -p ${config}`, config, scope, excluded, [], false, undefined, excludeTests), promotionBaseline: overlayRun.promotionBaseline };
+      const cleared = source.ran && inspectTscResult(source, scope, baseline, quiet, quiet, false, excluded, [], source.promotionBaseline, excludeTests, installedCompilerCanMeasure, changed);
+      log(`[tsc-gate] 원본 확인 = ${!source.ran ? '못 잼' : cleared ? '오류 0건 — .d.ts 로 읽어 생긴 가짜였다' : '오류 있음'}: ${files.slice(0, 5).join(', ')}`);
+      debug.log('typecheck.gate', 'confirm-from-source', { files, ran: source.ran, cleared }, { level: 'info' });
+      return source;
+    } finally { rmSync(join(cwd, config), { force: true }); }
+  };
   let rootTsc: TscRun & { promotionBaseline?: BaselineDiagnostics };
   const rootOverlay = rootPlan.mode === 'affected' ? overlayFor?.(rootPlan.roots, TYPECHECK_GATE_CONFIG, ['test/']) : undefined;
   // A baseline-cache miss on an affected run still measures the merge base, with the same
@@ -1562,7 +1594,8 @@ export function runGate(io: Partial<GateIo> = {}): void {
     ? lazyPromotion(cacheEnabled ? `${tscBin} --noEmit -p tsconfig.gate-roots.incremental.json` : rootCommandForHead, true)
     : undefined;
   try { rootTsc = checkedTsc(rootCommandForHead,
-    rootOverlay ? 'tsconfig.overlay.json' : rootsConfig ?? TYPECHECK_GATE_CONFIG, rootScope, rootExcludedPrefixes, [], rootPromotion ?? affectedBase); }
+    rootOverlay ? 'tsconfig.overlay.json' : rootsConfig ?? TYPECHECK_GATE_CONFIG, rootScope, rootExcludedPrefixes, [], rootPromotion ?? affectedBase);
+    if (rootOverlay) rootTsc = confirmFromSource(rootTsc, TYPECHECK_GATE_CONFIG, ['src/**/*.d.ts', 'scripts/**/*.d.ts', 'test/**/*.d.ts', 'apps/desktop/src/**/*.d.ts'], rootScope, rootExcludedPrefixes); }
   finally {
     if (rootsConfig) rmSync(join(cwd, rootsConfig), { force: true });
     if (rootOverlay) rmSync(rootOverlay.dir, { recursive: true, force: true });
@@ -1593,7 +1626,8 @@ export function runGate(io: Partial<GateIo> = {}): void {
     if (pwaEnvConfig) log(`[tsc-gate] PWA env 범위 = 영향 루트 ${envRoots!.length}개 (저장소 전체 대신).`);
     let pwaEnvTsc: TscRun & { promotionBaseline?: BaselineDiagnostics };
     const envOverlay = pwaEnvConfig && envRoots ? overlayFor?.(envRoots, 'tsconfig.pwa-env.json', []) : undefined;
-    try { pwaEnvTsc = checkedTsc(envOverlay ? inOverlay(envOverlay) : pwaEnvConfig ? `${tscBin} --noEmit -p ${pwaEnvConfig}` : pwaEnvCommand, envOverlay ? 'tsconfig.overlay.json' : pwaEnvConfig ?? 'tsconfig.pwa-env.json', pwaEnvScope, envExcludedPrefixes, [], pwaEnvPromotion, true); }
+    try { pwaEnvTsc = checkedTsc(envOverlay ? inOverlay(envOverlay) : pwaEnvConfig ? `${tscBin} --noEmit -p ${pwaEnvConfig}` : pwaEnvCommand, envOverlay ? 'tsconfig.overlay.json' : pwaEnvConfig ?? 'tsconfig.pwa-env.json', pwaEnvScope, envExcludedPrefixes, [], pwaEnvPromotion, true);
+      if (envOverlay) pwaEnvTsc = confirmFromSource(pwaEnvTsc, 'tsconfig.pwa-env.json', ['types/next-process-env-mirror.d.ts', 'src/**/*.d.ts', 'scripts/**/*.d.ts'], pwaEnvScope, envExcludedPrefixes, true); }
     finally {
       if (pwaEnvConfig) rmSync(join(cwd, pwaEnvConfig), { force: true });
       if (envOverlay) rmSync(envOverlay.dir, { recursive: true, force: true });

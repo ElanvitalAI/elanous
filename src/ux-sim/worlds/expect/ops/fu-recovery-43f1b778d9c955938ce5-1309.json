@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FU-RECOVERY-43F1B778D9C955938CE5-1309": {
+      "expect": "green",
+      "reason": "After a lost capsule the replacement receives the inbox diagnostic and file pin and its open draft enters the queue.",
+      "greenSince": "2026-12-22 FU-RECOVERY-43F1B778D9C955938CE5-1309"
+    }
+  }
+}

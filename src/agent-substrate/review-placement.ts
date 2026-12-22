@@ -13,7 +13,7 @@ import { parse } from 'yaml';
 import { clampOpsNumber, withOpsValues } from '../kit/ops-values/reader.js';
 import { REVIEW_HOST_CAPS_POLICY_FILE } from '../kit/review-host-caps/index.js';
 import { REVIEW_BRAIN_ENV, RELAY_REVIEW_ACCOUNT, RELAY_REVIEW_REFUSAL, explicitReviewerOf, relayFailureCode, type PlacedReviewBrain, type ReviewBrainRequest } from './review-brain-placement.js';
-import { authorFields, authorSource, reviewAuthors } from '../kit/review-mix/author.js';
+import { readAuthorSource, reviewAuthors } from '../kit/review-mix/author.js';
 import { decideReviewer, loadReviewMixPolicy, REVIEWERS, reviewerModel, weightOf, type ReviewMixPolicy, type Reviewer, type StickyReview } from '../kit/review-mix/index.js';
 import { OVERLOAD_RE } from '../kit/review-loop/index.js';
 import { liveGrokQuotaIo, weeklyPlacementBlock, livePrHeadRetrySpent, liveReviewFailureBlocks, liveStickyReview, reconcileStickyReassignment, recordStickyReassignment, type GrokQuotaIo, type ReassignmentRemote, type ReassignmentState } from '../kit/review-mix/live.js';
@@ -45,6 +45,8 @@ export interface ReviewPlacementPolicy {
   readonly sshConnectTimeoutSec: number; readonly hostsTriedMax: number; readonly waitPollSec: number; readonly waitMaxMin: number;
   /** REVIEW-ON-SPOT-VIA-RELAY: credential-less remote bodies (spots) that think through the HQ relay · absent = none. */
   readonly relay?: ReviewRelayPlacement;
+  /** REVIEW-ROOM-OWN-LOGIN: permanent hosts of these route purposes review with their own sign-in · cap = a host with no review_cap row. */
+  readonly ownLogin?: { readonly routePurposes: readonly string[]; readonly cap: number };
 }
 
 export interface ReviewRelayPlacement {
@@ -75,6 +77,14 @@ function parseRelayPlacement(raw: unknown): ReviewRelayPlacement | undefined {
   return { routePurposes: purposes.map(p => (p as string).trim()), cap: clampOpsNumber('review-host-caps.yaml#placement.relay.cap', cap), backends };
 }
 
+function parseOwnLogin(raw: unknown): { routePurposes: string[]; cap: number } {
+  const r = (raw ?? {}) as Record<string, unknown>;
+  const purposes = r.route_purposes;
+  if (!Array.isArray(purposes) || !purposes.length || purposes.some(p => typeof p !== 'string' || !p.trim())) throw new Error('review-host-caps: placement.own_login.route_purposes must be a non-empty list of route purposes');
+  if (typeof r.cap !== 'number' || !Number.isSafeInteger(r.cap) || r.cap < 0) throw new Error('review-host-caps: placement.own_login.cap must be a nonnegative integer');
+  return { routePurposes: purposes.map(p => (p as string).trim()), cap: clampOpsNumber('review-host-caps.yaml#placement.own_login.cap', r.cap) };
+}
+
 const num = (v: unknown, at: string, min: number): number => {
   if (typeof v !== 'number' || !Number.isFinite(v) || v < min) throw new Error(`review-host-caps: placement.${at} must be a number ≥ ${min}`);
   return v;
@@ -99,6 +109,7 @@ export function parseReviewPlacementPolicy(doc: unknown): ReviewPlacementPolicy 
     sshConnectTimeoutSec: num(p.ssh_connect_timeout_sec, 'ssh_connect_timeout_sec', 1), hostsTriedMax: num(p.hosts_tried_max, 'hosts_tried_max', 1),
     waitPollSec: num(p.wait_poll_sec, 'wait_poll_sec', 1), waitMaxMin: num(p.wait_max_min, 'wait_max_min', 0),
     ...(p.relay !== undefined ? { relay: parseRelayPlacement(p.relay) } : {}),
+    ...(p.own_login !== undefined ? { ownLogin: parseOwnLogin(p.own_login) } : {}),
   };
 }
 
@@ -166,6 +177,15 @@ export function decideReviewPlacement(i: { localHost: string; localCap: number |
     return { kind: 'wait', why: excluded.join(' · ') };
   }
   return { kind: 'remote', hosts: ok, excluded, why: `${i.localHost} → ${ok.join(' > ')} (load and in-flight order)` };
+}
+
+/** REVIEW-WAIT-FOR-HOST-ROOM: how many more loop-started review bodies the hosts can take now, by the rule above. A loop body never runs
+ *  on this host (`loopBody` → local cap 0), so this host's own cap is no room · an upper bound: whether a host is signed in for the
+ *  picked reviewer is still decided when the body starts. */
+export function placementRoom(i: { localHost: string; hosts: readonly PlacementHost[] }, place = gatePlacement()): number {
+  const d = decideReviewPlacement({ ...i, localCap: 0, env: {} as NodeJS.ProcessEnv, hostsTriedMax: Number.POSITIVE_INFINITY }, place);
+  if (d.kind !== 'remote') return 0;
+  return d.hosts.reduce((sum, name) => { const h = i.hosts.find(x => x.host === name); return sum + (h?.cap ?? 0) - (h?.inflight ?? 0); }, 0);
 }
 
 /** PR numbers named by the argv (numbers · #N · PR URLs · comma lists) — the saved review files that travel with the call. */
@@ -849,18 +869,19 @@ export function claimLocalReviewAcpSlot(stateRoot: string, slots: number, review
   return null;
 }
 
-/** REVIEW-ON-SPOT-VIA-RELAY live: the relay-kind hosts (onboard-done) of the relay route purposes, with their facts. Never throws. */
-function liveRelayReviewHosts(relay: ReviewRelayPlacement, caps: Readonly<Record<string, number>>, placed: ReadonlyMap<string, number>): PlacementHost[] {
+/** REVIEW-ON-SPOT-VIA-RELAY live: the hosts of these route purposes that think through the relay (onboard-done relay kind), or — `own` —
+ *  the permanent ones that think with their own sign-in (the brain door still refuses a host without a usable account). Never throws. */
+function liveRouteReviewHosts(own: boolean, purposes: readonly string[], caps: Readonly<Record<string, number>>, placed: ReadonlyMap<string, number>): PlacementHost[] {
   try {
     /* eslint-disable @typescript-eslint/no-require-imports */
     const rf = require('../kit/resource-facts/index.js') as typeof import('../kit/resource-facts/index.js');
     const { liveOnboardKind } = require('../kit/onboard-done/index.js') as typeof import('../kit/onboard-done/index.js');
     /* eslint-enable @typescript-eslint/no-require-imports */
     const facts = rf.resourceFacts();
-    const routes = new Map(relay.routePurposes.filter(rf.isRoutePurpose)
+    const routes = new Map(purposes.filter(rf.isRoutePurpose)
       .flatMap(p => rf.hostsFor(p, { facts }).map(h => [h, p] as const)));
     const names = routes.keys();
-    return [...names].filter(host => gatewayHost(host) || liveOnboardKind(host).kind === 'relay').map(host => {
+    return [...names].filter(host => Boolean(gatewayHost(host) || liveOnboardKind(host).kind === 'relay') !== own).map(host => {
       const f = facts.hosts.find(h => h.host === host);
       return { host, preemptible: f?.preemptible === true, route: routes.get(host), cap: typeof caps[host] === 'number' ? caps[host]! : null, load1: f?.load1 ?? null, ncpu: f?.ncpu ?? null, inflight: placed.get(host) ?? 0 };
     });
@@ -941,10 +962,10 @@ export function livePlacementDeps(stateRoot: string, o: { readonly loopRoute?: '
       authors: (pr, mix) => {
         if (!mix.independence) return [];
         const { runGhCliWithResult } = require('../git-fs/gh-cli.js') as typeof import('../git-fs/gh-cli.js');
-        const result = runGhCliWithResult(['pr', 'view', String(pr), '--json', authorFields]);
-        if (!result.ok) return null;
+        const src = readAuthorSource(pr, args => runGhCliWithResult(args));
+        if (!src) return null;
         try {
-          return reviewAuthors(stateRoot, pr, authorSource(result.stdout.toString('utf8')), mix);
+          return reviewAuthors(stateRoot, pr, src, mix);
         } catch { return null; }
       },
       attemptState: (...args) => reconcileStickyReassignment(stateRoot, ...args),
@@ -997,14 +1018,22 @@ export function livePlacementDeps(stateRoot: string, o: { readonly loopRoute?: '
           const route = o.loopRoute ?? (isRoutePurpose(inputs.policy.routePurpose) ? inputs.policy.routePurpose : undefined);
           hosts = inputs.hosts.map(h => ({ host: h.host, preemptible: h.preemptible, route, cap: h.cap, load1: h.load1, ncpu: h.ncpu, inflight: placed.get(h.host) ?? 0 }));
           // REVIEW-ON-SPOT-VIA-RELAY: the relay hosts of the policy's route purposes (role:review spots) join the candidates
-          if (policy.relay) hosts = withRelayHosts(hosts, liveRelayReviewHosts(policy.relay, caps, placed), policy.relay.cap);
+          if (policy.relay) hosts = withRelayHosts(hosts, liveRouteReviewHosts(false, policy.relay.routePurposes, caps, placed), policy.relay.cap);
+          // REVIEW-ROOM-OWN-LOGIN: the hand hosts signed in themselves join too (a preemptible body still needs the relay: relayRequired)
+          if (policy.ownLogin) hosts = withRelayHosts(hosts, liveRouteReviewHosts(true, policy.ownLogin.routePurposes, caps, placed), policy.ownLogin.cap);
           if (o.loopRoute) {
             const { liveRoom, liveDeskStore, loadJobKinds } = require('../kit/gate-desk/live.js') as typeof import('../kit/gate-desk/live.js');
             const { dispatchLaneRoom } = require('../kit/gate-desk/index.js') as typeof import('../kit/gate-desk/index.js');
-            const room = liveRoom(o.loopRoute, Date.now(), stateRoot).filter(r => r.hq === false && r.host !== localHost);
             const running = liveDeskStore(stateRoot).list().filter(j => j.status === 'running');
-            const { free } = dispatchLaneRoom(o.loopRoute, room, running, loadJobKinds());
-            hosts = hosts.filter(h => (free.get(h.host) ?? 0) > 0);
+            // Each host is measured in the room of the route that offered it (12-22: only the `review` room was read, so every
+            // hand host the policy names was dropped and two overloaded hosts left the loop with no room at all).
+            const rooms = new Map<string, ReadonlyMap<string, number>>();
+            const freeOn = (h: PlacementHost) => {
+              const lane = h.route ?? o.loopRoute!;
+              if (!rooms.has(lane)) rooms.set(lane, dispatchLaneRoom(lane, liveRoom(lane, Date.now(), stateRoot).filter(r => r.hq === false && r.host !== localHost), running, loadJobKinds()).free);
+              return rooms.get(lane)!.get(h.host) ?? 0;
+            };
+            hosts = hosts.filter(h => freeOn(h) > 0);
           }
         }
       } catch { if (o.loopRoute) hosts = []; /* Unknown cap blocks loop fallback. Manual placement retains its no-row behavior. */ }

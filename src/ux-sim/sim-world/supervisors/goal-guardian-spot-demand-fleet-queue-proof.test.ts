@@ -63,7 +63,7 @@ test('supervisors/GOAL-GUARDIAN-SPOT-DEMAND-FLEET-QUEUE-PROOF · idle pregate, 2
     expect(w.events().filter(e => e.kind === 'hand-proof-request')).toMatchObject([{ host, repairs: 20 }]);
     const launches: string[][] = [];
     const d: ConductorDeps = { now: w.now, dir, runId: 'proof', policy, ports: {
-      hosts: hands, preemptible: h => w.registry[h]?.preemptible === true, proofAllowed: h => h === host,
+      hosts: (_, placement) => placement ? placement.candidates.map(c => c.host) : hands(), preemptible: h => w.registry[h]?.preemptible === true, proofAllowed: h => h === host,
       boards: () => [], throughput: () => ({ lands: null, target: null }), boardList: () => [], boardSet: () => true,
       brain: async () => null, accountPin: () => ({ account: null, why: 'leased' }),
       launch: (h, _, goals) => { launches.push([h, ...goals.map(g => g.id)]); return { ok: true, detail: 'started' }; },

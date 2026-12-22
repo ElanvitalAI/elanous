@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WIN-INSTALL-OFFLINE-DOCUMENTS
+    module: src/ux-sim/sim-world/desktop/WIN-INSTALL-OFFLINE-DOCUMENTS.ts

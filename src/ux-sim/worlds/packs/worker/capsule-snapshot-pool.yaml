@@ -1,0 +1,7 @@
+schema: 1
+world: worker
+scenarios:
+  - { id: GOAL-CAPSULE-SNAPSHOT-POOL-V2-PROOF, module: src/ux-sim/sim-world/worker/GOAL-CAPSULE-SNAPSHOT-POOL-V2-PROOF.ts }
+  - { id: GOAL-CAPSULE-SNAPSHOT-POOL-V2-PROOF-PREEMPT, module: src/ux-sim/sim-world/worker/GOAL-CAPSULE-SNAPSHOT-POOL-V2-PROOF.ts }
+  - { id: GOAL-CAPSULE-SNAPSHOT-POOL-V2-PROOF-STALE, module: src/ux-sim/sim-world/worker/GOAL-CAPSULE-SNAPSHOT-POOL-V2-PROOF.ts }
+  - { id: GOAL-CAPSULE-SNAPSHOT-POOL-V2-PROOF-BUDGET, module: src/ux-sim/sim-world/worker/GOAL-CAPSULE-SNAPSHOT-POOL-V2-PROOF.ts }

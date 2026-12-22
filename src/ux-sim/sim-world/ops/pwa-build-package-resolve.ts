@@ -1,5 +1,4 @@
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import { dirname, join, relative, resolve } from 'node:path';
 import ts from '../../../self-implement/lazy-typescript.js';
 import { importCandidates } from '../../../self-implement/pwa-import-graph.js';
@@ -88,18 +87,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         const source = join(checkout, path);
         if (existsSync(source)) put(root, path, (destination) => symlinkSync(source, destination, 'dir'));
       }
-      // SimKit is network-isolated. Feed Next's font loader the local Geist
-      // shipped with Next so the compiler and exporter still run end to end.
-      const fromPwa = createRequire(join(root, pwaDir, 'package.json'));
-      const geist = fromPwa.resolve('next/dist/next-devtools/server/font/geist-latin.woff2');
-      const fontResponse = join(ctx.universeRoot, 'google-fonts.cjs');
-      writeFileSync(fontResponse, 'module.exports = ' + JSON.stringify({
-        'https://fonts.googleapis.com/css2?family=Geist:wght@100..900&display=swap':
-          '/* latin */\n@font-face {\n  font-family: Geist;\n  font-weight: 100 900;\n  src: url(' + geist + ') format("woff2");\n}',
-      }));
+      // PWA-FONT-LOCAL: SimKit is network-isolated and nothing stands in for a font server, so a build that asks for one fails here.
       const build = Bun.spawn([process.execPath, 'run', '--cwd', pwaDir, 'build'], {
         cwd: root,
-        env: { ...process.env, NEXT_FONT_GOOGLE_MOCKED_RESPONSES: fontResponse, NEXT_TELEMETRY_DISABLED: '1' },
+        env: { ...process.env, NEXT_TELEMETRY_DISABLED: '1' },
         stdout: 'pipe',
         stderr: 'pipe',
       });

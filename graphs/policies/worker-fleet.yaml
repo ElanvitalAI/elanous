@@ -15,7 +15,7 @@ brief:
 
 # CAPSULE-LADDER-RAM-PER-RESULT (12-02 21:0x · WORKER-UNIFY §18): cheapest first. Among the candidates the selector
 # allows for a job, the fleet takes the first on this ladder unless a later one has a lower MEASURED rss (both known).
-ladder: [subagent, hand, child-harness, ta, elan]
+ladder: [subagent, hand, child-harness, ta, elan, mission]
 
 drivers:
   subagent:
@@ -87,6 +87,7 @@ drivers:
     model_env: [eln-model]
     # the generic body selector: the deliverable kind an Elan declares (task.organs.deliverable · default code) → the runtime its
     # child-harness body runs. A template names only its kind; which body makes that kind is decided here, for every organ.
+    code_verb_runtime: eln
     deliverable_runtime:
       code: graph
       document: work-graph
@@ -144,6 +145,13 @@ drivers:
     rules_gate: capsule-rules-gate.yaml
     repair_target: capsule-repair-target.yaml
     cost: { rss_mb: null, minutes: null, source: 'pilot pending (CAPSULE-LADDER-RAM-PER-RESULT)' }
+  mission:
+    label: mission (the host's own signed-in CLI in the capsule's worktree)
+    contract_kind: pane-agent
+    receives: [cli]
+    operations: [spawn, observe, collect, stop]
+    collect_tail_lines: 40
+    cost: { rss_mb: null, minutes: null, source: 'not measured yet (UNION-MEMBER-MISSION)' }
   ta:
     label: TA graph run (graph runner · its nodes may be Pod harness jobs)
     # same registry kind as HARNESS-AS-WORKER graph runs (src/turn-capsule/harness-worker.ts) — one supervisor reading.
@@ -263,6 +271,20 @@ assign:
     'acp:agy': { provider: gemini, tier: best, prefix: 'agy:', mission_backend: agy }
     grok: { provider: grok, tier: balanced, prefix: '', mission_backend: grok }
 
+# RESIDENCE — one long-lived process per host holds the subagent bodies of every batch on it (src/worker/residence.ts).
+# seats 0 = off: each batch is its own body. The other values say when a residence hands over to a new one (it never interrupts a goal).
+residence:
+  seats: 0
+  hands: 2 # RESIDENCE-NO-STALL: threads that prepare, ship and remove folders (about 100 MB each; a one-goal batch starts none)
+  heartbeat_sec: 15
+  ttl_sec: 60
+  max_rss_mb: 3072
+  max_goals: 60
+  idle_min: 20
+  start_timeout_sec: 30
+  brain_ok_min: 10    # a brain that answered is not asked again for this long; a failure is always asked again
+  stall_log_ms: 500   # a pause of the shared loop this long is logged with its cause
+
 # CHILD-HARNESS-PARALLEL-BATCH (0.4.4 · 대표 12-02 22:4x «자식 하니스를 한 번에 멀티플 병렬로») — read by src/worker/fleet-batch.ts.
 # One call runs N goals as N capsules through this fleet. Concurrency = min(RAM slots · CPU slots · LLM slots · max_parallel):
 #   RAM slots = min(total − os_reserve_mb, available) ÷ (capsule_rss_mb + test_peak_mb) → 16 GiB: 12288 ÷ 3550 = 3 · 32 GiB: 28672 ÷ 3550 = 8
@@ -289,7 +311,7 @@ batch:
   # «slot-timeout». A batch whose first measure gave room keeps that count (unchanged). Absent = the old one-shot refusal.
   slot_wait: { max_min: 20, remeasure_sec: 60 }
   goal_timeout_min: 90       # a capsule past this is stopped (its cleanup still runs)
-  dominant_phase_cut_min: 90 # shorter goal budgets use the existing whole-capsule timeout
+  dominant_phase_cut_min: 90 # boot or install alone past half of this ends the capsule; writing code and running tests are never cut by it
   wallclock_finalize_reserve_ms: 300000 # begin terminal recording and salvage within the 90-minute cap
   # ELAN-LIGHT-BODY-SLOTS (대표 12-06 17:5x real mission: HQ load 88/18 → «cpu: 0 slots» refused every document Elan of the lecture-prep
   # organ). A body whose deliverable is a model's work (the work-graph runtime of deliverable_runtime) holds its own RSS, runs no test

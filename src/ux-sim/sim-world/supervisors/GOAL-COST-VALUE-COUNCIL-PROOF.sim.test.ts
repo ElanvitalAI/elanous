@@ -23,14 +23,14 @@ function scene() {
   const policy = loadFleetConductorPolicy(), incidents: unknown[] = [];
   const ports = { hosts:()=>[local,host], accountPin:()=>({account:null,why:'sim'}),
     preemptible:(h:string)=>h===host, missionAvailable:()=>({door:'native',why:'sim'}),
-    launchMission:()=>({ok:true,id:'mission'}), launch:()=>({ok:true,detail:'started'}) } as unknown as ConductorPorts;
+    launchMission:()=>({ok:true,id:'mission'}), readMission:()=>({status:'running',id:'mission'}), launch:()=>({ok:true,detail:'started'}) } as unknown as ConductorPorts;
   const offer = loadSpotPolicy(undefined,root).offers.find(o=>o.market==='spot')!;
   const worker = {...offer,host,market:'spot',state:'ready',launchedAt:at(-90),hourlyUsd:2};
   put('spot-workers/fleet.json',{workers:[worker]});
   put('loop-agents/fleet-conductor/ledger.json',{goals:{},batches:{}});
   async function tick(m:number, queue=0, leases:unknown[]=[]) {
     const now = new Date(at(m));
-    put('stage-capacity/latest.json',{at:at(m),stages:[{id:'impl',queue},{id:'pregate',queue:0}]});
+    put('stage-capacity/latest.json',{at:at(m),aux:{},verdict:{},stages:[{id:'impl',queue},{id:'pregate',queue:0}]});
     put('spot-workers/facts.json',{at:at(m),load:{[host]:0},leases,desk:{},placed:{}});
     return (await tune(root,+now,30*minute,undefined,{res:root,fleet:{dir,now,policy,ports,runId:'sim-'+m},
       watch:input=>{incidents.push(input);return true;}})).cost;
@@ -49,7 +49,7 @@ test('short spot lifetime blocks the actual replacement launch for its type',asy
   put('spot-workers/fleet.json',{workers:[{...worker,state:'gone',endedAt:at(-45)}]});
   expect((await tick(0))?.blocked).toEqual([offer.type]);
   const d = {root,stateRoot:root,now:new Date(at(0)),policy:loadSpotPolicy(undefined,root)} as SpotDeps;
-  expect(await nodeLaunch(d,offer)).toMatchObject({outcome:'none',why:'Flow council holds paid expansion'});
+  expect(await nodeLaunch(d,offer)).toMatchObject({outcome:'none',why:expect.stringContaining(`holds ${offer.type}`)});
 },30000);
 test('flat landings, rising spend and no work bring forward WATCH drain. Lease resets idle',async()=>{
   const {tick,at,host,incidents,put} = scene();

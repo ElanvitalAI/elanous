@@ -41,6 +41,8 @@ export function runLightPregate(root: string, opts: { mainRenames: boolean; prIm
     git('init', '-qb', 'main'); git('config', 'user.name', 'SimKit'); git('config', 'user.email', 'simkit@example.invalid');
     put('scripts/ci-typecheck-changed.ts', CHECKER);
     put('src/types.ts', 'export const winA = 1;\n');
+    // A code diff without a runnable sibling test stops at no-focused-stage before the type check (aaf94fd5d3).
+    put('src/first-run-win.test.ts', "import { test } from 'bun:test';\ntest('fixture', () => {});\n");
     git('add', '-A'); git('commit', '-qm', 'base');
     git('checkout', '-qb', 'pr');
     if (opts.docsOnly) put('docs/pr.md', 'documentation only\n');

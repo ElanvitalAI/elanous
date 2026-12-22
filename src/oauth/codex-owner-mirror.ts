@@ -347,7 +347,7 @@ export function codexHomeAccessState(value: unknown): ProviderAuthState | null {
 
 
 /** One owner account that `codex mirror push` could not ship, and why (never a token value). */
-export interface CodexMirrorSkippedAccount { account: string; reason: 'access-expiring' | 'credential-unavailable' }
+export interface CodexMirrorSkippedAccount { account: string; reason: 'access-expiring' | 'credential-unavailable' | 'policy-refused' }
 
 /**
  * REMOTE-MIRROR-SKIP-UNUSABLE (11-05) — collect the access-only mirrors for `codex mirror push`, skipping accounts

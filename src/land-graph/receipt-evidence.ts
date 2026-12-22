@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { FACTS_TTL_MS, resourceFacts } from '../kit/resource-facts/index.js';
 import type { Focused, Receipt } from './land-graph.js';
@@ -24,6 +24,13 @@ function localFocusedResult(r: Receipt): { raw: string | null; invalid: boolean 
     } catch { /* missing → next */ }
   }
   return { raw: null, invalid };
+}
+
+/** The files of these receipt folders as one comparable value: receipt, summary, focused raw and its mirrors, marks — any file rewritten in place
+ *  changes it. */
+export function receiptEvidence(dirs: readonly string[]): unknown[] {
+  const under = (p: string): string[] => { try { return [p, ...readdirSync(p, { withFileTypes: true }).flatMap(e => (e.isDirectory() ? under(join(p, e.name)) : [join(p, e.name)]))]; } catch { return [p]; } };
+  return [...dirs].sort().flatMap(under).sort().map(f => { const s = statSync(f, { throwIfNoEntry: false }); return s ? [f, s.mtimeMs, s.ctimeMs, s.size] : [f]; });
 }
 
 export function localFocusedRaw(r: Receipt): string | null {

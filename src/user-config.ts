@@ -107,7 +107,7 @@ import {
   type ModelTierUserConfig,
   type SmartDefaultsUserConfig,
 } from './model-tier/types.js';
-import { lookupLlmTierSpec } from './model-tier/llm-tier-map.js';
+import { glmDefaultModel, lookupLlmTierSpec } from './model-tier/llm-tier-map.js';
 import { BEDROCK_DEFAULT_MODEL } from './llm/bedrock.js';
 import { effectiveStateRoot } from './instance/resolve.js';
 import { testProcessSignal } from './instance/test-write-guard.js';
@@ -2343,7 +2343,7 @@ function defaultModelForProvider(provider: LLMProviderName): string | undefined 
     case 'qwen': return QWEN_MODEL;
     // TUI-GLM-PROVIDER-USES-ZAI-CODING-PLAN — glm 은 Z.ai Coding Plan 직결(src/llm/zai-coding-plan.ts) · 기본 = 사다리 balanced(glm-5.3).
     //   종전 GLM_MODEL(BigModel glm-4.7-flash)은 코딩 엔드포인트가 모르는 id 였다. env GLM_MODEL 은 그대로 이긴다.
-    case 'glm': return process.env.GLM_MODEL || lookupLlmTierSpec('glm', 'balanced').model;
+    case 'glm': return glmDefaultModel();
     case 'bedrock': return BEDROCK_DEFAULT_MODEL;
     // LLM-PROVIDER-ACP-CLAUDE-CONFIG — the subscription brain's own ref, not a paid model id.
     // Lazy: backends.ts reaches user-config through the ACP hand runner (CHAIN-CUT-USER-CONFIG).

@@ -282,7 +282,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         const tickN = async (cards: typeof v3, tag: string) => {
           const s = join(ctx.universeRoot, tag); mkdirSync(s, { recursive: true });
           const lines: string[] = []; const mails: string[] = []; const sent = new Set<string>(); const kh = memKnowhow();
-          const ports: StewardPorts = { memory: fileMemory(s), channel: l => { lines.push(l); }, report: (key, to, body) => { if (!sent.has(key)) { sent.add(key); mails.push(`${to} ${body}`); } }, knowhow: kh };
+          const ports: StewardPorts = { runLandGit: () => ({ status: 0, stdout: '' }), memory: fileMemory(s), channel: l => { lines.push(l); }, report: (key, to, body) => { if (!sent.has(key)) { sent.add(key); mails.push(`${to} ${body}`); } }, knowhow: kh };
           const byKey: Record<string, string[]> = {};
           for (let t = 0; t < 8; t++) {
             const rep = await stewardTick(deps(s, w, org, [], NOW + t * 31 * MIN), ports, cards);

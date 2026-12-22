@@ -19,6 +19,8 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { CAPABILITIES, PROVIDERS, UNSET_MEDIA_HOST, type Impl, type Tier } from '../src/video-pipeline/capabilities.js';
+import { debug } from '../src/debug/log.js';
+import { chooseShotEngine } from '../src/video-pipeline/engine-policy.js';
 import { summarizeTiers } from '../src/video-pipeline/tier-summary.js';
 import { gateByHost, hostLabel, type HostState } from '../src/video-pipeline/host-gating.js';
 import { parseGraphOverlayYaml, selectOverlays, applyGraphOverlays } from '../src/self-implement/graph-overlay-yaml.js';
@@ -45,6 +47,7 @@ const sub = argv[0] ?? '';
 //   🔑 옆 스크립트(check-graph-declaration.ts)도 «같은» 계약을 쓴다. 한쪽만 고치는 일이 끝난다.
 const KNOWN: Record<string, FlagKind> = {
   '--json': 'bool', '--init': 'bool', '--force': 'bool', '--verify-hosts': 'bool', '--overlay': 'bool', '--strict': 'value',
+  '--shot-kind': 'value', '--engine': 'value', '--content-rights': 'value',
   '--need': 'value', '--from': 'value', '--to': 'value', '--prefer': 'value',
   '--assume-missing': 'value', '--machine': 'value', '--config': 'value',
   '--out': 'value', '--surface': 'value', '--provider-order': 'value',
@@ -57,9 +60,10 @@ const KNOWN: Record<string, FlagKind> = {
 // ⛔ 서브커맨드와 «무관한» 플래그도 거부한다 — probe --out 이 exit 0 이었다.
 const FLAGS_BY_SUB: Record<string, readonly string[]> = {
   probe: ['--json', '--config', '--machine', '--surface', '--assume-missing', '--verify-hosts'],
-  plan: ['--json', '--config', '--machine', '--surface', '--assume-missing',
+  plan: ['--shot-kind', '--engine', '--content-rights', '--json', '--config', '--machine', '--surface', '--assume-missing',
          '--need', '--from', '--to', '--prefer', '--provider-order', '--verify-hosts', '--overlay', '--told'],
   recipes: ['--json', '--strict'],
+  'onboarding-generic': ['--out'],
   'onboarding-set': ['--state', '--out'],
   'onboarding-video-w11': ['--capture', '--raw', '--state'],
   walk: ['--graph', '--state', '--told', '--out', '--json'],
@@ -887,6 +891,17 @@ async function probe() {
 }
 
 async function plan() {
+  if (opt('shot-kind') || opt('engine') || opt('content-rights')) {
+    const selection = chooseShotEngine({ shot: opt('shot-kind'), engine: opt('engine') || undefined,
+      contentRights: opt('content-rights') }, engine => {
+      const configured = CAPS.flatMap(cap => cap.impls).find(impl => impl.id === engine.id);
+      return !!configured && available(configured);
+    });
+    debug.log('video.engine', selection.status, { ...selection, availability: PROVENANCE });
+    await writeStdoutJson(JSON.stringify({ ...selection, availability: PROVENANCE }));
+    if (selection.status === 'needs-human') process.exitCode = 2;
+    return;
+  }
   const need = new Set(list('need'));
   // ⛔ 없는 능력 이름을 조용히 버리지 않는다 — 요청이 «사라진» 계획을 내면 그것은 거짓이다.
   const unknownCaps = [...need].filter((c) => !CAP_BY_ID.has(c));
@@ -1516,7 +1531,13 @@ async function walk(): Promise<number> {
   return exitCodeOf(r.terminal);
 }
 
-if (sub === 'onboarding-set') {
+if (sub === 'onboarding-generic') {
+  if (!opt('out')) throw Error('Supply a new output directory.');
+  const { exportGenericOnboarding } = await import('../src/video-pipeline/onboarding-recording.js');
+  exportGenericOnboarding(opt('out'));
+  console.log('Generic onboarding videos ready.');
+}
+else if (sub === 'onboarding-set') {
   if (!opt('state') || !opt('out')) throw Error('Supply a recorded manifest and private output directory.');
   const { openRecipeStore } = await import('../src/graph-runner/capability-providers/computer-use-recipe.js');
   const { winStore } = await import('../src/land-graph/win-real-machine.js');
@@ -1559,6 +1580,7 @@ else if (sub === 'walk') process.exit(await walk());
 else if (sub === 'spine') spine();
 else {
   console.error('사용: bun scripts/video-pipeline.ts <probe|plan|walk|recipes|spine|config|drift> [옵션]');
+  console.error('  onboarding-generic --out <new directory>');
   console.error('  onboarding-set --state <recorded manifest.json> --out <private directory>');
   console.error('  onboarding-video-w11 --raw <mp4> (--capture | --state <observation.json>)');
   console.error('  drift                            선언(YAML) ↔ 뼈대(spine.ts) 대조');
@@ -1567,6 +1589,7 @@ else {
   console.error('  probe  [--verify-hosts]          app-attached 구현에 «앱이 지금 붙었나»를 실제로 묻는다');
   console.error('  공통: --config <path> --machine <name> --surface cli|tui|telegram');
   console.error('  크레딧: --provider-order higgsfield,topview   과금 출처를 태울 순서');
+  console.error('  plan --shot-kind diagram|3d|voice --content-rights owned|consenting [--engine ID] [--json]');
   console.error('  plan --need <cap,...> [--from N --to N] [--prefer free|owned] [--assume-missing id,...]');
   process.exit(2);
 }

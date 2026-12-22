@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-TEST-UNIVERSE-LLM-LIVE-SWITCH-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Default fake, test-only subscription, shared call cap and production refusal."
+    },
+    "supervisors/TEST-LIVE-LLM-TOKEN-BOUNDARY": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Cumulative usage stops the run at the token limit."
+    },
+    "supervisors/TEST-LIVE-LLM-STALLED-STREAM": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A stalled stream is aborted at the wall deadline."
+    }
+  }
+}

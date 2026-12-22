@@ -1,0 +1,2 @@
+# One plain-text card within Telegram sendMessage's 4096 UTF-16-unit limit.
+max_message_chars: 4000

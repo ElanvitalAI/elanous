@@ -1,3 +1,5 @@
+import { handleCapsuleDetail, type CapsuleDetailSource } from './desktop-capsule-detail.js';
+import { DESKTOP_CAPSULE_DETAIL_PATH } from './rest-route-paths.js';
 import { isEnterpriseBucketPath } from '../members/enterprise-bucket.js';
 import { isEnterpriseAppSharePath } from '../members/enterprise-app-share.js';
 import { SPACE_HOME_PATH } from '../members/space-home-contract.js';
@@ -1979,6 +1981,8 @@ export interface NexusHttpServerOpts {
   hqQueryHandler?: (req: Request) => Promise<Response>;
   /** Nexus-owned worker registry snapshot; never supplied by a TUI request. */
   workerRegistrySnapshot?: () => WorkerRegistrySnapshot;
+  fleetTelemetry?: () => import("../../domains/fleet-view.js").FleetTelemetry;
+  capsuleDetailSource?: CapsuleDetailSource;
   /** SUBAGENT-WORKING-UX: canonical Worker Registry projection shared across header, els, TUI, and desktop/PWA. */
   subagentUx?: () => SubagentUxProjection | undefined;
   /** Test seam for HQ's read-only release ledger; production reads this Nexus instance's checklist. */
@@ -3920,6 +3924,15 @@ retry.addEventListener('click',async()=>{
       debug.log("nexus.auth", "ingest-token", { name, pathname });
     }
   }
+  if (pathname === "/v1/desktop/capsules/stop") {
+    if (method === "OPTIONS") return corsPreflight("POST, OPTIONS");
+    if (!opts.metaApi || opts.metaApi.noAuth || bearerCredential(req, opts.metaApi) !== "bearer-match")
+      return jsonResponse({ error: "not-owner" }, 403);
+    const { handleDesktopCapsuleStop } = await import("./desktop-capsule-stop.js");
+    const response = await handleDesktopCapsuleStop(req, effectiveInstanceRoot(), opts.workerRegistrySnapshot);
+    response.headers.set("access-control-allow-origin", "*");
+    return response;
+  }
   if (pathname === MISSION_WORKBENCH_PATH) {
     if (method === "OPTIONS") return corsPreflight("GET, POST, OPTIONS");
     if (!opts.metaApi || opts.metaApi.noAuth || bearerCredential(req, opts.metaApi) !== "bearer-match")
@@ -3947,6 +3960,9 @@ retry.addEventListener('click',async()=>{
   }
   // DESKTOP-AGENTS-ROUTE — the desktop Agents list (slice 1 model over the federated els ls) and its stop door.
   // GET passed the /v1 default gate above; stop also needs the operator (the els door allows a seatless caller).
+  if (pathname === DESKTOP_CAPSULE_DETAIL_PATH) {
+    return handleCapsuleDetail(req, !!opts.metaApi && checkAuth(req, opts.metaApi) && ownerCredentialAuth(req), opts.capsuleDetailSource);
+  }
   if (pathname === ELS_AGENTS_PATH) {
     if (method !== "GET") return jsonResponse({ error: "method-not-allowed" }, 405);
     const answer = await elsAgentsRoute(opts.subagentUx).list();
@@ -7093,6 +7109,11 @@ retry.addEventListener('click',async()=>{
     if (!opts.metaApi)
       return jsonResponse({ error: "meta-api-runtime-not-wired" }, 503);
     return handleIntakeListGet(req, url, opts.metaApi);
+  }
+  if (pathname === "/v1/fleet/view") {
+    const { handleFleetView } = await import("./fleet-view.js");
+    return handleFleetView(req, { authorize: () => !!opts.metaApi && checkAuth(req, opts.metaApi) && ownerCredentialAuth(req),
+      snapshot: opts.workerRegistrySnapshot, telemetry: opts.fleetTelemetry });
   }
   // DESKTOP-UTILITIES-MENU · Absorb — what this person dropped in from the app, newest first (no text).
   if (pathname === "/v1/intake-ledger/items" && method === "GET") {

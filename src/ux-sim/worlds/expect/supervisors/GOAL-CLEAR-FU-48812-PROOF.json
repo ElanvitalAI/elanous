@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CLEAR-FU-48812-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21 CLEAR-FU-48812",
+      "reason": "A failed fetch keeps the remote outbox until a successful retry saves the verdict at HQ and then removes it. Land admission of that head is live, not shadow, and a mismatch is a fail rather than an infra-error."
+    }
+  }
+}

@@ -1,0 +1,15 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: ARG-GATE-SKIP
+    module: src/ux-sim/sim-world/supervisors/arg-gate-guard.ts
+  - id: ARG-GATE-REWIRE
+    module: src/ux-sim/sim-world/supervisors/arg-gate-guard.ts
+  - id: ARG-GATE-CLONED-LAND
+    module: src/ux-sim/sim-world/supervisors/arg-gate-guard.ts
+  - id: ARG-GATE-FIX-AFTER-REVIEW
+    module: src/ux-sim/sim-world/supervisors/arg-gate-guard.ts
+  - id: ARG-GATE-HONEST-REPAIR
+    module: src/ux-sim/sim-world/supervisors/arg-gate-guard.ts
+  - id: ARG-GATE-UNDECLARED
+    module: src/ux-sim/sim-world/supervisors/arg-gate-guard.ts

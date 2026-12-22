@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-IMMUNE-TRIGGER-STEWARD-DRIFT-HEAL-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Real steward cycle reads synthetic registry and drift log, prescribes and updates once; replay resolves drift without another treatment. Disabling repair leaves the same drift unresolved. Process lifecycle edges are not applicable: no process is spawned or revived."
+    }
+  }
+}

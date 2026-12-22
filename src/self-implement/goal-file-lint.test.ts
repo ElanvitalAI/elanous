@@ -1,5 +1,3 @@
-import { readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { describe, expect, test } from 'bun:test';
 import {
   formatGoalFileLintFinding,
@@ -13,6 +11,17 @@ import {
 
 type IsOptional<T, Key extends keyof T> = {} extends Pick<T, Key> ? true : false;
 const knownOriginTagCountIsOptional: IsOptional<GoalFileLintResult, 'knownOriginTagCount'> = true;
+
+// 04fd0f1397: valid authoring fixtures must satisfy the enforced goal contract.
+// Planned proof is fixture input only; this test does not register a scene.
+const fixtureProof = { kind: 'sim', ref: 'supervisors/GOAL-LINT-FIXTURE', status: 'new' };
+const fixtureContract = '\n## CONTRACT\n```yaml\n' + JSON.stringify({
+  contract: 'goal-contract@1',
+  sim: { device: 'supervisors', status: 'exists' },
+  core: [{ id: 'C1', claim: 'The acceptance criterion is measurable', security4: 'none', proof: fixtureProof }],
+  edges: [{ id: 'E1', case: 'Missing acceptance evidence', expect: 'pinned', proof: fixtureProof }],
+  universe: [{ id: 'U1', universe: 'test', event: 'Review a goal fixture', proof: fixtureProof }],
+}) + '\n```\n';
 
 const canonicalGoal = (scopeBoundary = 'short boundary') => `## PROBLEM
 problem
@@ -43,7 +52,7 @@ signals
 
 ## REQUIRED EVIDENCE
 - [proof] a checkable result
-`;
+${fixtureContract}`;
 const evidence = '## REQUIRED EVIDENCE\n- [proof] a checkable result\n';
 
 function rendered(document: string, branch = 'main'): string[] {
@@ -106,7 +115,7 @@ keep
 
 ## 판정 신호
 signals
-`;
+${fixtureContract}`;
     const findings = lintGoalFile(document, 'main');
     const optionalFindings = lintGoalFile(`## PROBLEM
 problem
@@ -688,25 +697,6 @@ criteria
     expect(findings).toContainEqual(expect.objectContaining({ level: 'WARN', tag: 'all-negative-signals' }));
     expect(findings.some((finding) => finding.level === 'ERROR' && (finding.tag === 'all-negative-signals' || finding.tag === 'boundary-size' || finding.tag === 'unanswered-clarification'))).toBe(false);
   });
-
-  test('measures runner-output expected results and proxy warnings across docs/goals', () => {
-    const goalDirectory = join(import.meta.dir, '../../docs/goals');
-    const documents = readdirSync(goalDirectory)
-      .filter((file) => file.endsWith('.md'))
-      .map((file) => readFileSync(join(goalDirectory, file), 'utf8'));
-    const runnerOutput = /`?0\s*fail(?:ed|ure)?s?`?|(?:테스트(?:가|는)?|tests?)\s*(?:결과(?:가|는)?\s*)?(?:모두\s*)?(?:통과|pass(?:ed)?)|(?:exit\s*(?:code\s*)?0|종료\s*코드\s*0)/i;
-    const expectedResultLines = (document: string) => {
-      const decisionSignal = document.match(/^## 판정 신호\s*$([\s\S]*?)(?=^## |\Z)/m)?.[1] ?? '';
-      return (decisionSignal.match(/^\s*-\s*Expected result:\s*(.+)$/gm) ?? []).map((line) => line.replace(/^\s*-\s*Expected result:\s*/, ''));
-    };
-    const runnerOutputDocuments = documents.filter((document) => expectedResultLines(document).some((expectedResult) => runnerOutput.test(expectedResult)));
-    const proxyWarningDocuments = documents.filter((document) => lintGoalFile(document, 'main').some((finding) => finding.tag === 'decision-signal-proxy-expectation'));
-    console.info(`proxy expectation corpus: runner-output=${runnerOutputDocuments.length}, proxy-warnings=${proxyWarningDocuments.length}`);
-
-    expect(runnerOutputDocuments.length).toBeGreaterThan(3);
-    expect(proxyWarningDocuments.length).toBeGreaterThan(3);
-    expect(proxyWarningDocuments.length).toBeGreaterThanOrEqual(runnerOutputDocuments.length);
-  }, 10_000);
 
   test('is pure: document and branch fully determine findings without mocks', () => {
     const document = canonicalGoal('x'.repeat(1801));

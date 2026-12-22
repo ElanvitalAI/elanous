@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/OP-CEO-TICK-DOOR-ORDER-RC2": {
+      "expect": "green",
+      "greenSince": "2026-12-21 OP-CEO-TICK-DOOR-ORDER-RC2",
+      "reason": "A no-act-door order rc 2 stays on the tick and verifies. The same result with the repair off, and any other order rc 2, still fail as door order rc 2."
+    }
+  }
+}

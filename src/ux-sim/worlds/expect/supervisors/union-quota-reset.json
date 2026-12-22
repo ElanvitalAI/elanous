@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-M5-UNION-QUOTA-RESET-RESUME-PROOF": {
+      "expect": "green",
+      "reason": "Real union runner and captain CODE entry with synthetic subscription exhaustion: PROOF. Completed units are retained; leases released before wait; bounded same-brain resume or explicit needs-human. Removing quota handling makes this scene RED. Process lifecycle edges n/a: no process lifecycle changes.",
+      "greenSince": "2026-12-22 M5-UNION-QUOTA-RESET-RESUME"
+    },
+    "supervisors/GOAL-M5-UNION-QUOTA-RESET-RESUME-EARLY-WAKE": {
+      "expect": "green",
+      "reason": "Real union runner and captain CODE entry with synthetic subscription exhaustion: EARLY-WAKE. Completed units are retained; leases released before wait; bounded same-brain resume or explicit needs-human. Removing quota handling makes this scene RED. Process lifecycle edges n/a: no process lifecycle changes.",
+      "greenSince": "2026-12-22 M5-UNION-QUOTA-RESET-RESUME"
+    },
+    "supervisors/GOAL-M5-UNION-QUOTA-RESET-RESUME-REPEATED": {
+      "expect": "green",
+      "reason": "Real union runner and captain CODE entry with synthetic subscription exhaustion: REPEATED. Completed units are retained; leases released before wait; bounded same-brain resume or explicit needs-human. Removing quota handling makes this scene RED. Process lifecycle edges n/a: no process lifecycle changes.",
+      "greenSince": "2026-12-22 M5-UNION-QUOTA-RESET-RESUME"
+    },
+    "supervisors/GOAL-M5-UNION-QUOTA-RESET-RESUME-MISSING-RESET": {
+      "expect": "green",
+      "reason": "Real union runner and captain CODE entry with synthetic subscription exhaustion: MISSING-RESET. Completed units are retained; leases released before wait; bounded same-brain resume or explicit needs-human. Removing quota handling makes this scene RED. Process lifecycle edges n/a: no process lifecycle changes.",
+      "greenSince": "2026-12-22 M5-UNION-QUOTA-RESET-RESUME"
+    },
+    "supervisors/GOAL-M5-UNION-QUOTA-RESET-RESUME-STALE-RESET": {
+      "expect": "green",
+      "reason": "Real union runner and captain CODE entry with synthetic subscription exhaustion: STALE-RESET. Completed units are retained; leases released before wait; bounded same-brain resume or explicit needs-human. Removing quota handling makes this scene RED. Process lifecycle edges n/a: no process lifecycle changes.",
+      "greenSince": "2026-12-22 M5-UNION-QUOTA-RESET-RESUME"
+    },
+    "supervisors/GOAL-M5-UNION-QUOTA-RESET-RESUME-DISTANT-RESET": {
+      "expect": "green",
+      "reason": "Real union runner and captain CODE entry with synthetic subscription exhaustion: DISTANT-RESET. Completed units are retained; leases released before wait; bounded same-brain resume or explicit needs-human. Removing quota handling makes this scene RED. Process lifecycle edges n/a: no process lifecycle changes.",
+      "greenSince": "2026-12-22 M5-UNION-QUOTA-RESET-RESUME"
+    }
+  }
+}

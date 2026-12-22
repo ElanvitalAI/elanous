@@ -74,6 +74,13 @@ export function doorsFor(address: string): Set<string> | null {
   return doors ? new Set(doors) : null;
 }
 
+/** Who owns an act. A lever is owned under its own namespace, so it is not an `act:`. */
+export function actOwner(act: string): string | null {
+  const doors = registry();
+  if (!doors) return null;
+  return [...doors.owners].find(([, acts]) => acts.has(act) && !doors.levers.has(act))?.[0] ?? null;
+}
+
 /** All named doors must belong to the receiver. A lever may carry a trailing argument. */
 export function orderRef(to: string, refs: readonly string[] = []) {
   const doors = registry();

@@ -141,14 +141,14 @@ test('large host capacity is not capped at eight', () => {
 });
 
 // CHILD-HARNESS-VERB-UNITS — a goal naming one catalog verb grows a plain body that walks that unit alone.
-test('a verb goal → plain body with the verb · verb ⊕ completion, unknown verb, code deliverable are refused', () => {
+test('verb goals select plain or CODE bodies; unknown verbs and mixed completions are refused', () => {
   const kinds: BatchBodyKinds = { ...KINDS, verbs: ['watch', 'collect', 'research', 'make', 'verify', 'execute'] };
   expect(resolveBatchGoalBody({ verb: 'research' }, kinds)).toEqual({ ok: true, code: false, params: { deliverable: 'document', verb: 'research' } });
   expect(resolveBatchGoalBody({ verb: 'Collect', deliverable: 'data' }, kinds)).toEqual({ ok: true, code: false, params: { deliverable: 'data', verb: 'collect' } });
   const r = (g: { deliverable?: string; completion?: string; verb?: string }, k: BatchBodyKinds = kinds) => { const b = resolveBatchGoalBody(g, k); return b.ok ? 'ok' : b.refused; };
   expect(r({ verb: 'dance' })).toContain('unknown verb dance');
   expect(r({ verb: 'research', completion: 'research-report' })).toContain('both named');
-  expect(r({ verb: 'make', deliverable: 'code' })).toContain('is a code body');
+  expect(resolveBatchGoalBody({ verb: 'make', deliverable: 'code' }, kinds)).toMatchObject({ ok: true, code: true, params: { verb: 'make', deliverable: 'code' } });
   expect(r({ verb: 'research' }, KINDS)).toContain('unknown verb research');
   expect(parseGoalsText(JSON.stringify([{ goal: 'g', verb: 'verify' }]))[0]).toMatchObject({ verb: 'verify' });
   expect(() => parseGoalsText(JSON.stringify([{ goal: 'g', verb: '' }]))).toThrow('verb must be a non-empty string');

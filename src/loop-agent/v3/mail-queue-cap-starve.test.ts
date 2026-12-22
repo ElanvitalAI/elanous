@@ -30,7 +30,7 @@ function setupWorld(opts: { refuseClose?: boolean; jevWake?: Set<number>; recomm
   const storePath = join(root, 'msg', 'messages.db');
   mkdirSync(join(root, 'msg'), { recursive: true });
   const store = new MsgStore(storePath);
-  const ladder = buildFederationLadder({ spaces: [{ coordinator: 'OP', seats: ['OP', 'HAND-40', 'HAND-41'] }] });
+  const ladder = buildFederationLadder({ spaces: [{ coordinator: 'OP', seats: ['OP', 'UX', 'MK'] }] });
   const card = loadCard('steward-mail');
   const live = liveMailQueueDeps(
     { stateRoot, card },
@@ -64,6 +64,7 @@ function setupWorld(opts: { refuseClose?: boolean; jevWake?: Set<number>; recomm
   return { store, card, post, opQueue, tick, close: () => store.close() };
 }
 
+// The senders are seats, not hands: a hand's question goes to its owner as its own mail (COS-FOLDS-REQUEST-WITHOUT-ANSWER), never into this card.
 describe('COS-CARD-CAP-STARVE — 30-min guaranteed bundle card & no next-tick starvation loop', () => {
   test('agent.yaml & goal.yaml declare bundle_guarantee_min: 30 in policies and limits', () => {
     const card = loadCard('steward-mail');
@@ -80,10 +81,10 @@ describe('COS-CARD-CAP-STARVE — 30-min guaranteed bundle card & no next-tick s
       }
       // Pending decisions & info fold rows
       const decisions = Array.from({ length: 12 }, (_, i) =>
-        w.post({ from: 'HAND-40', to: 'OP', kind: 'request', intent: 'request', refs: ['reason:BUDGET'], body: `결정 필요 ${i}` }),
+        w.post({ from: 'UX', to: 'OP', kind: 'request', intent: 'request', refs: ['reason:BUDGET'], body: `결정 필요 ${i}` }),
       );
       const infos = Array.from({ length: 8 }, (_, i) =>
-        w.post({ from: 'HAND-41', to: 'OP', kind: 'status', intent: 'info', body: `진행 보고 ${i}` }),
+        w.post({ from: 'MK', to: 'OP', kind: 'status', intent: 'info', body: `진행 보고 ${i}` }),
       );
 
       // At T0 (0m after prior 6 cards): waits for 30m guarantee window, zero "다음 틱에" lines
@@ -115,7 +116,7 @@ describe('COS-CARD-CAP-STARVE — 30-min guaranteed bundle card & no next-tick s
         w.post({ from: 'COS', to: 'OP', kind: 'info', intent: 'info', refs: ['steward-mail:misc'], body: `mid-hour mail ${i}` });
       }
       const wave2 = Array.from({ length: 5 }, (_, i) =>
-        w.post({ from: 'HAND-40', to: 'OP', kind: 'request', intent: 'request', refs: ['reason:SECURITY'], body: `2차 결정 ${i}` }),
+        w.post({ from: 'UX', to: 'OP', kind: 'request', intent: 'request', refs: ['reason:SECURITY'], body: `2차 결정 ${i}` }),
       );
       const t45 = await w.tick(45);
       expect(t45.report.failed).toEqual([]);
@@ -145,12 +146,12 @@ describe('COS-CARD-CAP-STARVE — 30-min guaranteed bundle card & no next-tick s
   test('answered decisions are excluded, including door-held mail, without hiding unanswered or third-party replies', async () => {
     const w = setupWorld();
     try {
-      const answered = w.post({ from: 'HAND-40', to: 'OP', kind: 'request', intent: 'decision', body: 'answered direct' });
-      const held = w.post({ from: 'HAND-40', to: 'COS', kind: 'request', intent: 'decision', refs: ['door-tier:held', 'forwarded-from:OP'], body: 'answered held' });
-      const pending = w.post({ from: 'HAND-41', to: 'OP', kind: 'request', intent: 'decision', body: 'still pending' });
-      w.post({ from: 'OP', to: 'HAND-40', kind: 'info', intent: 'info', replyTo: answered, body: 'decided' });
-      w.post({ from: 'OP', to: 'HAND-40', kind: 'info', intent: 'info', replyTo: held, body: 'decided held' });
-      w.post({ from: 'HAND-40', to: 'HAND-41', kind: 'info', intent: 'info', replyTo: pending, body: 'not the decision maker' });
+      const answered = w.post({ from: 'UX', to: 'OP', kind: 'request', intent: 'decision', body: 'answered direct' });
+      const held = w.post({ from: 'UX', to: 'COS', kind: 'request', intent: 'decision', refs: ['door-tier:held', 'forwarded-from:OP'], body: 'answered held' });
+      const pending = w.post({ from: 'MK', to: 'OP', kind: 'request', intent: 'decision', body: 'still pending' });
+      w.post({ from: 'OP', to: 'UX', kind: 'info', intent: 'info', replyTo: answered, body: 'decided' });
+      w.post({ from: 'OP', to: 'UX', kind: 'info', intent: 'info', replyTo: held, body: 'decided held' });
+      w.post({ from: 'UX', to: 'MK', kind: 'info', intent: 'info', replyTo: pending, body: 'not the decision maker' });
       await w.tick(40);
       const briefs = w.opQueue().filter(m => m.from === 'COS' && (m.refs ?? []).includes('steward-mail:brief'));
       expect(briefs.length).toBe(1);
@@ -172,13 +173,13 @@ describe('COS-CARD-CAP-STARVE — 30-min guaranteed bundle card & no next-tick s
       },
     });
     try {
-      const alreadyAnswered = w.post({ from: 'HAND-40', to: 'OP', kind: 'request', intent: 'request', body: 'Jev decision already answered' });
+      const alreadyAnswered = w.post({ from: 'UX', to: 'OP', kind: 'request', intent: 'request', body: 'Jev decision already answered' });
       jevWake.add(alreadyAnswered);
-      w.post({ from: 'OP', to: 'HAND-40', kind: 'info', replyTo: alreadyAnswered, body: 'Approved' });
-      const late = w.post({ from: 'HAND-40', to: 'OP', kind: 'request', intent: 'decision', body: 'Decision answered during recommendation' });
-      const pending = w.post({ from: 'HAND-41', to: 'OP', kind: 'request', intent: 'decision', body: 'Decision still pending' });
+      w.post({ from: 'OP', to: 'UX', kind: 'info', replyTo: alreadyAnswered, body: 'Approved' });
+      const late = w.post({ from: 'UX', to: 'OP', kind: 'request', intent: 'decision', body: 'Decision answered during recommendation' });
+      const pending = w.post({ from: 'MK', to: 'OP', kind: 'request', intent: 'decision', body: 'Decision still pending' });
       replyDuringRecommendation = () => {
-        w.post({ from: 'OP', to: 'HAND-40', kind: 'info', replyTo: late, body: 'Approved during recommendation' });
+        w.post({ from: 'OP', to: 'UX', kind: 'info', replyTo: late, body: 'Approved during recommendation' });
       };
 
       const tick = await w.tick(40);
@@ -200,7 +201,7 @@ describe('COS-CARD-CAP-STARVE — 30-min guaranteed bundle card & no next-tick s
   test('same bundle digest re-emission inside 30m window is suppressed even when hourly cap has room', async () => {
     const w = setupWorld({ refuseClose: true });
     try {
-      w.post({ from: 'HAND-40', to: 'OP', kind: 'request', intent: 'request', refs: ['reason:BUDGET'], body: '동일 묶음 테스트' });
+      w.post({ from: 'UX', to: 'OP', kind: 'request', intent: 'request', refs: ['reason:BUDGET'], body: '동일 묶음 테스트' });
       // First emit succeeds (under cap and never sent)
       await w.tick(0);
       const briefs1 = w.opQueue().filter(m => m.from === 'COS' && (m.refs ?? []).includes('steward-mail:brief'));

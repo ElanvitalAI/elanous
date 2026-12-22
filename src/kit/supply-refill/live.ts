@@ -9,7 +9,7 @@ import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import type { ChecklistItem } from '../../release-loop/checklist.js';
 import { loadFleetConductorPolicy } from '../fleet-conductor/graph-nodes.js';
-import { verifyGoal } from '../fleet-conductor/index.js';
+import { kindOf, verifyGoal } from '../fleet-conductor/index.js';
 import { withConductorLock } from '../fleet-conductor/external-goal.js';
 import { withPrivateFileLock } from '../../nexus/api/private-file-lock.js';
 import { loadPipelineCheckPolicy, type PipelineCheckPolicy } from '../pipeline-check/index.js';
@@ -77,7 +77,7 @@ export async function runSupplyRefill(stateRoot: string, world: RefillWorld): Pr
   const policy = loadRefillPolicy();
   const home = refillHome(stateRoot, policy);
   // one refill at a time per state root — the pin store (pending cell lines) and the reading → lock window are never interleaved
-  const once = (hold: boolean) => withPrivateFileLock(join(home, 'tick.lock'), () => refillOnce(stateRoot, world, policy, hold), 'supply-refill', true);
+  const once = (hold: boolean, scenesPlaced = 0) => withPrivateFileLock(join(home, 'tick.lock'), () => refillOnce(stateRoot, world, policy, hold, scenesPlaced), 'supply-refill', true);
   // first pass: a tier with promotions to ask is the last tier it reaches (the answers come before any lower tier widens)
   const first = once(!!world.brain);
   const pending = first.result.ladder?.pending ?? [];
@@ -94,7 +94,8 @@ export async function runSupplyRefill(stateRoot: string, world: RefillWorld): Pr
     appendFileSync(join(home, 'ledger.jsonl'), `${JSON.stringify({ at, event: 'supply.refill.promote', asked: pending.length,
       answers: Object.fromEntries(Object.entries(answers).map(([c, a]) => [c, a.ok ? { ok: true, route: a.route, files: a.files, world: a.world } : { ok: false, reason: a.reason }])) })}\n`);
   }, 'supply-refill', true);
-  const second = once(false);
+  const kinds = loadFleetConductorPolicy();
+  const second = once(false, first.result.injected.filter(id => kindOf(id, kinds) === 'sim-scene').length);
   const r1 = first.result, r2 = second.result;
   const injected = [...r1.injected, ...r2.injected];
   const status = r2.status === 'above-line' && r1.injected.length ? 'filled' : r2.status;
@@ -103,7 +104,7 @@ export async function runSupplyRefill(stateRoot: string, world: RefillWorld): Pr
   return { line: formatRefill(result), result };
 }
 
-function refillOnce(stateRoot: string, world: RefillWorld, policy: RefillPolicy, holdLowerTiersOnPending = false): { line: string; result: RefillResult } {
+function refillOnce(stateRoot: string, world: RefillWorld, policy: RefillPolicy, holdLowerTiersOnPending = false, scenesPlaced = 0): { line: string; result: RefillResult } {
   const pipeline = loadPipelineCheckPolicy();
   const conductorPolicy = loadFleetConductorPolicy();
   const now = world.now();
@@ -177,7 +178,7 @@ function refillOnce(stateRoot: string, world: RefillWorld, policy: RefillPolicy,
     };
   };
 
-  const decision = refillTick({ queue, need: supplyLine(pipeline), idleHosts, holdLowerTiersOnPending }, policy, {
+  const decision = refillTick({ queue, need: supplyLine(pipeline), idleHosts, holdLowerTiersOnPending, scenesPlaced }, policy, {
     boards: () => boards(),
     exclusions: () => ({
       mainLog: world.git(['log', 'origin/main', `--since=${new Date(now.getTime() - policy.main_window_days * 86_400_000).toISOString()}`, '--format=%s%n%b']),
@@ -208,6 +209,7 @@ function refillOnce(stateRoot: string, world: RefillWorld, policy: RefillPolicy,
       return a && a.textHash === textHash && fresh(a.at) ? a : undefined;
     } } : {}),
     clock: () => Date.now(),
+    isScene: id => kindOf(id, conductorPolicy) === 'sim-scene',
     verify: goal => verifyGoal(goal.id, goal.goal, conductorPolicy),
     inject: (rows: readonly RefillGoal[], need: number) => {
       const at = now.toISOString();
@@ -219,19 +221,21 @@ function refillOnce(stateRoot: string, world: RefillWorld, policy: RefillPolicy,
         const taken = heldFiles(l.goals as Record<string, HoldRow>, policy, openPrNumbers(), now.getTime());
         const clash = (files: readonly string[]) => files.some(f => taken.some(t => t === f || t.startsWith(`${f}/`) || f.startsWith(`${t}/`)));
         for (const g of rows) {
-          if (queued >= need) break;
+          const kind = kindOf(g.id, conductorPolicy) === 'sim-scene' ? 'sim-scene' : 'implement';
+          if (kind === 'implement' && queued >= need) continue;
           if (clash(g.files)) continue;
           const prior = l.goals[g.id];
           if (prior && policy.goal_status_live.includes(prior.status)) continue;
+          // A scene cell asks for proof only: it goes to the light bodies and is no feature supply (12-22: 122 of them went out as implementation).
           l.goals[g.id] = {
-            id: g.id, version: g.version, kind: 'implement', world: 'ops', priority: g.priority, title: g.title, done: g.done, route: 'goal',
+            id: g.id, version: g.version, kind, world: 'ops', priority: g.priority, title: g.title, done: g.done, route: 'goal',
             why: `DSP supply-refill · pin ${g.confidence}${g.ladder !== 'node' ? ` (${g.ladder})` : ''} ${g.files.join(' · ')} (DSP-CONDUCTOR-QUEUE-PIN-REFILL)`,
             status: 'verified', attempts: 0, at, goal: g.goal, contract: g.contract, brain: 'llm', triedHosts: [],
           };
           (l.goals[g.id] as unknown as { files: string[] }).files = [...g.files];
           taken.push(...g.files);
           injected.push(g.id);
-          queued++;
+          if (kind === 'implement') queued++;
         }
         return injected;
       });

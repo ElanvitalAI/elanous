@@ -1,0 +1,11 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-STAGE-KNOB-EFFECT-BY-THROUGHPUT-PROOF
+    module: src/ux-sim/sim-world/supervisors/stage-knob-effect-by-throughput.ts
+  - id: STAGE-KNOB-ROOM
+    module: src/ux-sim/sim-world/supervisors/stage-knob-effect-by-throughput.ts
+  - id: STAGE-KNOB-OUTSIDE
+    module: src/ux-sim/sim-world/supervisors/stage-knob-effect-by-throughput.ts
+  - id: STAGE-KNOB-IDLE
+    module: src/ux-sim/sim-world/supervisors/stage-knob-effect-by-throughput.ts

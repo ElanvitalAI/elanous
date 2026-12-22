@@ -92,11 +92,11 @@ export function createInstalledPackageFixture(repoRoot: string, mutateSnapshot?:
     success(spawnSync('git', ['checkout', '--detach', head], { cwd: packSource, encoding: 'utf8' }), 'isolated source checkout');
     copyWorkingTreeChanges(repoRoot, packSource);
     mutateSnapshot?.(packSource);
-    success(spawnSync('bun', ['pm', 'pack', '--destination', packDir], { cwd: packSource, encoding: 'utf8' }), 'bun pm pack');
+    success(spawnSync('bun', ['pm', 'pack', '--destination', packDir], { cwd: packSource, encoding: 'utf8', maxBuffer: SPAWN_SYNC_MAX_BUFFER }), 'bun pm pack');
     const tarballName = readdirSync(packDir).find((name) => name.endsWith('.tgz'));
     if (!tarballName) throw new Error('bun pm pack produced no tarball');
     const tarball = join(packDir, tarballName);
-    const listing = success(spawnSync('tar', ['-tzf', tarball], { encoding: 'utf8' }), 'tar listing');
+    const listing = success(spawnSync('tar', ['-tzf', tarball], { encoding: 'utf8', maxBuffer: SPAWN_SYNC_MAX_BUFFER }), 'tar listing');
     const packedPaths = new Set(listing.split('\n').map((path) => path.replace(/^package\//, '')));
     const expectedScenarios = scenarioFiles(join(packSource, 'scenarios'));
     success(spawnSync('tar', ['-xzf', tarball, '-C', installRoot], { encoding: 'utf8' }), 'tar extraction');

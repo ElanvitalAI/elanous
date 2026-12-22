@@ -54,9 +54,11 @@ export interface SlotPorts {
   /** Real compiler launchers can outlive their parent; retain their reservation after parent death. */
   retainOnOwnerDeath?: true;
   memory(): HostMemory;
-  /** Exclusive ledger lock: true = held. Live ports require fenced operator recovery of stale locks. */
+  /** Exclusive ledger lock: true = held. Live ports move a dead holder's lock aside; a live holder's is never broken. */
   lock(): boolean;
   unlock(): void;
+  /** Who holds the lock now. `id` changes with every new holder. */
+  lockHolder?(): { id: string; shown: string } | null;
   read(): SlotEntry[];
   write(entries: SlotEntry[]): void;
   sleep(ms: number): void;
@@ -75,8 +77,10 @@ export function acquireSlot(kind: SlotKind, holder: { pid: number; owner: string
   const started = ports.now();
   let lastWhy = 'ledger lock busy';
   let announced = false;
+  let blocked: { id: string; since: number } | null = null;
   for (;;) {
     if (ports.lock()) {
+      blocked = null;
       try {
         const now = ports.now();
         const live = liveEntries(ports.read(), now, (pid) => ports.alive(pid), policy, ports.identity);
@@ -95,6 +99,14 @@ export function acquireSlot(kind: SlotKind, holder: { pid: number; owner: string
           return { ok: false, why: verdict.why, waitedMs: waited };
         }
       } finally { ports.unlock(); }
+    } else {
+      // The lock is held for a moment at a time. One holder keeping it past lock_stale_sec is stuck, and queueing behind it is silent.
+      const lockedBy = ports.lockHolder?.() ?? null;
+      if (!lockedBy || lockedBy.id !== blocked?.id) blocked = lockedBy && { id: lockedBy.id, since: ports.now() };
+      else if (ports.now() - blocked.since >= policy.lockStaleSec * 1000) {
+        ports.log(`TSC_SLOT refused kind=${kind} owner=${holder.owner} reason=lock-stuck holder="${lockedBy.shown}"`);
+        return { ok: false, why: `lock-stuck: ledger lock held by ${lockedBy.shown}`, waitedMs: ports.now() - started };
+      }
     }
     const waited = ports.now() - started;
     if (waited >= waitSec * 1000) {

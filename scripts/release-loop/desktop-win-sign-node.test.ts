@@ -17,6 +17,7 @@ import { fixtureFeedKey } from './desktop-win-feed-key.fixture.js';
 import type { GraphContext } from './node-verdict.js';
 import {
   buildRemoteCleanupCommand,
+  buildRemoteResumeCommand,
   buildRemoteExtractCommand,
   buildRemotePreflightCommand,
   buildRemotePrepCommand,
@@ -239,7 +240,7 @@ describe('DESKTOP-WIN-SIGN-RAIL policy, graph schema, and helpers', () => {
       'ELANOUS_WINDOWS_SIGNING_PROFILE',
       'ELANOUS_WINDOWS_SIGNING_PUBLISHER',
     ]);
-    expect(policy.on_failure).toBe('unsigned_fallback');
+    expect(policy.on_failure).toBe('skip_windows');
     expect(policy.preflight_script).toBe('apps/desktop/build/win-sign-logon-preflight.ps1');
     expect(policy.notice_signed).toContain('Authenticode');
     expect(policy.remote_root.length).toBeGreaterThan(0);
@@ -322,6 +323,7 @@ describe('DESKTOP-WIN-SIGN-RAIL policy, graph schema, and helpers', () => {
       fail: 'desktop-assets-upload',
       error: 'desktop-assets-upload',
     });
+    expect(graph.edges.find(e => e.from === 'desktop-win-verdict')?.map).toEqual({ ok: 'done', fail: 'failed', error: 'failed' });
     expect(graph.edges.find(e => e.from === 'desktop-win-feed-stage')?.map).toEqual({
       ok: 'desktop-feed-publish', partial: 'approve-win-signed-upload', fail: 'approve-win-signed-upload', error: 'approve-win-signed-upload',
     });
@@ -457,7 +459,7 @@ describe('DESKTOP-WIN-SIGN-RAIL node execution paths', () => {
       expect(result.verification).toEqual({ signature: 'valid', timestamped: true, sha256: signedSha, publisherCn: FAKE_SECRETS.ELANOUS_WINDOWS_SIGNING_PUBLISHER });
       expect(cleanedRemote).toBe(true);
 
-      // Crown approval approved ('approved' from runner or 'ok') -> signed assets selected; rejected -> unsigned assets selected
+      // Crown approval approved ('approved' from runner or 'ok') -> signed assets selected; rejected -> no Windows installer
       const approvedPlan = await resolveDesktopUploadPlan({
         ...fx.context,
         nodeId: 'desktop-assets-upload',
@@ -481,7 +483,7 @@ describe('DESKTOP-WIN-SIGN-RAIL node execution paths', () => {
         },
       });
       expect(rejectedPlan.signed).toBe(false);
-      expect(rejectedPlan.assets.find((a) => a.name === fx.exeName)?.sha256).toBe(sha256Hex(fx.unsignedExeBytes));
+      expect(rejectedPlan.assets.find((a) => a.name === fx.exeName)).toBeUndefined();
 
       // Only the public CN is allowed in the verification receipt.
       const serialized = JSON.stringify({ result: { ...result, verification: { ...result.verification, publisherCn: undefined } }, argv: calls.map((c) => [c.program, ...c.args]) }) + '\n' + collectAllTextUnder(root);
@@ -548,12 +550,9 @@ describe('DESKTOP-WIN-SIGN-RAIL node execution paths', () => {
         calls.push(args);
         return { status: 0, stdout: '', stderr: '' };
       };
-      const result = await runDesktopWinSign(fx.context, { run: runner, facts: makeFacts([]) });
-      expect(result.outcome).toBe('partial');
-      expect(result.signed).toBe(false);
-      expect(result.fallback).toBe('unsigned_fallback');
+      await expect(runDesktopWinSign(fx.context, { run: runner, facts: makeFacts([]) }))
+        .rejects.toMatchObject({ causeKind: 'win-sign-lease-request-failed' });
       expect(calls.map(a => a.slice(0, 3))).toEqual([['res', 'lease', 'request']]);
-      expect(result.fallbackReason).toBe('lease-request-failed');
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -622,7 +621,7 @@ describe('DESKTOP-WIN-SIGN-RAIL node execution paths', () => {
     }
   });
 
-  test('verification failure (signature != valid) discards signed artifact, runs remote cleanup, and falls back to unsigned', async () => {
+  test('verification failure (signature != valid) discards signed artifact, runs remote cleanup, and skips Windows', async () => {
     const root = mkdtempSync(join(tmpdir(), 'win-sign-badver-'));
     try {
       const fx = createFixture(root);
@@ -672,7 +671,7 @@ describe('DESKTOP-WIN-SIGN-RAIL node execution paths', () => {
       const result = await runDesktopWinSign(fx.context, { run: runner, facts });
       expect(result.outcome).toBe('partial');
       expect(result.signed).toBe(false);
-      expect(result.fallback).toBe('unsigned_fallback');
+      expect(result.fallback).toBe('skip_windows');
       expect(result.fallbackReason).toBe('verification-failed');
       expect(cleanedRemote).toBe(true);
       expect(existsSync(join(fx.assetsDir, '..', 'assets-signed'))).toBe(false);
@@ -799,7 +798,7 @@ describe('DESKTOP-WIN-SIGN-RAIL r3-review requirements', () => {
       const res = await runDesktopWinSign(fx.context, { run: runner, facts });
       expect(res.outcome).toBe('partial');
       expect(res.signed).toBe(false);
-      expect(res.fallback).toBe('unsigned_fallback');
+      expect(res.fallback).toBe('skip_windows');
       expect(res.fallbackReason).toBe('build-timeout');
       expect(res.remoteCleaned).toBe(true);
       expect(res.warnings).toEqual(dpapi ? undefined : ['win-sign-logon-child: AssignProcessToJobObject failed (Win32=5), using taskkill /T /F']);
@@ -845,7 +844,7 @@ describe('DESKTOP-WIN-SIGN-RAIL r3-review requirements', () => {
       const res = await runDesktopWinSign(fx.context, { run: runner, facts: nonDisposableFacts });
       expect(res.outcome).toBe('partial');
       expect(res.signed).toBe(false);
-      expect(res.fallback).toBe('unsigned_fallback');
+      expect(res.fallback).toBe('skip_windows');
       expect(res.fallbackReason).toBe('logon-child-not-allowed');
       expect(sshScripts.some((s) => s.includes('win-sign-logon-child.ps1') || s.includes('Set-LocalUser'))).toBe(false);
     } finally {
@@ -1031,12 +1030,15 @@ describe('DESKTOP-WIN-SIGN-RAIL r3-review requirements', () => {
         pipeDrainTimeoutMs: policy.pipe_drain_timeout_ms,
         disposableHost: true,
       }),
+      buildRemoteResumeCommand('C:\\elanous-win-sign\\run-guid-a', 1_048_576),
       buildRemoteCleanupCommand('C:\\elanous-win-sign\\run-guid-a'),
     ];
 
     for (const script of scripts.filter(s => s.includes('ELANOUS_WIN_SIGN_PHASE=build'))) {
-      expect(script.slice(script.indexOf('bun install --no-save'), script.indexOf('bun run dist:win:signed'))).toContain('exit $LASTEXITCODE');
-      expect(script.slice(script.indexOf('bun run dist:win:signed'))).toContain('if (-not $?)');
+      expect(script.slice(script.indexOf('bun install --no-save'), script.indexOf('bun run dist:win:signed'))).toMatch(/exit \$LASTEXITCODE|-not \$LASTEXITCODE\) \{ throw "bun install did not run" \}; return \}/);
+      expect(script.slice(script.indexOf('bun run dist:win:signed'))).toMatch(/if \(-not \$\?\)|\$ok = \$\?; \$code = \$LASTEXITCODE;[^]*exit \$code/);
+      // src/ modules in the desktop bundle need the repository's own packages, not only those of apps/desktop.
+      expect(script).toMatch(/Push-Location \(Join-Path "\.\." "\.\."\); bun install --no-save --production --ignore-scripts; .*(?:exit \$LASTEXITCODE|return \}).*; Pop-Location; bun install --no-save; /);
       expect(script).toContain('Get-AuthenticodeSignature -LiteralPath $proof.installer');
       expect(script).toContain('-NotePropertyName publisherCn -NotePropertyValue $cn');
     }
@@ -1295,7 +1297,7 @@ describe('DESKTOP-WIN-SIGN-RAIL r4-review requirements', () => {
     expect(finallyBlock).toContain('Remove-LocalUser');
     expect(finallyBlock).toContain('Win32_UserProfile');
 
-    // Node maps logon-child exit 77 (insufficient privilege to create ephemeral local user) -> logon-child-not-allowed -> unsigned_fallback
+    // Node maps logon-child exit 77 (insufficient privilege to create ephemeral local user) -> logon-child-not-allowed -> skip_windows
     const root = mkdtempSync(join(tmpdir(), 'win-sign-r4-exit77-'));
     try {
       const fx = createFixture(root);
@@ -1328,7 +1330,7 @@ describe('DESKTOP-WIN-SIGN-RAIL r4-review requirements', () => {
       const res = await runDesktopWinSign(fx.context, { run: runner, facts: disposableFacts });
       expect(res.outcome).toBe('partial');
       expect(res.signed).toBe(false);
-      expect(res.fallback).toBe('unsigned_fallback');
+      expect(res.fallback).toBe('skip_windows');
       expect(res.fallbackReason).toBe('logon-child-not-allowed');
       expect(res.remoteCleaned).toBe(true);
     } finally {
@@ -1614,7 +1616,7 @@ describe('DESKTOP-WIN-SIGN-RAIL r4-review requirements', () => {
       const nodeRes = await runDesktopWinSign(fx.context, { run: runner, facts });
       expect(nodeRes.outcome, detail).toBe('partial');
       expect(nodeRes.signed, detail).toBe(false);
-      expect(nodeRes.fallback, detail).toBe('unsigned_fallback');
+      expect(nodeRes.fallback, detail).toBe('skip_windows');
       expect(nodeRes.fallbackReason, detail).toBe('build-timeout');
       expect(nodeRes.remoteCleaned, detail).toBe(true);
     } finally {
@@ -1942,7 +1944,7 @@ describe('DESKTOP-WIN-SIGN-RAIL r6-review requirements', () => {
     expect(parsed.okRes.status).toBe('ok');
   }, REAL_PWSH_TIMEOUT_MS);
 
-  test('3a) win-sign-logon-child.ps1 resolves real profile path via LoadUserProfileW / CIM Win32_UserProfile.LocalPath (never guessed parent-relative path) and exits 77 -> unsigned_fallback when unresolvable', async () => {
+  test('3a) win-sign-logon-child.ps1 resolves real profile path via LoadUserProfileW / CIM Win32_UserProfile.LocalPath (never guessed parent-relative path) and exits 77 -> skip_windows when unresolvable', async () => {
     const ps1 = readFileSync(join(import.meta.dir, '../../apps/desktop/build/win-sign-logon-child.ps1'), 'utf8');
     expect(ps1).toContain('LoadUserProfileW');
     expect(ps1).toContain('GetUserProfileDirectoryW');
@@ -1987,7 +1989,7 @@ describe('DESKTOP-WIN-SIGN-RAIL r6-review requirements', () => {
       const res = await runDesktopWinSign(fx.context, { run: runner, facts });
       expect(res.outcome).toBe('partial');
       expect(res.signed).toBe(false);
-      expect(res.fallback).toBe('unsigned_fallback');
+      expect(res.fallback).toBe('skip_windows');
       expect(res.fallbackReason).toBe('logon-child-not-allowed');
       expect(res.remoteCleaned).toBe(true);
     } finally {

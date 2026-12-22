@@ -3,6 +3,9 @@ import { expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { knownGithubCaller } from '../test/known-github-caller.js';
+
+knownGithubCaller();
 
 test('a reused isolated fixture yields identical assembled prompt snapshots', () => {
   const root = mkdtempSync(join(tmpdir(), 'op-prompt-stable-test-'));

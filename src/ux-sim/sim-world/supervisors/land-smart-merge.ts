@@ -148,7 +148,8 @@ function landMerge(w: World, p: PrInfo): { rc: number; text: string } {
   git(w.land, 'fetch', '-q', 'origin', 'main', `+refs/heads/${p.headRef}:refs/remotes/origin/${p.headRef}`);
   git(w.land, 'checkout', '-q', '--detach', 'origin/main');
   const m = gitTry(w.land, 'merge', '--no-ff', '--no-edit', '-m', `land #${p.number}`, p.head);
-  if (m.status !== 0) { gitTry(w.land, 'merge', '--abort'); return { rc: 3, text: `STOP merge-conflict: #${p.number} does not merge onto main` }; }
+  // c364b77898: rc=3 is a fetch failure; op-direct-land-v2 uses rc=7 for merge conflicts.
+  if (m.status !== 0) { gitTry(w.land, 'merge', '--abort'); return { rc: 7, text: `STOP merge-conflict: #${p.number} does not merge onto main` }; }
   git(w.land, 'push', '-q', 'origin', 'HEAD:refs/heads/main');
   w.prs.set(p.number, { ...w.prs.get(p.number)!, state: 'MERGED' });
   return { rc: 0, text: `OK merged #${p.number}` };

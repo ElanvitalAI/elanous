@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: MAIN-RED-BEFORE-ROSTER, module: src/ux-sim/sim-world/supervisors/MAIN-RED-BEFORE-ROSTER.ts }

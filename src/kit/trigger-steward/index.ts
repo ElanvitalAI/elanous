@@ -20,6 +20,7 @@ export interface StewardPolicy {
   readonly topIds: number;
   readonly reopenAfterMin: number;
   readonly ledgerScanMaxMb: number;
+  readonly repairMaxPerCycle?: number;
   readonly capacity: {
     readonly marker: string;
     readonly waitMin: number;
@@ -148,6 +149,7 @@ export function parseStewardPolicy(text: string): StewardPolicy {
     driftBatchMaxAgeH: num(k.drift_batch_max_age_h, 6),
     eventOnlyWhy: str(k.event_only_why, 'needs exactly one of cron | condition'),
     topIds: num(p.top_ids, 8), reopenAfterMin: num(p.reopen_after_min, 360), ledgerScanMaxMb: num(p.ledger_scan_max_mb, 64),
+    repairMaxPerCycle: Math.min(8, Math.max(0, Math.floor(num(p.repair_max_per_cycle, 0)))),
     capacity: {
       marker: str(c.marker, 'deferred: run_concurrency'), waitMin: num(c.wait_min, 10), windowH: num(c.window_h, 12),
       policyPath: str(c.policy_path, 'graphs/policies/trigger-registry.yaml'), policyKey: str(c.policy_key, 'run_concurrency'), ownerFallback: str(c.owner_fallback, 'GUARDIAN'),

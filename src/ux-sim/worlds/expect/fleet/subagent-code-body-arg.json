@@ -1,0 +1,45 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SUBAGENT-CODE-BODY-ARG-ONE-RUN": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A capsule body that stops early is repaired inside its own graph run, not by starting the graph again."
+    },
+    "fleet/SUBAGENT-CODE-BODY-ARG-PHASES": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "The walk follows the tools the model calls, and a delivered body costs no extra model call."
+    },
+    "fleet/SUBAGENT-CODE-BODY-ARG-ONE-NODE": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A repair that does not deliver ends the run undelivered with its last words: ARG adds one node, never a second."
+    },
+    "fleet/SUBAGENT-CODE-BODY-ARG-NO-ASKS-LEFT": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "When the shared count of asks is spent, ARG adds nothing and no model call is made."
+    },
+    "fleet/SUBAGENT-CODE-BODY-ARG-SHARED-COUNT": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A body that never delivers is asked exactly as often as the policy says, counting the asks inside its graph and outside together."
+    },
+    "fleet/SUBAGENT-CODE-BODY-ARG-PLAIN-STAYS-LIGHT": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A plain question without a checked delivery starts no graph."
+    },
+    "fleet/SUBAGENT-CODE-BODY-ARG-REPAIR-WALL": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A step without progress ends undelivered and one that keeps moving is not cut; a tool that never ends closes its session and folder."
+    },
+    "fleet/BODY-WALKS-ALL-NODES": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A body whose research turn ended as an interim report still walks make, repair and record in one graph run."
+    }
+  }
+}

@@ -32,6 +32,7 @@ import {
   _setRotationConfigReaderForTesting,
   resolveCodexAccountForRun,
 } from '../../../oauth/codex-account-store.js';
+import { getElanousConfigDirOverride, getElanousConfigDirOverrideSource, resetElanousConfigDir, setElanousConfigDir } from '../../../elanous-config-dir.js';
 import { saveTokens } from '../../../oauth/store.js';
 import { writeQuotaSignal } from '../../../budget/codex-reset-credit-state.js';
 import { readCodexCreditAccounts } from '../../../oauth/codex-credit-accounts.js';
@@ -77,6 +78,7 @@ const ENV_KEYS = [
 ] as const;
 
 const PACK_YAML = `version: 1
+fallback_credits: true
 providers:
   openai-codex:
     order: [default, alpha, beta]
@@ -148,6 +150,7 @@ function makeFakePodLauncherDeps(universeRoot: string, opts: { failSecretWrite?:
   const base = createFakeKubectl({ context: 'test-context', node: 'test-node' });
   let capturedSecret: Record<string, any> | null = null;
   let capturedJobs = 0;
+  let jobEnv: Array<{ name: string; value?: string }> = [];
 
   const kubectl: Kubectl = (args, input) => {
     if (args.includes('apply') && input) {
@@ -158,7 +161,7 @@ function makeFakePodLauncherDeps(universeRoot: string, opts: { failSecretWrite?:
         }
         capturedSecret = manifest;
       }
-      if (manifest.kind === 'Job') capturedJobs++;
+      if (manifest.kind === 'Job') { capturedJobs++; jobEnv = manifest.spec.template.spec.containers[0].env; }
     }
     if (args.includes('pods') && args.some((a) => a.includes('.terminated.exitCode'))) {
       return { status: 0, stdout: '2026-12-06T00:00:00Z\tCompleted\t0\n', stderr: '' };
@@ -192,6 +195,7 @@ function makeFakePodLauncherDeps(universeRoot: string, opts: { failSecretWrite?:
     pool,
     getCapturedSecret: () => capturedSecret,
     getCapturedJobs: () => capturedJobs,
+    getJobEnv: (name: string) => jobEnv.find(e => e.name === name)?.value,
     credentials: () => ({ elanousAuth: '{"m":1}', codexAuth: '{"c":1}', ghToken: 'gho_sim' }),
   };
 }
@@ -199,6 +203,8 @@ function makeFakePodLauncherDeps(universeRoot: string, opts: { failSecretWrite?:
 export async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome> {
   const savedEnv = new Map<string, string | undefined>();
   for (const key of ENV_KEYS) savedEnv.set(key, process.env[key]);
+  const savedDir = getElanousConfigDirOverride(), savedDirSource = getElanousConfigDirOverrideSource();
+  const restoreDir = (): void => { if (savedDir) setElanousConfigDir(savedDir, savedDirSource); else resetElanousConfigDir(); };
 
   try {
     const hostRoot = join(ctx.universeRoot, 'host');
@@ -223,7 +229,9 @@ export async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenari
         codexQuotaPolicy: 'fallback',
         codexCreditAccounts: ['default'],
         zaiCodingPlan: { overage: 'stop', maxConcurrent: 4 },
+        codexTokenOwnerHost: 'sim-hq',
       },
+      hq: { hostName: 'sim-hq' }, // the scene's host is HQ, also when it runs on a worker that borrows HQ's login
       harness: { worktreeAddTimeoutSec: 900 },
     } as UserConfig;
     writeFileSync(hostConfigPath, JSON.stringify(hostConfig, null, 2));
@@ -235,6 +243,7 @@ export async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenari
       process.env.ELANOUS_STATE_DIR = hostStateDir;
       process.env.ELANOUS_STATE_DIR_SOURCE = 'derived';
       process.env.ELANOUS_CONFIG_PATH = hostConfigPath;
+      setElanousConfigDir(hostHomeDir);
       delete process.env.ELANOUS_CODEX_QUOTA_POLICY;
       delete process.env.ELANOUS_SUBSTRATE;
       delete process.env.ELANOUS_POD_NAME;
@@ -312,6 +321,7 @@ export async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenari
     );
     assertEqualJson(parsedConfig.llm?.codexCreditAccounts, ['alpha', 'beta'], 'config.llm.codexCreditAccounts');
     assertEqualJson(parsedConfig.llm?.codexQuotaPolicy, 'credits', 'config.llm.codexQuotaPolicy');
+    assertEqualJson(launcher.getJobEnv('ELANOUS_PAID_FALLBACK'), '1', 'the Job carries the host\'s fallback_credits (PAID-FALLBACK-SWITCH-IN-POD)');
 
     // Write Pod disk artifacts and run Pod child rotation
     const podRoot = join(ctx.universeRoot, 'pod');
@@ -340,6 +350,7 @@ export async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenari
       process.env.ELANOUS_STATE_DIR = stDir;
       process.env.ELANOUS_STATE_DIR_SOURCE = 'derived';
       process.env.ELANOUS_CONFIG_PATH = cfgPath;
+      restoreDir();
       process.env.ELANOUS_RUN_ID = `sim-pod-run-${ctx.seed}`;
       resetAllCaches();
       _setRotationConfigReaderForTesting(() => loadedCfg);
@@ -429,7 +440,7 @@ export async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenari
     );
     assertEqualJson(restartRot.name, 'beta', 'restarted pod rotation honors R1 demote/skip');
 
-    // --- 3. Empty account order (all accounts skipped) -> child matches host decision ---
+    // --- 3. Empty account order (all accounts skipped) -> no account runs ---
     hostEnv();
     writeFileSync(packPath, PACK_YAML);
     const emptySkipDef = setOverride({ by: 'OP', scope: 'openai-codex:default', action: 'skip', why: 'sim empty order skip default' }, ledgerPath);
@@ -463,21 +474,15 @@ export async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenari
 
     _setCodexAccountOutboundSenderForTesting(() => true);
     process.env.CODEX_HOME = seedCodexStoreWithUsage(hostRoot, hostAuthStorePath, { default: 70, alpha: 20, beta: 20 });
-    const hostEmptyRot = resolveCodexAccountForRun(
-      { ...process.env, ELANOUS_RUN_ID: `host-empty-${ctx.seed}` },
-      { storePath: hostAuthStorePath, counterPath: join(hostRoot, 'counter-empty.json') },
-    );
-    const emptyPodCfgPath = join(podRoot, 'empty-config.json');
-    writeFileSync(emptyPodCfgPath, emptySnap.configJson);
-    enterPodEnv(emptyPodCfgPath, podStateDir, emptyParsedConfig);
-    process.env.CODEX_HOME = seedCodexStoreWithUsage(podRoot, podAuthStorePath, { default: 70, alpha: 20, beta: 20 });
-    const podEmptyRot = resolveCodexAccountForRun(
-      { ...process.env, ELANOUS_RUN_ID: `pod-empty-${ctx.seed}` },
-      { storePath: podAuthStorePath, counterPath: join(podRoot, 'counter-empty.json') },
-    );
-    assertEqualJson(hostEmptyRot.source, 'default', 'hostEmptyRot.source === default (no-candidate)');
-    assertEqualJson(podEmptyRot.source, hostEmptyRot.source, 'podEmptyRot.source matches hostEmptyRot.source');
-    assertEqualJson(podEmptyRot.name, hostEmptyRot.name, 'podEmptyRot.name matches hostEmptyRot.name');
+    // Every account is banned here: the host refuses to run any of them (CODEX-PAID-REFUSE-UNREAD), so no child starts from this decision.
+    let refusal = '';
+    try {
+      refusal = `ran on ${resolveCodexAccountForRun(
+        { ...process.env, ELANOUS_RUN_ID: `host-empty-${ctx.seed}` },
+        { storePath: hostAuthStorePath, counterPath: join(hostRoot, 'counter-empty.json') },
+      ).name}`;
+    } catch (error) { refusal = String(error); }
+    assert(refusal.includes('Codex account refused') && refusal.includes('sim empty order skip'), `host with every account banned: ${refusal}`);
 
     // --- 4. Snapshot read failure injection (observable) ---
     const corruptRead = verifyPodConfigSnapshotEnvelope('{not-json', configJson);
@@ -653,6 +658,7 @@ export async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenari
     rmSync(join(ctx.universeRoot, 'host'), { recursive: true, force: true });
     rmSync(join(ctx.universeRoot, 'pod'), { recursive: true, force: true });
     rmSync(join(ctx.universeRoot, 'pod-restart'), { recursive: true, force: true });
+    restoreDir();
     for (const [key, value] of savedEnv.entries()) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;

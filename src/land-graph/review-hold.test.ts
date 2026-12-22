@@ -615,11 +615,45 @@ describe('REVIEW-RESULT-FIRST-AT · one review id = one review (12-13 16:10:33Z 
   });
 });
 
+test('REVIEW-FAIL-NEW-HEAD: an unclassified FAIL with no security finding holds the next head until its delta clears', async () => {
+  const { loadReviewHoldPolicy, reviewAdmission } = await import('./review-hold.js');
+  const old = 'a'.repeat(40), head = 'b'.repeat(40), policy = loadReviewHoldPolicy();
+  const fail = { head: old, verdict: 'fail', reviewer: 'terra', at: '2026-12-22T09:12:00Z', security: 0, must: 4 };
+  const admit = (reviews: import('./review-hold.js').ReviewRecord[]) => reviewAdmission({ pr: 50404, head, title: 't', labels: [], files: ['src/x.ts'], landHold: null, pregateSecurity: null,
+    reviews, waivers: [], now: Date.parse('2026-12-22T09:22:00Z'), postLand: true, repairPush: () => false, carries: () => ({ same: false }) as never }, policy);
+  expect(admit([fail])).toMatchObject({ admit: false, cls: 'review-required', openCore: true });
+  expect(admit([fail, { head, verdict: 'pass', reviewer: 'terra', at: '2026-12-22T09:21:00Z', security: 0, must: 0 }]).admit).toBe(true);
+  // Security findings are read after landing: a FAIL of nothing else passes as before, one more must holds.
+  expect(admit([{ ...fail, security: 1, must: 1 }]).admit).toBe(true);
+  expect(admit([{ ...fail, security: 1, must: 2 }])).toMatchObject({ admit: false, cls: 'review-required', openCore: true });
+  // An edge-only FAIL never held the next head, and still does not.
+  expect(admit([{ ...fail, proof: { findings: [{ text: 'e', class: 'edge' }] } }]).admit).toBe(true);
+}, 20000);
+
 test('classified review follows unchanged own lines across a real main merge', () => {
-  withOwnDiffFixture(tmpdir(), ({ repo, main, old, merged, lost }) => {
+  withOwnDiffFixture(tmpdir(), ({ repo, base, main, old, merged, lost }) => {
     const { pass, fail } = fixtureAdmissions(repo, main, old, merged);
-    expect(pass).toMatchObject({ admit: true, via: 'carried', carried: { kind: 'review-clear', fromHead: old, via: 'own-change-lines' } });
+    // LAND-OVERLAP-ONE-FUNCTION (#48918): review-clear refuses to carry when main also touched hot.ts; review-fail still carries.
+    expect(pass).toMatchObject({ admit: false, cls: 'review-required' });
     expect(fail).toMatchObject({ admit: false, cls: 'review-fail', carried: { kind: 'review-fail', fromHead: old, via: 'own-change-lines' } });
+    // When main only touches a disjoint file, review-clear still carries across the main merge.
+    const git = gitAt(repo);
+    const checked = (...args: string[]) => {
+      const result = git(args);
+      if (result.status !== 0) throw new Error(`git ${args[0]}: ${result.stderr}`);
+      return result.stdout.trim();
+    };
+    checked('read-tree', base);
+    writeFileSync(join(repo, 'disjoint.ts'), 'export const disjoint = true;\n');
+    checked('add', 'disjoint.ts');
+    const disjointMain = checked('commit-tree', checked('write-tree'), '-p', base, '-m', 'disjoint main');
+    checked('read-tree', old);
+    writeFileSync(join(repo, 'disjoint.ts'), 'export const disjoint = true;\n');
+    checked('add', 'disjoint.ts');
+    const disjointMerged = checked('commit-tree', checked('write-tree'), '-p', old, '-p', disjointMain, '-m', 'disjoint merge');
+    expect(fixtureAdmissions(repo, disjointMain, old, disjointMerged).pass).toMatchObject({
+      admit: true, via: 'carried', carried: { kind: 'review-clear', fromHead: old },
+    });
     expect(fixtureAdmissions(repo, main, old, lost).pass).toMatchObject({ admit: false, cls: 'review-required' });
     expect(fixtureAdmissions(repo, main, 'missing-head', merged).pass).toMatchObject({ admit: false, cls: 'review-required' });
     expect(fixtureAdmissions(repo, main, merged, merged).pass).toMatchObject({ admit: true, via: 'clear' });

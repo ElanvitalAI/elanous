@@ -1,0 +1,4 @@
+site: https://recipe.example.test/task
+otherSite: https://other.example.test/task
+browser: Chrome
+target: next

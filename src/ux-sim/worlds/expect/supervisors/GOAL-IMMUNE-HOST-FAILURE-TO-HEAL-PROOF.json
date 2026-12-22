@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-IMMUNE-HOST-FAILURE-TO-HEAL-PROOF": {
+      "expect": "green",
+      "reason": "Synthetic host failure at the real health tick produces one HEAL incident and mail; repeats dedupe and healthy or unclassified maintenance hosts do not route.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

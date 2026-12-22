@@ -1,0 +1,16 @@
+[
+  { "schema": "recipe@1", "kind": "office", "name": "print-spooler", "revision": 1,
+    "symptoms": ["Printer is not working", "프린터 안 됨"],
+    "steps": [
+      { "phase": "diagnose", "layer": "api", "operation": "cim-event-log", "finding": "spooler-stopped" },
+      { "phase": "repair", "layer": "api", "operation": "print-spooler-restart" },
+      { "phase": "confirm", "layer": "screen", "operation": "skydive", "expected": "printer-ready" }
+    ] },
+  { "schema": "recipe@1", "kind": "office", "name": "network-adapter", "revision": 1,
+    "symptoms": ["Network adapter is not working"],
+    "steps": [
+      { "phase": "diagnose", "layer": "api", "operation": "cim-event-log", "finding": "adapter-unresponsive" },
+      { "phase": "repair", "layer": "api", "operation": "network-adapter-reset" },
+      { "phase": "confirm", "layer": "screen", "operation": "skydive", "expected": "network-ready" }
+    ] }
+]

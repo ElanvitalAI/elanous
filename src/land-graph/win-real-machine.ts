@@ -10,10 +10,11 @@ import { gitAt } from '../git-fs/smart-run.js';
 import { ownBase, loadReceiptIdentityPolicy } from '../kit/receipt-identity/index.js';
 import { SHA40 } from '../kit/smart-merge/delta.js';
 
-type WinInput = { pr: number; head: string } & (
+type FarmLink = { farmReceipt?: string; cells?: string[] };
+type WinInput = { pr: number; head: string } & FarmLink & (
   | { result: 'pass' | 'fail'; host: string; summary: string; log?: string; arch?: 'arm64' | 'x86_64' }
   | { result: 'waived'; by: string; reason: string; baseline?: boolean; decisionId?: string; check?: string });
-type Receipt = { pr: number; head: string; at: string; by: string } & (
+type Receipt = { pr: number; head: string; at: string; by: string } & FarmLink & (
   | { result: 'pass' | 'fail'; host: string; rows: string; patchId: string; logSha256?: string; arch?: 'arm64' | 'x86_64' }
   | { result: 'waived'; reason: string; baseline?: boolean; decisionId?: string; check?: string });
 type Candidate = { number: number; head: string; check?: string; files: readonly string[] };
@@ -87,7 +88,8 @@ export function winStore(root: string, patch: (head: string) => string | null, p
       }
       // WIN-TEST-HOST-PARALLELS-REGISTER: the machine's arch is part of the evidence (arm64 VM ≠ x64 proof).
       const arch = input.arch === 'arm64' || input.arch === 'x86_64' ? input.arch : undefined;
-      row = { ...base, result, patchId, host, rows: input.summary, ...(logSha256 ? { logSha256 } : {}), ...(arch ? { arch } : {}) };
+      const farm = input.farmReceipt ? { farmReceipt: input.farmReceipt, cells: input.cells } : {};
+      row = { ...base, ...farm, result, patchId, host, rows: input.summary, ...(logSha256 ? { logSha256 } : {}), ...(arch ? { arch } : {}) };
     }
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     appendFileSync(path, JSON.stringify(row) + '\n', { mode: 0o600 });

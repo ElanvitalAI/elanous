@@ -1,0 +1,7 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-M5-ARG-AB-GRAPH-VARIANT-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-M5-ARG-AB-GRAPH-VARIANT-PROOF.ts }
+  - { id: GOAL-M5-ARG-AB-GRAPH-VARIANT-PROOF-REGRESSION-ROLLBACK, module: src/ux-sim/sim-world/supervisors/GOAL-M5-ARG-AB-GRAPH-VARIANT-PROOF.ts }
+  - { id: GOAL-M5-ARG-AB-GRAPH-VARIANT-PROOF-TIMEOUT, module: src/ux-sim/sim-world/supervisors/GOAL-M5-ARG-AB-GRAPH-VARIANT-PROOF.ts }
+  - { id: GOAL-M5-ARG-AB-GRAPH-VARIANT-PROOF-INVALID-INPUT, module: src/ux-sim/sim-world/supervisors/GOAL-M5-ARG-AB-GRAPH-VARIANT-PROOF.ts }

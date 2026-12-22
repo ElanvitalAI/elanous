@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "release/DESKTOP-WIN-SIGN-LEASE-WAIT": {
+      "expect": "green",
+      "reason": "A pending signing lease is waited for within the policy bound; a refused or timed-out lease and a failed signature on the VM hold only the Windows steps with a named cause and no Windows upload, the other steps finish, and a resume runs the Windows steps only.",
+      "greenSince": "2026-12-22 DESKTOP-WIN-SIGN-LEASE-WAIT"
+    }
+  }
+}

@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAPTAIN-COMPOSE-VARY": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "The captain splits a stage and asks for other bodies and hosts; the mission keeps its own goal, scope and output."
+    },
+    "supervisors/CAPTAIN-COMPOSE-AS-IS": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A plain mission takes its template without a model call, for every kind the policy names."
+    },
+    "supervisors/CAPTAIN-COMPOSE-NAMES-A-HOST": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A variation that names a host or invents a tool is refused with the place, the template runs, and the captain is not asked again."
+    },
+    "supervisors/CAPTAIN-COMPOSE-WRITES-A-COMMAND": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A variation that carries a command to run is refused: the captain shapes the team, it does not write code to execute."
+    },
+    "supervisors/CAPTAIN-COMPOSE-GREEDY": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A variation that asks for more members than the policy allows is cut to the cap, and the cut is reported."
+    },
+    "supervisors/CAPTAIN-COMPOSE-SILENT": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A captain that fails, hangs or answers with prose leaves the template, so the mission still starts."
+    },
+    "supervisors/CAPTAIN-COMPOSE-NESTED-SHAPE": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Every shape the captain is shown parses; a shape inside another is refused and the captain words are kept."
+    }
+  }
+}

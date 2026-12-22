@@ -50,6 +50,8 @@ async function trial(name: string, params: Record<string, unknown>, mode: Mode, 
       writeFileSync(join(out, 'report.brief.md'), '# Brief\n3 organs\n');
       const child = new EventEmitter() as EventEmitter & { stdout: EventEmitter; stderr: EventEmitter; kill: () => boolean; pid?: number };
       child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
+      // #48674 waits for spawn before returning a handle, even for a hung graph.
+      queueMicrotask(() => child.emit('spawn'));
       child.kill = () => { setTimeout(() => child.emit('close', null), 1); return true; };
       if (mode === 'done') setTimeout(() => {
         writeFileSync(join(out, 'report.brief.artifact.json'), JSON.stringify({ apiVersion: 'elanous/elan-artifact@1', id: 'report.brief', kind: 'doc', title: 'brief',

@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RELEASE-HEAL-2-BUDGET": {
+      "expect": "green",
+      "reason": "Real tick: bounded retry or explicit incident handoff; no gate bypass. Context-dependent repairs remain handoff-only.",
+      "greenSince": "2026-12-21 RELEASE-GRAPH-ARG-SELF-HEAL-2"
+    },
+    "supervisors/RELEASE-HEAL-2-NETWORK": {
+      "expect": "green",
+      "reason": "Real tick: bounded retry or explicit incident handoff; no gate bypass. Context-dependent repairs remain handoff-only.",
+      "greenSince": "2026-12-21 RELEASE-GRAPH-ARG-SELF-HEAL-2"
+    },
+    "supervisors/RELEASE-HEAL-2-LOCK": {
+      "expect": "green",
+      "reason": "Real tick: bounded retry or explicit incident handoff; no gate bypass. Context-dependent repairs remain handoff-only.",
+      "greenSince": "2026-12-21 RELEASE-GRAPH-ARG-SELF-HEAL-2"
+    },
+    "supervisors/RELEASE-HEAL-2-DIRTY-RAIL": {
+      "expect": "green",
+      "reason": "Real tick: bounded retry or explicit incident handoff; no gate bypass. Context-dependent repairs remain handoff-only.",
+      "greenSince": "2026-12-21 RELEASE-GRAPH-ARG-SELF-HEAL-2"
+    },
+    "supervisors/RELEASE-HEAL-2-REMOTE-DIRTY": {
+      "expect": "green",
+      "reason": "Real tick: bounded retry or explicit incident handoff; no gate bypass. Context-dependent repairs remain handoff-only.",
+      "greenSince": "2026-12-21 RELEASE-GRAPH-ARG-SELF-HEAL-2"
+    },
+    "supervisors/RELEASE-HEAL-2-CONFLICT": {
+      "expect": "green",
+      "reason": "Real tick: bounded retry or explicit incident handoff; no gate bypass. Context-dependent repairs remain handoff-only.",
+      "greenSince": "2026-12-21 RELEASE-GRAPH-ARG-SELF-HEAL-2"
+    },
+    "supervisors/RELEASE-HEAL-2-TRAILER": {
+      "expect": "green",
+      "reason": "Real tick: bounded retry or explicit incident handoff; no gate bypass. Context-dependent repairs remain handoff-only.",
+      "greenSince": "2026-12-21 RELEASE-GRAPH-ARG-SELF-HEAL-2"
+    },
+    "supervisors/RELEASE-HEAL-2-HOST": {
+      "expect": "green",
+      "reason": "Real tick: bounded retry or explicit incident handoff; no gate bypass. Context-dependent repairs remain handoff-only.",
+      "greenSince": "2026-12-21 RELEASE-GRAPH-ARG-SELF-HEAL-2"
+    },
+    "supervisors/GOAL-RELEASE-GRAPH-ARG-SELF-HEAL-2-PROOF": {
+      "expect": "green",
+      "reason": "Real tick: bounded retry or explicit incident handoff; no gate bypass. Context-dependent repairs remain handoff-only.",
+      "greenSince": "2026-12-21 RELEASE-GRAPH-ARG-SELF-HEAL-2"
+    },
+    "supervisors/RELEASE-HEAL-2-EXHAUSTED": {
+      "expect": "green",
+      "reason": "Real tick: bounded retry or explicit incident handoff; no gate bypass. Context-dependent repairs remain handoff-only.",
+      "greenSince": "2026-12-21 RELEASE-GRAPH-ARG-SELF-HEAL-2"
+    },
+    "supervisors/RELEASE-HEAL-2-STALL": {
+      "expect": "green",
+      "reason": "Real tick: bounded retry or explicit incident handoff; no gate bypass. Context-dependent repairs remain handoff-only.",
+      "greenSince": "2026-12-21 RELEASE-GRAPH-ARG-SELF-HEAL-2"
+    },
+    "supervisors/RELEASE-HEAL-2-SECURITY": {
+      "expect": "green",
+      "reason": "Real tick: bounded retry or explicit incident handoff; no gate bypass. Context-dependent repairs remain handoff-only.",
+      "greenSince": "2026-12-21 RELEASE-GRAPH-ARG-SELF-HEAL-2"
+    },
+    "supervisors/RELEASE-HEAL-2-NOTIFY-RETRY": {
+      "expect": "green",
+      "reason": "Real tick: bounded retry or explicit incident handoff; no gate bypass. Context-dependent repairs remain handoff-only.",
+      "greenSince": "2026-12-21 RELEASE-GRAPH-ARG-SELF-HEAL-2"
+    },
+    "supervisors/RELEASE-HEAL-2-GATE": {
+      "expect": "green",
+      "reason": "Real tick: bounded retry or explicit incident handoff; no gate bypass. Context-dependent repairs remain handoff-only.",
+      "greenSince": "2026-12-21 RELEASE-GRAPH-ARG-SELF-HEAL-2"
+    }
+  }
+}

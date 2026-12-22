@@ -62,7 +62,7 @@ export function liveRiskPorts(stateRoot: string, o: LivePortsOpts = {}): RiskPor
       if (!ip) return [];
       return inc.readIncidents({ stateRoot, policy: ip }).map(i => ({ key: i.key, state: i.state, detectedAt: i.detectedAt }));
     },
-    verdicts: o.verdicts ?? (() => (require('../op-phase/live.js') as typeof import('../op-phase/live.js')).liveVerdicts(stateRoot)),
+    verdicts: o.verdicts ?? (() => [...(require('../op-phase/live.js') as typeof import('../op-phase/live.js')).verdictsNow(stateRoot, Date.now())]),
     targets: o.targets ?? (() => { const l = require('../op-phase/live.js') as typeof import('../op-phase/live.js'); return l.liveTargetsInForce(l.standingTargets(), stateRoot); }),
     runSource: o.runSource ?? ((s: SourceSpec) => run(s.argv, s.timeoutSec, stateRoot)),
     write: (phase, name, text) => { const dir = join(riskRoot(stateRoot), phase); mkdirSync(dir, { recursive: true }); const p = join(dir, name); writeFileSync(p, text); return p; },

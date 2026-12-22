@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-47468-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21 LAND-REPAIR-47468",
+      "reason": "The waiver tick triages the #47468 carried [core …] must as repair (rule reviewer-core-label) although its claim holds the edge marker word «주석»; an edge-only FAIL is still waived"
+    }
+  }
+}

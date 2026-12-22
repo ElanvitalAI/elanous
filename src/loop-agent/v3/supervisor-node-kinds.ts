@@ -136,7 +136,7 @@ export const SUPERVISOR_NODE_KINDS: Readonly<Record<string, NodeKindDef>> = {
   // (trigger-steward-kind.ts ⊕ kit/trigger-steward ⊕ graphs/policies/trigger-steward.yaml).
   'trigger-steward.observe': {
     kind: 'trigger-steward.observe', status: 'ready', step: 'observe',
-    describe: 'trigger steward (kit/trigger-steward) — registry rows ⊕ the last install-pass drift batch ⊕ liaison-map actors → lanes per owner · KPI 5 (declaration↔registry drift · retry-wait ratio ⊕ spike · exception · fire lag vs own cadence · owner gap) → prescription rows (reregister · declaration-fix · cause-card · reassign-owner) in its own home — never registers, fires or mails',
+    describe: 'trigger steward (kit/trigger-steward) — registry rows ⊕ the last install-pass drift batch ⊕ liaison-map actors → lanes per owner · KPI 5 (declaration↔registry drift · retry-wait ratio ⊕ spike · exception · fire lag vs own cadence · owner gap) → prescription rows (reregister · declaration-fix · cause-card · reassign-owner) in its own home; bounded same-owner declaration drift repair through the registry update door',
     needsKpis: ['trigger_lanes_unhealthy'],
     needsPolicies: ['subject_lost_ticks'],
     acts: ['record'],

@@ -10,7 +10,7 @@ const pregate = resolve(import.meta.dir, '../../../../seat-state/RES/tools/prega
 // Patch only network/host/receipt edges: keep argparse, the PR guard, and git's real worktree state.
 // A clean caller reaches review_work_item; the sentinel stops before any dispatch or receipt write.
 const harness = `
-import importlib.util, json, subprocess, sys
+import importlib.util, json, sys
 spec = importlib.util.spec_from_file_location('fixture_pregate', sys.argv[1])
 p = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = p
@@ -27,16 +27,17 @@ p.sweep_dead_inflight = lambda *args: None
 p.acquire_inflight_lock = lambda *args: (lambda: None)
 p.raise_on_signals = lambda *args: None
 p.LaneGuard = lambda *args: Guard()
-def output(args, cwd=None):
-    if args[:2] == ['gh', 'api']: return ''
-    if args[:3] == ['gh', 'pr', 'view']:
-        if args[-1] == 'headRefOid,title': return json.dumps({'headRefOid': 'a' * 40, 'title': 'Fixture'})
-        field = args[-1]
-        if field == 'state': return json.dumps({'state': 'OPEN'})
-        if field == 'headRefName': return json.dumps({'headRefName': 'pr'})
-        raise AssertionError('unexpected gh field: ' + field)
-    return subprocess.check_output(args, cwd=cwd, text=True).strip()
-p.output = output
+# pregate reads a PR through gh_read (51109d5c71) and its head through ls-remote.
+PR = {'number': 1, 'state': 'OPEN', 'isDraft': False, 'headRefOid': 'a' * 40, 'baseRefOid': 'b' * 40,
+      'baseRefName': 'main', 'headRefName': 'pr', 'title': 'Fixture', 'body': ''}
+def gh_read(args):
+    if args[:3] != ['pr', 'view', '1']: raise AssertionError('unexpected gh read: ' + ' '.join(args))
+    return json.dumps({k: PR[k] for k in args[args.index('--json') + 1].split(',')})
+p.gh_read = gh_read
+p.local_pr_info = lambda pr: None
+p.remote_pr_head = lambda pr: PR['headRefOid']
+p.customer_name_rejection = lambda args: None  # fetches the real commits; fixture shas have none
+p.core_proof_rejection = lambda *args, **kwargs: (None, None, {})  # reads PR 1 from GitHub
 p.review_work_item = lambda *args: (_ for _ in ()).throw(ReachedDispatch())
 sys.argv = [sys.argv[1], 'a' * 40, '--base', 'b' * 40, '--pr', '1', '--focused', 'src/fixture.test.ts']
 try:

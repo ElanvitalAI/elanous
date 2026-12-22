@@ -1,0 +1,28 @@
+# GOAL-TO-MAIN — the limits of one goal's walk to main and what a refusal code does (내부 문서 `WEAVE-DYNAMIC-ELAN` §11b).
+schema: 1
+poll_sec: 30                 # how often a waiting node reads its door again
+wall_min:                    # how long one node waits for its door before a person is asked
+  implement: 180
+  gate: 90
+  repair: 90
+  land: 180
+  confirm: 60                # main is measured after each landing; this is how long that may take
+max_repairs: 3               # per PR, over every run: a second run does not get a fresh count
+# the code a door's answer starts with → repair (ARG appends one body) · merge (ARG appends a smart merge) · wait · seats (ask for
+# capacity by the limit's name, then wait) · person. A code that is not listed goes to a person.
+codes:
+  conflict: merge
+  ratchet: repair
+  new-failure: repair
+  type-error: repair
+  review-fail: repair
+  no-host: seats
+  main-red: wait
+  parent-waiting: wait
+  paused: wait
+  pending: wait
+  gate-off: person
+  pr-closed: person
+  timeout: person
+# the same code again on this PR climbs one step: another brain, then another kind of body
+ladder: [same, other-brain, other-body]

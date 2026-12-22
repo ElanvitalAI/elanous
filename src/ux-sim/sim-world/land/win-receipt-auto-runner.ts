@@ -28,9 +28,10 @@ export async function exerciseRunner(root: string, junitCount?: (script: string,
     const pr: PrInfo = { number, head, files: [file], title: 'native', author: 'OP', base: 'main', draft: false, state: 'OPEN' };
     open.unshift(pr);
     const admission = gate.admission(pr, null, null);
-    assert.deepEqual(admission, { admit: false, cls: 'held', why: 'win-real-machine-missing' });
+    assert.equal(admission.admit, true);
+    assert.equal(store.decide(pr), 'missing');
     appendLedger(root, { pr: number, head, at: new Date(clock++).toISOString(), mode: 'live', event: 'decision',
-      action: 'hold', why: admission.why });
+      action: 'hold', why: 'win-real-machine-missing' });
     return pr;
   }
   assert.equal(pendingWindows(root).size, 0);
@@ -74,12 +75,14 @@ export async function exerciseRunner(root: string, junitCount?: (script: string,
   assert.equal((await remote.locks()[0])?.reason, 'locked');
   assert.equal(store.show(101)[0]?.result, 'pass');
   assert.equal(gate.admission(first, null, null).admit, true);
+  assert.equal(store.decide(first), 'receipt-pass');
   assert.equal((await runOnce({ ...args, pr: 101 })).reason, 'idle');
   assert.equal(remote.counts().transfers, 1);
   remote.setMode('fail');
   assert.equal((await runOnce(args)).reason, 'fail');
   assert.equal(store.show(102)[0]?.result, 'fail');
-  assert.deepEqual(gate.admission(second, null, null), { admit: false, cls: 'held', why: 'win-real-machine-fail' });
+  assert.equal(gate.admission(second, null, null).admit, true);
+  assert.equal(store.decide(second), 'receipt-fail');
   hold(103);
   remote.setMode('absent');
   assert.equal((await runOnce(args)).reason, 'no-host');

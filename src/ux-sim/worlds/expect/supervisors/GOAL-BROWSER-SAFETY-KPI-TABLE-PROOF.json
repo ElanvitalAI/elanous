@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-BROWSER-SAFETY-KPI-TABLE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21 BROWSER-SAFETY-KPI-TABLE",
+      "reason": "Four count-only safety rows through the CLI; unmeasured is null, corrupt observations fail explicitly."
+    }
+  }
+}

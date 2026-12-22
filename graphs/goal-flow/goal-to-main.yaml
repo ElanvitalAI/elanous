@@ -1,0 +1,42 @@
+# GOAL-TO-MAIN (대표 12-22 13:47) — one goal, from its PR to main. This graph runs no check and merges nothing: every gate asks a door
+# that already exists and passes only on a result for the PR's head as it is now. The land train is the only writer of main.
+#   implement  hands the goal to the fleet conductor (it picks host and body, harvests, opens the PR) and waits for the outcome
+#   merge-state · checks · types · review   the gates; the runner refuses `land` when one is missing, red or older than a repair
+#   decide     reads the refusal code (graphs/policies/goal-to-main.yaml codes): repair · person
+#   resume     ARG appends one repair node here, then every gate runs again
+#   land       merges nothing here. shadow = every gate passed and the walk ends; a run waits until the train or a person lands this head
+#   confirm    main carries the landing and was measured green at or after it
+# Handlers = src/land-graph/goal-flow/index.ts · live doors = live.ts · design = 내부 문서 `WEAVE-DYNAMIC-ELAN` §11.
+graph_id: goal-to-main
+version: 1
+entry_node: implement
+terminal_nodes: [done, shadow, person, failed]
+terminal_status: { done: done, shadow: done, person: failed, failed: failed }
+gates:
+  - { before: land, must_pass: [merge-state, checks, types, review] }
+supervisors:
+  - { ref: 'loop:train-manager@1', role: primary, scope: run, authority: [repair, add-node, hitl], requires: [elanous.dev/arg] }
+nodes:
+  - { node_id: implement, kind: agent, recipe: 'handler:flow-implement', max_visits: 1 }
+  - { node_id: merge-state, kind: gate, recipe: 'handler:flow-merge-state', max_visits: 12 }
+  - { node_id: checks, kind: gate, recipe: 'handler:flow-checks', max_visits: 12 }
+  - { node_id: types, kind: gate, recipe: 'handler:flow-types', max_visits: 12 }
+  - { node_id: review, kind: judge, recipe: 'handler:flow-review', max_visits: 12 }
+  - { node_id: decide, kind: gate, recipe: 'handler:flow-decide', max_visits: 12, emits: [goal.refused] }
+  - { node_id: resume, kind: gate, recipe: none, max_visits: 12, subscribes: [{ event: goal.refused, action: wake }] }
+  - { node_id: land, kind: git, recipe: 'handler:flow-land', max_visits: 12 }
+  - { node_id: confirm, kind: observe, recipe: 'handler:flow-confirm', max_visits: 1 }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: shadow, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: person, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: implement, on: outcome, map: { ok: merge-state, already: done, red: person, fail: failed } }
+  - { from: merge-state, on: outcome, map: { ok: checks, red: decide, moved: merge-state, fail: failed } }
+  - { from: checks, on: outcome, map: { ok: types, red: decide, moved: merge-state, fail: failed } }
+  - { from: types, on: outcome, map: { ok: review, red: decide, moved: merge-state, fail: failed } }
+  - { from: review, on: outcome, map: { ok: land, red: decide, moved: merge-state, fail: failed } }
+  - { from: decide, on: outcome, map: { repair: resume, person: person, fail: failed } }
+  - { from: resume, to: merge-state }
+  - { from: land, on: outcome, map: { landed: confirm, shadow: shadow, red: person, moved: merge-state, fail: failed } }
+  - { from: confirm, on: outcome, map: { ok: done, red: person, fail: failed } }

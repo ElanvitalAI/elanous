@@ -1,0 +1,6 @@
+schema: 1
+world: browser
+scenarios:
+  - id: BROWSER-SCENE-B-SIM-GREEN
+    module: src/ux-sim/sim-world/browser/scene-b.ts
+    packages: [apps/desktop]

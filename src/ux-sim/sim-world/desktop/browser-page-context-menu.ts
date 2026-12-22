@@ -37,7 +37,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       copyImageAt: (x: number, y: number) => calls.push(`image:${x},${y}`),
       downloadURL: (url: string) => {
         calls.push(`save:${url}`);
-        saved.push(r.session.download(basename(new URL(url).pathname), p => writeFileSync(p, 'image')));
+        saved.push(r.session.download(basename(new URL(url).pathname), p => writeFileSync(p, 'image'), page));
       },
       copy: () => calls.push('copy'),
       paste: () => calls.push('paste'),

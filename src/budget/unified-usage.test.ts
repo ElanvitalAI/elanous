@@ -7,6 +7,7 @@ import { visibleWidth } from '../tui.js';
 import { grokUsageToSnapshot } from './fetchers/grok.js';
 import { grokQuotaFromUsageSnapshot } from '../oauth/fallback-chain.js';
 import { collectUnifiedUsage, formatCodexHomeSignals, formatUnifiedUsage, formatUsageCompact, resetClaudeUsageCacheForTest } from './unified-usage.js';
+import { llmUsageSnapshotFromReport } from '../statusline/sources/llm-usage.js';
 import { registerUsageCommand } from '../cli/usage-cli.js';
 import { executeUsageSlash } from '../skills/tools/usage-slash.js';
 import { parseGrokBilling } from '../grok/usage.js';
@@ -1005,5 +1006,47 @@ describe('GUARDIAN-STATE-STALE-CREDITS — per-home signal age column', () => {
   it('no signals → nothing (the row stays byte-identical)', () => {
     expect(formatCodexHomeSignals(undefined)).toBe('');
     expect(formatCodexHomeSignals([])).toBe('');
+  });
+});
+
+describe('CODEX-CREDIT-BURN — the hourly credit table in `elanous usage`', () => {
+  const run = async (rows: Array<{ hour: string; account: string; credits: number; sources: string[]; attribution: string }>) => {
+    const report = await collectUnifiedUsage({
+      listCodexAccounts: () => [{ name: 'default', storeKey: 'openai-codex' }],
+      loadCodexHome: () => '/tmp/default',
+      fetchCodex: async () => codexSnap(25, 75, { windowMinutes: 60, resetsAt: Date.parse('2026-08-15T00:30:00Z') }),
+      fetchGrok: async () => grokOk(),
+      resolveGrokCredential: () => GROK_CREDENTIAL,
+    });
+    const lines: string[] = [];
+    const program = new Command();
+    registerUsageCommand(program, { collect: async () => report, creditPlan: () => null, hourlyCredits: () => rows, out: { log: (s) => { lines.push(s); } } });
+    await program.parseAsync(['usage'], { from: 'user' });
+    return lines.join('\n');
+  };
+  it('spent credits print one row per sampled hour and account with the observed sources', async () => {
+    const out = await run([{ hour: '2026-12-22T03:00Z', account: 'openai-codex:default', credits: 120, sources: ['pad:host-a'], attribution: 'Account balance delta; source allocation unknown' }]);
+    expect(out).toContain('Codex credit spend (UTC sample hour; source allocation unknown)');
+    expect(out).toContain('2026-12-22T03:00Z | openai-codex:default | 120 | pad:host-a');
+  });
+  it('no spend → no table (the output stays as before)', async () => {
+    expect(await run([])).not.toContain('Codex credit spend');
+  });
+});
+
+describe('an agy row means its week', () => {
+  const week = { pool: 'Gemini Models', window: 'week' as const, resetAt: '2026-12-27T03:46:51.000Z' };
+  const five = { pool: 'Gemini Models', window: 'five_hour' as const, resetAt: '2026-12-22T12:40:37.000Z' };
+  const nowMs = Date.parse('2026-12-22T07:45:00Z');
+  const row = async (weekLeft: number, fiveLeft: number) => {
+    const report = await collectUnifiedUsage({ listCodexAccounts: () => [], resolveGrokCredential: () => null, openRouterKey: () => undefined, zaiKey: () => undefined, resolveClaudeToken: () => null, now: () => nowMs,
+      readAcpUsage: async backend => backend === 'agy' ? { pools: [{ ...week, remainingPct: weekLeft }, { ...five, remainingPct: fiveLeft }] } : null });
+    return llmUsageSnapshotFromReport(report, nowMs).accounts.find(a => a.provider === 'agy');
+  };
+  it('12% of the week used is 12%, not the 0% of a fresh session (12-22)', async () => {
+    expect(await row(88, 100)).toMatchObject({ usedPercent: 12, resetsAt: Date.parse(week.resetAt), status: 'ok' });
+  });
+  it('a used-up session closes the row until the session resets, not until the week does', async () => {
+    expect(await row(88, 0)).toMatchObject({ usedPercent: 100, resetsAt: Date.parse(five.resetAt) });
   });
 });

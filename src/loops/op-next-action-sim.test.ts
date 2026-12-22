@@ -10,7 +10,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { executeNextActions, planNextActions, renderNextActionBlock, type NaCell, type NaHand, type NextAction, type NextActionState, type NextActuators } from './op-next-action.js';
-import { runPulse, type PulseExtra, type PulseProbes } from './op-pulse-run.js';
+import { loadRhythmAndBurst, runPulse, type PulseExtra, type PulseProbes } from './op-pulse-run.js';
 import type { PulseMeasure } from './op-pulse.js';
 
 const SEEDS = [1, 2, 3, 4, 5];
@@ -38,7 +38,7 @@ class World {
   snapshot(): NextActionState {
     return { now: NOW, version: '0.3.38', released: '0.3.37', cells: this.cells.map(c => ({ ...c })), hands: this.hands.map(h => ({ ...h })),
       directives: this.directives, dismissed: this.dismissed, handRaises: this.handRaises, land: { ...this.land }, releases: this.releases.map(x => ({ ...x })),
-      bulletin: { ageMin: this.bulletinAgeMin } };
+      bulletin: { ageMin: this.bulletinAgeMin }, splitPieces: 4 };
   }
   actuators(): NextActuators {
     return {
@@ -226,12 +226,15 @@ describe('SIM next-action inside the OP pulse', () => {
   let dir: string;
   beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'op-next-action-sim-')); });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
-  const green = (): PulseMeasure => ({ at: NOW, version: '0.3.38', landedPerH: 24, greenPerH: 12, judgeQueue: 1, judgeWaitMedianMin: 5, budget: [], unmeasured: [],
-    spaces: [{ space: 'TC', landedPerH: 14, greenPerH: 7, hands: 3, idleWithWork: 0, readyCells: 9, blockedCells: 0 }] });
+  const io = () => ({ rhythmPath: join(import.meta.dir, '../../graphs/triggers/op-pulse.rhythm.yaml'), seatState: join(dir, 'seat'), stateRoot: join(dir, 'state') });
+  const green = (): PulseMeasure => {
+    const targets = loadRhythmAndBurst(io().rhythmPath).rhythm.rows.get('build')!.targets;
+    return { at: NOW, version: '0.3.38', landedPerH: (targets.landedPerH ?? 20) + 4, greenPerH: (targets.greenPerH ?? 10) + 2, judgeQueue: 1, judgeWaitMedianMin: 5, budget: [], unmeasured: [],
+      spaces: [{ space: 'TC', landedPerH: 14, greenPerH: 7, hands: 3, idleWithWork: 0, readyCells: 9, blockedCells: 0 }] };
+  };
   const extra: PulseExtra = { landed3hPerH: 20, green3hPerH: null, readyBacklog: 9, openInScope: 10, demand: { newP0PerH: 0, baselineP0PerH: 1, activeRequirements: 1, readyBacklogGrowthPerH: 0 }, gateWaitMin: null, reviewWaitMin: null, landQueue: null };
   const probes = (w: World): PulseProbes => ({ now: () => new Date(NOW), localHour: () => 14, schedules: () => [], measure: async () => ({ measure: green(), extra }), crownMails: () => [],
     nextActionState: async () => w.snapshot(), nextActuators: () => w.actuators() });
-  const io = () => ({ rhythmPath: join(import.meta.dir, '../../graphs/triggers/op-pulse.rhythm.yaml'), seatState: join(dir, 'seat'), stateRoot: join(dir, 'state') });
 
   test('all-green pulse with an unconverted directive → a turn whose brief opens with NEXT ACTION; goal met by next-action', async () => {
     const w = busyWorld(3);

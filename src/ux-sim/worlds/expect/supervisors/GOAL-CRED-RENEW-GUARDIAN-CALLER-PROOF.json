@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CRED-RENEW-GUARDIAN-CALLER-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Real guardian duty at expiry minus seven days runs the shipped renewal graph exactly once, stores through the vault, skips owner-managed OAuth and foreign/future credentials, and hands off a missing recipe without exposing secrets. Bypassing the renewal node makes the same scene RED. Process lifecycle edges are not applicable: no child process is launched."
+    }
+  }
+}

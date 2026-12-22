@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-BROWSER-BOOKMARK-HISTORY-MEMORY-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Real CLI open records successful task-labelled visits locally; recall returns one sanitized site after restart. Disabling remember makes this scene RED. Process lifecycle edges are n/a: no process is spawned."
+    }
+  }
+}

@@ -2430,6 +2430,16 @@ logsCmd.addHelpText('before', `
 
 더 보기: elanous logs timeline --help (자율빌드 드라이브를 내러티브로) · elanous logs instances
 `);
+logsCmd.command('archive-chat')
+  .description('chat-*.log 보관 정리 — 오래된 날은 하루 한 묶음으로 압축 · 풀어서 대조한 뒤 원본을 치운다 · 기록은 지우지 않는다 (graphs/policies/chat-log-retention.yaml · --apply 없이는 계획만)')
+  .option('--dir <path...>', '로그 폴더 (기본: 이 프로세스의 디버그 로그 폴더)')
+  .option('--apply', '계획대로 압축한다')
+  .option('--json')
+  .action(async (o: { dir?: string[]; apply?: boolean; json?: boolean }) => {
+    const { runChatArchive } = await import('../mss/logging/chat-archive.js');
+    const { debugLogDir } = await import('../debug/log.js');
+    process.exitCode = runChatArchive(o.dir ?? [debugLogDir()], o, line => console.log(line));
+  });
 logsCmd.command('instances')
   .description('로그 인스턴스 레지스트리 조회 — 이름·state dir·liveness·store 유무 (LF7-b)')
   .option('--json')

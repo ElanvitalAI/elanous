@@ -21,8 +21,8 @@ export interface PoolPending {
   step: number;
 }
 
-/** The parent host: 8000 MiB total · 1760 MiB free → (min(8000 − 4096, 1760)) ÷ 160 = 11 in-process RAM slots. */
-export const LOCAL: BodyFact = { id: 'local/in-process', kind: 'in-process', host: 'local', universe: 'prod', online: true, ramTotalMb: 8000, ramFreeMb: 1760 };
+/** Synthetic parent: 2000 MiB free, 10% headroom, sampled L0 RSS 160 MiB → 11 slots. */
+export const LOCAL: BodyFact = { id: 'local/in-process', kind: 'in-process', host: 'local', universe: 'prod', online: true, ramTotalMb: 8000, ramFreeMb: 2000 };
 /** Three workers by RAM: 9000 ÷ 900 = 10 · 7200 ÷ 900 = 8 · 4500 ÷ 900 = 5 child-harness slots. */
 export const WORKERS: readonly BodyFact[] = [
   { id: 'wk-a/child-harness', kind: 'child-harness', host: 'wk-a', universe: 'prod', online: true, ramTotalMb: 32000, ramFreeMb: 9000 },
@@ -42,7 +42,8 @@ export function poolWorld(opts: { bodies?: readonly BodyFact[]; random?: () => n
   let clock = Date.UTC(2026, 11, 3, 20, 50, 0);
   let turnOpen = true;
   const ports = {
-    bodies: (): BodyFact[] => facts.map((b) => (b.freeSlots !== undefined ? { ...b, freeSlots: Math.max(0, (podCap[b.id] ?? 0) - (podUsed[b.id] ?? 0)) } : b)),
+    bodies: (): BodyFact[] => facts.map(b => b.kind === 'in-process'
+      ? { ...b, rssByLevel: b.rssByLevel ?? { L0: { rssMb: 160, at: clock } } } : b).map((b) => (b.freeSlots !== undefined ? { ...b, freeSlots: Math.max(0, (podCap[b.id] ?? 0) - (podUsed[b.id] ?? 0)) } : b)),
     account: (payer: string): AccountGate => gates[payer] ?? { concurrency: policy.accountConcurrency[payer] ?? null, factor: 1 },
     run: (env: PoolEnvelope, body: BodyFact, ctx: AttemptContext): Promise<TaskResult> => new Promise<TaskResult>((resolve, reject) => {
       if (body.freeSlots !== undefined) podUsed[body.id] = (podUsed[body.id] ?? 0) + 1;
@@ -338,7 +339,7 @@ async function chaos(ctx: SimWorldScenarioContext): Promise<Outcome> {
 // 14 · size → body: a big cell that needs a persistent workspace → hand tab · heavy compute → Pod · too big → decompose first ·
 //      a mixed plan: one big piece on a hand tab while its small satellites run on child harnesses / in-process
 const SIZE_BODIES: readonly BodyFact[] = [
-  { id: 'local/in-process', kind: 'in-process', host: 'local', universe: 'prod', online: true, ramTotalMb: 8000, ramFreeMb: 1760 },
+  LOCAL,
   { id: 'wk-a/child-harness', kind: 'child-harness', host: 'wk-a', universe: 'prod', online: true, ramTotalMb: 32000, ramFreeMb: 9000 },
   { id: 'pods/pod', kind: 'pod', host: 'pods', universe: 'prod', online: true, freeSlots: 4 },
   { id: 'desk/hand-tab', kind: 'hand-tab', host: 'desk', universe: 'prod', online: true, ramTotalMb: 16000, ramFreeMb: 8000 },

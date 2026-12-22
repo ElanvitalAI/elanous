@@ -26,6 +26,14 @@ export const landRefusalRecipient = (deps: OrgDeps = {}): string => landingOwner
 /** Disputes over a verdict or a HOLD go to the veto owner. */
 export const disputeRecipient = (deps: OrgDeps = {}): string => vetoOwner(deps);
 
+/** SMART-MERGE-FINISHER-SEAT (DIRECTOR 12-22): the land graph's own finisher worker seat. It may run ONE land op — smart merge
+ *  (a plain push of main merged into a PR branch, stopping when the head moved). Landing, waivers and every other land/train op
+ *  stay refused for it (mayRunLandOps). It never borrows the landing owner's name. */
+export const SMART_MERGE_WORKER_SEAT = 'LAND-GRAPH-FINISHER';
+export function mayRunSmartMerge(seat: string, deps: OrgDeps = {}): boolean {
+  return mayRunLandOps(seat, deps) || up(seat) === SMART_MERGE_WORKER_SEAT;
+}
+
 /** Land and train ops: the landing owner, or the HQ seat (escalation-parent) as manual override. */
 export function mayRunLandOps(seat: string, deps: OrgDeps = {}): boolean {
   const s = up(seat);

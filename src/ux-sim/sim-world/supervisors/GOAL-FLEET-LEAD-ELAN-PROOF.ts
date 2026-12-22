@@ -46,7 +46,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
             sinceInstall: base => base === old ? ['fix (FLEET-REPAIR)'] : [],
             railNow: cell => { calls.push('rail.now/' + cell); return true; },
             canary: async request => {
-              assert(bulkHeld(root));
+              assert(!bulkHeld(root));
               assert.equal(db.query('UPDATE installs SET started=? WHERE request=? AND installSha=?').run(at(3).getTime(), request, sha).changes, 1);
               calls.push('canary');
             },
@@ -80,15 +80,15 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           const proof = failed || mode === 'noproof' ? {} : { sha: 'c'.repeat(40), pr: 10 + i };
           db.query('INSERT INTO results VALUES (?, ?, ?)').run(sha, goal, JSON.stringify({ goal, stage: failed ? 'S1' : 'S10', reason: failed ? 'failed' : 'ok', owner: 'TC', ...proof }));
         }
-        writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals: { a: { status: 'done', at: at(3).toISOString() }, b: { status: 'failed', at: at(3).toISOString() } } }));
+        writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals: { a: { id: 'a', status: 'done', at: at(3).toISOString() }, b: { id: 'b', status: 'failed', at: at(3).toISOString() } } }));
         const row = await tick(mode === 'lease' ? 50 : 4);
         assert.equal(row.health.fleet_goals_done_per_hour, 1);
         assert.equal(row.health.fleet_fail_ratio, 0.5);
-        assert.equal(launchIfOpen(root, () => calls.push('wave')), mode === 'pass' || mode === 'observe');
+        assert.equal(launchIfOpen(root, () => calls.push('wave')), true);
         if (mode === 'noproof') {
           assert(!row.actions.includes('fleet-bulk-open'));
-          assert.equal(row.fact, 'fleet-bulk-hold');
-          assert(bulkHeld(root));
+          assert.equal(row.fact, 'fleet-canary-pending');
+          assert(!bulkHeld(root));
         } else if (mode === 'observe') {
           assert(row.failed && row.health.canary_pass_ratio < 1);
           assert(row.actions.includes('fleet-bulk-open'));
@@ -118,7 +118,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           assert(!calls.includes('OP/fleet-stall'));
           assert((await tick(64)).age > 60);
           assert(calls.includes('OP/fleet-stall'));
-          assert(bulkHeld(root));
+          assert(!bulkHeld(root));
         }
         assert.equal(calls.filter(c => c === 'canary').length, 1);
       } finally { db.close(); }

@@ -17,8 +17,9 @@ export function registerFedLedgerCommands(fedCmd: Command): void {
       process.exitCode = (await import('./fed-cli.js')).runFedRecordCli(type, opts as never);
     });
   fedCmd.command('kpi').description('The four federation KPIs: idle-with-work hands · landed/h · OP inbound/h · % OP turns opened by mail (+aux)')
+    .option('--section <section>', 'KPI section: fleet (trailing 24h)')
     .option('--window <w>', '30m · 1h · 1d', '1h').option('--json', 'JSON output').option('--advanced', 'git ⊕ live board walk (heavy · single flight · cached); default = light (no git)')
-    .action(async (opts: { window?: string; json?: boolean; advanced?: boolean }) => { process.exitCode = await (await import('./fed-cli.js')).runFedKpiCli(opts); });
+    .action(async (opts: { window?: string; json?: boolean; advanced?: boolean; section?: string }) => { process.exitCode = await (await import('./fed-cli.js')).runFedKpiCli(opts); });
   registerFedTerrainCommands(fedCmd);
   // CORE4-COUNCIL-WHOLE-BOARD: the whole board (board@1) — one read for OP · COS · GUARDIAN · TC (read only · --write keeps snapshot ⊕ cards)
   fedCmd.command('board').description('Whole board (board@1): stage demand/supply/cap/run/block ⊕ host ledgers side by side ⊕ lease/spot decisions ⊕ Rx owners ⊕ KPI tree ⊕ contradictions ⊕ bottleneck (re-read when contradictions appear)')

@@ -1,0 +1,13 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: BROWSER-LADDER-FETCH
+    module: src/ux-sim/sim-world/supervisors/GOAL-BROWSER-ESCALATION-LADDER-PROOF.ts
+  - id: BROWSER-LADDER-RECIPE
+    module: src/ux-sim/sim-world/supervisors/GOAL-BROWSER-ESCALATION-LADDER-PROOF.ts
+  - id: BROWSER-LADDER-SELFHEAL
+    module: src/ux-sim/sim-world/supervisors/GOAL-BROWSER-ESCALATION-LADDER-PROOF.ts
+  - id: BROWSER-LADDER-AGENT
+    module: src/ux-sim/sim-world/supervisors/GOAL-BROWSER-ESCALATION-LADDER-PROOF.ts
+  - id: GOAL-BROWSER-ESCALATION-LADDER-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-BROWSER-ESCALATION-LADDER-PROOF.ts

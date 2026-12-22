@@ -1,0 +1,8 @@
+# Within-cell concurrency is bounded by the live density port; these are safety caps, not allocation targets.
+# Policy A body-share decisions remain with the scheduler. Failed work promotes one level, through L2.
+maxParallel: 16
+maxReslices: 2
+maxFiles: 64
+# L0–L2 effort ladder used by the live agent adapter; no model or account selection here.
+efforts: [trivial, low, medium]
+maxInputBytes: 262144

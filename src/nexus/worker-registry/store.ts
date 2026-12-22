@@ -239,6 +239,11 @@ export class WorkerRegistryStore {
       .run(pid, id, generation);
   }
 
+  /** A worker that holds several goals shows how many run now, so a host at work never reads as idle. A beat (touchWorker) with the count. */
+  touchWorkerLoad(id: string, active: number): void {
+    this.db.query("UPDATE workers SET updated_at = ?, capabilities_json = json_set(coalesce(capabilities_json, '{}'), '$.active', ?) WHERE id = ?").run(nowIso(this.now), active, id);
+  }
+
   getWorker(id: string): WorkerRow | undefined {
     const row = this.db.query('SELECT * FROM workers WHERE id = ?').get(id) as Record<string, unknown> | undefined;
     return row ? this.toWorkerRow(row) : undefined;
@@ -603,6 +608,12 @@ export class WorkerRegistryStore {
   /** WORKER-UNIFY-STALL-DOOR-ONE — has this worker ever recorded a watch event of this type (indexed by worker_id). */
   hasEvent(workerId: string, type: WorkerWatchEvent['type']): boolean {
     return Boolean(this.db.query('SELECT 1 FROM worker_watch WHERE worker_id = ? AND type = ? LIMIT 1').get(workerId, type));
+  }
+
+  /** Recent capsule receipts, scoped before limiting; never scan another worker's logs. */
+  capsuleEvents(workerId: string, limit: number): WorkerWatchEvent[] {
+    return (this.db.query('SELECT * FROM worker_watch WHERE worker_id = ? ORDER BY seq DESC LIMIT ?')
+      .all(workerId, limit) as Record<string, unknown>[]).map((row) => this.toWatchEvent(row));
   }
 
   eventsSince(seq: number): WorkerWatchEvent[] {

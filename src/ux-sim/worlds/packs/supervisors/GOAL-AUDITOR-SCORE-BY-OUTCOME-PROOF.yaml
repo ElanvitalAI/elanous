@@ -1,0 +1,6 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-AUDITOR-SCORE-BY-OUTCOME-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-AUDITOR-SCORE-BY-OUTCOME-PROOF.ts }
+  - { id: GOAL-AUDITOR-SCORE-BY-OUTCOME-PROOF-stale-host-loss, module: src/ux-sim/sim-world/supervisors/GOAL-AUDITOR-SCORE-BY-OUTCOME-PROOF.ts }
+  - { id: GOAL-AUDITOR-SCORE-BY-OUTCOME-PROOF-deadline-retry, module: src/ux-sim/sim-world/supervisors/GOAL-AUDITOR-SCORE-BY-OUTCOME-PROOF.ts }

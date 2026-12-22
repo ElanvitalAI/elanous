@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FAIL-STRUCT-B408AC4C3F6061152D10-290": {
+      "expect": "green",
+      "reason": "Shared main-red and unmeasured bundles park with backoff instead of triggering Batch requeue.",
+      "greenSince": "2026-12-22 FAIL-STRUCT-B408AC4C3F6061152D10-290"
+    }
+  }
+}

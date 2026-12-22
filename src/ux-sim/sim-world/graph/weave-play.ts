@@ -25,7 +25,16 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     let network = 0;
     globalThis.fetch = (async () => { network++; throw new Error('network is closed in the sim universe'); }) as unknown as typeof fetch;
     try {
-      const yaml = readFileSync(join(FIX, `${GRAPH}.yaml`), 'utf8');
+      const draft = readFileSync(join(FIX, `${GRAPH}.yaml`), 'utf8');
+      const yaml = draft
+        .replace('ok: notify', 'ok: approve-post')
+        .replace('edges:', [
+          '  - id: approve-post',
+          '    type: hitl',
+          '    hitl: { options: [{ key: y, exit: approved }, { key: N, exit: rejected, default: true }] }',
+          'edges:',
+          '  - { from: approve-post, on: outcome, map: { approved: notify, rejected: done } }',
+        ].join('\n'));
       const doc = parseYaml(readFileSync(join(FIX, `${GRAPH}.play.yaml`), 'utf8')) as PlayAssumptionsDoc;
       const trigger = { url: `https://example.test/post/${ctx.seed}`, text: `A post worth reading #${ctx.seed}` };
       const assumptions: PlayAssumptionsDoc = { ...doc, sets: doc.sets.map(set => ({ ...set, trigger })) };
@@ -44,34 +53,39 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       if ((await call('PUT', WEAVE_PLAY_ROUTES.assumptions(GRAPH), assumptions)).status !== 200) return { ok: false, reason: 'assumptions PUT refused', diff: 'PUT /play/assumptions did not answer 200' };
       const enters = (r: Extract<PlayResponse, { ok: true }>) => r.play.steps.filter(s => s.type === 'node-enter').map(s => (s as { node: string }).node);
 
-      const p1 = await play({});
-      const p2 = await play({ from: 'worth-posting' });
-      const p3 = await play({ stopBefore: 'notify' });
-      const p4 = await play({ continuePlayId: p3.play.playId, override: { node: 'notify', with: { text: `edited ${ctx.seed}` }, why: 'shorter note' } });
-      const p5 = await play({ set: '슬랙 실패' });
+      // Stored graphs must stop at a real approval. Exercise the editor's unsaved draft
+      // in the closed sim universe for the full run, breakpoint and failure paths.
+      const stored = await play({});
+      const p1 = await play({ yaml: draft });
+      const p2 = await play({ yaml: draft, from: 'worth-posting' });
+      const p3 = await play({ yaml: draft, stopBefore: 'notify' });
+      const p4 = await play({ yaml: draft, continuePlayId: p3.play.playId, override: { node: 'notify', with: { text: `edited ${ctx.seed}` }, why: 'shorter note' } });
+      const p5 = await play({ yaml: draft, set: '슬랙 실패' });
       const edgeSeed = ctx.seed * 7 + 1;
-      const e1 = await play({ edges: { count: 12, seed: edgeSeed } });
-      const e2 = await play({ edges: { count: 12, seed: edgeSeed } });
+      const e1 = await play({ yaml: draft, edges: { count: 12, seed: edgeSeed } });
+      const e2 = await play({ yaml: draft, edges: { count: 12, seed: edgeSeed } });
       const table = (r: typeof e1) => JSON.stringify(r.edges?.rows.map(({ playId: _p, ...rest }) => rest));
-      const oldDraft = await play({ yaml: yaml.replace('channel: team', 'channel: old') });
+      const oldDraft = await play({ yaml: draft.replace('channel: team', 'channel: old') });
       const negatives = [
-        (await call('POST', WEAVE_PLAY_ROUTES.play(GRAPH), { from: 'notify', recordedPlayId: oldDraft.play.playId })).status,
+        (await call('POST', WEAVE_PLAY_ROUTES.play(GRAPH), { yaml: draft, from: 'notify', recordedPlayId: oldDraft.play.playId })).status,
         (await call('POST', WEAVE_PLAY_ROUTES.play(GRAPH), { universe: 'test' })).status,
         (await call('POST', WEAVE_PLAY_ROUTES.play(GRAPH), { from: 'no-such-node' })).status,
         (await call('POST', WEAVE_PLAY_ROUTES.play(GRAPH), { edges: { count: 100000, seed: 1 } })).status,
       ];
       const actual = {
+        stored: { status: stored.play.status, outputs: stored.play.outputs.length },
         p1: { status: p1.play.status, outputs: p1.play.outputs.map(o => o.kind), cost: p1.play.costUsd, live: p1.play.llmCalls.live },
         p2: { status: p2.play.status, firstNode: enters(p2)[0], upstreamRan: enters(p2).some(n => n === 'fetch' || n === 'summarize') },
         p3: { status: p3.play.status, pausedAt: p3.play.pausedAt, outputs: p3.play.outputs.length },
         p4: { status: p4.play.status, interventions: p4.play.interventions.length, body: p4.play.outputs[0]?.body, samePlay: p4.play.playId === p3.play.playId },
         p5: { status: p5.play.status, lastNode: enters(p5).at(-1) },
         p6: { count: e1.edges?.count, deterministic: table(e1) === table(e2), rate: typeof e1.edges?.rate === 'number' },
-        p7: { network, cost: [p1, p2, p4, p5].reduce((s, r) => s + r.play.costUsd, 0), live: [p1, p2, p4, p5].reduce((s, r) => s + r.play.llmCalls.live, 0) },
+        p7: { network, cost: [stored, p1, p2, p3, p4, p5].reduce((s, r) => s + r.play.costUsd, 0), live: [stored, p1, p2, p3, p4, p5].reduce((s, r) => s + r.play.llmCalls.live, 0) },
         storedUnchanged: sha(pinActiveGraph(GRAPH, { root })!.yaml) === storedBefore,
         negatives,
       };
       const expected = {
+        stored: { status: 'needs-human', outputs: 0 },
         p1: { status: 'done', outputs: ['message'], cost: 0, live: 0 },
         p2: { status: 'done', firstNode: 'worth-posting', upstreamRan: false },
         p3: { status: 'paused', pausedAt: 'notify', outputs: 0 },

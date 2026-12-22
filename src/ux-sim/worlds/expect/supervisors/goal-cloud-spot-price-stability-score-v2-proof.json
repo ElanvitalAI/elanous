@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CLOUD-SPOT-PRICE-STABILITY-SCORE-V2-PROOF": {
+      "expect": "green",
+      "reason": "Three-provider useful-hour comparison, live stable-offer selection, spike refusal, unknown-price fallback, readiness and reclaim-loss receipts.",
+      "greenSince": "2026-12-21"
+    },
+    "supervisors/GOAL-PR49730-SPLIT-ONBOARDED-AT-PREEMPT": {
+      "expect": "green",
+      "reason": "Real onboarding repair preserves first completion, refreshes ready window; preempt keeps cold-start evidence honest.",
+      "greenSince": "2026-12-21"
+    },
+    "supervisors/GOAL-PR49730-SPLIT-ONBOARDED-AT-LEGACY": {
+      "expect": "green",
+      "reason": "Real onboarding repair preserves first completion, refreshes ready window; legacy keeps cold-start evidence honest.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

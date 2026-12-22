@@ -3,7 +3,7 @@
 // entry dropped, the person's SID full control (`icacls <path> /inheritance:r /grant:r *<SID>:F` · argv = path ⊕ SID, never the
 // text). Proved live on the Windows test host 12-09: one entry left, `<host>\<user>:(F)`.
 // Callers protect the still-empty temp file, then write, then rename in the same folder (NTFS keeps the temp file's ACL).
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { chmodSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 
 export type Protect = (path: string) => void;
@@ -26,6 +26,26 @@ export function ownerOnly(platform: NodeJS.Platform): Protect {
     sid ??= parseWhoamiSid(execFileSync('whoami', ['/user', '/fo', 'csv', '/nh'], { encoding: 'utf8', windowsHide: true, timeout: 10_000 }));
     if (!sid) throw new Error('could not read this Windows account (whoami /user)');
     execFileSync('icacls', windowsOwnerOnlyArgs(path, sid), { stdio: 'ignore', windowsHide: true, timeout: 10_000 });
+  };
+}
+
+/** The same for a caller whose thread draws a window. A synchronous child there froze the whole app: no redraw, and its own time limit
+ *  never fired (12-22, Windows on ARM: three minutes at «Disconnecting»). This one waits off the thread and fails after `limitMs`. */
+export function ownerOnlyAsync(platform: NodeJS.Platform, limitMs = 10_000, run: typeof execFile = execFile): (path: string) => Promise<void> {
+  if (platform !== 'win32') return async (path) => chmodSync(path, 0o600);
+  const call = (file: string, args: string[], until: number) => new Promise<string>((resolve, reject) => {
+    const late = setTimeout(() => { child?.kill(); reject(new Error(`${file} did not answer in ${limitMs / 1000} s`)); }, Math.max(0, until - performance.now()));
+    const child = run(file, args, { encoding: 'utf8', windowsHide: true }, (error, stdout) => {
+      clearTimeout(late);
+      if (error) reject(error); else resolve(String(stdout));
+    });
+  });
+  let sid: string | null = null;
+  return async (path) => {
+    const until = performance.now() + limitMs; // one limit for both tools together
+    sid ??= parseWhoamiSid(await call('whoami', ['/user', '/fo', 'csv', '/nh'], until));
+    if (!sid) throw new Error('could not read this Windows account (whoami /user)');
+    await call('icacls', windowsOwnerOnlyArgs(path, sid), until);
   };
 }
 

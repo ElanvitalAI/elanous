@@ -14,7 +14,10 @@ import type { SessionUpdate } from '@agentclientprotocol/sdk';
 import { AcpHandEventAdapter, AcpProtocolViolationError, decideHandPermission, pickHandUsage, type HandEventSink, type HandFailure, type HandPermissionDecision, type HandPermissionRequest } from './acp-hand-event-adapter.js';
 import { AcpHandWire } from './acp-hand-wire.js';
 import { debug } from '../debug/log.js';
+import { agyGroupOf } from '../kit/resource-facts/llm-agy-group.js';
+import { readLlmPackRaw } from '../kit/resource-facts/llm-pack-reader.js';
 import { HandLoopDetector } from './hand-loop-detect.js';
+import { noteAcpUpdate, startHandTurnClock, systemHandTurnClock, type HandTurnClock, type HandTurnClockHandle, type HandTurnEndReason, type HandTurnSummary } from './hand-turn-clock.js';
 
 /** `agy acp` — standard ACP over stdio. Not added to ACP_BACKENDS: this is a
  *  mission hand, not a chat-selectable agent. Billing env (GEMINI_API_KEY …)
@@ -49,6 +52,8 @@ export interface AcpHandTurnOpts {
   emit: HandEventSink;
   env?: Record<string, string>;
   model?: string;
+  /** Code tasks must show tool activity before end_turn counts as success. */
+  requireTools?: boolean;
   timeoutMs?: number;
   signal?: AbortSignal;
   handshakeTimeoutMs?: number;
@@ -56,8 +61,14 @@ export interface AcpHandTurnOpts {
   permission?: (req: HandPermissionRequest) => HandPermissionDecision;
   /** Protocol versions to offer (default ACP_HAND_PROTOCOL_VERSIONS). */
   protocolVersions?: readonly number[];
-  createAgent?: (opts: AcpAgentOpts) => Pick<AcpAgent, 'start' | 'newSession' | 'selectSessionModel' | 'prompt' | 'cancel' | 'stop'>;
+  createAgent?: (opts: AcpAgentOpts) => Pick<AcpAgent, 'start' | 'newSession' | 'selectSessionModel' | 'prompt' | 'cancel' | 'stop'> & Partial<Pick<AcpAgent, 'getSessionModels' | 'gone'>>;
   now?: () => Date;
+  clock?: HandTurnClock;
+  /** The worktree made for this run: after a timeout cut a copy of what changed there is saved. Nowhere else. */
+  ownFolder?: string;
+  /** The turn works in `cwd`: file changes there are a sign of work. */
+  watchFiles?: boolean;
+  checkFileActivity?: (sinceMs: number) => boolean;
 }
 
 export interface AcpHandTurnResult {
@@ -70,6 +81,7 @@ export interface AcpHandTurnResult {
   allowed: number;
   denied: number;
   durationMs: number;
+  endReason?: HandTurnEndReason;
   failure?: HandFailure;
   /** With `model`: the session model it resolved to (null = no match). */
   pickedModel?: string | null;
@@ -92,7 +104,9 @@ function refusedNewerProtocol(error: unknown, offered: readonly number[]): boole
 
 export async function runAcpHandTurn(opts: AcpHandTurnOpts): Promise<AcpHandTurnResult> {
   opts.signal?.throwIfAborted();
-  const startedAt = Date.now();
+  const clockNow = (): number => opts.clock ? opts.clock.now() : opts.now ? opts.now().getTime() : Date.now();
+  const timerClock = opts.clock ?? systemHandTurnClock;
+  const startedAt = clockNow();
   const detector = new HandLoopDetector();
   let rejectLoop: (error: Error) => void = () => {};
   const loop = new Promise<never>((_, reject) => { rejectLoop = reject; });
@@ -102,14 +116,18 @@ export async function runAcpHandTurn(opts: AcpHandTurnOpts): Promise<AcpHandTurn
   // Only provider activity after prompting proves work actually began.
   let prompting = false;
   let providerStarted = false;
+  let turnClock: HandTurnClockHandle | undefined;
   const markProviderStarted = () => {
-    if (!prompting || providerStarted) return;
+    if (!prompting || providerStarted || adapter.ended) return;
     providerStarted = true;
     opts.emit('turn.provider_started', { hand: opts.spec.id });
   };
   const providerUpdate = (update: Record<string, unknown>) => {
     const kind = update.sessionUpdate;
-    if (kind === 'agent_message_chunk' || kind === 'agent_message' || kind === 'agent_thought_chunk' || kind === 'agent_thought' || kind === 'tool_call' || kind === 'tool_call_update' || kind === 'tool_call_content_chunk' || kind === 'plan' || (kind === 'state_update' && (update.state === 'running' || update.state === 'requires_action'))) markProviderStarted();
+    if (kind === 'agent_message_chunk' || kind === 'agent_message' || kind === 'agent_thought_chunk' || kind === 'agent_thought' || kind === 'tool_call' || kind === 'tool_call_update' || kind === 'tool_call_content_chunk' || kind === 'plan' || (kind === 'state_update' && (update.state === 'running' || update.state === 'requires_action'))) {
+      markProviderStarted();
+      noteAcpUpdate(turnClock, update);
+    }
   };
   const adapter = new AcpHandEventAdapter((kind, payload) => {
     opts.emit(kind, payload);
@@ -157,6 +175,7 @@ export async function runAcpHandTurn(opts: AcpHandTurnOpts): Promise<AcpHandTurn
     log: (message) => debug.log(OBS, 'agent-log', { hand: opts.spec.id, message }),
     permissionApprover: async (req) => {
       markProviderStarted();
+      turnClock?.recordActivity();
       const id = adapter.requestOpened(req);
       const verdict = (opts.permission ?? decideHandPermission)(req);
       if (verdict.decision === 'allow') allowed++; else denied++;
@@ -172,7 +191,6 @@ export async function runAcpHandTurn(opts: AcpHandTurnOpts): Promise<AcpHandTurn
   let versions = opts.protocolVersions ?? ACP_HAND_PROTOCOL_VERSIONS;
   let agent = makeAgent(versions);
   const handshakeMs = opts.handshakeTimeoutMs ?? 60_000;
-  const timeoutMs = opts.timeoutMs ?? 1_800_000;
   let rejectAbort: (reason: unknown) => void = () => {};
   const aborted = new Promise<never>((_, reject) => { rejectAbort = reject; });
   void aborted.catch(() => {});
@@ -181,17 +199,20 @@ export async function runAcpHandTurn(opts: AcpHandTurnOpts): Promise<AcpHandTurn
   const strict = <T>(step: Promise<T>): Promise<T> => Promise.race([step, violation, loop, aborted]);
   let handshakeTimer: ReturnType<typeof setTimeout> | undefined;
   const withinHandshake = <T>(step: Promise<T>): Promise<T> => Promise.race([strict(step), new Promise<never>((_, reject) => {
-    handshakeTimer = setTimeout(() => reject(new Error(`ACP handshake timeout (${handshakeMs}ms)`)), handshakeMs);
-  })]).finally(() => { if (handshakeTimer) clearTimeout(handshakeTimer); });
-  let timer: ReturnType<typeof setTimeout> | undefined;
+    handshakeTimer = timerClock.setTimeout(() => reject(new Error(`ACP handshake timeout (${handshakeMs}ms)`)), handshakeMs);
+  })]).finally(() => { if (handshakeTimer) timerClock.clearTimeout(handshakeTimer); });
   let timedOut = false;
-  let turnTimeout: (() => void) | undefined;
-  const turnTimedOut = new Promise<never>((_, reject) => { turnTimeout = () => reject(new Error(`ACP hand turn timeout (${timeoutMs}ms)`)); });
+  let timeoutSummary: HandTurnSummary | undefined;
+  let turnTimeout: ((reason: Exclude<HandTurnEndReason, 'completed'>, summary: HandTurnSummary) => void) | undefined;
+  const turnTimedOut = new Promise<never>((_, reject) => {
+    turnTimeout = (reason, summary) => reject(new Error(`ACP hand turn timeout (${reason}, ${summary.heldMs}ms)`));
+  });
   turnTimedOut.catch(() => { /* observed through the races */ });
   let sessionId: string | undefined;
   /** The session model the requested `model` resolved to (null = no match · the agent's default answered). */
   let pickedModel: string | null | undefined;
   let protocolVersion: number | undefined;
+  let pool: string | undefined;
   try {
     try {
       await withinHandshake(agent.start());
@@ -211,15 +232,35 @@ export async function runAcpHandTurn(opts: AcpHandTurnOpts): Promise<AcpHandTurn
     }
     adapter.sessionOpened(sessionId, opts.cwd, protocolVersion !== undefined ? { protocolVersion } : {});
     if (opts.model) pickedModel = (await withinHandshake(agent.selectSessionModel(sessionId, opts.model)))?.modelId ?? null;
+    const activeModel = agent.getSessionModels?.(sessionId)?.currentModelId ?? pickedModel;
+    if (opts.spec.id === 'agy' && activeModel) {
+      const pack = readLlmPackRaw().raw;
+      const group = pack ? agyGroupOf(pack, activeModel) : null;
+      if (group) pool = `${opts.spec.id}:${group}`;
+    }
     adapter.turnStarted(`${sessionId}:1`);
     const sid = sessionId;
-    timer = setTimeout(() => { timedOut = true; turnTimeout?.(); agent.cancel(sid).catch(() => { /* noop */ }); }, timeoutMs);
+    turnClock = startHandTurnClock({
+      cwd: opts.cwd,
+      timeoutMs: opts.timeoutMs,
+      ownFolder: opts.ownFolder,
+      watchFiles: opts.watchFiles,
+      clock: opts.clock,
+      now: opts.now,
+      checkFileActivity: opts.checkFileActivity,
+      onTimeout: (reason, summary) => {
+        timedOut = true;
+        timeoutSummary = summary;
+        turnTimeout?.(reason, summary);
+        agent.cancel(sid).catch(() => { /* noop */ });
+      },
+    });
     // With the raw-frame tap live, the wire check drives updates (both shapes); the SDK callback only serves a tap-less test agent.
     prompting = true;
     const result = await Promise.race([strict(agent.prompt(sid, [{ type: 'text', text: opts.prompt }], (u) => {
       if (!wire.live) { providerUpdate(u as unknown as Record<string, unknown>); adapter.update(u); }
     })), turnTimedOut]);
-    if (timedOut) throw new Error(`ACP hand turn timeout (${timeoutMs}ms)`);
+    if (timedOut) throw new Error(`ACP hand turn timeout (${timeoutSummary?.endReason ?? 'no_progress'}, ${timeoutSummary?.heldMs ?? 0}ms)`);
     // v2: the prompt result is an ack — the turn ends with state_update idle.
     const end = wire.live && wire.version >= 2
       ? await Promise.race([strict(idle), turnTimedOut])
@@ -227,28 +268,34 @@ export async function runAcpHandTurn(opts: AcpHandTurnOpts): Promise<AcpHandTurn
     if (typeof end.stopReason !== 'string' || !end.stopReason.trim()) {
       throw { code: -32600, message: 'ACP protocol: session/prompt missing stopReason' };
     }
+    const summary = turnClock.complete();
     const usage = pickHandUsage(end.usage);
-    adapter.completed(end.stopReason, end.usage);
-    const ok = end.stopReason !== 'cancelled' && end.stopReason !== 'refusal';
-    debug.log(OBS, 'done', { hand: opts.spec.id, protocolVersion: protocolVersion ?? null, stopReason: end.stopReason, chars: adapter.agentText.length, allowed, denied, usage: usage ?? null });
+    const ok = adapter.completed(end.stopReason, end.usage, opts.requireTools);
+    debug.log(OBS, 'done', { hand: opts.spec.id, protocolVersion: protocolVersion ?? null, stopReason: end.stopReason, chars: adapter.agentText.length, allowed, denied, usage: usage ?? null, heldMs: summary.heldMs, endReason: summary.endReason });
     return {
       ok, text: adapter.agentText, sessionId, stopReason: end.stopReason, ...(usage ? { usage } : {}), ...(pickedModel !== undefined ? { pickedModel } : {}),
-      ...(adapter.context ? { context: adapter.context } : {}), allowed, denied, durationMs: Date.now() - startedAt,
+      ...(adapter.context ? { context: adapter.context } : {}), allowed, denied, durationMs: summary.heldMs,
+      endReason: summary.endReason,
       ...(protocolVersion !== undefined ? { protocolVersion } : {}),
     };
   } catch (error) {
-    const failure = adapter.failed(timedOut ? new Error(`ACP hand turn timeout (${timeoutMs}ms)`) : error, opts.now);
-    debug.log(OBS, 'failed', { hand: opts.spec.id, class: failure.class, resetAt: failure.resetAt ?? null, allowed, denied }, { level: 'error' });
+    const summary = timedOut ? timeoutSummary : turnClock?.summary();
+    const failure = adapter.failed(timedOut ? new Error(`ACP hand turn timeout (${summary?.endReason ?? 'no_progress'}, ${summary?.heldMs ?? 0}ms)`) : error, opts.now, pool);
+    debug.log(OBS, 'failed', { hand: opts.spec.id, class: failure.class, pool: failure.pool ?? null, resetAt: failure.resetAt ?? null, allowed, denied, ...(summary ? { heldMs: summary.heldMs, endReason: summary.endReason } : {}) }, { level: 'error' });
     return {
       ok: false, text: adapter.agentText, ...(sessionId ? { sessionId } : {}),
-      ...(adapter.context ? { context: adapter.context } : {}), allowed, denied, durationMs: Date.now() - startedAt, failure,
+      ...(adapter.context ? { context: adapter.context } : {}), allowed, denied,
+      durationMs: summary?.heldMs ?? Math.max(0, clockNow() - startedAt),
+      ...(summary ? { endReason: summary.endReason } : {}),
+      failure,
       ...(protocolVersion !== undefined ? { protocolVersion } : {}),
     };
   } finally {
     opts.signal?.removeEventListener('abort', onAbort);
-    if (timer) clearTimeout(timer);
-    try { await agent.stop(); } catch (e) {
+    turnClock?.cancel();
+    try { await (turnClock ? turnClock.stopped(agent.stop()) : agent.stop()); } catch (e) {
       debug.log(OBS, 'stop-fail', { hand: opts.spec.id, message: (e as Error).message }, { level: 'error' });
     }
+    await turnClock?.keepWorkOf(agent);
   }
 }

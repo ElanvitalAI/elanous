@@ -1,0 +1,6 @@
+# Windows office risky-step gate. Unknown kinds fail closed; adapters resolve handles in org scope.
+risky_kinds: [installer, driver, registry, uninstall]
+sandbox_selector: 'os:windows capability:windows-sandbox'
+quarantine_writer: GUARDIAN
+quarantine_health: down
+max_diff_rows: 32

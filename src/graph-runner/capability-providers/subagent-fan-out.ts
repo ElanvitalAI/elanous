@@ -1,3 +1,4 @@
+import { registerSubagentCellFanout } from './subagent-cell-fanout.js';
 // SUBAGENT-SCALE-OUT graph fan-out (대표 12-04 01:09) — `subagent.fan-out@1`: one graph node fans N items out as N subagents
 // through the SAME scheduler the Agent tool's overflow uses (src/worker/subagent-scale-out.ts): local while this host's ceiling
 // has room, a worker host (child harness) or a Pod past it, the local queue when no host is free. The node answers once every
@@ -144,7 +145,7 @@ export async function liveSubagentFanOutPorts(): Promise<SubagentFanOutPorts> {
 }
 
 export function createSubagentFanOutRegistry(ports: () => SubagentFanOutPorts | Promise<SubagentFanOutPorts> = liveSubagentFanOutPorts): GraphCapabilityRegistry {
-  let registry = emptyGraphCapabilityRegistry();
+  let registry = registerSubagentCellFanout(emptyGraphCapabilityRegistry());
   registry = registerGraphCapabilityContract(registry, SUBAGENT_FAN_OUT_CONTRACT);
   return registerGraphCapabilityProviderDeclaration(registry, {
     id: 'subagent-fan-out',

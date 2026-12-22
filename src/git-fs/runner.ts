@@ -247,6 +247,10 @@ function outputText(output: string | Buffer | undefined | null): string {
   return output == null ? '' : output.toString();
 }
 
+// GIT-LIST-OVER-1MB: Node ends a child whose output passes 1 MB by default. The list of this repository's own files passed that long ago
+// (2.1 MB on 12-22), so every caller that lists the tree without naming a limit read «git failed».
+const GIT_OUTPUT_MAX_BYTES = 256 * 1024 * 1024; // not-policy: memory guard, the limit smart-run already uses
+
 /** Runs one Git command in cwd through the shared lock-contention retry seam.
  * The complete structured result is retained so callers can distinguish
  * command failure from an empty command output. */
@@ -263,14 +267,18 @@ export function runGitCommand(
     if (testRunner) return testRunner(cwd, gitArgs, options);
     const invocation = gitCommand(gitArgs, { ...host, env: host?.env ?? options.env });
     if (!invocation) return { status: null, errorCode: 'ENOENT', stdout: '', stderr: 'needs-git' };
-    const result = (host?.spawn ?? spawnSync)(invocation.command, invocation.args, { ...options, cwd });
+    const maxBuffer = options.maxBuffer ?? GIT_OUTPUT_MAX_BYTES;
+    const result = (host?.spawn ?? spawnSync)(invocation.command, invocation.args,
+      { ...options, cwd, maxBuffer });
     const errorCode = (result.error as NodeJS.ErrnoException | undefined)?.code;
+    // Named here: the partial output and a null status otherwise read as an empty list or an unreadable repository.
+    const over = errorCode === 'ENOBUFS' ? `git ${gitSubcommand(gitArgs)}: output is over the limit of ${maxBuffer} bytes\n` : '';
     return {
       status: result.status,
       ...(result.signal ? { signal: result.signal } : {}),
       ...(errorCode ? { errorCode } : {}),
       stdout: outputText(result.stdout),
-      stderr: outputText(result.stderr),
+      stderr: over + outputText(result.stderr),
     };
   });
   const run: GitRunner = gitArgs => {

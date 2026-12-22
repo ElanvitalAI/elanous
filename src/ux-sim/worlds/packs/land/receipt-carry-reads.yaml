@@ -1,0 +1,15 @@
+schema: 1
+world: land
+scenarios:
+  - id: RECEIPT-CARRY-READS-49906
+    module: src/ux-sim/sim-world/land/receipt-carry-reads.ts
+  - id: RECEIPT-CARRY-READS-STEPS
+    module: src/ux-sim/sim-world/land/receipt-carry-reads.ts
+  - id: RECEIPT-CARRY-READS-MERGED-HEAD
+    module: src/ux-sim/sim-world/land/receipt-carry-reads.ts
+  - id: RECEIPT-CARRY-READS-RESOLVED-HEAD
+    module: src/ux-sim/sim-world/land/receipt-carry-reads.ts
+  - id: RECEIPT-CARRY-READS-EVERYTHING
+    module: src/ux-sim/sim-world/land/receipt-carry-reads.ts
+  - id: RECEIPT-CARRY-READS-BACKTICK
+    module: src/ux-sim/sim-world/land/receipt-carry-reads.ts

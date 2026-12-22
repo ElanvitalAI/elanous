@@ -14,22 +14,32 @@
 //          판단 근거 = policy.yaml auto_resolve rules ⊕ max_per_sweep / 수복과 인계 = a resolved row by `incident:auto-resolve`
 //          with the rule and fact in its why · everything unknown stays open on its ladder.
 
-/** host-gone: the world ledger retired the host (an absent / unreadable row is unknown, never gone) · kpi-ok: the agent's KPI is in range now ·
- *  readback-met: a later readback of the same action · target was confirmed. */
-export type AutoResolveFact = 'host-gone' | 'kpi-ok' | 'readback-met';
-const FACTS: readonly AutoResolveFact[] = ['host-gone', 'kpi-ok', 'readback-met'];
+/** host-gone: the world ledger retired the host (an absent / unreadable row is unknown, never gone) · kpi-ok: a tick after the fault was last seen
+ *  measured the agent's KPI in range · readback-met: a later readback of the same action · target was confirmed · pr-closed: an open-PR list read
+ *  after the fault was last seen has no such PR · loop-ticked: the loop finished a tick after the fault was last seen · quiet: every detector of it
+ *  is ticking and finished min_ticks since, with no silence longer than max_gap_hours inside the last quiet_hours, and none reported it for that
+ *  long (a detector that stopped for a while was silent about the fault too: unknown). */
+export type AutoResolveFact = 'host-gone' | 'kpi-ok' | 'readback-met' | 'pr-closed' | 'loop-ticked' | 'quiet';
+const FACTS: readonly AutoResolveFact[] = ['host-gone', 'kpi-ok', 'readback-met', 'pr-closed', 'loop-ticked', 'quiet'];
 
 /** `stripPrefix`: a cloud VM name that carries a fleet prefix in front of the registry host (declared in policy, never in code). */
-export interface AutoResolveRule { readonly id: string; readonly fact: AutoResolveFact; readonly re: RegExp; readonly stripPrefix?: string }
+export interface AutoResolveRule { readonly id: string; readonly fact: AutoResolveFact; readonly re: RegExp; readonly stripPrefix?: string; readonly quietHours?: number; readonly minTicks?: number; readonly maxGapHours?: number }
 export interface AutoResolvePolicy { readonly maxPerSweep: number; readonly rules: readonly AutoResolveRule[] }
 
-/** Readers: true = the cause is gone · false = it still holds · null = unknown (never resolves). */
+/** An open incident as the ledger has it now: when a detector last reported it, and which detectors did. */
+export interface OpenIncident { readonly key: string; readonly seenAt: number; readonly by: readonly string[] }
+/** Readers: true = the cause is gone · false = it still holds · null = unknown (never resolves). A reading made before the fault was
+ *  last seen says nothing about it: readers that can be stale take `seenAt`. */
 export interface AutoResolveFacts {
   hostGone(host: string): boolean | null;
-  kpiOk(agent: string): boolean | null;
+  kpiOk(agent: string, seenAt: number): boolean | null;
   readbackMet(readbackId: string): boolean | null;
+  prClosed?(pr: number, seenAt: number): boolean | null;
+  loopTicked?(agent: string, seenAt: number): boolean | null;
+  quietFor?(incident: OpenIncident, hours: number, minTicks: number, maxGapHours: number): boolean | null;
 }
-export interface AutoResolveStep { readonly key: string; readonly rule: string; readonly why: string }
+/** `seenAt`: the last report the decision knew. The write checks it again. */
+export interface AutoResolveStep { readonly key: string; readonly rule: string; readonly why: string; readonly seenAt: number }
 
 /** Parse `auto_resolve:` — absent = no sweep (null) · present = every field required. */
 export function parseAutoResolve(v: unknown): { policy: AutoResolvePolicy | null; error: string | null } {
@@ -46,7 +56,13 @@ export function parseAutoResolve(v: unknown): { policy: AutoResolvePolicy | null
     try { re = new RegExp(m, 'u'); } catch { return { policy: null, error: `auto_resolve rule ${id}: match is not a regex` }; }
     const sp = r?.strip_prefix;
     if (sp !== undefined && (typeof sp !== 'string' || !sp)) return { policy: null, error: `auto_resolve rule ${id}: strip_prefix must be a non-empty string` };
-    rules.push({ id, fact, re, ...(sp ? { stripPrefix: sp } : {}) });
+    const quiet = r?.quiet_hours;
+    if (fact === 'quiet' && !(typeof quiet === 'number' && quiet > 0)) return { policy: null, error: `auto_resolve rule ${id}: quiet_hours must be a positive number` };
+    const ticks = r?.min_ticks;
+    if (fact === 'quiet' && !(typeof ticks === 'number' && Number.isInteger(ticks) && ticks > 0)) return { policy: null, error: `auto_resolve rule ${id}: min_ticks must be a positive integer` };
+    const gap = r?.max_gap_hours;
+    if (fact === 'quiet' && !(typeof gap === 'number' && gap > 0 && gap < (quiet as number))) return { policy: null, error: `auto_resolve rule ${id}: max_gap_hours must be a positive number below quiet_hours` };
+    rules.push({ id, fact, re, ...(sp ? { stripPrefix: sp } : {}), ...(typeof quiet === 'number' ? { quietHours: quiet } : {}), ...(typeof ticks === 'number' ? { minTicks: ticks } : {}), ...(typeof gap === 'number' ? { maxGapHours: gap } : {}) });
   }
   return { policy: { maxPerSweep: max, rules }, error: null };
 }
@@ -55,12 +71,16 @@ const FACT_KO: Readonly<Record<AutoResolveFact, (s: string) => string>> = {
   'host-gone': s => `host ${s} retired in the world host registry`,
   'kpi-ok': s => `${s} KPI back in range`,
   'readback-met': s => `a later readback of ${s.split(':').slice(0, 2).join(' → ')} was confirmed`,
+  'pr-closed': s => `PR #${s} is closed`,
+  'loop-ticked': s => `${s} finished a tick after the fault was last seen`,
+  'quiet': s => `${s} was not detected again for the whole quiet window by detectors that kept ticking`,
 };
 
-/** Pure: which open keys to resolve now (the first rule that matches a key decides · ≤ maxPerSweep · input order). */
-export function autoResolvePlan(openKeys: readonly string[], p: AutoResolvePolicy, facts: AutoResolveFacts): AutoResolveStep[] {
+/** Pure: which open incidents to resolve now (the first rule that matches a key decides · ≤ maxPerSweep · input order). */
+export function autoResolvePlan(open: readonly OpenIncident[], p: AutoResolvePolicy, facts: AutoResolveFacts): AutoResolveStep[] {
   const out: AutoResolveStep[] = [];
-  for (const key of openKeys) {
+  for (const inc of open) {
+    const { key, seenAt } = inc;
     if (out.length >= p.maxPerSweep) break;
     const rule = p.rules.find(r => r.re.test(key));
     const subject = rule ? rule.re.exec(key)?.[1] : undefined;
@@ -70,10 +90,13 @@ export function autoResolvePlan(openKeys: readonly string[], p: AutoResolvePolic
       if (rule.fact === 'host-gone') {
         gone = facts.hostGone(subject);
         if (gone !== true && rule.stripPrefix && subject.startsWith(rule.stripPrefix)) gone = facts.hostGone(subject.slice(rule.stripPrefix.length));
-      } else gone = rule.fact === 'kpi-ok' ? facts.kpiOk(subject) : facts.readbackMet(subject);
+      } else if (rule.fact === 'pr-closed') gone = facts.prClosed?.(Number(subject), seenAt) ?? null;
+      else if (rule.fact === 'loop-ticked') gone = facts.loopTicked?.(subject, seenAt) ?? null;
+      else if (rule.fact === 'quiet') gone = facts.quietFor?.(inc, rule.quietHours!, rule.minTicks!, rule.maxGapHours!) ?? null;
+      else gone = rule.fact === 'kpi-ok' ? facts.kpiOk(subject, seenAt) : facts.readbackMet(subject);
     } catch { gone = null; }
     if (gone !== true) continue;
-    out.push({ key, rule: rule.id, why: `auto-resolve ${rule.id}: ${FACT_KO[rule.fact](subject)}` });
+    out.push({ key, seenAt, rule: rule.id, why: `auto-resolve ${rule.id}: ${FACT_KO[rule.fact](subject)}` });
   }
   return out;
 }

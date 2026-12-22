@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-BROWSER-RECIPE-FRICTION-LEDGER-PROOF": {
+      "expect": "green",
+      "reason": "Real recipe bridge preserves the outcome and reports a persisted repair candidate or explicit ledger failure.",
+      "greenSince": "2026-12-21"
+    },
+    "supervisors/GOAL-BROWSER-RECIPE-FRICTION-LEDGER-PROOF-DRIVER-LOSS": {
+      "expect": "green",
+      "reason": "Real recipe bridge preserves the outcome and reports a persisted repair candidate or explicit ledger failure.",
+      "greenSince": "2026-12-21"
+    },
+    "supervisors/GOAL-BROWSER-RECIPE-FRICTION-LEDGER-PROOF-CONCURRENT-RUNS": {
+      "expect": "green",
+      "reason": "Real recipe bridge preserves the outcome and reports a persisted repair candidate or explicit ledger failure.",
+      "greenSince": "2026-12-21"
+    },
+    "supervisors/GOAL-BROWSER-RECIPE-FRICTION-LEDGER-PROOF-LEDGER-UNAVAILABLE": {
+      "expect": "green",
+      "reason": "Real recipe bridge preserves the outcome and reports a persisted repair candidate or explicit ledger failure.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

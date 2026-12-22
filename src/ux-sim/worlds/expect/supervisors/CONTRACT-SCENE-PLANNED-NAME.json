@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CONTRACT-SCENE-PLANNED-NAME": {
+      "expect": "green",
+      "reason": "A planned scene name is read as the one registered scene with the same stem; a red receipt, a PR that scene does not exercise, a name marked as existing and a scene shipped nowhere are still refused.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

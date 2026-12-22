@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-E4-RESERVED-HOST-ROUTE-PROOF": {
+      "expect": "green",
+      "reason": "The evidence door admits every gate or hand host the desk reserved; sick hosts, HQ and unreserved gate hosts stay refused.",
+      "greenSince": "2026-12-22 E4-RESERVED-HOST-ROUTE"
+    }
+  }
+}

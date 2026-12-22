@@ -14,9 +14,9 @@ export interface SupplyPorts {
   readonly host: string;
   /** World hosts the guardian probes (HQ excluded). */
   hosts(): string[];
-  probeLocal(ping: boolean): Promise<readonly { provider: string; signedIn: boolean | null; ping: string; detail: string | null }[]>;
+  probeLocal(ping: boolean): Promise<readonly { provider: string; signedIn: boolean | null; ping: string; detail: string | null; login?: string | null }[]>;
   /** `eln brain probe --json` on a host → its rows, or the transport's reason. */
-  probeRemote(host: string, ping: boolean): { rows: readonly { provider: string; signedIn: boolean | null; ping: string; detail: string | null }[] } | { error: string };
+  probeRemote(host: string, ping: boolean): { rows: readonly { provider: string; signedIn: boolean | null; ping: string; detail: string | null; login?: string | null }[] } | { error: string };
   /** BODY-SIGNIN-PROBE: the survey's result file (the graph's done-when · `{stateRoot}/loop-agents/guardian/brain-supply.json`) · absent = not written */
   writeSurvey?(result: unknown): void;
 }
@@ -39,7 +39,7 @@ export async function runBrainSupplyNode(action: string, inputs: Readonly<Record
       const r = ports.probeRemote(h, ping);
       if ('error' in r) { out[h] = { error: r.error }; failed += 1; continue; }
       for (const row of r.rows) {
-        if (row.signedIn !== null) ports.door.signin(h, row.provider, row.signedIn, 'brain-door.probe-hosts');
+        if (row.signedIn !== null) ports.door.signin(h, row.provider, row.signedIn, 'brain-door.probe-hosts', undefined, row.login);
         if (row.ping === 'ok') ports.door.report({ host: h, candidate: { id: `probe:${row.provider}`, provider: row.provider }, result: { ok: true }, consumer: 'brain-door.probe-hosts' });
         if (row.ping === 'fail') ports.door.report({ host: h, candidate: { id: `probe:${row.provider}`, provider: row.provider }, result: { ok: false, error: row.detail ?? 'probe failed' }, consumer: 'brain-door.probe-hosts' });
       }
@@ -58,7 +58,8 @@ export async function runBrainSupplyNode(action: string, inputs: Readonly<Record
       out.push({ host, role, brain: c.ok ? c.id : null, why: c.ok ? c.why : c.refused.slice(0, 300) });
     }
     const out_ = out.filter(r => !r.brain);
-    try { ports.writeSurvey?.({ at: new Date().toISOString(), served: out.length - out_.length, unserved: out_.length, out: out_ }); } catch { /* observation never fails the survey */ }
+    const suspects = ports.door.alarmPaidSuspects();
+    try { ports.writeSurvey?.({ at: new Date().toISOString(), served: out.length - out_.length, unserved: out_.length, out: out_, paidSuspects: suspects }); } catch { /* observation never fails the survey */ }
     // the scalars are what the graph's rule decision reads (`unserved >= 1` → the all-out card)
     return { ok: true, outcome: 'ok', result: { served: out.length - out_.length, unserved: out_.length, rows: out, out: out_ } };
   }

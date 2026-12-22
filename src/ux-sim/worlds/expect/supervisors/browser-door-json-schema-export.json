@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-BROWSER-DOOR-JSON-SCHEMA-EXPORT-PROOF": {
+      "expect": "green",
+      "reason": "Zero schema differences across real CLI help/export, MCP discovery and SDK.",
+      "greenSince": "2026-12-21"
+    },
+    "supervisors/GOAL-BROWSER-DOOR-JSON-SCHEMA-EXPORT-PROOF-UNKNOWN": {
+      "expect": "green",
+      "reason": "Unknown and empty verbs are rejected at CLI and SDK entry points.",
+      "greenSince": "2026-12-21"
+    },
+    "supervisors/GOAL-BROWSER-DOOR-JSON-SCHEMA-EXPORT-PROOF-MUTATION": {
+      "expect": "green",
+      "reason": "Nested client edits cannot mutate the canonical browser schema.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

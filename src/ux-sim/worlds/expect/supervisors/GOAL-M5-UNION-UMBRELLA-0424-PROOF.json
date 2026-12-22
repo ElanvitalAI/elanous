@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-M5-UNION-UMBRELLA-0424-PROOF": {
+      "expect": "green",
+      "reason": "The memo is reachable with valid evidence links; real union entry-point checks reject incomplete synthetic runs and recover host loss.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

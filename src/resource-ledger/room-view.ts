@@ -117,7 +117,8 @@ export function readRoomLedgerView(path = resourceLedgerPath()): RoomLedgerView 
     if (rest) { try { JSON.parse(rest); restComplete = true; } catch { restComplete = false; } }
     const whole = restComplete || !rest ? chunk.length : lastNl + 1;
     if (whole > 0) {
-      const events = parseResourceLedgerEvents(chunk.subarray(0, whole).toString('utf8'));
+      // the view folds world and slot rows only, so an observation row of a newer build cannot change its answer
+      const events = parseResourceLedgerEvents(chunk.subarray(0, whole).toString('utf8'), { skipNewerObservations: true });
       foldWorldInto(h.fold, events);
       if (events.some(isSlotRow)) h.slotEvents = advanceSlots(h.slotEvents, events);
       h.size = from + whole;

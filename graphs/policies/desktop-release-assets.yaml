@@ -24,6 +24,8 @@ mac_sign:
   notarized_source: Notarized Developer ID
   app_bundle: Elanous.app
   notice_line: 'macOS: the app and the disk image are signed with Developer ID and notarized by Apple.'
+  identity_rereads: 5            # the identity is listed without a fault but not yet as valid: read again this many times
+  identity_reread_wait_ms: 10000
 # RTCU-NATIVE-MAC-HELPER-SIGN: the Swift hand helper ships inside the app (Contents/<bundle_path>) and is signed by the same
 # electron-builder signing pass as the app (same Developer ID · hardened runtime) — no second signing path. Path and file
 # name never change between releases: TCC grants follow the designated requirement (DR). The release build compares the
@@ -39,6 +41,12 @@ mac_helper:
 install_timeout_ms: 600000
 build_timeout_ms: 2400000
 command_timeout_ms: 180000
+# The Mac build runs in the login session (cron cannot sign); its caller stops it after this long. 110 minutes = install 10 +
+# two builds 40 each + upload 10 + 10 for the clone, signature checks and cleanup. A normal visit takes under 20 minutes, and it
+# starts after the 06:00 publish: the rehearsal's signing check, not this limit, tells of a broken session before the release.
+login_session_timeout_ms: 6600000
+# DESKTOP-FIRST-WINDOW-GATE: how long a built app may take to draw its first window before the build is rejected.
+first_window_timeout_ms: 90000
 upload_timeout_ms: 600000
 feed_target: mac-arm64
 feed_manifest: dev-mac.yml
@@ -83,6 +91,11 @@ windows_sign:
   ssh_connect_timeout_sec: 15
   ssh_connect_timeout_min_sec: 5
   ssh_connect_timeout_max_sec: 120
+  # 12-22: a signed build ended while its silent connection was already dead; HQ waited 23 minutes for nothing. Dead after 30 s × 4,
+  # then the host is asked again every 20 s over new connections until the build ends or build_timeout_ms is over.
+  ssh_alive_interval_sec: 30
+  ssh_alive_count: 4
+  resume_poll_ms: 20000
   logon_child_requires_disposable: true
   disposable_host_tag: disposable
   child_max_output_bytes: 1048576
@@ -91,7 +104,7 @@ windows_sign:
   pipe_drain_timeout_ms: 5000
   pipe_drain_timeout_min_ms: 500
   pipe_drain_timeout_max_ms: 30000
-  on_failure: unsigned_fallback
+  on_failure: skip_windows
   notice_signed: |
     Windows: the installer is Authenticode signed with an RFC 3161 timestamp via Azure Artifact Signing.
     macOS: the app is ad-hoc signed. The disk image has no Developer ID signature or Apple notarization.

@@ -1,0 +1,57 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: GOAL-SUBAGENT-CODE-MEMBER-FINISH-PROOF
+    module: src/ux-sim/sim-world/fleet/subagent-code-member.ts
+  - id: SUBAGENT-CODE-MEMBER-FLEET-PUSHES
+    module: src/ux-sim/sim-world/fleet/subagent-code-member.ts
+  - id: CHILD-HARNESS-CODE-MEMBER-FLEET-PUSHES
+    module: src/ux-sim/sim-world/fleet/subagent-code-member.ts
+  - id: CHILD-HARNESS-CODE-MEMBER-BLOCKED-STAYS
+    module: src/ux-sim/sim-world/fleet/subagent-code-member.ts
+  - id: CHILD-HARNESS-CODE-MEMBER-RECEIPT-FIRST
+    module: src/ux-sim/sim-world/fleet/subagent-code-member.ts
+  - id: CHILD-HARNESS-CODE-MEMBER-PUSH-RED
+    module: src/ux-sim/sim-world/fleet/subagent-code-member.ts
+  - id: CHILD-HARNESS-CODE-MEMBER-GRAPH
+    module: src/ux-sim/sim-world/fleet/subagent-code-member.ts
+  - id: CHILD-HARNESS-CODE-MEMBER-OWN-FOLDER
+    module: src/ux-sim/sim-world/fleet/subagent-code-member.ts
+  - id: SUBAGENT-CODE-MEMBER-NEVER-FINISHES
+    module: src/ux-sim/sim-world/fleet/subagent-code-member.ts
+  - id: SUBAGENT-CODE-MEMBER-WRONG-BASE
+    module: src/ux-sim/sim-world/fleet/subagent-code-member.ts
+  - id: SUBAGENT-CODE-MEMBER-HIDDEN-BASE
+    module: src/ux-sim/sim-world/fleet/subagent-code-member.ts
+  - id: CHILD-HARNESS-CODE-MEMBER-FINISH
+    module: src/ux-sim/sim-world/fleet/subagent-code-member.ts
+  - id: SUBAGENT-PR-GOAL-FINISH
+    module: src/ux-sim/sim-world/fleet/subagent-code-member.ts
+  - id: SUBAGENT-PR-GOAL-NO-CHANGE
+    module: src/ux-sim/sim-world/fleet/subagent-code-member.ts
+  - id: SUBAGENT-PR-GOAL-TOOLS-OUT
+    module: src/ux-sim/sim-world/fleet/subagent-code-member.ts
+  - id: SUBAGENT-PR-GOAL-TOOLS-NEVER
+    module: src/ux-sim/sim-world/fleet/subagent-code-member.ts
+  - id: SUBAGENT-SHIP-GOAL-FINISH
+    module: src/ux-sim/sim-world/fleet/subagent-code-member.ts
+  - id: SUBAGENT-PUSH-REPAIR
+    module: src/ux-sim/sim-world/fleet/subagent-code-member.ts
+  - id: SUBAGENT-PUSH-REPAIR-SESSION-GONE
+    module: src/ux-sim/sim-world/fleet/subagent-code-member.ts
+  - id: CAPSULE-PUSH-CHECK-PROOF
+    module: src/ux-sim/sim-world/fleet/subagent-code-member.ts
+  - id: CAPSULE-PUSH-CHECK-PROOF-CLEAN
+    module: src/ux-sim/sim-world/fleet/subagent-code-member.ts
+  - id: BODY-WRAP-PUSH-REPAIR
+    module: src/ux-sim/sim-world/fleet/subagent-code-member.ts
+  - id: BODY-WRAP-PUSH-CLEAN
+    module: src/ux-sim/sim-world/fleet/subagent-code-member.ts
+  - id: BODY-WRAP-PUSH-NO-EFFECT
+    module: src/ux-sim/sim-world/fleet/subagent-code-member.ts
+  - id: BODY-WRAP-PR-FAILS
+    module: src/ux-sim/sim-world/fleet/subagent-code-member.ts
+  - id: BODY-WRAP-CHILD-SAME-SESSION
+    module: src/ux-sim/sim-world/fleet/subagent-code-member.ts
+  - id: BODY-WRAP-CHILD-NO-SESSION
+    module: src/ux-sim/sim-world/fleet/subagent-code-member.ts

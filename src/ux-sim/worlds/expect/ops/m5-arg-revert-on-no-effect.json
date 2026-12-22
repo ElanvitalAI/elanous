@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/M5-ARG-REVERT-ON-NO-EFFECT": {
+      "expect": "green",
+      "reason": "Unchanged throughput rolls back once and restores persisted graph routing.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

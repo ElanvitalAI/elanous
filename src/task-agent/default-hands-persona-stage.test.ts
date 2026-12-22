@@ -18,6 +18,9 @@ import { openSchedulesDb } from '../domains/schedule-registry.js';
 import type { SupervisorJobResult } from '../self-dev/run-supervisor.js';
 import { recordTaskAgentShadowMove, type TaskAgentShadowDeps } from './shadow.js';
 import { DEFAULT_HANDS, defaultHandOf, handTask, readTaskCard, type CompletionKind, type TaskCard } from './task-hand.js';
+import { knownGithubCaller } from '../../test/known-github-caller.js';
+
+knownGithubCaller();
 
 const roots: string[] = [];
 const temp = (name: string) => { const root = mkdtempSync(join(tmpdir(), `default-hands-${name}-`)); roots.push(root); return root; };

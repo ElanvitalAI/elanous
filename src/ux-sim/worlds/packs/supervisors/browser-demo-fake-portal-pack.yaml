@@ -1,0 +1,6 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-BROWSER-DEMO-FAKE-PORTAL-PACK-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-BROWSER-DEMO-FAKE-PORTAL-PACK-PROOF.ts
+    packages: [apps/desktop]

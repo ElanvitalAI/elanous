@@ -38,8 +38,8 @@ def main():
         raise ValueError("Real size must be a positive number in millimeters")
     out = Path(output)
     out.mkdir(parents=True, exist_ok=True)
-    # The adjacent policy uses JSON syntax, a subset of YAML, so Blender needs no extra Python packages.
-    settings = json.loads(Path(__file__).with_name("booth-preview.yaml").read_text())["render"]
+    # The policy uses JSON syntax, a subset of YAML, so Blender needs no extra Python packages.
+    settings = json.loads((Path(__file__).resolve().parents[2] / "graphs/policies/kd-3d-demo.yaml").read_text())["render"]
     bpy.ops.wm.read_factory_settings(use_empty=True)
     bpy.ops.import_scene.gltf(filepath=str(Path(glb).resolve()))
     imported = list(bpy.context.scene.objects)

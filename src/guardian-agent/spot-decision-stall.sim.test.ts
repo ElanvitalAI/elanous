@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { decideCapacity, parseCapacityPolicy, type RequestRow } from '../kit/gate-desk/capacity.js';
@@ -17,7 +17,7 @@ const now = new Date('2026-12-15T01:00:00Z'); // outside the graph's cron minute
 const cleanup: Array<() => void> = [];
 afterEach(() => { for (const f of cleanup.splice(0)) f(); });
 
-function scene(needSlots: number, monthSpendUsd = 0, quota = 100, full = false) {
+function scene(needSlots: number, monthSpendUsd = 0, quota = 100, held = 0) {
   const root = mkdtempSync(join(tmpdir(), 'guardian-standing-'));
   const req: RequestRow = { v: 1, id: 'desk-1', type: 'request', kind: 'scale-up', at: '2026-12-15T00:59:00Z',
     by: 'GATE-DESK', why: 'queue', lane: 'test-run', slots: 3, ttlMin: 10, expiresAt: '2026-12-15T01:09:00Z',
@@ -29,8 +29,8 @@ function scene(needSlots: number, monthSpendUsd = 0, quota = 100, full = false) 
   const op: string[] = [];
   const w = spotWorld(root, { now, monthSpendUsd, monthlyKrw: MONTH.monthlyCapKrw * 2, // looser than res-budget so only the canonical cap can block
     quotaAvailable: () => quota,
-    deskRows: () => full ? [req, ...answer.rows, { ...answer.room, lanes: {
-      [req.lane]: [{ host: req.id, leaseId: 'occupied', slots: cap, freeSlots: 0, grantedAt: req.at, expiresAt: null }],
+    deskRows: () => held ? [req, ...answer.rows, { ...answer.room, lanes: {
+      [req.lane]: [{ host: req.id, leaseId: 'occupied', slots: held, freeSlots: 0, grantedAt: req.at, expiresAt: null }],
     } }] : [req, ...answer.rows], askOp: (_, detail) => op.push(detail) });
   cleanup.push(() => { w.restoreEnv(); rmSync(root, { recursive: true, force: true }); });
   return { root, w, op, answer };
@@ -66,7 +66,7 @@ test('no candidate → pulse wakes the real trigger → one guarded spot launch 
 
 for (const [need, spend, reason] of [[3, 0, 'scale_slots_max'], [3, MONTH.monthlyCapKrw / MONTH.usdKrw + 1, 'budget']] as const) {
   test(`outside standing approval: ${reason} → OP, no launch`, async () => {
-    const { w, op } = scene(need, spend, 100, reason === 'scale_slots_max');
+    const { w, op } = scene(need, spend, 100, reason === 'scale_slots_max' ? cap : 0);
     expect(await w.walk(graph)).toEqual(['facts', 'guard', 'report', 'done']);
     expect(op).toHaveLength(1);
     expect(op[0]).toContain(reason);
@@ -100,4 +100,42 @@ test('the ACCEL limit is inclusive and the launch wave remains step bounded', as
   expect(n).toBeGreaterThan(0);
   expect(n).toBeLessThanOrEqual(Math.min(Math.floor(cap / w.deps().policy.demand.slotsPerWorker), w.deps().policy.scaleUp.stepMax));
   expect(op).toEqual([]);
+});
+
+/** Workers already in the fleet file before the walk. `stateAt` is before the desk's ask. */
+function seed(w: ReturnType<typeof scene>['w'], ...groups: Array<[count: number, market: 'spot' | 'on-demand', state: 'ready' | 'launching']>) {
+  const dir = join(w.deps().root, 'spot-workers'), offer = w.deps().policy.offers.find(o => o.provider === 'aws')!;
+  const at = '2026-12-15T00:50:00Z';
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'fleet.json'), JSON.stringify({ workers: groups.flatMap(([count, market, state]) => Array.from({ length: count }, (_, i) => ({
+    host: `sim-${market}-${state}-${i}`, provider: 'aws', offerId: offer.id, zone: `${offer.zone}-${i}`, type: offer.type, hourlyUsd: 0.2, market, fixed: market === 'on-demand',
+    state, stateAt: at, launchedAt: at, instanceId: `i-${market}-${state}-${i}` }))) }));
+}
+
+test('ready fixed servers do not use up the spot ceiling of a desk ask', async () => {
+  const { w, op } = scene(cap);
+  seed(w, [Math.ceil(cap / w.deps().policy.demand.slotsPerWorker), 'on-demand', 'ready']);
+  await w.walk(graph);
+  expect(w.events().filter(e => e.kind === 'standing-deny')).toEqual([]);
+  expect(w.events().filter(e => e.kind === 'launch').map(e => [e.decidedBy, e.market])).toContainEqual(['standing', 'spot']);
+  expect(op).toEqual([]);
+});
+
+test('fixed, ready and launching workers together: spots fill what the ceiling leaves, and never pass it', async () => {
+  // The room ledger holds only stopped machines the desk rented under the same signed ceiling, so they still count.
+  const held = 3, { w } = scene(cap, 0, 100, held);
+  const per = w.deps().policy.demand.slotsPerWorker, most = Math.floor((cap - held) / per);
+  const spots = () => w.fleet().workers.filter(x => x.market === 'spot' && !['gone', 'retired', 'failed'].includes(x.state)).length;
+  const launches = () => w.calls.filter(x => x.startsWith('launch:')).length;
+  seed(w, [7, 'on-demand', 'ready'], [2, 'spot', 'ready'], [2, 'spot', 'launching']);
+  for (let tick = 0; tick < 4; tick++) {
+    const before = launches();
+    await w.walk(graph);
+    expect(launches() - before).toBeLessThanOrEqual(w.deps().policy.scaleUp.stepMax);
+    expect(spots()).toBeLessThanOrEqual(most);
+    expect(spots() * per + held).toBeLessThanOrEqual(cap);
+    w.tick(1);
+  }
+  expect(spots()).toBe(most);
+  expect(launches()).toBe(most - 4);
 });

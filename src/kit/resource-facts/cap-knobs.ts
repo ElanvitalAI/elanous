@@ -16,7 +16,7 @@
 //          수복과 인계 = an out-of-range write is refused whole (named knob · range); `--cap <knob>=-` returns the host to the YAML default.
 import type { HostTagSchema } from './host-tags.js';
 
-export const KNOB = { loadLine: 'load_line', minFreeCores: 'min_free_cores', memReserveGb: 'mem_reserve_gb', eligible: 'eligible' } as const;
+export const KNOB = { loadLine: 'load_line', minFreeCores: 'min_free_cores', memReserveGb: 'mem_reserve_gb', eligible: 'eligible', cpuByUse: 'cpu_by_use' } as const;
 export const eligibleKnob = (purpose: string): string => `${KNOB.eligible}.${purpose}`;
 
 /** Anything that carries the registry row's GUARDIAN fields (HostFact · CapacityFact · a sim row). */

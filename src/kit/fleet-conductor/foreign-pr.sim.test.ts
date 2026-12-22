@@ -14,6 +14,7 @@ import { join } from 'node:path';
 import { hqLaneHead, repairPushRight } from './foreign-pr.js';
 import { loadFleetConductorPolicy, missionLaunchScript, missionPushGuardLines, nodeHarvest, nodePlace, readLedger, type ConductorPorts, type GoalRow, type PushGuard } from './graph-nodes.js';
 import { fleetMissionCheckoutScript } from './index.js';
+import { conductorTestDir } from './conductor-test-dir.js';
 import type { MissionLaunch } from './mission-door.js';
 
 const OWNER_BRANCH = 'OP/gh-governor-refresh-timeout';
@@ -149,7 +150,7 @@ const goalOf = (pr: number, at: string): GoalRow => ({
 });
 
 function world(opts: { lane: string | null; branch?: string; labels?: string[]; commentOk?: () => boolean; plan?: 'capsule' | 'mission' }) {
-  const dir = mkdtempSync(join(tmpdir(), 'fleet-foreign-pr-'));
+  const dir = conductorTestDir('fleet-foreign-pr-');
   const now = new Date('2026-12-12T22:54:28Z');
   const policy = loadFleetConductorPolicy();
   const goal = goalOf(45880, now.toISOString());
@@ -172,6 +173,7 @@ function world(opts: { lane: string | null; branch?: string; labels?: string[]; 
     missionAvailable: () => ({ door: 'native', why: 'Codex and GitHub authenticated' }),
     accountPin: () => ({ account: null, why: 'sim' }),
     launch: () => { throw new Error('a repair must not take the capsule path here'); },
+    readMission: () => ({ status: 'running', id: 'sim-mission' }),
     launchMission: (_h: string, _b: string, goalText: string, _l: MissionLaunch, repairPr: number | null, guard?: PushGuard | null) => {
       launched.push({ goalText, repairPr, guard }); return { ok: true, id: 'sim-mission' };
     },

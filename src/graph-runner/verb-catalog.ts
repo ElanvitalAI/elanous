@@ -20,6 +20,7 @@ export interface VerbEnvelope {
 }
 
 export interface VerbEntry extends VerbEnvelope {
+  readonly subagentTools?: readonly string[];
   readonly verb: string;
   readonly aliases: readonly string[];
   readonly variants: readonly VerbEnvelope[];
@@ -79,6 +80,8 @@ export function loadVerbCatalog(path: string = defaultVerbCatalogPath()): { cata
     const verb = typeof r.verb === 'string' ? r.verb.trim() : '';
     const at = `verbs[${i}]${verb ? ` ${verb}` : ''}`;
     if (!NAME.test(verb)) { errors.push(`${at}: verb name is required`); return; }
+    const subagentTools = strList(r.subagent_tools);
+    if (!subagentTools || subagentTools.some(t => !/^[A-Za-z][A-Za-z0-9_]*$/.test(t))) errors.push(`${at}: invalid subagent_tools`);
     const aliases = strList(r.aliases);
     const variantCalls = strList(r.variants);
     if (!aliases) errors.push(`${at}: aliases must be a list of names`);
@@ -91,7 +94,7 @@ export function loadVerbCatalog(path: string = defaultVerbCatalogPath()): { cata
     if (typeof r.call !== 'string' || !/^[a-z][a-z0-9-]*@\^?\d+$/u.test(r.call)) { errors.push(`${at}: call must be <graph_id>@<version>`); return; }
     const main = envelopeOf(r.call, path, fieldTypes, at, errors);
     const variants = (variantCalls ?? []).map((call) => envelopeOf(call, path, fieldTypes, `${at} variant`, errors));
-    if (main && variants.every((v): v is VerbEnvelope => v !== null)) verbs.push({ verb, aliases: aliases ?? [], ...main, variants });
+    if (main && variants.every((v): v is VerbEnvelope => v !== null)) verbs.push({ verb, subagentTools: subagentTools ?? [], aliases: aliases ?? [], ...main, variants });
   });
   if (errors.length) return { catalog: null, errors };
   return { catalog: { path, version: 1, fieldTypes, verbs }, errors };

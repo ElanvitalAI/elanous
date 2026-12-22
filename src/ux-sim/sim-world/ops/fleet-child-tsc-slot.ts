@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { spawnElanousSync } from '../../../instance/spawn-elanous.js';
+import { TSC_HEAP_MB } from '../../../typecheck-ratchet.js';
 import type { SimWorldScenario } from '../types.js';
 
 const repo = resolve(import.meta.dir, '../../../..');
@@ -58,13 +59,13 @@ if (FIXTURE_SIGNAL === "1") process.kill(process.pid, "SIGKILL");
       const released = existsSync(ledger) && readFileSync(ledger, 'utf8').trim() === '[]';
       ctx.recorder.event('child-typecheck', { status: run.status, capture, released });
       return run.status === status && released
-        && capture?.nodeOptions === '--enable-source-maps --max-old-space-size=900'
+        && capture?.nodeOptions === `--enable-source-maps --max-old-space-size=${TSC_HEAP_MB}`
         && JSON.stringify(capture?.argv) === '["tsc","--noEmit"]'
         && capture?.slots.length === 1 && capture.slots[0].kind === 'affected'
         && capture.slots[0].owner === 'child-harness' && capture.slots[0].gb === 0.87890625
         && (!signal || `${run.stdout}${run.stderr}`.includes('SIGKILL'));
     };
-    if (!checkLaunch(0)) return { ok: false, diff: 'Compiler did not hold and release a 900 MiB slot with the 900 MiB heap ceiling' };
+    if (!checkLaunch(0)) return { ok: false, diff: `Compiler did not hold and release a 900 MiB slot with the ${TSC_HEAP_MB} MiB heap ceiling` };
     if (!checkLaunch(1, true)) return { ok: false, diff: 'Signaled compiler did not fail closed and release its slot' };
 
     const checkRefusal = (reason: string) => {

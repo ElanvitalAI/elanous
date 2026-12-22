@@ -233,3 +233,14 @@ test('a handwritten carry cannot override a Windows overlap', () => fixture((f, 
     expect(readReceiptRows(ledger).map(row => row.status)).toEqual(['rerun']);
   } finally { warn.mockRestore(); }
 }));
+
+test('cheap main carry preserves non-TS own paths and shares the audit ledger', () => fixture((f, stateRoot) => {
+  const from = f.git('merge-base', f.oldHead, 'main');
+  const to = f.git('merge-base', f.newHead, 'main');
+  const input = { repo: f.repo, stateRoot, pr: 42, kind: 'cheap-check', oldHead: f.oldHead, newHead: f.oldHead,
+    mainRange: { from, to } };
+  expect(carryReceipt(input)).toMatchObject({ verdict: 'rerun', evidence: { overlap: ['context.txt'] } });
+  expect(carryReceipt({ ...input, newHead: f.newHead }).verdict).toBe('rerun');
+  expect(carryReceipt({ ...input, mainRange: { from: to, to: from } }).verdict).toBe('rerun');
+  expect(readReceiptRows(receiptLedgerPath(stateRoot))).toHaveLength(3);
+}));

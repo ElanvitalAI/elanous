@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PAID-FALLBACK-SWITCH-IN-POD": {
+      "expect": "green",
+      "greenSince": "0.4.24 PAID-FALLBACK-SWITCH-IN-POD",
+      "reason": "A real turn reaches credits only after both subscriptions refused, says so, and never pays when the host's switch is off, Pod child included."
+    }
+  }
+}

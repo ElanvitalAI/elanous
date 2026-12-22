@@ -1,0 +1,7 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-M5-ORGAN-AUTOPSY-NOT-DISSOLVED-FIX-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-M5-ORGAN-AUTOPSY-NOT-DISSOLVED-FIX-PROOF.ts }
+  - { id: GOAL-M5-ORGAN-AUTOPSY-NOT-DISSOLVED-FIX-PROOF-BUSY, module: src/ux-sim/sim-world/supervisors/GOAL-M5-ORGAN-AUTOPSY-NOT-DISSOLVED-FIX-PROOF.ts }
+  - { id: GOAL-M5-ORGAN-AUTOPSY-NOT-DISSOLVED-FIX-PROOF-OWNER, module: src/ux-sim/sim-world/supervisors/GOAL-M5-ORGAN-AUTOPSY-NOT-DISSOLVED-FIX-PROOF.ts }
+  - { id: GOAL-M5-ORGAN-AUTOPSY-NOT-DISSOLVED-FIX-PROOF-IDLE, module: src/ux-sim/sim-world/supervisors/GOAL-M5-ORGAN-AUTOPSY-NOT-DISSOLVED-FIX-PROOF.ts }

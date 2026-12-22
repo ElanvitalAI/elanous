@@ -4,3 +4,7 @@ verify_after_seconds: 2
 # Full paths only. Match disposable browser launchers under Unix and macOS temp roots.
 temp_profiles:
   - '^/(?:private/)?(?:tmp|var/tmp|var/folders/[\w-]+/[\w-]+/T)/(?:elanous-cdp|elanous-snapshot|elanous-fidelity-chrome|ux-cdp|agent-session|playwright_chromiumdev_profile)-[\w-]+$'
+# CDP-IDLE-CLOSE: the owner's side. A Chrome whose owner is alive is not an orphan, so the owner closes it when nobody has used it for this long.
+idle_close_minutes: 15
+# A profile folder this old that no running process names is removed when the next Chrome starts beside it.
+abandoned_profile_hours: 24

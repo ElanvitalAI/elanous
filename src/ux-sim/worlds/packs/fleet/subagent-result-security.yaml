@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: GOAL-SUBAGENT-RESULT-SECURITY-PROOF
+    module: src/ux-sim/sim-world/fleet/subagent-result-security.ts

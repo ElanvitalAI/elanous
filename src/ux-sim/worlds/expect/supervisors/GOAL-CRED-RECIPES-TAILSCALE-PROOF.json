@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/GOAL-CRED-RECIPES-TAILSCALE-PROOF":{"expect":"green","greenSince":"2026-12-21","reason":"Synthetic desktop events exercise the user-installed Tailscale recipe, human return, vault capture and refusal through the production runtime. Live issuance remains unverified."}}}

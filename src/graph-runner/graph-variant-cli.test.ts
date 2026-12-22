@@ -117,14 +117,13 @@ test('a paused variant resumes from its saved graph after the original template 
   writeFileSync(graph, original);
   const cli = (...args: string[]) => Bun.spawnSync(['bun', join(repo, 'bin/elanous.mjs'), `--test=${state}`, 'graph', ...args],
     { cwd: repo, env: { ...process.env, ELANOUS_STATE_DIR: state }, stdout: 'pipe', stderr: 'pipe' });
-  // Keep approval on the real Commander action without a third full CLI startup;
-  // variant and resume still exercise the process entrypoint.
+  // Approval resumes an exited launcher using its saved graph snapshot.
   const program = new Command();
   registerGraphCommands(program, { root: state });
   await program.parseAsync(['bun', 'elanous', 'graph', 'approve', pending.graphId, pending.runId]);
-  const resumed = cli('runs', 'resume', pending.runId, '--json');
+  const resumed = cli('runs', 'status', pending.runId, '--json');
   expect(resumed.exitCode, new TextDecoder().decode(resumed.stderr)).toBe(0);
-  expect(JSON.parse(new TextDecoder().decode(resumed.stdout))).toMatchObject({ status: 'done', path: ['start', 'b', 'done'] });
+  expect(JSON.parse(readFileSync(pending.statePath, 'utf8'))).toMatchObject({ status: 'done', path: ['start', 'b', 'done'] });
 });
 
 test('ordinary graph run preserves its unmodified template snapshot and omits variant metadata', () => {

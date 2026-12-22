@@ -1,0 +1,11 @@
+schema: 1
+world: mail
+scenarios:
+  - id: GOAL-ORDER-REACHES-WHO-CAN-PROOF
+    module: src/ux-sim/sim-world/mail/GOAL-ORDER-REACHES-WHO-CAN-PROOF.ts
+  - id: ORDER-REACHES-WHO-CAN-CELL-OPEN
+    module: src/ux-sim/sim-world/mail/GOAL-ORDER-REACHES-WHO-CAN-PROOF.ts
+  - id: ORDER-REACHES-WHO-CAN-CELL-DOOR-DOWN
+    module: src/ux-sim/sim-world/mail/GOAL-ORDER-REACHES-WHO-CAN-PROOF.ts
+  - id: ORDER-REACHES-WHO-CAN-QUESTION
+    module: src/ux-sim/sim-world/mail/GOAL-ORDER-REACHES-WHO-CAN-PROOF.ts

@@ -14,6 +14,8 @@ test('CHAIN-CUT-UX-SIM-WORLD-3 records a clean dependency audit and preserved ca
     expect(summary.scenarios.map(row => row.verdict)).toEqual(['pass']);
     const events = readFileSync(join(summary.scenarios[0]!.dir, 'events.jsonl'), 'utf8');
     expect(events).toContain('github.pregate.quota');
+    expect(events).toContain('GITHUB_HOLD');
+    expect(events).toContain('github.pregate.input');
     expect(events).toContain('INPUT_OR_TRANSPORT_RED');
     expect(events).toContain('CalledProcessError');
     expect(events).toContain('"worldPaths":[]');

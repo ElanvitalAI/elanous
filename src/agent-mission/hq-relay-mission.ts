@@ -1,4 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process';
+import { atLeast, logWorkLimits, workLimits, WORK_LIMITS_ENV, type WorkLimits } from '../worker/work-limits.js';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -12,13 +13,15 @@ import { BRAIN_RELAY_PATH } from '../llm/brain-relay/server.js';
 import { keyFromCacheOrEnv } from '../config.js';
 import { seatStateRoot } from '../seat/seat-identity.js';
 import { acquireLockAsync } from '../storage/file-lock.js';
+import { parseLastAnswerPolicy, withLastAnswer } from '../worker/last-answer.js';
 import { loadShipToHqPolicy, shipLocal } from '../worker/capsule-ship-to-hq.js';
+import { missionNeedsCommit } from './mission-deliverable.js';
 import type { MissionAgentRunner, MissionOutRecord } from './mission-out.js';
 
 const safeHost = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
 const policyFile = (name: string) => join(import.meta.dir, '../../graphs/policies', name);
 
-export function loadHqRelayMissionPolicy() {
+export function loadHqRelayMissionPolicy(limits: WorkLimits = workLimits()) {
   const p = parse(readFileSync(policyFile('mission-hq-relay.yaml'), 'utf8'));
   const positive = (key: string): number => {
     const v = p?.[key];
@@ -39,11 +42,13 @@ export function loadHqRelayMissionPolicy() {
     turns: positive('max_turns'),
     nudges: Math.min(positive('max_no_commit_nudges'), positive('max_turns') - 1),
     backendAttempts: positive('backend_attempts'),
-    toolMs: positive('tool_timeout_sec') * 1000,
+    toolMs: atLeast(positive('tool_timeout_sec'), 'command_default_sec', limits) * 1000,
+    toolMaxMs: Math.max(atLeast(positive('tool_timeout_sec'), 'command_default_sec', limits), limits.command_max_sec ?? 0) * 1000,
     shipMs: positive('ship_timeout_sec') * 1000,
     shipAttempts: positive('ship_attempts'),
     shipRetryMs: positive('ship_retry_sec') * 1000,
     hqSlots: positive('max_concurrent_shipments'),
+    lastAnswer: parseLastAnswerPolicy(p.last_answer),
   };
 }
 
@@ -69,7 +74,7 @@ export function relayMissionToolEnv(base: MissionEnv): MissionEnv {
 export function relayMissionWorkerEnv(base: MissionEnv): MissionEnv {
   return {
     ...relayMissionToolEnv(base),
-    ...pickEnv(base, [loadHqRelayMissionPolicy().urlEnv, 'ELANOUS_BRAIN_RELAY_TOKEN', 'ELANOUS_LLM_MODEL', 'ELANOUS_MISSION_RELAY_HOST']),
+    ...pickEnv(base, [loadHqRelayMissionPolicy().urlEnv, 'ELANOUS_BRAIN_RELAY_TOKEN', 'ELANOUS_LLM_MODEL', 'ELANOUS_MISSION_RELAY_HOST', WORK_LIMITS_ENV]),
   };
 }
 
@@ -218,8 +223,8 @@ export async function prepareHqRelayMission(record: MissionOutRecord, deps: {
   /** the wait between shipment attempts (sims: no real wait) */
   sleep?: (ms: number) => Promise<void>;
 } = {}): Promise<{ readonly blocked: boolean; run: MissionAgentRunner; publish: () => Promise<void>; release: () => void }> {
-  const policy = loadHqRelayMissionPolicy();
   const env = deps.env ?? process.env;
+  const policy = loadHqRelayMissionPolicy(logWorkLimits('mission', env));
   const model = parseHqRelayRef(env.ELANOUS_LLM_MODEL);
   const relayPolicy = deps.relayPolicy ?? liveRelayPolicy().policy;
   const backend = model?.backend ?? relayPolicy.order.find(id => relayPolicy.backends[id]?.enabled);
@@ -251,6 +256,8 @@ export async function prepareHqRelayMission(record: MissionOutRecord, deps: {
     return result.stdout.toString().trim();
   };
   const baseSha = git(['rev-parse', 'HEAD']);
+  // MISSION-DELIVERABLE-KIND: a mission that says it makes no code ends on its answer — no commit nudge, nothing to ship.
+  const answerOnly = await missionNeedsCommit(record) === false;
   const shipPolicy = loadShipToHqPolicy(policyFile('worker-fleet.yaml'));
   const slots = deps.slotsDir ?? join(tmpdir(), `elanous-mission-hq-relay-${process.getuid?.() ?? 'current'}`);
   mkdirSync(slots, { recursive: true, mode: 0o700 });
@@ -265,7 +272,7 @@ export async function prepareHqRelayMission(record: MissionOutRecord, deps: {
     let blocked = false;
     let reason = 'provider-error';
     return {
-      get blocked() { return blocked; },
+      get blocked() { return blocked || answerOnly; },
       release() {
         slot.release();
         relayOptions.log?.('mission-final', { missionId: record.missionId, turns, nudges, reason }, 'info');
@@ -273,19 +280,23 @@ export async function prepareHqRelayMission(record: MissionOutRecord, deps: {
       async run(_record, prompt) {
         blocked = false;
         const failures: { backend: string; why: string }[] = [];
+        let lastAnswer = '';
         for (const [i, id] of backends.entries()) {
           reason = 'provider-error';
+          lastAnswer = '';
           const sessionId = crypto.randomUUID();
           let result;
           try {
-            result = await relayTryLoop(makeHqRelayProvider(id, relayOptions), `This is an HQ-relay mission. Run work and verification locally. Edit files with the WriteFile / EditFile tools (or RunShell) and commit locally; text in your reply is never applied to a file. The mission worker ships your commits to HQ and writes your final response. Reply with what you changed and how you verified it.\n\n${prompt}`, record.cwd, async command => {
-              return runRelayMissionShell(command, { cwd: record.cwd, env: toolEnv, timeoutMs: policy.toolMs });
+            result = await relayTryLoop(makeHqRelayProvider(id, relayOptions), `This is an HQ-relay mission. Run work and verification locally. ${answerOnly ? 'Your final response is the result; nothing is committed or shipped.' : 'Edit files with the WriteFile / EditFile tools (or RunShell) and commit locally; text in your reply is never applied to a file. The mission worker ships your commits to HQ and writes your final response. Reply with what you changed and how you verified it.'}\n\n${prompt}`, record.cwd, async (command, _cwd, timeoutSec) => {
+              return runRelayMissionShell(command, { cwd: record.cwd, env: toolEnv, timeoutMs: Math.min(timeoutSec ? timeoutSec * 1000 : policy.toolMs, policy.toolMaxMs) });
             }, policy.turns, sessionId, id === 'agy', {
-              fileTools: true,
+              fileTools: true, maxCommandSec: policy.toolMaxMs / 1000,
               onTurn() { turns++; },
               onText(text, canContinue) {
+                if (text) lastAnswer = text;
                 blocked = /^[ \t]*RESULT:[ \t]+[\w.-]+[ \t]+blocked=[ \t]*\S/m.test(text);
                 if (blocked) return { blocked };
+                if (answerOnly) return {};
                 // shipLocal commits a dirty tree itself — «nothing to ship» = no commit past the base AND a clean tree
                 if (git(['rev-list', '-1', `${baseSha}..HEAD`]) || git(['status', '--porcelain'])) return {};
                 if (nudges >= policy.nudges) return { error: `no-commit-after-${nudges}-nudges` };
@@ -300,10 +311,10 @@ export async function prepareHqRelayMission(record: MissionOutRecord, deps: {
           if (result.ok && result.answer) {
             answer = result.answer;
             reason = 'cancelled'; // A successful run still has to win the shipment lock.
-            if (blocked) {
+            if (blocked || answerOnly) {
               reason = 'output-failed';
               writeFileSync(record.outputPath, answer, { mode: 0o600, flag: 'wx' });
-              reason = 'blocked';
+              reason = blocked ? 'blocked' : 'answered';
             }
             return { code: 0 };
           }
@@ -328,7 +339,9 @@ export async function prepareHqRelayMission(record: MissionOutRecord, deps: {
         // the reason = the LAST backend's failure (the autopsy classifies this string) · the tried list names backends only, so an
         // earlier backend's reason never decides the class
         const last = failures.at(-1);
-        return { code: 1, stderr: !last ? 'HQ relay returned no final answer' : failures.length > 1 ? `${last.why} (backends tried: ${failures.map(f => f.backend).join(' → ')})` : last.why };
+        const failed = !last ? 'HQ relay returned no final answer' : failures.length > 1 ? `${last.why} (backends tried: ${failures.map(f => f.backend).join(' → ')})` : last.why;
+        // RELAY-LAST-ANSWER-IN-REASON: a brain that ended in prose said why — keep it (the logs above still carry no answer text)
+        return { code: 1, stderr: last?.why.startsWith('no-commit-after-') ? withLastAnswer(failed, lastAnswer, policy.lastAnswer, [relayOptions.token?.()]) : failed };
       },
       async publish() {
         reason = 'shipment-failed';
@@ -368,7 +381,7 @@ export async function prepareHqRelayMission(record: MissionOutRecord, deps: {
             if (again) { await (deps.sleep ?? Bun.sleep)(policy.shipRetryMs * attempt); continue; }
             // HQ answered «no» = nothing was opened by these calls: a known, re-shippable outcome (the branch stays on this host).
             // Anything else (timeout · reset · bad receipt) may have reached HQ — that stays the uncertain class a person checks.
-            if (refused) throw new Error(`HQ shipment refused for mission ${record.missionId} after ${attempt} attempt(s); branch ${shipped.branch} kept on ${host}: ${tries.join(' · ')}`);
+            if (refused) throw new Error(`HQ shipment refused for mission ${record.missionId} after ${attempt} attempt(s); branch ${shipped.branch} kept on ${host} in ${repo}: ${tries.join(' · ')}`);
             throw new Error(`HQ shipment outcome is unknown for mission ${record.missionId}. Check the HQ PR for retained branch ${shipped.branch} before retrying: ${tries.join(' · ')}`);
           }
         }

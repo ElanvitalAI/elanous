@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/GOAL-OFFICE-HELPDESK-LOCATION-RESOLVE-PROOF": {
+      "expect": "green",
+      "greenSince": "OFFICE-HELPDESK-LOCATION-RESOLVE",
+      "reason": "Synthetic sentence at target resolver with scoped ledger port; pinned device/card verdict."
+    },
+    "desktop/OFFICE-HELPDESK-LOCATION-AMBIGUOUS": {
+      "expect": "green",
+      "greenSince": "OFFICE-HELPDESK-LOCATION-RESOLVE",
+      "reason": "Synthetic sentence at target resolver with scoped ledger port; pinned device/card verdict."
+    },
+    "desktop/OFFICE-HELPDESK-LOCATION-NO-MATCH": {
+      "expect": "green",
+      "greenSince": "OFFICE-HELPDESK-LOCATION-RESOLVE",
+      "reason": "Synthetic sentence at target resolver with scoped ledger port; pinned device/card verdict."
+    },
+    "desktop/OFFICE-HELPDESK-LOCATION-POLICY-MAX": {
+      "expect": "green",
+      "greenSince": "OFFICE-HELPDESK-LOCATION-RESOLVE",
+      "reason": "Synthetic sentence at target resolver with scoped ledger port; pinned device/card verdict."
+    }
+  }
+}

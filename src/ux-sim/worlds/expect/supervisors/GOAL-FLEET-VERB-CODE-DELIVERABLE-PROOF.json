@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FLEET-VERB-CODE-DELIVERABLE-PROOF": {
+      "expect": "green",
+      "reason": "Two CODE member branches merge into one PR candidate; empty range fails with retained autopsy; force rewrite refused. Process lifecycle cases are n/a: no new process lifecycle implementation.",
+      "greenSince": "2026-12-21 FLEET-VERB-CODE-DELIVERABLE"
+    }
+  }
+}

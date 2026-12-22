@@ -113,21 +113,21 @@ function fixture(stateRoot: string, mode: 'expired' | 'fast' | 'event', seed: nu
 export const simWorldScenarios: SimWorldScenario[] = [
   {
     id: 'REVIEW-LOOP-START-STARVED',
-    title: 'Cold author lookups permit protected starts while settles carry over at the deadline',
+    title: 'After the deadline protected starts run first, one settle spends the settle reserve and the next carries over',
     async run({ universeRoot, seed }) {
       const f = fixture(universeRoot, 'expired', seed);
       const late = await f.tick();
-      deepStrictEqual([late.planned, late.acted.length, f.started.length], [10, 2, 2]);
+      deepStrictEqual([late.planned, late.acted.length, f.started.length], [10, 3, 2]);
       ok(f.startMinPerTick !== undefined && f.started.length >= f.startMinPerTick);
-      deepStrictEqual(f.operations, ['start', 'start']);
+      deepStrictEqual(f.operations, ['start', 'start', 'reclaim']);
       ok(late.deferred?.some(line => line.includes('settle:50998@cccccccccccc')));
-      deepStrictEqual(late.phaseMs, { observe: 120_000, budgetWaits: 0, plan: 0, start: 0, reclaim: 0 });
-      deepStrictEqual(f.elapsedMs(), 120_000);
-      deepStrictEqual(f.memory.readState().marks?.['review-loop:maintenance'], '["settle","50999@bbbbbbbbbbbb"]\n["settle","50998@cccccccccccc"]');
+      deepStrictEqual(late.phaseMs, { observe: 120_000, budgetWaits: 0, plan: 0, start: 0, reclaim: 120_000 });
+      deepStrictEqual(f.elapsedMs(), 240_000);
+      deepStrictEqual(f.memory.readState().marks?.['review-loop:maintenance'], '["settle","50998@cccccccccccc"]');
       f.resume();
       const resumed = await f.tick();
-      deepStrictEqual(resumed.acted.slice(-2), ['settle:50999@bbbbbbbbbbbb', 'settle:50998@cccccccccccc']);
-      deepStrictEqual(f.operations, [...Array(8).fill('start'), 'reclaim', 'reclaim']);
+      deepStrictEqual(resumed.acted.slice(-1), ['settle:50998@cccccccccccc']);
+      deepStrictEqual(f.operations, ['start', 'start', 'reclaim', ...Array(6).fill('start'), 'reclaim']);
       deepStrictEqual(f.memory.readState().marks?.['review-loop:maintenance'], undefined);
       return { ok: true };
     },

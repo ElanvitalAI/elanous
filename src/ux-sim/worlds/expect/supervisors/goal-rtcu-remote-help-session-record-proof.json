@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-RTCU-REMOTE-HELP-SESSION-RECORD-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Authorization and explicit recording consent precede capture; one terminal session yields one replayable recording and receipt. Empty and failed sessions cannot report complete."
+    }
+  }
+}

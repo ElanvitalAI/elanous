@@ -171,9 +171,6 @@ export function registerGuardianCommands(loop: Command): void {
       const vars = JSON.parse(o.vars) as Record<string, string>;
       const policy = wl.loadWorldRowsPolicy();
       const door = policy.doors[action];
-      const wr = await import('../kit/res-organs/world-rows.js');
-      // PIPELINE-OUTPUT-DROP-ESCALATION: a suspicion runs its hypotheses (verify → act on the confirmed · none = the owner gets it)
-      const sus = action === 'suspect' ? wr.hypothesesFor(policy, vars.target ?? '') : null;
       const r = action === 'spot-onboard'
         ? (() => {
           const why = od.spotOnboardBlock((require('../kit/resource-facts/facts.js') as typeof import('../kit/resource-facts/facts.js'))
@@ -183,12 +180,11 @@ export function registerGuardianCommands(loop: Command): void {
         : action === 'host-revive'
         ? await (await import('../kit/res-organs/host-revive.js')).reviveHost(vars.target ?? '', { probe: (await import('./hosts.js')).probeHost })
         : action === 'suspect'
-        ? (sus ? ((x) => ({ ok: x.confirmed.length > 0, line: x.line, failed: x.confirmed.length ? [] : ['unconfirmed'] }))(wr.runSuspect(sus.hypotheses, { ...vars, owner: sus.owner, graph: (vars.target ?? '').replace(/^tick:/u, ''), measure: (vars.target ?? '').replace(/^pipeline:/u, '') }, policy.forbidArgv, wl.liveDoorExec, policy.pipeline.verifyTimeoutSec, policy.pipeline.unconfirmed))
-          : { ok: false, line: `가설 없음 ${vars.target}`, failed: [action] })
+        ? wl.suspectDoor(root, policy, vars)
         : door ? wl.runDoor(door, vars, policy.forbidArgv, wl.liveDoorExec) : { ok: false, line: `문 없음 ${action}`, failed: [action] };
       const at = new Date().toISOString();
 
-      wl.appendAct(root, action === 'account-lease' && vars.detectedAt
+      if (action !== 'suspect') wl.appendAct(root, action === 'account-lease' && vars.detectedAt
         ? (await import('../kit/immune/account-patrol.js')).accountReceipt(vars.target ?? '', vars.detectedAt, at, r.ok)
         : { at, action, target: vars.target ?? '', ok: r.ok, line: `[door] ${r.line}`.slice(0, 300), via: 'auto' });
       console.log(o.json ? JSON.stringify({ action, ...r }) : `${action} ${vars.target ?? ''} ${r.ok ? 'ok' : 'fail'} — ${r.line}`);
@@ -211,6 +207,8 @@ export function registerGuardianCommands(loop: Command): void {
       const run = wt.reclaimWorktrees({ repoGit: p.repoGit, originMain: p.originMain, stateRoot: stateRoot(), apply: !!o.apply, nowMs: Date.now(),
         ...(mergedHeads ? { mergedHeads } : {}),
         policy: { minAgeH: p.minAgeH, maxPerRun: p.maxPerRun, keepPrefixes: p.keepPrefixes, countMax: p.countMax } });
+      // an apply that could not judge a single tree is a failed act, not a quiet success (the outcome ledger read it as «done»)
+      if (o.apply && wt.reclaimBlind(run)) process.exitCode = 1;
       console.log(o.json ? JSON.stringify(run) : `worktrees ${run.total} · judged ${run.judged} · ${run.apply ? 'removed' : 'would remove'} ${run.removed.length} · kept ${Object.entries(run.kept).map(([k, v]) => `${k} ${v}`).join(' · ') || '-'}`);
     });
   // LAUNCH-ON-LIVE-SUPPLY (P0 · body half): a launch door asks for a body receipt before it starts anything on a host — receipt or refusal
@@ -284,7 +282,8 @@ export function registerGuardianCommands(loop: Command): void {
   g.command('sub <id>').description('GUARDIAN-V4 child: run ONE sub-agent of agent.yaml and print its result {kpi, actions} as the last line (the pulse harvests it)')
     .action(async (id: string) => {
       const { livePulseDeps, runResidentPulse } = await import('./pulse.js');
-      const d = { ...livePulseDeps(), onlySub: id as import('./subagents.js').SubAgentId };
+      const census = id === 'patrol' ? await (await import('../worker/census.js')).liveWorkerCensus().catch(() => null) : null;
+      const d = { ...livePulseDeps(), census: () => census, onlySub: id as import('./subagents.js').SubAgentId };
       try {
         const r = runResidentPulse(d);
         if (!r.subResult) throw new Error(`sub ${id} gave no result`);

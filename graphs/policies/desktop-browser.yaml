@@ -12,6 +12,7 @@ permissions:
 
 pane:
   # A separate, persistent cookie jar: the in-app browser never sees the user's everyday browser profile.
+  agent_partition_prefix: persist:elanous-agent-
   partition: persist:elanous-browser
   # Share of the window width the browser takes when it opens (the chat/terminal keeps the rest).
   width_ratio: 0.45
@@ -91,6 +92,10 @@ spaces:
   handoff_frame_color: "#2f6feb"
   # After the agent's open / click / type, the page is checked for a sign-in, CAPTCHA or 2FA wall after this pause.
   settle_ms: 400
+  # BROWSER-SPACE-SNAPSHOT-RESTORE — agent space modes written under the profile home, read back on the next start.
+  snapshot_file: .elanous/desktop/browser-space-snapshot.json
+  # A snapshot larger than this is treated as corrupt and not restored.
+  snapshot_max_bytes: 65536
   cursor:
     color: "#f2c744"
     member_colors:
@@ -103,6 +108,9 @@ spaces:
     clear_after_receipt_ms: 400
     # Stop cards decided before their step registered a marker are remembered this many at most (newest kept).
     decided_cards_kept: 32
+    # Bounded on read: 2–64 points, 1–8 CSS pixels. Reset on handoff or driver change.
+    trail_points: 12
+    trail_width_px: 2
     bubble_length: 56
     max_bubble_width: 45vw
     dwell_ms: 1200
@@ -114,6 +122,12 @@ spaces:
     outline_px: 1
     layer: 2147483647
 handoff:
+  # Visible challenge prompts end the autofill ladder; text remains inside the page.
+  challenge_selectors: ['h1', 'h2', '[role="dialog"]', '[role="alert"]', '[role="status"]']
+  passkey_markers: ['use your passkey', 'sign in with a passkey', 'use a security key', '패스키로 로그인']
+  conditional_access_markers: ['conditional access', 'device is not compliant', 'access blocked by your organization', 'this browser is not supported by your organization']
+  push_markers: ['approve on your device', 'approve the request', 'approve the sign-in', 'approve sign-in', 'check your device', '로그인 승인']
+  captcha_markers: ['verify you are human', 'verify that you are human', 'complete the captcha']
   door_remote_timeout_ms: 180000
   screen_probe_ms: 3000
   door_poll_ms: 1500
@@ -332,6 +346,8 @@ context_menu:
   ask_prefix: "Ask Elanous about this: "
 
 credential_recipe:
+  share_max_bytes: 65536
+  share_timeout_ms: 15000
   handoff_wait_ms: 300000
   poll_ms: 1000
   max_steps: 32

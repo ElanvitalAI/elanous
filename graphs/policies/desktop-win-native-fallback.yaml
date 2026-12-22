@@ -40,7 +40,9 @@ desktop_win_native_fallback:
   # ~/.elanous/nexus/runtime.json — the same sidecar the macOS app reads (desktop-daemon-probe.yaml runtime_files).
   runtime_file: .elanous\nexus\runtime.json
   # The installer (bun bootstrap + package + dependencies): 370 s on the 12-14 test PC with an empty bun cache.
-  install_timeout_ms: 900000
+  # 12-22 Azure D2s (2 cores): the first attempt was cut at 15 min while it still worked; Fix then finished it in ~9 more.
+  # Windows PowerShell 5.1 holds its output back, so the app cannot see progress. Until it can, the limit allows a slow PC.
+  install_timeout_ms: 1800000
   # After that timeout: taskkill /T may take this long; past it (or twice it with no exit) the attempt fails as «could not be
   # stopped» instead of waiting for a close that may never come (WIN-FIRSTRUN-BUN-ADD-HANG r1b).
   kill_cap_ms: 10000

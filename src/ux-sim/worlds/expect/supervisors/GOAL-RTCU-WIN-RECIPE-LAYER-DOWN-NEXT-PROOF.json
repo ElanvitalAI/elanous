@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-RTCU-WIN-RECIPE-LAYER-DOWN-NEXT-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21 RTCU-WIN-RECIPE-LAYER-DOWN-NEXT",
+      "reason": "One confirmed .NET step earns a badge and receipt linked to the applied native command; proposals, denial, signature refusal and ignored input earn none."
+    }
+  }
+}

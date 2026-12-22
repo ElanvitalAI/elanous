@@ -83,7 +83,7 @@ esac
       };
       const expected = variant === 'permanent'
         ? { exit: 0, calls: ['res:detect', 'res:sanitize', 'res:catchup', 'res:auth', 'res:smoke'], ready: 'ready', fleet: undefined, published: false, health: [] }
-        : { exit: 1, calls: ['res:detect', 'res:sanitize', 'source-tree', 'spot:version', 'spot:auth', 'spot:smoke', ...(variant === 'pass' ? ['readiness'] : [])],
+        : { exit: 1, calls: ['res:detect', 'res:sanitize', 'source-tree', 'spot:version', 'spot:auth', 'spot:smoke', ...(variant === 'pass' ? ['readiness'] : []), 'spot:cloud'], // after a failure: is the machine still there?
             ready: 'failed', fleet: 'failed', published: variant === 'pass',
             health: variant === 'pass' ? ['onboarding', 'ready', { readiness: 'not-ready' }] : ['onboarding'] };
       ctx.recorder.event('spot-onboard', { variant, ...observed });

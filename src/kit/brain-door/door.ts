@@ -17,7 +17,7 @@
 //          error moves to the next brain (failover cap per run) · all-out → the live layer raises one card.
 import { classifyFailure } from '../../llm-route/router.js';
 import { parseResetAt } from '../../llm/quota-reset.js';
-import { cellKey, type BrainBook, type BrainCell } from './ledger.js';
+import { ALL_MODELS, cellKey, successRates, type BrainBook, type BrainCell, type LoginUsage } from './ledger.js';
 import { curveFactorFor, loadMix, type MixPolicy } from '../resource-facts/llm-mix.js';
 import type { BrainDoorPolicy, HoldClass, PaceOrderState } from './policy.js';
 
@@ -33,18 +33,42 @@ export interface BrainCandidate {
   readonly model: string;
   /** Sign-in check that says whether this brain can think on a host (null = none — native OAuth / key). */
   readonly signin: 'claude' | 'agy' | null;
+  /** The vendor quota pool this model burns (catalog pools) — another pool of the same login never decides for it. */
+  readonly pool?: string | null;
+  /** Where the brain thinks when that is not the asking host (an HQ relay session) — its sign-in and holds are read there. */
+  readonly host?: string;
+  /** Route id of the health book / account policy when `id` names a door variant of it. */
+  readonly route?: string;
+  /** The caller checks this brain's sign-in on the host itself (`BrainAsk.admit`), so recorded sign-in facts do not decide. */
+  readonly probed?: boolean;
+  /** Catalog facts of the model: its family (policy `fit.families`) and its context window in tokens. */
+  readonly family?: string;
+  readonly context?: number | null;
+  /** Why this step names no brain (an alias that resolves to nothing) — always skipped, with the reason. */
+  readonly unresolved?: string;
 }
-export interface UsageRowIn { readonly provider: string; readonly account: string; readonly usedPercent: number | null; readonly resetsAt?: number; readonly leftUsd?: number; readonly status: string }
+/** What the work needs of its brain (내부 문서 `BRAIN-DOOR`). `work`, `contextTokens`, `vision`, `fast` and `notAuthor` decide;
+ *  `difficulty`, `body` and `tokens` are recorded with the answer. */
+export interface BrainNeeds {
+  readonly difficulty?: 'high' | 'medium' | 'low'; readonly work?: 'implement' | 'write' | 'judge'; readonly contextTokens?: number;
+  readonly fast?: boolean; readonly vision?: boolean; /** the usage provider that wrote the work under review — it does not judge itself */ readonly notAuthor?: string; readonly body?: string; readonly tokens?: number;
+}
+export interface UsageRowIn { readonly provider: string; readonly account: string; readonly usedPercent: number | null; readonly resetsAt?: number; readonly leftUsd?: number; readonly status: string;
+  /** when the window was measured (ms) — absent = unknown, it clears no hold */ readonly observedAtMs?: number; readonly fullSinceMs?: number }
 export interface DoorFacts {
   /** LLM-CURVE-BYPASS-PATHS: the usage-curve policy (absent = live mix.yaml · null = no curve). */
   readonly curvePolicy?: Pick<MixPolicy, 'usageCurve' | 'payers'> | null;
   readonly book: BrainBook;
   readonly usage: readonly UsageRowIn[];
+  /** Vendor accounts measured through their own login (absent = none said: `usage` ⊕ `usageHost` decide). */
+  readonly logins?: readonly LoginUsage[];
+  /** The host whose logins `usage` measured (absent = not said: it speaks for every host). */
+  readonly usageHost?: string;
   /** `<usage provider>:<account>` → cap % (accounts.yaml subscription_cap_percent · null = prepaid) — absent = defaultCapPct. */
   readonly caps: Readonly<Record<string, number | null>>;
   readonly defaultCapPct: number;
   /** `<usage provider>:<account>` → pace state ⊕ window end (llm/mix.yaml pacing). */
-  readonly pace: Readonly<Record<string, { readonly state: PaceOrderState; readonly endMs: number | null }>>;
+  readonly pace: Readonly<Record<string, { readonly state: PaceOrderState; readonly endMs: number | null; /** used ÷ elapsed share (> 1 = too fast) */ readonly ratio?: number | null }>>;
   /** Account policy veto (credits budget · floor · skipped accounts) — a reason, or null. */
   veto?(c: BrainCandidate): string | null;
   /** The router's own route health for this id (llm-route-state.json) — a reason when down, or null. */
@@ -58,12 +82,19 @@ export interface BrainAsk {
   /** Brains this run already tried (in order) — the failover state the consumer carries. */
   readonly tried?: readonly Tried[];
   readonly nowMs: number;
+  readonly needs?: BrainNeeds;
+  /** The caller's last check on the brain about to be picked (its binary, login and door on the host) — a reason = the next one.
+   *  Asked in order and only until one passes. */
+  readonly admit?: (c: BrainCandidate) => string | null;
 }
 export interface Skip { readonly id: string; readonly why: string }
 export type BrainChoice =
   | { readonly ok: true; readonly role: string; readonly host: string; readonly id: string; readonly provider: string; readonly model: string;
-      readonly billing: Billing; readonly account: string | null; readonly why: string; readonly skipped: readonly Skip[]; readonly failoverLeft: number }
-  | { readonly ok: false; readonly role: string; readonly host: string; readonly refused: string; readonly skipped: readonly Skip[]; readonly allOut: boolean };
+      readonly billing: Billing; readonly account: string | null; readonly why: string; readonly skipped: readonly Skip[]; readonly failoverLeft: number; /** the brains that would follow, in order */ readonly next?: readonly string[]; readonly pace?: number | null; readonly needs?: BrainNeeds }
+  | { readonly ok: false; readonly role: string; readonly host: string; readonly refused: string; readonly skipped: readonly Skip[]; readonly allOut: boolean; readonly needs?: BrainNeeds };
+
+/** Pure: is this window burning faster than it lasts? Unmeasured = no. */
+export const overPace = (ratio: number | null | undefined): boolean => (ratio ?? 0) > 1;
 
 const iso = (ms: number) => new Date(ms).toISOString().slice(0, 16).replace('T', ' ') + 'Z';
 
@@ -90,7 +121,7 @@ export function holdOf(book: BrainBook, policy: BrainDoorPolicy, host: string, p
 
 /** Pure: EVERY live hold of (provider, account) on this host, newest first, with its class — holdOf is the first one's reason.
  *  REVIEW-ROUTE-HONORS-MIX (OP 12-17): a release must see an older non-quota hold under a newer quota one. */
-export function holdsOf(book: BrainBook, policy: BrainDoorPolicy, host: string, provider: string, account: string, nowMs: number): { cls: string; reason: string }[] {
+export function holdsOf(book: BrainBook, policy: BrainDoorPolicy, host: string, provider: string, account: string, nowMs: number, usage: DoorFacts | null = null): { cls: string; reason: string }[] {
   const out: { cls: string; reason: string }[] = [];
   const accounts = account === '*' ? ['*'] : [account, '*'];
   const local: BrainCell[] = accounts.map(a => book.get(cellKey(host, provider, a))).filter((c): c is BrainCell => !!c);
@@ -103,6 +134,12 @@ export function holdsOf(book: BrainBook, policy: BrainDoorPolicy, host: string, 
   // successes — a named account's room clears that account's question (and the account-less '*' quota row FOR it), never the provider
   // as a whole. Quota always ends (its reset or hold_min), so this never makes a '*' question wait forever; other classes keep «any ok».
   const anyStarOk = max(anyHost.filter(c => c.account === '*').map(c => c.lastOkAt));
+  const own = book.get(cellKey(host, provider, account));
+  const ownLogin = account !== '*' && account !== 'default' && own?.signin?.signedIn === true;
+  // The vendor account signed in here (hosts share a provider, not an account): its own faults hold it, its own room releases it.
+  const me = usage?.logins ? loginAt(book, host, provider, account) : null;
+  const mine = me ? usage!.logins!.find(l => l.provider === provider && l.login === me) : undefined;
+  const measuredAt = me ? loginRoomAt(mine, usage!, policy, nowMs) : usage && !otherLogin(usage, policy, host, provider) ? roomMeasuredAt(usage, policy, provider, account, nowMs) : -Infinity;
   // sign-in: a fresh «not signed in» on this host with no newer success here
   for (const c of local) {
     if (!c.signin || c.signin.signedIn) continue;
@@ -111,20 +148,26 @@ export function holdsOf(book: BrainBook, policy: BrainDoorPolicy, host: string, 
   }
   const localSignedInAt = max(local.map(c => (c.signin?.signedIn ? c.signin.at : null)));
   const fails = [
-    ...local.flatMap(c => c.failures.filter(f => policy.hostScoped.has(f.class as HoldClass)).map(f => ({ f, okAt: Math.max(localOk, f.class === 'auth' || f.class === 'expired' ? localSignedInAt : -Infinity), scope: host }))),
+    ...local.flatMap(c => c.failures.filter(f => policy.hostScoped.has(f.class as HoldClass)).map(f => ({ f, okAt: Math.max(localOk, f.class === 'auth' || f.class === 'expired' ? localSignedInAt : -Infinity), scope: host, cell: c.account }))),
     // a '*' quota row needs a '*' success · a NAMED account's quota row is answered by that account's own success (#47115 r1c should)
     ...anyHost.flatMap(c => c.failures.filter(f => !policy.hostScoped.has(f.class as HoldClass)).map(f => ({ f,
-      okAt: account === '*' && f.class === 'quota' ? (c.account === '*' ? anyStarOk : max(anyHost.filter(x => x.account === c.account).map(x => x.lastOkAt))) : anyOk, scope: 'account' }))),
+      okAt: account === '*' && f.class === 'quota' ? (c.account === '*' ? anyStarOk : max(anyHost.filter(x => x.account === c.account).map(x => x.lastOkAt))) : anyOk, scope: 'account', cell: c.account }))),
   ].filter(({ f }) => {
+    if (me && f.login && f.login !== me) return false;
     // Older ledger rows may already have recorded an observation error as quota.
     if (policy.holdMin[f.class as HoldClass] === 0) return false;
     const error = f.error;
     return !(f.class === 'quota' && error && policy.patterns.unknown?.some(r => r.test(error)));
   }).sort((a, b) => Date.parse(b.f.at) - Date.parse(a.f.at));
-  for (const { f, okAt, scope } of fails) {
+  for (const { f, okAt, scope, cell } of fails) {
+    // A quota failure that names no account is the host's default login's: it does not hold an account with its own login here.
+    if (f.class === 'quota' && cell === '*' && ownLogin) continue;
     const at = Date.parse(f.at);
-    if (!(at > okAt)) continue;
     const cls = f.class as HoldClass;
+    // One answer proves no room on an account that may go on with paid credits — only its measured window does.
+    if (!(at > okAt) && !(cls === 'quota' && me && f.login)) continue;
+    // A measured window with room, taken long enough after the failure that a short window cannot be the one that closed, ends it.
+    if (cls === 'quota' && measuredAt >= at + (mine && mine.windows.some(w => w.window === 'five_hour') ? 0 : (policy.roomClearsAfterMin ?? Infinity) * 60_000)) continue;
     const recent = fails.filter(x => x.f.class === f.class && at - Date.parse(x.f.at) <= policy.flap.windowMin * 60_000 && Date.parse(x.f.at) <= at && Date.parse(x.f.at) > okAt).length;
     const base = policy.holdMin[cls] ?? null;
     let until: number;
@@ -141,24 +184,101 @@ export function holdsOf(book: BrainBook, policy: BrainDoorPolicy, host: string, 
   return out;
 }
 
+/** Pure: the vendor account signed in on `host` under this name (null = never probed there). */
+function loginAt(book: BrainBook, host: string, provider: string, account: string): string | null {
+  return book.get(cellKey(host, provider, account))?.login ?? (account === '*' || account === 'default' ? book.get(cellKey(host, provider, '*'))?.login ?? null : null);
+}
+const allModels = (l: LoginUsage) => l.windows.filter(w => w.pool === ALL_MODELS);
+/** Pure: the windows of one vendor account as usage rows (each judged against the provider's cap and curve). */
+const loginRows = (l: LoginUsage): UsageRowIn[] => allModels(l).map(w => ({ provider: l.provider, account: w.pool, usedPercent: w.usedPercent, ...(w.resetsAt !== null ? { resetsAt: w.resetsAt } : {}), status: 'ok', observedAtMs: l.observedAtMs }));
+/** Pure: when this account's own login last showed room in every window (−∞ = never, or not now). */
+function loginRoomAt(l: LoginUsage | undefined, facts: DoorFacts, policy: BrainDoorPolicy, nowMs: number): number {
+  return l ? roomMeasuredAt({ ...facts, usage: loginRows(l) }, policy, l.provider, '*', nowMs) : -Infinity;
+}
+
+export interface PaidSuspect { readonly provider: string; /** the vendor account's short name, or the account name */ readonly account: string; readonly hosts: readonly string[]; readonly why: string }
+/** Pure: accounts that answered after they were measured full — something other than the subscription is paying (대표 12-22 confirmed on
+ *  a Claude account: week 100 %, answers fine, extra credits). An answer that names no account accuses nobody. */
+export function paidSuspects(facts: DoorFacts, policy: BrainDoorPolicy, nowMs: number): PaidSuspect[] {
+  const skew = (policy.clockSkewSec ?? 0) * 1000;
+  const judge = (provider: string, account: string, fullSinceMs: number | undefined, resets: readonly (number | null | undefined)[], mine: (c: BrainCell) => boolean): PaidSuspect[] => {
+    const end = Math.max(...resets.map(r => r ?? Infinity));
+    if (fullSinceMs === undefined || nowMs >= end) return [];
+    const ok = [...facts.book.values()].filter(c => c.provider === provider && mine(c) && c.lastOkAt !== null && Date.parse(c.lastOkAt) > fullSinceMs + skew);
+    if (!ok.length) return [];
+    const last = Math.max(...ok.map(c => Date.parse(c.lastOkAt!)));
+    return [{ provider, account, hosts: [...new Set(ok.map(c => c.host))].sort(), why: `paid extra usage suspected: ${provider}:${account} answered at ${iso(last)} with its window full since ${iso(fullSinceMs)}${end === Infinity ? '' : ` (resets ${iso(end)})`}` }];
+  };
+  const measured = new Set((facts.logins ?? []).map(l => l.provider));
+  return [
+    ...(facts.logins ?? []).flatMap(l => judge(l.provider, l.login, l.fullSinceMs, allModels(l).filter(w => w.usedPercent >= 100).map(w => w.resetsAt), c => c.lastOkLogin === l.login)),
+    ...facts.usage.filter(u => !measured.has(u.provider)).flatMap(u => judge(u.provider, u.account, u.fullSinceMs, [u.resetsAt], c => c.account === u.account)),
+  ];
+}
+
+/** Pure: does the usage snapshot measure another host's login of this provider (so it says nothing about `host`)? */
+function otherLogin(facts: DoorFacts, policy: BrainDoorPolicy, host: string, provider: string): boolean {
+  return !facts.logins && !!facts.usageHost && facts.usageHost !== host && Object.values(policy.providers).some(p => p.usage === provider && p.hostLogin);
+}
+
+/** Pure: when every window of (provider, account) was last measured with room (−∞ = never, or one is at its cap). A pool name reads
+ *  that pool · '*' and `default` read every row of the provider · another account needs its own row. */
+function roomMeasuredAt(facts: DoorFacts, policy: BrainDoorPolicy, provider: string, account: string, nowMs: number): number {
+  const all = facts.usage.filter(u => u.provider === provider);
+  const named = all.filter(u => u.account === account);
+  const rows = named.length ? named : account === '*' || account === 'default' ? all : [];
+  if (!rows.length) return -Infinity;
+  const latest = nowMs + (policy.clockSkewSec ?? 0) * 1000;
+  return Math.min(...rows.map(r => {
+    const cap = facts.caps[`${provider}:${r.account}`] ?? facts.defaultCapPct;
+    return r.status === 'ok' && r.usedPercent !== null && r.usedPercent < cap && r.observedAtMs !== undefined && r.observedAtMs <= latest ? r.observedAtMs : -Infinity;
+  }));
+}
+
+/** Pure: is there any evidence that this brain is signed in on `host` (a sign-in fact or a success)? */
+function signinKnown(book: BrainBook, host: string, provider: string, accounts: readonly string[]): boolean {
+  return [...accounts, '*'].some(a => { const c = book.get(cellKey(host, provider, a)); return !!c && (c.signin?.signedIn === true || c.lastOkAt !== null); });
+}
+
+/** Pure: the vendor sends usage rows but none carries this pool's name (it was renamed) — what was looked for and what is there. */
+export function renamedPool(c: BrainCandidate, usage: readonly UsageRowIn[]): { readonly provider: string; readonly pool: string; readonly rows: readonly string[] } | null {
+  const rows = c.pool ? usage.filter(u => u.provider === c.provider).map(u => u.account) : [];
+  return rows.length && !rows.includes(c.pool!) ? { provider: c.provider, pool: c.pool!, rows: [...new Set(rows)] } : null;
+}
+
 /** Pure: the window verdict of a candidate's accounts — at cap → reason; else the pace sort key. */
-function windowOf(c: BrainCandidate, facts: DoorFacts): { atCap: string | null; account: string | null; paceRank: number; endMs: number; order: readonly PaceOrderState[] } {
-  const rows = facts.usage.filter(u => u.provider === c.provider && (c.accounts.length === 0 || c.accounts.includes(u.account)) && u.status === 'ok');
+function windowOf(c: BrainCandidate, facts: DoorFacts): { atCap: string | null; account: string | null; paceRank: number; endMs: number; ratio: number | null; order: readonly PaceOrderState[] } {
+  const all = facts.usage.filter(u => u.provider === c.provider);
+  const own = all.filter(u => c.pool ? u.account === c.pool : c.accounts.length === 0 || c.accounts.includes(u.account));
+  // A pool no row is named after (the vendor renamed it): any of the vendor's windows may be the one that pays, so every one of them counts.
+  const rows = (own.length || !c.pool ? own : all).filter(u => u.status === 'ok');
   for (const r of rows) {
-    if (typeof r.leftUsd === 'number') { if (r.leftUsd <= 0) return { atCap: `${c.provider}:${r.account} balance empty`, account: r.account, paceRank: 0, endMs: Infinity, order: [] }; continue; }
+    if (typeof r.leftUsd === 'number') { if (r.leftUsd <= 0) return { atCap: `${c.provider}:${r.account} balance empty`, account: r.account, paceRank: 0, ratio: null, endMs: Infinity, order: [] }; continue; }
     const key = `${c.provider}:${r.account}`;
     const cap = key in facts.caps ? facts.caps[key] : facts.defaultCapPct;
     if (cap !== null && cap !== undefined && r.usedPercent !== null && r.usedPercent >= cap) {
-      return { atCap: `${key} ${r.usedPercent}% used ≥ cap ${cap}%${typeof r.resetsAt === 'number' ? ` (resets ${iso(r.resetsAt)})` : ''}`, account: r.account, paceRank: 0, endMs: Infinity, order: [] };
+      return { atCap: `${key} ${r.usedPercent}% used ≥ cap ${cap}%${typeof r.resetsAt === 'number' ? ` (resets ${iso(r.resetsAt)})` : ''}`, account: r.account, paceRank: 0, ratio: null, endMs: Infinity, order: [] };
     }
     // LLM-CURVE-BYPASS-PATHS: the usage curve can turn a payer off below its fixed cap (claude · grok at 80 %).
     if (curveFactorFor(c.provider, r.usedPercent, facts.curvePolicy === undefined ? loadMix().policy : facts.curvePolicy) <= 0) {
-      return { atCap: `${key} ${r.usedPercent}% used — usage curve ×0 (mix.yaml usage_curve)`, account: r.account, paceRank: 0, endMs: Infinity, order: [] };
+      return { atCap: `${key} ${r.usedPercent}% used — usage curve ×0 (mix.yaml usage_curve)`, account: r.account, paceRank: 0, ratio: null, endMs: Infinity, order: [] };
     }
   }
   const account = c.accounts.length === 1 ? c.accounts[0]! : null;
-  const p = account ? facts.pace[`${c.provider}:${account}`] : undefined;
-  return { atCap: null, account, paceRank: -1, endMs: p?.endMs ?? Infinity, order: p ? [p.state] : ['unknown'] };
+  const p = c.pool ?? account ? facts.pace[`${c.provider}:${c.pool ?? account}`] : undefined;
+  return { atCap: null, account, ratio: p?.ratio ?? null, paceRank: -1, endMs: p?.endMs ?? Infinity, order: p ? [p.state] : ['unknown'] };
+}
+
+/** Pure: why this brain cannot do this work at all (null = it can). An unlisted family is not known to see or to be fast. */
+export function unfitFor(c: BrainCandidate, needs: BrainNeeds | undefined, role: string, policy: BrainDoorPolicy): string | null {
+  const traits = policy.fit?.families[c.family ?? ''];
+  const work = [needs?.work, role].find(w => w && traits?.never.includes(w));
+  if (work) return `${c.family} is never used for ${work}`;
+  if (!needs) return null;
+  if (needs.notAuthor && needs.notAuthor === c.provider) return `${c.provider} wrote this work — another vendor judges it`;
+  if (needs.contextTokens && c.context && needs.contextTokens > c.context) return `needs ${needs.contextTokens} tokens of context, ${c.model} has ${c.context}`;
+  if (needs.vision && !traits?.has.includes('vision')) return `needs vision, not known for ${c.family ?? c.model}`;
+  return null;
 }
 
 /** Pure: the brain for one ask. */
@@ -170,24 +290,55 @@ export function brainFor(ask: BrainAsk, facts: DoorFacts, policy: BrainDoorPolic
     return { ok: false, role, host, refused: `failover cap: ${tried.length} brains tried in this run (brain-door.yaml failover.max_per_run ${policy.failoverMaxPerRun}) — ${tried.map(t => `${t.id}${t.error ? `: ${t.error.slice(0, 80)}` : ''}`).join(' · ')}`, skipped, allOut: false };
   }
   const triedIds = new Set(tried.map(t => t.id));
-  type Live = { c: BrainCandidate; idx: number; account: string | null; pace: number; endMs: number };
+  const ruleOf = policy.roles[role];
+  type Live = { c: BrainCandidate; idx: number; account: string | null; pace: number; endMs: number; ratio: number | null };
   const live: Live[] = [];
+  const suspects = paidSuspects(facts, policy, nowMs);
   ask.candidates.forEach((c, idx) => {
     if (triedIds.has(c.id)) { skipped.push({ id: c.id, why: 'already tried in this run' }); return; }
-    const down = facts.routeDown?.(c.id) ?? null;
+    if (c.unresolved) { skipped.push({ id: c.id, why: c.unresolved }); return; }
+    const unfit = unfitFor(c, ask.needs, role, policy);
+    if (unfit) { skipped.push({ id: c.id, why: unfit }); return; }
+    const down = facts.routeDown?.(c.route ?? c.id) ?? null;
     if (down) { skipped.push({ id: c.id, why: `route health: ${down}` }); return; }
-    const accts = c.accounts.length ? c.accounts : ['*'];
-    const holds = accts.map(a => holdOf(facts.book, policy, host, c.provider, a, nowMs));
+    const at = c.host ?? host;
+    // Its account may be at 100% and go on with paid credits: no measured room, no work (12-22).
+    if (ruleOf?.signinRequired && otherLogin(facts, policy, at, c.provider)) {
+      skipped.push({ id: c.id, why: `the ${c.provider} account of ${at} is not measured — the usage snapshot is ${facts.usageHost}'s login` }); return;
+    }
+    const accts = c.accounts.length ? c.accounts : [c.pool ?? '*'];
+    let paying = facts;
+    if (facts.logins && Object.values(policy.providers).some(p => p.usage === c.provider && p.hostLogin)) {
+      const login = loginAt(facts.book, at, c.provider, accts[0]!)
+        ?? (at === facts.usageHost ? facts.logins.find(x => x.provider === c.provider && x.account === (accts[0] === '*' ? 'default' : accts[0]))?.login : undefined);
+      const l = facts.logins.find(x => x.provider === c.provider && x.login === login && nowMs - x.observedAtMs <= policy.staleAfterMin * 60_000);
+      const rows = l ? loginRows(l) : [];
+      // Its account may be at 100% and go on with paid credits: no measured room, no work (12-22).
+      if (ruleOf?.signinRequired && !rows.length) { skipped.push({ id: c.id, why: `the ${c.provider} account of ${at} ${login ? `(${login}) ` : ''}is not measured` }); return; }
+      if (rows.length) paying = { ...facts, usage: rows };
+      else if (at !== facts.usageHost) paying = { ...facts, usage: [] };
+      const s = suspects.find(x => x.provider === c.provider && x.account === login);
+      if (s) { skipped.push({ id: c.id, why: s.why }); return; }
+    } else if (c.accounts.length) {
+      const named = c.accounts.map(a => suspects.find(x => x.provider === c.provider && x.account === a));
+      if (named.every(Boolean)) { skipped.push({ id: c.id, why: named[0]!.why }); return; }
+    }
+    const holds = accts.map(a => holdsOf(facts.book, policy, at, c.provider, a, nowMs, facts)
+      .find(h => !(c.probed && ask.admit && ['signin', 'auth', 'expired'].includes(h.cls)))?.reason ?? null);
     // the route is held when every account it can draw from is held (one free account is enough)
     if (holds.every(Boolean)) { skipped.push({ id: c.id, why: holds[0]! }); return; }
-    const w = windowOf(c, facts);
+    if (ruleOf?.signinRequired && c.signin && !(c.probed && ask.admit) && !signinKnown(facts.book, at, c.provider, accts)) {
+      skipped.push({ id: c.id, why: `sign-in on ${at} unknown — never measured there` }); return;
+    }
+    const w = windowOf(c, paying);
     if (w.atCap) { skipped.push({ id: c.id, why: w.atCap }); return; }
     const vetoed = facts.veto?.(c) ?? null;
     if (vetoed) { skipped.push({ id: c.id, why: `account policy: ${vetoed}` }); return; }
     const state = w.order[0] ?? 'unknown';
     const rank = policy.paceOrder.indexOf(state);
-    live.push({ c, idx, account: w.account, pace: rank < 0 ? policy.paceOrder.length : rank, endMs: w.endMs });
+    live.push({ c, idx, account: w.account, pace: rank < 0 ? policy.paceOrder.length : rank, endMs: w.endMs, ratio: w.ratio });
   });
+  const over = (l: Live): boolean => overPace(l.ratio);
   // rotation: inside a group (same provider ⊕ model) the window to spend first takes the group's first slot
   const groups = new Map<string, Live[]>();
   for (const l of live) { const k = `${l.c.provider}\u0000${l.c.model}`; groups.set(k, [...(groups.get(k) ?? []), l]); }
@@ -195,23 +346,45 @@ export function brainFor(ask: BrainAsk, facts: DoorFacts, policy: BrainDoorPolic
   for (const members of groups.values()) {
     if (members.length < 2) continue;
     const slots = members.map(m => slotted.indexOf(m)).sort((a, b) => a - b);
-    const best = [...members].sort((a, b) => a.pace - b.pace || a.endMs - b.endMs || a.idx - b.idx);
+    // Both windows burning too fast: the slower one, whatever resets first (12-22: `third` was drained ahead of `team`).
+    const best = [...members].sort((a, b) => a.pace - b.pace || (over(a) && over(b) ? a.ratio! - b.ratio! : 0) || a.endMs - b.endMs || a.idx - b.idx);
     slots.forEach((s, i) => { slotted[s] = best[i]!; });
   }
   const billRank = (b: Billing) => { const i = policy.billingOrder.indexOf(b); return i < 0 ? policy.billingOrder.length : i; };
-  const ordered = slotted.map((l, i) => ({ l, i })).sort((a, b) => billRank(a.l.c.billing) - billRank(b.l.c.billing) || a.i - b.i).map(x => x.l);
+  // Fit (after the hard filters): the asked speed · a window with spare that resets soon (it would be lost) · then more spare · then the
+  // measured success rate for this kind of work, only on enough runs and a real gap · else the listed order.
+  const fit = ruleOf?.fit ? policy.fit : undefined;
+  const rates = fit && ask.needs?.work ? successRates(facts.book, ask.needs.work, nowMs - fit.success.windowDays * 86_400_000) : null;
+  const rate = (l: Live): number | null => { const s = rates?.get(l.c.provider); return s && s.runs >= fit!.success.minRuns ? s.ok / s.runs * 100 : null; };
+  const spareSoon = (l: Live): number => Number(l.ratio !== null && l.ratio < 1 && l.endMs - nowMs <= fit!.nearResetHours * 3_600_000);
+  const slow = (l: Live): number => Number(!!ask.needs?.fast && !fit!.families[l.c.family ?? '']?.has.includes('fast'));
+  const byFit = (a: Live, b: Live): number => {
+    if (!fit) return 0;
+    const first = slow(a) - slow(b) || spareSoon(b) - spareSoon(a) || a.pace - b.pace;
+    if (first) return first;
+    const ra = rate(a), rb = rate(b);
+    return ra !== null && rb !== null && Math.abs(ra - rb) >= fit.success.gapPct ? rb - ra : 0;
+  };
+  const ordered = slotted.map((l, i) => ({ l, i })).sort((a, b) => billRank(a.l.c.billing) - billRank(b.l.c.billing) || (ruleOf?.overPaceLast ? Number(over(a.l)) - Number(over(b.l)) : 0) || byFit(a.l, b.l) || a.i - b.i).map(x => x.l);
+  while (ask.admit && ordered[0]) {
+    const refused = ask.admit(ordered[0].c);
+    if (!refused) break;
+    skipped.push({ id: ordered.shift()!.c.id, why: refused });
+  }
   const pick = ordered[0];
   if (!pick) {
     const supply = skipped.filter(s => s.why !== 'already tried in this run').length;
-    return { ok: false, role, host, refused: `no brain can think on ${host} for ${role}: ${skipped.map(s => `${s.id} — ${s.why}`).join(' · ') || 'no candidates'}`, skipped, allOut: supply > 0 };
+    return { ok: false, role, host, refused: `no brain can think on ${host} for ${role}: ${skipped.map(s => `${s.id} — ${s.why}`).join(' · ') || 'no candidates'}`, skipped, allOut: supply > 0, ...(ask.needs ? { needs: ask.needs } : {}) };
   }
-  for (const l of ordered.slice(1)) skipped.push({ id: l.c.id, why: `ranked after ${pick.c.id}` });
-  const rotated = pick.idx !== Math.min(...live.map(l => l.idx));
+  for (const l of ordered.slice(1)) skipped.push({ id: l.c.id, why: `ranked after ${pick.c.id}${policy.paceOrder[l.pace] && policy.paceOrder[l.pace] !== 'unknown' ? ` (${policy.paceOrder[l.pace]}${l.ratio !== null ? `, pace ${l.ratio}` : ''})` : ''}` });
+  const rotated = live.some(l => l !== pick && l.idx < pick.idx && l.c.provider === pick.c.provider && l.c.model === pick.c.model && ordered.includes(l));
   const why = [
     `${pick.c.id} (${pick.c.provider}${pick.account ? `:${pick.account}` : ''} · ${pick.c.billing}) on ${host}`,
-    rotated ? `rotation: ${policy.paceOrder[pick.pace] ?? 'unknown'} window${Number.isFinite(pick.endMs) ? ` (resets ${iso(pick.endMs)})` : ''} spent first` : null,
+    fit ? [slotted[0] !== pick && live.length > 1 ? 'ranked by fit' : null, spareSoon(pick) ? `spare window resets ${iso(pick.endMs)}` : null,
+      rate(pick) !== null ? `${Math.round(rate(pick)!)}% of ${rates!.get(pick.c.provider)!.runs} ${ask.needs!.work} runs` : null].filter(Boolean).join(' · ') || null : null,
+    rotated ? `rotation: ${policy.paceOrder[pick.pace] ?? 'unknown'} window${pick.ratio !== null ? ` at pace ${pick.ratio}` : ''}${Number.isFinite(pick.endMs) ? ` (resets ${iso(pick.endMs)})` : ''} spent first` : null,
     skipped.filter(s => !s.why.startsWith('ranked after')).length ? `${skipped.filter(s => !s.why.startsWith('ranked after')).length} skipped` : null,
   ].filter(Boolean).join(' · ');
   return { ok: true, role, host, id: pick.c.id, provider: pick.c.provider, model: pick.c.model, billing: pick.c.billing, account: pick.account,
-    why, skipped, failoverLeft: policy.failoverMaxPerRun - tried.length - 1 };
+    why, skipped, failoverLeft: policy.failoverMaxPerRun - tried.length - 1, next: ordered.slice(1).map(l => l.c.id), pace: pick.ratio, ...(ask.needs ? { needs: ask.needs } : {}) };
 }

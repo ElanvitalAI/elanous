@@ -4,6 +4,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseFailureAttempts } from './review-pregate-parser.js';
+import { closingListRows } from '../src/kit/gate-desk/failure-compare.js';
+import { extractGateTestFailures } from '../src/self-implement/gate-baseline.js';
 import { parseFailureAttempts as dispatchAttempts, parseFailures, parseTimedOutFailures } from './release-loop/gate-diff.js';
 
 test('serialized focused parser preserves root and nested JS and TS failure identities', () => {
@@ -30,7 +32,7 @@ test('serialized focused parser preserves root and nested JS and TS failure iden
   const cwd = mkdtempSync(join(tmpdir(), 'review-pregate-parser-'));
   try {
     const result = spawnSync(process.execPath, ['-e',
-      `console.log(JSON.stringify((${parseFailureAttempts.toString()})(await Bun.stdin.text())))`],
+      `const closingListRows = ${closingListRows.toString()}; console.log(JSON.stringify((${parseFailureAttempts.toString()})(await Bun.stdin.text())))`],
     { cwd, input: output, encoding: 'utf8' });
     expect(result.stderr).toBe('');
     expect(result.status).toBe(0);
@@ -46,6 +48,17 @@ test('orphan rows and unrelated diagnostic text retain dispatch behavior', () =>
   expect(parseFailureAttempts('(fail) orphan [1ms]\nordinary.js:\n(fail) still orphan')).toEqual([]);
   expect(parseFailureAttempts('src/a.test.ts:\n(pass) misleading.test.js:\n  indented diagnostic.test.ts:\n  (fail) diagnostic\n(fail) actual\r'))
     .toEqual(['src/a.test.ts > actual']);
+});
+
+const recapLog = 'src/a.test.ts:\n(fail) saves [1ms]\nsrc/b.test.ts:\n(fail) saves [2ms]\n'
+  // a test that itself ran bun prints the same header: the failure after it is still a failure
+  + '1 tests failed:\n(fail) inner [1ms]\n(fail) opens [1ms]\nsrc/z.test.ts:\n(pass) ok [1ms]\n\n'
+  + '3 tests failed:\n(fail) saves [1ms]\n(fail) saves [2ms]\n(fail) opens [1ms]\n\n 1 pass\n 3 fail\nRan 4 tests across 3 files. [9ms]\n';
+const recapNames = ['src/a.test.ts > saves', 'src/b.test.ts > inner', 'src/b.test.ts > opens', 'src/b.test.ts > saves'];
+test("bun's closing list adds no failure under the last file, in every reader of this output", () => {
+  expect(parseFailures(recapLog)).toEqual(recapNames);
+  expect(parseFailureAttempts(recapLog)).toHaveLength(4);
+  expect(extractGateTestFailures(recapLog).map(f => f.name).sort()).toEqual(recapNames);
 });
 
 test('timeout attribution uses the same root and nested file identities', () => {
@@ -70,7 +83,7 @@ test('serialized dispatch parser attributes real Bun failures across focused fil
     expect(run.error).toBeUndefined();
     expect(run.status).toBe(1);
     const parsed = spawnSync(process.execPath, ['-e',
-      `console.log(JSON.stringify((${dispatchAttempts.toString()})(await Bun.stdin.text())))`], {
+      `const closingListRows = ${closingListRows.toString()}; console.log(JSON.stringify((${dispatchAttempts.toString()})(await Bun.stdin.text())))`], {
       cwd, input: run.stdout + run.stderr, encoding: 'utf8', timeout: 15_000,
     });
     expect(parsed.stderr).toBe('');
@@ -83,4 +96,15 @@ test('serialized dispatch parser attributes real Bun failures across focused fil
   } finally {
     rmSync(cwd, { recursive: true, force: true });
   }
+});
+
+test('a failure after a run inside a test keeps its name in every reader of this output', () => {
+  const inner = '1 tests failed:\n(fail) saves [1ms]\n\n 1 fail\nRan 1 test across 1 file. [1ms]\n';
+  const outer = `src/a.test.ts:\n(fail) saves [2ms]\nsrc/b.test.ts:\n${inner}(fail) saves [3ms]\n`;
+  const both = ['src/a.test.ts > saves', 'src/b.test.ts > saves'];
+  expect(parseFailures(outer)).toEqual(both);
+  expect([...new Set(extractGateTestFailures(outer).map(f => f.name))]).toEqual(both);
+  // the inner list promises two rows and only one is its own: the second is the outer failure, although its name was read before
+  const short = `src/a.test.ts:\n(fail) saves [2ms]\nsrc/b.test.ts:\n(fail) inner [1ms]\n2 tests failed:\n(fail) inner [1ms]\n(fail) saves [3ms]\n\n 2 fail\nRan 2 tests across 2 files. [9ms]\n`;
+  for (const names of [parseFailures(short), extractGateTestFailures(short).map(f => f.name)]) expect(names).toContain('src/b.test.ts > saves');
 });

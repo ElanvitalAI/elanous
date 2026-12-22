@@ -1,3 +1,5 @@
+import { watchHealKpi } from '../kit/director-catch/heal.js';
+import { notifyNoise } from '../domains/ceo-notify-floor.js';
 // fed-state reader — federation KPIs (one definition for pulse · board · CLI).
 import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
@@ -12,6 +14,8 @@ import { defaultSeatStateRoot } from '../knowledge/docs-roots.js';
 import { elanousStateRoot } from '../autopilot/state-paths.js';
 
 export interface FedKpi {
+  watchHeal?: ReturnType<typeof watchHealKpi>;
+  notify_noise?: ReturnType<typeof notifyNoise>;
   simulation?: ReturnType<typeof simulationKpi>;
   windowStart: string; windowEnd: string; hours: number;
   idleWithWorkHands: number; idleWithWorkSeats: string[];
@@ -343,7 +347,7 @@ export function fedKpi(opts: { window?: string; now?: Date; path?: string; rubri
   /** FED-SNAPSHOT-SINGLE-FLIGHT light path: false = no `git log` (lands from the fact ledger ⊕ `extraLands` only). */
   gitLands?: boolean; extraLands?: readonly Fact[];
   /** RAIL-LOST-WORK-KPI — the rail ledger collection boundary (default: this host's live rail.jsonl unless `path`). */
-  railLedger?: RailLedgerSource } = {}): FedKpi {
+  railLedger?: RailLedgerSource; notifyRoot?: string } = {}): FedKpi {
   const end = opts.now ?? new Date();
   const start = new Date(end.getTime() - parseWindow(opts.window ?? '1h'));
   // FED-FACTS-WINDOW-READ — hand state still crosses the window edge, but `eln fed kpi` must not slurp the monolith.
@@ -358,11 +362,13 @@ export function fedKpi(opts: { window?: string; now?: Date; path?: string; rubri
   const lands = opts.path ? [] : commits?.map(({ ts, title, body, pr }) =>
     buildAttributedLandFact({ ts, subject: title, commitBody: body, pr, source: 'git:main' }) as Fact) ?? opts.extraLands ?? [];
   const k = computeFedKpi(lands.length ? [...facts, ...lands] : facts, start, end, 'OP', opts.hasWork, liveHandPredicate(), opts.path ? undefined : liveSeatCanon());
+  if (!opts.path) k.watchHeal = watchHealKpi(elanousStateRoot(), +end);
   if (commits) {
     k.landed = commits.length;
     k.landedPerHour = round1(k.landed / k.hours);
     k.handsPerLand = computeHandsPerLand(k.handRaises, k.landed);
   }
+  if (!opts.path || opts.notifyRoot) k.notify_noise = notifyNoise(end, opts.notifyRoot);
   // Lands from git carry no decider — only ledger facts feed the achievement count.
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -467,7 +473,9 @@ export function withSimulationKpi(k: FedKpi, root = elanousStateRoot(), seatStat
 export function formatFedKpi(k: FedKpi): string {
   const percent = (value?: number | null) => value == null ? '미측정' : `${value}%`;
   return [
+    ...(k.watchHeal ? ['WATCH per hour: ' + Object.entries(k.watchHeal).map(([key, value]) => key + '=' + value).join(' / ')] : []),
     `fed kpi ${k.windowStart} → ${k.windowEnd} (${k.hours}h)`,
+    ...(k.notify_noise ? [`notify_noise ${k.notify_noise.day}: ${JSON.stringify(k.notify_noise.byKind)}`] : []),
     `idle-with-work hands: ${k.idleWithWorkHands}${k.idleWithWorkSeats.length ? ` (${k.idleWithWorkSeats.join(',')})` : ''}`,
     `landed/h: ${k.landedPerHour} (${k.landed})`,
     `OP inbound/h: ${k.opInboundPerHour} (${k.opInbound})`,

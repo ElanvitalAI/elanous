@@ -1,20 +1,15 @@
-// SIM — FLEET-CAPSULE-MIX (대표 12-06 12:4x «GLM 구독을 놀리고 있다 — GLM 으로도 구현 많이» ⊕ 13:2x «상황을 보며 루브릭으로»).
-// The fleet capsule's brain on a permanent host is drawn from the mix.yaml row (base × pace rubric) among the declared payers —
-// no longer codex by default. Scenes over the SHIPPED fleet-conductor.yaml with fake ports (llm pick · brain door) — literals only:
-//   ① capsule → GLM (zai drawn first · window open · the host can think) → the brain env, no codex pin
-//   ② GLM window exhausted (the route refuses zai) → the next payer (codex pin) · the reason is kept
-//   ③ the host's brain door holds GLM there (no key on that host) → codex · ④ codex drawn first → codex pin
-//   ⑤ spot host → OpenRouter by secret lease (the draw is not consulted) · ⑥ a payer outside `payers` is never used
-//   ⑦ `llm pick --provider zai` answers with the zai plan account and the runtime provider glm (was «no step on zai»)
+// SIM — the capsule pin and its way back: a spot's relay / OpenRouter pin · `llm pick --provider zai` · place → harvest → brain door.
+// Who thinks (CAPSULE-BRAIN-BY-DOOR) is proven in mission-brain.sim.test.ts.
 // Live by default — no shadow stage.
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadLlmAccountPack, resetLlmAccountPackCache } from '../resource-facts/llm-accounts.js';
 import { decideLlmAccounts, resetLlmDecisionCache } from '../resource-facts/llm-decide.js';
 import { llmAccountsViewYaml } from '../resource-facts/llm-pack.js';
-import { accountPinFor, loadFleetConductorPolicy, nodeHarvest, nodePlace, readLedger, type CapsuleBrain, type CapsuleDraw, type ConductorDeps, type ConductorPorts, type GoalRow } from './graph-nodes.js';
+import { accountPinFor, loadFleetConductorPolicy, nodeHarvest, nodePlace, readLedger, type CapsuleBrain, type ConductorDeps, type ConductorPorts, type GoalRow } from './graph-nodes.js';
+import type { MissionBrain } from './mission-brain.js';
 import { mkdirSync, writeFileSync as writeFile } from 'node:fs';
 import { pickLlm, remoteMirrorHome, type PickInput } from '../resource-facts/llm-pick.js';
 
@@ -28,47 +23,14 @@ const pick = (o: { zai?: 'open' | 'full' } = {}): P => (provider) => provider ==
   : provider === 'openrouter'
     ? { verdict: 'credits', provider: 'openrouter', account: 'default', model: 'z-ai/glm-5.3', why: 'openrouter credits' }
     : { verdict: 'subscription', provider: 'openai-codex', account: 'third', model: 'gpt-6.1-terra', why: 'codex third 11%' };
-const draw = (order: string[], held: string | null = null): CapsuleDraw => ({ order, hostRefusal: () => held });
+const brain = (route: string, payer: string, account: string | null = null, next: string[] = []): MissionBrain =>
+  ({ door: 'native', agent: payer, route, payer, model: null, account, pace: 0.4, why: 'sim', next });
 
-describe('FLEET-CAPSULE-MIX — the shipped policy', () => {
-  test('placement.account.mix reads hand-medium among codex, zai and grok · the brain env names', () => {
-    expect(acc.mix).toEqual({ use: 'hand-medium', payers: ['openai-codex', 'zai', 'grok'], providerEnv: 'ELANOUS_LLM_PROVIDER', modelEnv: 'ELANOUS_LLM_MODEL', brainRole: 'hand-medium' });
-    expect(acc.provider).toBe('openai-codex');
-  });
-});
-
-describe('FLEET-CAPSULE-MIX — scenes', () => {
-  test('① zai drawn first · window open · host can think → GLM brain env, no codex pin', () => {
-    expect(accountPinFor(false, acc, pick(), draw(['zai', 'openai-codex']))).toEqual({
-      account: null, why: 'mix hand-medium → zai glm-5.3 · zai plan-5h 12%', env: { ELANOUS_LLM_PROVIDER: 'glm', ELANOUS_LLM_MODEL: 'glm-5.3' }, brain: { route: 'glm', payer: 'zai' } });
-  });
-  test('② GLM window exhausted → the codex pin, with the reason', () => {
-    expect(accountPinFor(false, acc, pick({ zai: 'full' }), draw(['zai', 'openai-codex']))).toEqual({
-      account: 'third', why: 'mix hand-medium → openai-codex · codex third 11%' });
-    // the rubric already dropped zai (at_cap weight 0 → not drawn): codex only
-    expect(accountPinFor(false, acc, pick({ zai: 'full' }), draw(['openai-codex']))).toEqual({ account: 'third', why: 'mix hand-medium → openai-codex · codex third 11%' });
-    // every drawn payer refused → the codex pin with every reason
-    expect(accountPinFor(false, acc, pick({ zai: 'full' }), draw(['zai']))).toEqual({ account: 'third', why: 'zai: zai:plan-5h at cap 95% → codex third 11%' });
-  });
-  test('③ the host cannot think with GLM (brain door hold) → codex', () => {
-    expect(accountPinFor(false, acc, pick(), draw(['zai', 'openai-codex'], 'auth: not signed in on hand-x'))).toEqual({
-      account: 'third', why: 'mix hand-medium → openai-codex · codex third 11%' });
-  });
-  test('④ codex drawn first → the codex pin', () => {
-    expect(accountPinFor(false, acc, pick(), draw(['openai-codex', 'zai']))).toEqual({ account: 'third', why: 'mix hand-medium → openai-codex · codex third 11%' });
-  });
-  test('⑤ spot host → OpenRouter brain env (secret lease) · the draw is never consulted', () => {
-    // HQ-ACP-RELAY (WORKER-UNIFY §20): no relay serving → the OpenRouter pin alone, with the reason
-    expect(accountPinFor(true, acc, pick(), draw(['zai']))).toEqual({
-      account: null, why: 'preemptible host · openrouter z-ai/glm-5.3 · openrouter credits · HQ relay not used: no relay facts', env: { ELANOUS_LLM_PROVIDER: 'openrouter', ELANOUS_LLM_MODEL: 'z-ai/glm-5.3' } });
-    // relay serving → brain hq:<backend>, OpenRouter as the fallback model — still no draw
-    expect(accountPinFor(true, acc, pick(), draw(['zai']), { url: 'http://100.64.0.9:7841', backend: 'claude', why: 'up' }).env).toEqual({
-      ELANOUS_LLM_PROVIDER: 'openrouter', ELANOUS_LLM_MODEL: 'hq:claude', ELANOUS_BRAIN_RELAY_URL: 'http://100.64.0.9:7841', ELANOUS_BRAIN_RELAY_FALLBACK_MODEL: 'z-ai/glm-5.3' });
-  });
-  test('⑥ a payer outside mix.payers (unlisted) is skipped · no draw = the codex pin as before', () => {
-    expect(accountPinFor(false, acc, pick(), draw(['unlisted', 'zai']))).toMatchObject({ env: { ELANOUS_LLM_PROVIDER: 'glm' } });
-    expect(accountPinFor(false, acc, pick())).toEqual({ account: 'third', why: 'codex third 11%' });
-  });
+test('⑤ spot host → OpenRouter brain env (secret lease), or the relay session with it as the fallback', () => {
+  expect(accountPinFor(true, acc, pick())).toEqual({
+    account: null, why: 'preemptible host · openrouter z-ai/glm-5.3 · openrouter credits · HQ relay not used: no relay facts', env: { ELANOUS_LLM_PROVIDER: 'openrouter', ELANOUS_LLM_MODEL: 'z-ai/glm-5.3' } });
+  expect(accountPinFor(true, acc, pick(), { url: 'http://100.64.0.9:7841', backend: 'claude', why: 'up' }).env).toEqual({
+    ELANOUS_LLM_PROVIDER: 'openrouter', ELANOUS_LLM_MODEL: 'hq:claude', ELANOUS_BRAIN_RELAY_URL: 'http://100.64.0.9:7841', ELANOUS_BRAIN_RELAY_FALLBACK_MODEL: 'z-ai/glm-5.3' });
 });
 
 describe('⑦ llm pick by payer — `--provider zai` reaches the GLM plan', () => {
@@ -105,7 +67,7 @@ describe('⑦ llm pick by payer — `--provider zai` reaches the GLM plan', () =
 });
 
 describe('⑧ place → harvest: each capsule result on a mix-drawn brain reaches the host\'s brain door', () => {
-  test('the batch carries the brain · a failed capsule reports its error · a codex batch reports nothing', () => {
+  test('the batch carries the brain · a failed capsule reports its error · a brain the worker moved on to is reported as itself', () => {
     // Placement opens the launch hold database two levels above the conductor ledger.
     const state = mkdtempSync(join(tmpdir(), 'capsule-mix-place-'));
     const root = join(state, 'fleet', 'conductor');
@@ -117,24 +79,40 @@ describe('⑧ place → harvest: each capsule result on a mix-drawn brain reache
       writeFile(join(root, 'ledger.json'), JSON.stringify({ goals: { 'G-1': goal('G-1'), 'G-2': goal('G-2') }, batches: {}, pregates: {} }));
       const reports: Array<{ host: string; brain: CapsuleBrain; ok: boolean; error?: string }> = [];
       const launches: Array<{ host: string; env: Record<string, string> }> = [];
+      const ladders: unknown[] = [];
       let reply: string | null = null;
+      const worked: unknown[] = [];
       const ports: ConductorPorts = {
         boards: () => ['0.4.7'], throughput: () => ({ lands: 5, target: 20 }), boardList: () => [], boardSet: () => true, brain: async () => null,
         hosts: (purpose) => (purpose === 'ta-launch' ? ['hand-a', 'hand-b'] : []),
-        accountPin: (host) => accountPinFor(false, acc, pick(), draw(host === 'hand-a' ? ['zai'] : ['openai-codex'])),
+        accountPin: (host) => accountPinFor(false, acc, pick(), undefined, host === 'hand-a' ? brain('glm', 'zai', null, ['grok']) : brain('terra-third', 'codex', 'third')),
         brainReport: (host, brain, r) => { reports.push({ host, brain, ok: r.ok, ...(r.ok ? {} : { error: r.error }) }); },
-        launch: (host, _b, _g, env) => { launches.push({ host, env: { ...env } }); return { ok: true, detail: 'launched' }; },
-        readBatch: () => reply,
+        brainWorked: (_h, brain, r) => { worked.push([brain.route, r.ok]); },
+        launch: (host, _b, g, env) => { launches.push({ host, env: { ...env } }); ladders.push(g[0]!.brains); return { ok: true, detail: 'launched' }; },
+        readBatch: (host) => host === 'hand-a' ? reply : null,
         pregateStart: () => ({ ok: true, detail: 'sim' }), pregatePoll: () => null, prView: () => null, prReady: () => true, mail: () => false,
       };
       const d: ConductorDeps = { now: NOW, dir: root, runId: 'sim', policy: { ...policy, placement: { ...policy.placement, batchGoalsUnmeasured: 1 } }, ports };
       nodePlace(d);
-      expect(launches).toEqual([{ host: 'hand-a', env: { ELANOUS_LLM_PROVIDER: 'glm', ELANOUS_LLM_MODEL: 'glm-5.3' } }, { host: 'hand-b', env: { ELANOUS_CODEX_ACCOUNT: 'third' } }]);
+      expect(launches).toEqual([{ host: 'hand-a', env: { ELANOUS_CAPSULE_PROD_DISPATCH: '1', ELANOUS_LLM_PROVIDER: 'glm', ELANOUS_LLM_MODEL: 'glm-5.3' } },
+        { host: 'hand-b', env: { ELANOUS_CAPSULE_PROD_DISPATCH: '1', ELANOUS_CODEX_ACCOUNT: 'third', ELANOUS_LLM_PROVIDER: 'openai-codex', ELANOUS_LLM_MODEL: 'gpt-6.1-terra' } }]);
+      expect(ladders).toEqual([['glm', 'grok'], ['terra-third']]);
       const batches = Object.values(readLedger(d).batches);
-      expect(batches.map(b => [b.host, b.brain ?? null])).toEqual([['hand-a', { route: 'glm', payer: 'zai' }], ['hand-b', null]]);
-      reply = `batch\n${JSON.stringify({ plan: { slots: { slots: 1 } }, envelopes: [{ id: 'G-1', state: 'failed', summary: 'glm: 401 Unauthorized — no API key' }] })}`;
+      expect(batches.map(b => [b.host, b.brain ?? null])).toEqual([['hand-a', { route: 'glm', payer: 'zai' }], ['hand-b', { route: 'terra-third', payer: 'codex', account: 'third' }]]);
+      expect(batches.map(b => [b.brainWhy, b.brainPace])).toEqual([['sim', 0.4], ['sim', 0.4]]);
+      const placed = readFileSync(join(root, 'ledger.json'), 'utf8');
+      reply = `batch\n${JSON.stringify({ plan: { slots: { slots: 1 } }, envelopes: [{ id: 'G-1', state: 'failed', selectedBrain: { name: 'grok' }, summary: '401 Unauthorized — no API key' }] })}`;
       nodeHarvest({ ...d, now: new Date(NOW.getTime() + 60_000) });
-      expect(reports).toEqual([{ host: 'hand-a', brain: { route: 'glm', payer: 'zai' }, ok: false, error: 'glm: 401 Unauthorized — no API key' }]);
+      expect(reports).toMatchObject([{ host: 'hand-a', brain: { route: 'grok', payer: 'grok' }, ok: false, error: '401 Unauthorized — no API key' }]);
+      expect(worked).toEqual([['grok', false]]);
+      // the success rate: only a brain the receipt names and the catalog knows — a fixture brain or no receipt counts for nobody
+      for (const [selectedBrain, want] of [[{ name: 'glm' }, [['glm', true]]], [{ name: 'fixture' }, []], [undefined, []]] as const) {
+        worked.length = 0;
+        writeFile(join(root, 'ledger.json'), placed);
+        reply = `batch\n${JSON.stringify({ plan: { slots: { slots: 1 } }, envelopes: [{ id: 'G-1', state: 'done', selectedBrain, summary: 'done' }] })}`;
+        nodeHarvest({ ...d, now: new Date(NOW.getTime() + 60_000) });
+        expect(worked).toEqual([...want]);
+      }
     } finally { rmSync(state, { recursive: true, force: true }); }
   });
 });

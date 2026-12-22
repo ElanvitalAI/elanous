@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/win-build-link-preflight": {
+      "expect": "green",
+      "reason": "A symbolic link in the release source is refused at the first build step, with its name.",
+      "greenSince": "WIN-BUILD-LINK-PREFLIGHT"
+    }
+  }
+}

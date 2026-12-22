@@ -1,0 +1,13 @@
+# SUBAGENT-RELAY-BATON: defaults; effective values are read through the ops-value ledger.
+context_pct: 85
+compactions: 2
+tool_errors: 3
+quality_drift: 2
+quota_used_pct: 95
+memory_growth_mb: 512
+wall_budget_pct: 90
+host_load: 2
+max_legs: 3
+# SUBAGENT-RELAY-LIVE: 1 = a code subagent hands its folder to a fresh one at a threshold above · 0 = it goes on compacting in place.
+live: 0
+stop_wait_sec: 60    # the old subagent, its tools and its processes must all have ended by then, or no new one starts

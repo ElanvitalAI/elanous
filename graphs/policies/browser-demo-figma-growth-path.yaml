@@ -1,0 +1,28 @@
+# BROWSER-DEMO-FIGMA-GROWTH-PATH (0.4.24) — one Figma frame for the browser-row growth path.
+# File key and node id are the screen canon already named in RFC-ELANOUS-BROWSER-SOTA (node 193-3).
+# Hosts and account names stay out of code; the frame URL is assembled from this file only.
+version: 1
+cell: BROWSER-DEMO-FIGMA-GROWTH-PATH
+row: browser
+title: Browser growth path
+fileKey: xq2JyLt9fBEwMAKJjhDdi0
+nodeId: "193-3"
+host: www.figma.com
+minStages: 3
+maxStages: 8
+stages:
+  - id: door
+    label: One browser door
+    when: "CLI, MCP, and SDK call the same runtime; policy picks the body."
+  - id: fill
+    label: Handle-only fill
+    when: "Vault handles, form understanding, and the 2FA ladder. Values never leave the desktop process."
+  - id: agent
+    label: Default agent
+    when: "Read-only fetch, then model-0 recipe replay, one self-heal, then explore, then a handoff card."
+  - id: recipe
+    label: One recipe, five products
+    when: "A signed recipe becomes a weave node, a design reference, a motion clip, and a SimKit scene."
+  - id: safety
+    label: Untrusted page
+    when: "Page text is untrusted. Irreversible actions stop on a decision card. Origins stay bound."

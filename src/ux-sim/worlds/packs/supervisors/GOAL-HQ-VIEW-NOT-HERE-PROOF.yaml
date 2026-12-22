@@ -1,0 +1,13 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-HQ-VIEW-NOT-HERE-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-HQ-VIEW-NOT-HERE-PROOF.ts
+  - id: GOAL-HQ-VIEW-NOT-HERE-PROOF-WORKER-WITH-MAIL
+    module: src/ux-sim/sim-world/supervisors/GOAL-HQ-VIEW-NOT-HERE-PROOF.ts
+  - id: GOAL-HQ-VIEW-NOT-HERE-PROOF-HQ
+    module: src/ux-sim/sim-world/supervisors/GOAL-HQ-VIEW-NOT-HERE-PROOF.ts
+  - id: GOAL-HQ-VIEW-NOT-HERE-PROOF-OWN-MACHINE
+    module: src/ux-sim/sim-world/supervisors/GOAL-HQ-VIEW-NOT-HERE-PROOF.ts
+  - id: GOAL-HQ-VIEW-NOT-HERE-PROOF-FREEZE
+    module: src/ux-sim/sim-world/supervisors/GOAL-HQ-VIEW-NOT-HERE-PROOF.ts

@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-TRAIN-SEC4-POST-LAND-READER-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-TRAIN-SEC4-POST-LAND-READER-PROOF.ts

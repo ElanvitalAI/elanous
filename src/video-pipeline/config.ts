@@ -16,6 +16,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 import { CAPABILITIES, type Capability, type Impl, type Tier } from './capabilities.js';
+import { engineLicenseRefusal } from './engine-policy.js';
 import { getElanousConfigDir } from '../elanous-config-dir.js';
 
 export interface MachineProfile {
@@ -72,6 +73,10 @@ export function validateConfig(cfg: unknown): string[] {
     // ⛔ 11차 리뷰 ② — `typeof [] === 'object'` 다. 배열을 «객체»로 읽으면 한 층 아래서 같은 구멍이 난다.
     if (!isMap(im)) { errs.push(`${at} 가 «맵»이 아니다`); return; }
     const i = im as Record<string, unknown>;
+    if (typeof i.id === 'string') {
+      const denial = engineLicenseRefusal(i.id);
+      if (denial) errs.push(`${at}: ${denial}`);
+    }
     if (i.tier !== undefined && !TIERS.includes(i.tier as string)) {
       errs.push(`${at}.tier='${String(i.tier)}' 는 없는 계층이다 — 가능: ${TIERS.join(' · ')}`);
     }
@@ -107,6 +112,8 @@ export function validateConfig(cfg: unknown): string[] {
   // ⛔ 11차 리뷰 ③ — `capability` 는 «새 구현을 어느 능력에 붙이나»를 정한다.
   //   꼴이 틀리면 그 구현이 ***조용히 버려진다***(설정을 썼는데 안 먹는 그 침묵이다).
   for (const [id, patch] of Object.entries((c.impls ?? {}) as Record<string, unknown>)) {
+    const denial = engineLicenseRefusal(id);
+    if (denial) errs.push(`impls.${id}: ${denial}`);
     checkImpl(`impls.${id}`, patch);
     if (isMap(patch)) {
       const cap = (patch as Record<string, unknown>).capability;

@@ -46,7 +46,7 @@ import { registerOwnedChildPid } from '../../tui/defunct-reaper.js';
 import { harnessCommandWriteReject, notifyHarnessCommandStart } from '../../harness/harness-write-boundary.js';
 import { massKillRefusal, massKillTrap } from '../../shell-primitive/mass-kill-trap.js';
 import {
-  SHELL_DEFAULT_TIMEOUT_MS, SHELL_KILL_GRACE_MS, SHELL_MAX_TIMEOUT_MS, SHELL_MIN_TIMEOUT_MS,
+  SHELL_KILL_GRACE_MS, SHELL_MIN_TIMEOUT_MS, shellTimeLimits,
   createShellWatchdog, reportShellWatchdog, resolveShellStallMs, type ShellWatchdogResult,
 } from '../../tool-runtime/shell-watchdog.js';
 import { knownLongShellRunner, type CapsulePolicy, type CapsuleStatus } from '../../turn-capsule/contract.js';
@@ -111,8 +111,6 @@ export interface BashToolOpts {
 const DEFAULTS = {
   shell: 'bash',
   // A201 — the shared shell constants (src/tool-runtime/shell-watchdog.ts) so Bash and RunShell cap alike.
-  defaultTimeoutMs: SHELL_DEFAULT_TIMEOUT_MS,
-  maxTimeoutMs: SHELL_MAX_TIMEOUT_MS,
   maxOutputChars: 200_000,
 };
 
@@ -179,7 +177,7 @@ export function buildBashTool(): LLMToolSpec {
         },
         timeout: {
           type: 'number',
-          description: 'Optional per-call timeout in milliseconds. Capped by the skill runner\'s max (default 600000).',
+          description: `Optional per-call timeout in milliseconds. Capped at ${shellTimeLimits().maxMs}.`,
         },
         run_in_background: {
           type: 'boolean',
@@ -220,8 +218,9 @@ export async function dispatchBash(
   if (killTrap) return rejectedResult(massKillRefusal(killTrap));
 
   const shell = opts.shell && ALLOWED_SHELLS.has(opts.shell) ? opts.shell : DEFAULTS.shell;
-  const defaultTimeout = clamp(opts.defaultTimeoutMs ?? DEFAULTS.defaultTimeoutMs, SHELL_MIN_TIMEOUT_MS, DEFAULTS.maxTimeoutMs);
-  const maxTimeout = clamp(opts.maxTimeoutMs ?? DEFAULTS.maxTimeoutMs, SHELL_MIN_TIMEOUT_MS, DEFAULTS.maxTimeoutMs);
+  const limits = shellTimeLimits();
+  const defaultTimeout = clamp(opts.defaultTimeoutMs ?? limits.defaultMs, SHELL_MIN_TIMEOUT_MS, limits.maxMs);
+  const maxTimeout = clamp(opts.maxTimeoutMs ?? limits.maxMs, SHELL_MIN_TIMEOUT_MS, limits.maxMs);
   const requested = typeof args.timeout === 'number' && Number.isFinite(args.timeout) ? args.timeout : defaultTimeout;
   const timeout = clamp(requested, SHELL_MIN_TIMEOUT_MS, maxTimeout);
   const stallMs = resolveShellStallMs(opts.stallMs);
@@ -396,6 +395,9 @@ export async function dispatchBash(
     const stopChild = (): void => {
       void terminateTree(child, {
         group: true,
+        // The `timeout` command moves itself to a group of its own, out of this group's reach. 12-21 msb1: a test under it
+        // ignored SIGTERM and spun on a core for 14 hours after its tool call had ended.
+        descendants: true,
         graceMs: SHELL_KILL_GRACE_MS,
         sendSignal: (addr, sig) => {
           if (sig === 'SIGTERM' || sig === 'SIGKILL') debug.log('tool.watchdog', 'kill', { tool: 'Bash', signal: sig, pid: child.pid ?? null });

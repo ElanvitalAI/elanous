@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FU-MAIN-D0E17DC5BC1BCA31AEA6": {
+      "expect": "green",
+      "reason": "FU-MAIN-D0E17DC5BC1BCA31AEA6: RECOVERY E7FF9DE6D88FEAF402C1 resolves to the GOAL-SPOT-FIRST-FLEET-AND-GATE-PROOF '20 verified cells' test, which passes on main; the ticket id stays pinned and a green harvest raises nothing.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

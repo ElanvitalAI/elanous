@@ -8,6 +8,7 @@ import { requestEls } from './client.js';
 import type { ElsResult } from './core.js';
 import { elsSocketPath } from './protocol.js';
 import { subscribeEls } from './subscribe-client.js';
+import { runDeviceFanoutSeries } from './fanout-series.js';
 import { DeviceFanoutError, runDeviceFanout, stripScreenHeader, driveQueue, fillSlots, FANOUT_DEFAULT_PREFIX, gatherRows, isTerminal, launchItem, loadRecord, newRunId, observe, parseDuration, parseOver, planFanout, saveRecord, waitAll, type FanoutRecord, type LaunchFn, type ListedPane } from './fanout.js';
 
 export interface FanoutCliDeps {
@@ -26,28 +27,41 @@ export function registerFanoutCommands(side: Command, deps: FanoutCliDeps): void
   const readText = (path: string): string | undefined => { try { return readFileSync(path, 'utf8'); } catch { return undefined; } };
   side.command('fanout')
     .description('Open one tab per item in a workspace («<prefix>·<i>»), each running the command with {item} (shell-quoted) and {i}; --max K queues the rest until earlier tabs exit. Prints the run record (runId) for `els gather`')
-    .option('--tag <selector>', 'world ledger device tags, e.g. role:els — "count open tabs" or "count panes"; returns one run-linked result card')
+    .option('--tag <selector>', 'world ledger device tags, e.g. "os:windows health:ready role:els" — "count open tabs" or "count panes"; returns one run-linked result card')
+    .option('--group <name>', 'run an authorized count on a company group from <state>/graphs/policies/rtcu-company.yaml')
+    .option('--repeat <N>', 'with --tag: consecutive runs; stop on failure or a changed device roster')
     .option('--ws <workspace>', 'workspace (created if missing)')
     .option('--over <file|N>', 'items: a file (one per line) or a count N (1..N)')
     .option('--name <prefix>', 'tab name prefix', FANOUT_DEFAULT_PREFIX)
     .option('--max <K>', 'at most K tabs running at once')
     .option('--cwd <folder>', 'tab working directory (default: this folder)')
     .argument('<command...>', 'command after -- with {item} {i}')
-    .action(async (command: string[], opts: { tag?: string; ws?: string; over?: string; name: string; max?: string; cwd?: string }) => {
-      if (opts.tag !== undefined) {
+    .action(async (command: string[], opts: { tag?: string; group?: string; repeat?: string; ws?: string; over?: string; name: string; max?: string; cwd?: string }) => {
+      if (opts.group !== undefined && (opts.tag !== undefined || opts.repeat !== undefined)) {
+        deps.emit({ exitCode: 2, message: 'els fanout: --group cannot be combined with --tag or --repeat' });
+        return;
+      }
+      if (opts.tag !== undefined || opts.group !== undefined) {
         if ([opts.ws, opts.over, opts.cwd, opts.max].some(value => value !== undefined) || opts.name !== FANOUT_DEFAULT_PREFIX) {
-          deps.emit({ exitCode: 2, message: 'els fanout: --tag cannot be combined with tab options' });
+          deps.emit({ exitCode: 2, message: 'els fanout: --tag or --group cannot be combined with tab options' });
           return;
         }
         try {
-          const card = await runDeviceFanout(deps.stateRoot(), opts.tag, command.join(' '));
+          if (opts.tag !== undefined && opts.repeat !== undefined) {
+            const series = await runDeviceFanoutSeries(deps.stateRoot(), opts.tag, command.join(' '), opts.repeat);
+            deps.emit({ exitCode: series.status === 'complete' ? 0 : 1, message: JSON.stringify(series) });
+            return;
+          }
+          const target = opts.group !== undefined ? { group: opts.group } : opts.tag!;
+          const card = await runDeviceFanout(deps.stateRoot(), target, command.join(' '));
           deps.emit({ exitCode: card.receipts.some(row => row.reason) ? 1 : 0, message: JSON.stringify(card) });
         } catch (error) {
           deps.emit({ exitCode: 2, message: error instanceof DeviceFanoutError ? error.message : 'device fanout failed' });
         }
         return;
       }
-      if (!opts.ws) { deps.emit({ exitCode: 2, message: 'els fanout: --ws or --tag required' }); return; }
+      if (opts.repeat !== undefined) { deps.emit({ exitCode: 2, message: 'els fanout: --repeat requires --tag' }); return; }
+      if (!opts.ws) { deps.emit({ exitCode: 2, message: 'els fanout: --ws, --tag or --group required' }); return; }
       const over = parseOver(opts.over ?? '1', readText);
       if (!over.ok) { deps.emit({ exitCode: 2, message: over.message }); return; }
       const max = opts.max === undefined ? undefined : Number(opts.max);

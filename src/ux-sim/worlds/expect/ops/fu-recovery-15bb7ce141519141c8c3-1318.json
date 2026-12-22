@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FU-RECOVERY-15BB7CE141519141C8C3-1318": {
+      "expect": "green",
+      "reason": "Loop retries preserve tried hosts and an open repair PR stays under observation.",
+      "greenSince": "2026-12-22 FU-RECOVERY-15BB7CE141519141C8C3-1318"
+    }
+  }
+}

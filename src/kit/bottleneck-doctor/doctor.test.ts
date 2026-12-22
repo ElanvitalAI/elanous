@@ -6,6 +6,7 @@ import { decide, draft, MINUTE, type Facts } from './index.js';
 import { cycle, doctorHome, verify, type Episode, type Ports } from './cycle.js';
 import { livePorts, loadDoctor, observe } from './live.js';
 import { loadElanLedgerPolicy, readRx, sweepRx } from '../elan-ledger/index.js';
+import { organId } from '../../loop-agent/organ-id.js';
 
 const config = loadDoctor();
 const now = Date.parse('2026-12-07T00:36:00Z');
@@ -107,7 +108,7 @@ test('the COS ledger can appear mid-episode without moving an existing commitmen
       issued_by: 'BOTTLENECK-DOCTOR', owner: 'DSP', state: 'open', reminders: 0,
       verify: 'kpi:idle_with_work==0', history: [{ event: 'open', to: 'DSP' }],
       // ELAN-V2 RX-LEDGER: the same line is one kit/elan-ledger Rx
-      kind: 'rx', elan: 'BOTTLENECK-DOCTOR', kpi: 'idle_with_work', actor: 'DSP', status: 'open', step: 0,
+      kind: 'rx', elan: organId('BOTTLENECK-DOCTOR'), kpi: 'idle_with_work', actor: 'DSP', status: 'open', step: 0,
     });
     expect(readRx(path).map(r => [r.actor, r.kpi, r.status, r.succession.at(-1)])).toEqual([['DSP', 'idle_with_work', 'open', 'DIRECTOR']]);
     expect(sweepRx(readRx(path), new Date(at + 60_000), k => (k === 'idle_with_work' ? 0 : null), loadElanLedgerPolicy()).map(x => x.to)).toEqual(['verified']);
@@ -206,7 +207,7 @@ test('receiver tick age outranks review load after main, and missing ticks raise
     const judgePath = writeTick(judge.tick, 180);
     const stalled = await read();
     expect(draft(pick(stalled).candidates[0], now, config.policy)).toMatchObject({
-      stage: 'judge', metric, cause_key: metric, owner: 'JUDGE-BUTLER', due_at: '2026-12-07T01:06:00.000Z',
+      stage: 'judge', metric, cause_key: metric, owner: config.owners[judge.liaison!]!, due_at: '2026-12-07T01:06:00.000Z',
       action: expect.stringContaining('tick-progress'), verify: 'organ_stalled:JUDGE-BUTLER<=90',
     });
     expect(pick({ ...stalled, metrics: { ...stalled.metrics, main_red_not_car: 4 } }).candidates[0]?.metric).toBe('main_red_not_car');

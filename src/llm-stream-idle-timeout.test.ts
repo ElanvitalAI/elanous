@@ -24,13 +24,14 @@ function providerForTimeout(retryEvents: LLMStreamEvent[] | null): {
     async *chat() { yield 'unused'; },
     streamChat(_messages, opts) {
       calls++;
-      if (opts.signal) signals.push(opts.signal);
+      if (opts?.signal) signals.push(opts.signal);
       if (calls > 1 && retryEvents !== null) {
         return (async function* () { yield* retryEvents; })();
       }
       let first = true;
       const iterator: AsyncGenerator<LLMStreamEvent, void, unknown> = {
         [Symbol.asyncIterator]() { return this; },
+        async [Symbol.asyncDispose]() { await this.return(); },
         async next() {
           if (first) {
             first = false;
@@ -259,6 +260,7 @@ describe('LLM stream idle timeout recovery', () => {
         let first = true;
         return {
           [Symbol.asyncIterator]() { return this; },
+          async [Symbol.asyncDispose]() { await this.return(); },
           async next() {
             if (first) {
               first = false;
@@ -268,7 +270,7 @@ describe('LLM stream idle timeout recovery', () => {
           },
           async return() { return { done: true, value: undefined }; },
           async throw(error?: unknown) { throw error; },
-        } as AsyncGenerator<LLMStreamEvent, void, unknown>;
+        } satisfies AsyncGenerator<LLMStreamEvent, void, unknown>;
       },
     };
     const log = spyOn(debug, 'log').mockImplementation((category, event) => {

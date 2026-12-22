@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVIEWER-SWAP-BLAMES-ITS-OWN-FAILURES": {
+      "expect": "green",
+      "greenSince": "REVIEWER-SWAP-BLAMES-ITS-OWN-FAILURES",
+      "reason": "Refusals for a moved head and failed runs take no reviewer out; overload answers do, never the last working one, and a swap after which nothing starts ends after ten minutes."
+    }
+  }
+}

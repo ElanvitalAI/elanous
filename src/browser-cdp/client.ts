@@ -16,6 +16,8 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join as joinPath } from 'node:path';
+import { terminateGraceMs } from '../shell-primitive/terminate-tree.js';
+import { sweepAbandonedProfiles } from './abandoned-profiles.js';
 
 export class CdpUnavailable extends Error {
   constructor(public readonly reason: 'no-chrome-binary' | 'spawn-failed' | 'connect-failed' | string) {
@@ -389,6 +391,7 @@ export async function createCdpClient(
   const port = opts.port ?? 9222;
   const headless = opts.headless ?? false;
 
+  sweepAbandonedProfiles(tmpdir());
   // Use a unique profile dir so multiple CDP clients don't collide.
   const profileDir = mkdtempSync(joinPath(tmpdir(), 'elanous-cdp-'));
 
@@ -435,6 +438,12 @@ export async function createCdpClient(
   const onClose = () => {
     try { child.kill('SIGTERM'); } catch { /* ignore */ }
     rmSync(profileDir, { recursive: true, force: true });
+    // CDP-IDLE-CLOSE — a stuck Chrome ignores SIGTERM (12-22 msb1), keeps its renderers on the CPU and writes its profile back.
+    const force = setTimeout(() => {
+      if (child.exitCode === null && child.signalCode === null) { try { child.kill('SIGKILL'); } catch { /* gone */ } }
+      rmSync(profileDir, { recursive: true, force: true });
+    }, terminateGraceMs());
+    child.once?.('exit', () => { clearTimeout(force); rmSync(profileDir, { recursive: true, force: true }); });
   };
   try {
     return await buildClientFromTransport(transport, {

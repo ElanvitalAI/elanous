@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CRED-RENEW-DAILY-REPORT-PROOF": {
+      "expect": "green",
+      "reason": "Real cred renew status parser with synthetic metadata and receipts: UTC daily count and old pending receipt; no secret reads. Mutation: remove renew command registration; scene becomes RED. Process lifecycle edges setsid, double-fork, sync-busy, reaper, windows, inherited-fd: n/a (no child processes).",
+      "greenSince": "2026-12-22"
+    },
+    "supervisors/GOAL-CRED-RENEW-DAILY-REPORT-PROOF-STALE": {
+      "expect": "green",
+      "reason": "Real cred renew status parser with synthetic metadata and receipts: stale expiry receipt excluded. Mutation: remove renew command registration; scene becomes RED. Process lifecycle edges setsid, double-fork, sync-busy, reaper, windows, inherited-fd: n/a (no child processes).",
+      "greenSince": "2026-12-22"
+    },
+    "supervisors/GOAL-CRED-RENEW-DAILY-REPORT-PROOF-EMPTY": {
+      "expect": "green",
+      "reason": "Real cred renew status parser with synthetic metadata and receipts: empty vault returns an empty report. Mutation: remove renew command registration; scene becomes RED. Process lifecycle edges setsid, double-fork, sync-busy, reaper, windows, inherited-fd: n/a (no child processes).",
+      "greenSince": "2026-12-22"
+    },
+    "supervisors/GOAL-CRED-RENEW-DAILY-REPORT-PROOF-CORRUPT": {
+      "expect": "green",
+      "reason": "Real cred renew status parser with synthetic metadata and receipts: corrupt receipt fails closed without leaking content. Mutation: remove renew command registration; scene becomes RED. Process lifecycle edges setsid, double-fork, sync-busy, reaper, windows, inherited-fd: n/a (no child processes).",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

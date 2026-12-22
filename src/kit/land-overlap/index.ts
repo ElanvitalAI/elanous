@@ -5,7 +5,7 @@ import { policiesDir, opsNumber } from '../ops-values/reader.js';
 import { reverseImportAffectedRoots, loadScanCache, saveScanCache, type FileScan } from '../../self-implement/pwa-import-graph.js';
 
 type Git = (args: readonly string[], opts?: { input: string }) => { status: number | null; stdout: string };
-type Side = { files: readonly string[]; head?: string };
+type Side = { files: readonly string[]; head?: string; roots?: readonly string[] };
 const yaml = (file: string) => parse(readFileSync(join(policiesDir(), file), 'utf8'));
 const defaults = yaml('land-overlap.yaml');
 const scopes: Record<string, string[]> = defaults.scopes;
@@ -35,8 +35,9 @@ function commonRoots(git: Git, a: Side, b: Side, left: string[], right: string[]
     }
   };
   overlay(b.head, ['src', 'scripts', 'test', ...right]);
-  for (const file of left) blobs.delete(file);
-  overlay(a.head, left);
+  const own = a.files.filter(source);
+  for (const file of own) blobs.delete(file);
+  overlay(a.head, own);
   if ([...left, ...right].some(p => !blobs.has(p))) return null;
   // Bound cold reads by the same byte budget as gate snapshots.
   const { cutSnapshotBatches } = require('../../../scripts/release-loop/gate-cut-snapshot.js') as typeof import('../../../scripts/release-loop/gate-cut-snapshot.js');
@@ -76,12 +77,12 @@ function commonRoots(git: Git, a: Side, b: Side, left: string[], right: string[]
 }
 let memory: Map<string, FileScan> | undefined;
 
-export function landOverlap(a: Side, b: Side, git?: Git, relevant: readonly string[] = []) {
-  const own = new Set(relevant.length ? a.files.filter(source) : a.files);
+export function landOverlap(a: Side, b: Side, git?: Git, relevant: readonly string[] = [], includeAllOwn = false) {
+  const own = new Set(relevant.length && !includeAllOwn ? a.files.filter(source) : a.files);
   const matches = (p: string, patterns: readonly string[]) => patterns.some(g => new Bun.Glob(g).match(p));
   const paths = b.files.filter(p => own.has(p) || matches(p, relevant));
   const ratchets = Object.keys(scopes).filter(id => [a, b].every(s => s.files.some(p => matches(p, scopes[id]!))));
-  const left = a.files.filter(source), right = b.files.filter(source);
+  const left = [...new Set([...a.files, ...(a.roots ?? [])])].filter(source), right = b.files.filter(source);
   let types: string[] | null = [];
   if (left.length && right.length && git) {
     try { types = commonRoots(git, a, b, left, right); } catch { types = null; }
@@ -92,7 +93,7 @@ export function landOverlap(a: Side, b: Side, git?: Git, relevant: readonly stri
   return { paths, types, ratchets, verdict, ownFiles: a.files, mainFiles: b.files } as const;
 }
 
-export function mainOverlap(git: Git, head: string, main: string, since?: string, relevant?: readonly string[]) {
+export function mainOverlap(git: Git, head: string, main: string, since?: string, relevant?: readonly string[], includeAllOwn = false) {
   try {
     if (!/^[a-f0-9]{40}$/.test(main)) main = read(git, ['rev-parse', '--verify', main + '^{commit}']).trim();
     const base = read(git, ['merge-base', main, head]).trim();
@@ -101,6 +102,15 @@ export function mainOverlap(git: Git, head: string, main: string, since?: string
       if (raw && !raw.endsWith('\0')) throw Error('Truncated diff');
       return raw.split('\0').filter(Boolean);
     };
-    return landOverlap({ head, files: diff(base, head) }, { head: main, files: diff(since ?? base, main) }, git, relevant);
+    const files = diff(base, head);
+    let roots: string[] = [];
+    if (includeAllOwn && relevant?.length) {
+      // Checks are roots too: a main edit to their imported inputs invalidates the receipt.
+      const tree = read(git, ['ls-tree', '-r', '--name-only', '-z', main]);
+      if (tree && !tree.endsWith('\0')) throw Error('Truncated tree');
+      const patterns = relevant.map(p => new Bun.Glob(p));
+      roots = tree.split('\0').filter(p => p && patterns.some(g => g.match(p)));
+    }
+    return landOverlap({ head, files, roots }, { head: main, files: diff(since ?? base, main) }, git, relevant, includeAllOwn);
   } catch { return null; }
 }

@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/GOAL-SUBAGENT-FLEET-AUTOPSY-ROW-PROOF": {
+      "expect": "green",
+      "reason": "Fleet failure writes an autopsy, retries once, and deduplicates repeated-signature lessons.",
+      "greenSince": "2026-12-21"
+    },
+    "elan-organ/SUBAGENT-AUTOPSY-WRITE-RETRY": {
+      "expect": "green",
+      "reason": "Fleet failure writes an autopsy, retries once, and deduplicates repeated-signature lessons.",
+      "greenSince": "2026-12-21"
+    },
+    "elan-organ/SUBAGENT-AUTOPSY-REPEATED-SIGNATURE": {
+      "expect": "green",
+      "reason": "Fleet failure writes an autopsy, retries once, and deduplicates repeated-signature lessons.",
+      "greenSince": "2026-12-21"
+    },
+    "elan-organ/SUBAGENT-AUTOPSY-WRITE-EXHAUSTED": {
+      "expect": "green",
+      "reason": "Fleet failure writes an autopsy, retries once, and deduplicates repeated-signature lessons.",
+      "greenSince": "2026-12-21"
+    },
+    "elan-organ/SUBAGENT-AUTOPSY-RELAY-REJECTION": {
+      "expect": "green",
+      "reason": "Relay failures preserve active runner autopsy facts and write one row per fleet job.",
+      "greenSince": "2026-12-22"
+    },
+    "elan-organ/SUBAGENT-AUTOPSY-RELAY-HANDOFF": {
+      "expect": "green",
+      "reason": "Relay failures preserve active runner autopsy facts and write one row per fleet job.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

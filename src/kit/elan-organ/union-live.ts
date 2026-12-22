@@ -1,3 +1,4 @@
+import { unionCard } from './union-card.js';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import rawPolicy from '../../../graphs/policies/union-live.yaml';
@@ -8,7 +9,6 @@ import { runMapReduceMap, type MapReducePorts } from '../../worker/map-reduce.js
 import { HostOfflineError } from '../../worker/subagent-scale-out.js';
 import { appendReceiptRow } from '../receipt/index.js';
 
-const goal = 'M5-UNION-LIVE-RUN-5X2';
 // Each command child reports its own process and machine after its check passes.
 // No test output, host names or environment variables go into the receipt.
 const command = `
@@ -21,15 +21,21 @@ const host = createHash('sha256').update(hostname().toLowerCase().split('.')[0])
 console.log([run, check, host, process.pid].join('|'));
 `;
 
-export async function runUnionVerification(root: string, ports: MapReducePorts, runId: string = randomUUID()) {
-  const policy = rawPolicy as { checks: string[]; min_members: number; min_hosts: number; test_timeout_ms: number };
-  const checks = [...new Set<string>(policy.checks)];
+export async function runUnionVerification(root: string, ports: MapReducePorts, runId: string = randomUUID(), profile?: string) {
+  const profiles = rawPolicy.profiles as Record<string, { goal: string; min_members: number; min_hosts: number; copies: number }>;
+  const selected = profile ? profiles[profile] : undefined;
+  if (profile && !selected) throw Error(`Unknown union verification profile: ${profile}`);
+  const policy = { ...rawPolicy, ...selected };
+  const goal = selected?.goal ?? 'M5-UNION-LIVE-RUN-5X2';
+  const copies = selected ? Math.min(10, Math.max(1, Math.trunc(selected.copies) || 1)) : 1;
+  const checks = Array.from({ length: copies }, () => [...new Set<string>(policy.checks)]).flat();
   const minimum = (n: number, floor: number) => Number.isSafeInteger(n) ? Math.max(floor, n) : floor;
   const membersRequired = minimum(policy.min_members, 5); // M5 contract floor
   const hostsRequired = minimum(policy.min_hosts, 2); // M5 contract floor
   const failures = new Set<string>();
   const lessons = new Set<string>();
   const offline = new Set<string>();
+  const dispatched = new Map<string, number>();
   function failure(key: string) {
     if (failures.has(key)) lessons.add(key);
     failures.add(key);
@@ -42,7 +48,13 @@ export async function runUnionVerification(root: string, ports: MapReducePorts, 
       ...ports,
       // Reserve one local member. Send the rest through the live overflow door.
       localCeiling: Math.min(ports.localCeiling, 1),
-      hosts: () => ports.hosts().filter(h => !offline.has(h.name)),
+      hosts: () => {
+        const available = ports.hosts().filter(h => !offline.has(h.name));
+        if (!selected) return available;
+        const ready = available.filter(h => h.online && h.freeSlots > 0);
+        const least = Math.min(...ready.map(h => dispatched.get(h.name) ?? 0));
+        return ready.filter(h => (dispatched.get(h.name) ?? 0) === least);
+      },
       async runLocal(env, signal) {
         try {
           const result = await ports.runLocal(env, signal);
@@ -54,6 +66,7 @@ export async function runUnionVerification(root: string, ports: MapReducePorts, 
         }
       },
       async runRemote(env, host, ...args) {
+        dispatched.set(host, (dispatched.get(host) ?? 0) + 1);
         try {
           const result = await ports.runRemote(env, host, ...args);
           if (!result.ok) failure(env.argv!.at(-1)!);
@@ -102,8 +115,28 @@ export async function runUnionVerification(root: string, ports: MapReducePorts, 
   return { ...summary, ok: true };
 }
 
+export { runUnionImplementation } from './union-impl.js';
+
+export async function runUnionCli(args: string[], root: string, output: {
+  tty: boolean; write: (text: string) => void;
+}, ports?: MapReducePorts) {
+  const { parseArgs } = await import('node:util');
+  const { values } = parseArgs({ args, options: { card: { type: 'boolean' }, json: { type: 'boolean' }, cell: { type: 'string' }, goal: { type: 'string' }, 'dry-run': { type: 'boolean' }, slices: { type: 'string' }, 'verification-profile': { type: 'string' } } });
+  if (values.card && values.json) throw Error('Choose either --card or --json');
+  if (values['verification-profile'] && values.cell) throw Error('--verification-profile cannot be combined with --cell');
+  if ((values['dry-run'] || values.slices) && !values.cell) throw Error('--dry-run and --slices require --cell');
+  if (values.goal && !values.cell) throw Error('--goal requires --cell');
+  const result = values.cell
+    ? await (await import('./union-impl-live.js')).liveUnionImplementation(root, values.cell,
+      values.goal ? await Bun.file(values.goal).text() : undefined, process.cwd(),
+      { dryRun: values['dry-run'], units: values.slices ? JSON.parse(await Bun.file(values.slices).text()) : undefined })
+    : await runUnionVerification(root, ports ?? await liveMapReducePorts(), undefined, values['verification-profile']);
+  output.write(values.card || (output.tty && !values.json) ? unionCard(result) : JSON.stringify(result));
+  return result.ok ? 0 : 1;
+}
+
 if (import.meta.main) {
-  const result = await runUnionVerification(effectiveInstanceRoot(), await liveMapReducePorts());
-  console.log(JSON.stringify(result));
-  if (!result.ok) process.exitCode = 1;
+  process.exitCode = await runUnionCli(process.argv.slice(2), effectiveInstanceRoot(), {
+    tty: !!process.stdout.isTTY, write: text => console.log(text),
+  });
 }

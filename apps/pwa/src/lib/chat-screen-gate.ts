@@ -223,3 +223,14 @@ export function createScreenChatGate(deps: ScreenGateDeps) {
 }
 
 export type ScreenChatGate = ReturnType<typeof createScreenChatGate>;
+
+/** Route a completed dictation through the same consent gate as Send. Existing drafts stay drafts. */
+export async function submitDictatedScreenTask(
+  gate: ScreenChatGate | undefined, transcript: string, draft: string,
+): Promise<boolean> {
+  if (!gate || draft.trim()) return false;
+  // Classify at the live gate: wake-addressed speech has no typed :screen prefix.
+  const result = await gate.submit({ text: transcript, via: 'voice' });
+  // Keep the words editable when the gate could not accept them.
+  return result.state === 'card' || result.state === 'stopped';
+}

@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-BROWSER-ACCESSIBILITY-TREE-FALLBACK-PROOF": {
+      "expect": "green",
+      "reason": "Image-only gallery completes through snapshot, key action and visual verification; rich and scoped reads avoid capture.",
+      "greenSince": "2026-12-22"
+    },
+    "supervisors/BROWSER-ACCESSIBILITY-TREE-FALLBACK-empty-tree": {
+      "expect": "green",
+      "reason": "Empty AX tree still supplies visual context and completes the gallery task.",
+      "greenSince": "2026-12-22"
+    },
+    "supervisors/BROWSER-ACCESSIBILITY-TREE-FALLBACK-empty-frame": {
+      "expect": "green",
+      "reason": "Empty screenshot fails explicitly without a fabricated successful observation.",
+      "greenSince": "2026-12-22"
+    },
+    "supervisors/BROWSER-ACCESSIBILITY-TREE-FALLBACK-handoff": {
+      "expect": "green",
+      "reason": "Handoff during capture rejects late pixels and returns no image.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

@@ -74,7 +74,7 @@ export async function spotBrain(request: Request, deps: GrantRelayDeps,
       finish(true);
       return Response.json(result, { headers: { 'cache-control': 'no-store' } });
     }
-    if (!spot) throw Error();
+    if (!spot || typeof body.capsule !== 'string') throw Error();
     const url = new URL(BRAIN_RELAY_PATH, spot.url());
     if (!/^https?:$/.test(url.protocol) || !tailnetAddress(url.hostname.replace(/^\[|\]$/g, ''))) throw Error();
     const key = await spot.token();
@@ -82,11 +82,13 @@ export async function spotBrain(request: Request, deps: GrantRelayDeps,
     const capsule = (body.capsule.startsWith(REVIEW_RELAY_CAPSULE_PREFIX) ? REVIEW_RELAY_CAPSULE_PREFIX : 'spot-') + sha256(JSON.stringify([id, child, body.capsule]));
     long?.();
     const signal = AbortSignal.any([request.signal, AbortSignal.timeout(p.timeoutMs)]);
-    const response = await (spot.send ?? fetch)(new Request(url, {
+    const ask = new Request(url, {
       method: 'POST', redirect: 'error', signal,
       headers: { authorization: 'Bearer ' + key, 'content-type': 'application/json' },
       body: JSON.stringify({ ...body, capsule }),
-    }));
+    });
+    // Bun's own clock ends a silent turn at 360 s; the policy's limit is the signal above.
+    const response = await (spot.send ? spot.send(ask) : fetch(ask, { timeout: false } as RequestInit));
     if (!response.ok || !response.body || !response.headers.get('content-type')?.includes('ndjson')) {
       await response.body?.cancel();
       throw Error();

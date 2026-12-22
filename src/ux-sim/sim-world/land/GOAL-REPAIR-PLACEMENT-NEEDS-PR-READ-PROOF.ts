@@ -259,6 +259,8 @@ export async function ownerScene(root: string) {
     reviewHoldPolicy: () => hold, callLLM: null, reviewTriagePolicy: () => loadReviewTriagePolicy(),
     repairOwner: {
       ...live,
+      // four PRs must launch in one run here; the shipped cap is proven in supervisors/REPAIR-PATH-UNIVERSE-REALPATH
+      policy: () => ({ ...opolicy, perTickMax: 5 }),
       cellStatus: id => (/^SIM-PLACE-/u.test(id) ? 'yellow' : null),
       // the live door opens <dir>/batch.log, then the detached `eln fleet batch --json` writes its result there — the scene runs the
       // same batch door in-process and writes its JSON (behind a stderr line, as the 12-16 logs) when it ends

@@ -1,0 +1,9 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: GOAL-CAPSULE-HARVEST-OUTCOME-ROW-PROOF
+    module: src/ux-sim/sim-world/fleet/GOAL-CAPSULE-HARVEST-OUTCOME-ROW-PROOF.ts
+  - id: CAPSULE-HARVEST-HOST-LOST
+    module: src/ux-sim/sim-world/fleet/GOAL-CAPSULE-HARVEST-OUTCOME-ROW-PROOF.ts
+  - id: CAPSULE-PLACEMENT-VERIFIED-RACE
+    module: src/ux-sim/sim-world/fleet/GOAL-CAPSULE-HARVEST-OUTCOME-ROW-PROOF.ts

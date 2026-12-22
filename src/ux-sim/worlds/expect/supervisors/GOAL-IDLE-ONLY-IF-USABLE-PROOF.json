@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-IDLE-ONLY-IF-USABLE-PROOF": {
+      "expect": "green",
+      "reason": "12-22 12:59: a request for four machines was refused because one idle fixed host existed. A host with no open body door, or one passed over for a whole council period, holds back nothing; a usable one holds back one machine. Counting every idle host again makes this scene RED.",
+      "greenSince": "2026-12-22 IDLE-ONLY-IF-USABLE"
+    }
+  }
+}

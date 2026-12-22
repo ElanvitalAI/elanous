@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-CEO-NOTIFY-NOISE-FLOOR-V2-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-CEO-NOTIFY-NOISE-FLOOR-V2-PROOF.ts }
+  - { id: GOAL-CEO-NOTIFY-NOISE-FLOOR-V2-GUARD, module: src/ux-sim/sim-world/supervisors/GOAL-CEO-NOTIFY-NOISE-FLOOR-V2-PROOF.ts }

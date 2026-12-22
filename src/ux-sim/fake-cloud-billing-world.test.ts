@@ -312,9 +312,12 @@ describe('fake-cloud-billing-world', () => {
 
   test('network and process boundaries throw when injected and remain unused during all simulated paths', async () => {
     await withSimClock(EPOCH, (clock) => {
-      const fetchGuard = spyOn(globalThis, 'fetch').mockImplementation(() => {
+      const denyNetwork = (): never => {
         throw new Error('external network call forbidden in simulation');
-      });
+      };
+      const fetchGuard = spyOn(globalThis, 'fetch').mockImplementation(
+        Object.assign(denyNetwork, { preconnect: denyNetwork }),
+      );
       const processGuard = spyOn(Bun, 'spawn').mockImplementation(() => {
         throw new Error('external process call forbidden in simulation');
       });

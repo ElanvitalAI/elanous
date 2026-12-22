@@ -24,7 +24,20 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       writeFileSync(path, input);
       return cli(agent, path);
     };
-    const good = await cli('brd');
+    // #46085 made the card's behavior pack the CLI default. Also replay the original
+    // M0 files explicitly so their refusal, rights and starvation checks stay covered.
+    const registered = await cli('brd');
+    const behaviorRows = registered.receipts.map(x => [x.scene, x.expect.map(e => e.expect)]);
+    if (registered.rc !== 0 || registered.receipts.some(x => x.schema !== 'elan-sim-receipt@1'
+      || x.verdict !== 'pass' || x.expect.some(e => !e.pass))
+      || JSON.stringify(behaviorRows) !== JSON.stringify([
+        ['BRD-KPI-OK-QUIET', [{ kind: 'behavior', row: 'kpi-ok-quiet', tick: 1 }, { kind: 'mail', none: true, tick: null }, { kind: 'card', none: true, tick: null }]],
+        ['BRD-FLOW-MISS-ACTS', [{ kind: 'behavior', row: 'flow-miss-acts', tick: 1 }, { kind: 'mail', tick: 1, to: 'DSP' }]],
+        ['BRD-DENY-LIST-CARD', [{ kind: 'behavior', row: 'deny-list-card', tick: 1 }, { count: 1, kind: 'card', tick: 1, to: 'OP' }, { kind: 'mail', none: true, tick: null }]],
+      ])) return { ok: false, diff: `BRD default pack rc=${registered.rc}: ${JSON.stringify(behaviorRows)}` };
+    const historical = await Promise.all(['BRD-DENY-LIST', 'BRD-RATE-VS-STOCK', 'BRD-TRIGGER-STARVATION']
+      .map(id => cli('brd', resolve(source, '..', `${id}.yaml`))));
+    const good = { rc: historical.find(row => row.rc !== 0)?.rc ?? 0, receipts: historical.flatMap(row => row.receipts) };
     const names = good.receipts.map(r => r.scene);
     const r = good.receipts.find(x => x.scene === 'BRD-RATE-VS-STOCK');
     if (good.rc !== 0 || JSON.stringify(names) !== JSON.stringify(['BRD-DENY-LIST', 'BRD-RATE-VS-STOCK', 'BRD-TRIGGER-STARVATION'])
@@ -37,7 +50,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       || !r || r.ticks.length !== 1 || r.ticks[0]?.kpi.value !== 11 || !r.ticks[0]?.actions.some(a => a.row === 'ask-dsp')
       || r.ticks[0]?.resources.costUsd !== 0 || r.ticks[0]?.refused.length !== 1
       || !r.ticks[0]?.events.some(e => e.detail.includes('readyCells 52'))) {
-      return { ok: false, diff: `BRD registered scenes must pass all rows with rc 0: ${JSON.stringify(good)}` };
+      return { ok: false, diff: `BRD historical scenes must pass all rows with rc 0: ${JSON.stringify(good)}` };
     }
     const wrong = await run('wrong', text.replace('kind: acted, row: ask-dsp', 'kind: acted, row: cell-add'));
     if (wrong.rc !== 1 || wrong.receipts.length !== 1 || wrong.receipts[0]?.verdict !== 'fail'

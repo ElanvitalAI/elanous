@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-AUTH-RELOGIN-LOST-REPLY-PROOF": {
+      "expect": "green",
+      "reason": "A lost or timed-out bridge reply keeps its numbered attempt until a passing check or its expiry, also across processes. A late reply cannot end a newer attempt, and the daily cap still hands off to a person.",
+      "greenSince": "2026-12-22 AUTH-RELOGIN-LOST-REPLY"
+    }
+  }
+}

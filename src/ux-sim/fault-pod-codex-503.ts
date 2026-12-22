@@ -23,6 +23,7 @@ import { PROVIDERS, streamLLMWithTools } from '../llm.js';
 import { CODEX_OWNER_MIRROR_RELATIVE_PATH } from '../oauth/codex-owner-mirror.js';
 import { ZAI_CODING_PLAN_URL } from '../llm/zai-coding-plan.js';
 import { DEFAULT_FALLBACK_CHAIN, type FallbackStep } from '../oauth/fallback-chain.js';
+import { getElanousConfigDirOverride, resetElanousConfigDir, setElanousConfigDir } from '../elanous-config-dir.js';
 import { setUserConfigOverlay } from '../user-config.js';
 import { testFakeLlmProvider } from './fake-llm.js';
 
@@ -122,6 +123,7 @@ export async function simPodCodex503(scenario: PodCodex503Scenario = podCodex503
   const scripted = POD_CODEX_503_FAULT_RESPONSES[fault];
   const chain: readonly FallbackStep[] = [...DEFAULT_FALLBACK_CHAIN];
   const savedEnv = { ...process.env };
+  const savedConfigDirOverride = getElanousConfigDirOverride();
   const savedGrok = PROVIDERS.grok;
   const savedFetch = globalThis.fetch;
   const savedLog = debug.log;
@@ -132,14 +134,18 @@ export async function simPodCodex503(scenario: PodCodex503Scenario = podCodex503
   try {
     process.env.HOME = home;
     process.env.XDG_CONFIG_HOME = join(home, '.config');
-    process.env.CODEX_HOME = join(home, '.codex');
+    delete process.env.CODEX_HOME;
     // zai 한도 원장·quota 신호(quotaSignalDir)가 운영 ~/.elanous/budget 이 아니라 임시 뿌리로 간다.
-    process.env.ELANOUS_STATE_DIR = join(home, 'state');
+    const stateDir = join(home, 'state');
+    process.env.ELANOUS_STATE_DIR = stateDir;
+    setElanousConfigDir(stateDir);
     // Production Codex now reads a refresh-less owner mirror before HTTP. Supply a synthetic,
     // isolated mirror so this device reaches its injected 503/401 boundary rather than failing
     // early with missing-file. Source: readCodexOwnerAccessMirror rejects expiry within 120s;
     // this synthetic token remains valid for 3,600s so the synchronous simulation cannot expire mid-run.
-    const ownerMirrorPath = join(process.env.ELANOUS_STATE_DIR, CODEX_OWNER_MIRROR_RELATIVE_PATH);
+    const ownerMirrorPath = join(stateDir, CODEX_OWNER_MIRROR_RELATIVE_PATH);
+    process.env.ELANOUS_REMOTE_CODEX_ACCESS_ONLY = '1';
+    process.env.ELANOUS_REMOTE_CODEX_MIRROR_PATH = ownerMirrorPath;
     mkdirSync(dirname(ownerMirrorPath), { recursive: true });
     const expirySeconds = Math.floor(Date.now() / 1000) + 3600;
     const accessToken = `header.${Buffer.from(JSON.stringify({ exp: expirySeconds })).toString('base64url')}.signature`;
@@ -149,6 +155,9 @@ export async function simPodCodex503(scenario: PodCodex503Scenario = podCodex503
     }), { mode: 0o600 });
     // Fake LLM은 기본 test universe 안전장치다. 이 sim은 가짜 HTTP 경계에서만 production retry를 검증한다.
     process.env.ELANOUS_LLM_MODE = 'real';
+    process.env.ELANOUS_SUBSTRATE = 'pod';
+    process.env.ELANOUS_REMOTE_CODEX_ACCESS_ONLY = '1';
+    process.env.ELANOUS_REMOTE_CODEX_MIRROR_PATH = ownerMirrorPath;
     for (const key of ISOLATED_LLM_ENV_KEYS) delete process.env[key];
     if (scenario.zaiCredentialAvailable) process.env.ZAI_API_KEY = 'fake-zai-test-only';
     // 키 캐시 파일(os.homedir() 기준 · HOME 을 안 따른다)을 끄고 이미 기억된 값도 비운다 —
@@ -234,6 +243,8 @@ export async function simPodCodex503(scenario: PodCodex503Scenario = podCodex503
     globalThis.fetch = savedFetch;
     PROVIDERS.grok = savedGrok!;
     setUserConfigOverlay(null);
+    if (savedConfigDirOverride !== undefined) setElanousConfigDir(savedConfigDirOverride);
+    else resetElanousConfigDir();
     for (const key of Object.keys(process.env)) {
       if (!(key in savedEnv)) delete process.env[key];
     }

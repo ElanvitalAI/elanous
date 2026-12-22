@@ -250,8 +250,32 @@ interface DeviceReader {
   read: (hand: DeviceHand, instruction: string) => Promise<unknown>;
 }
 
+type DeviceTarget = string | { group: string };
+
+// The state owner grants access. A group name is a lookup key, never a selector or path.
+function resolveDeviceScope(root: string, target: DeviceTarget, metric: string, parse: (text: string) => unknown) {
+  let text: string;
+  try {
+    text = readFileSync(join(root, 'graphs', 'policies', 'rtcu-company.yaml'), 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT' && typeof target === 'string') return { selector: target };
+    throw new DeviceFanoutError('Company policy unavailable');
+  }
+  if (typeof target === 'string') throw new DeviceFanoutError('Company policy requires --group');
+  const { group } = target;
+  const policy = parse(text) as { groups?: Record<string, { selector?: unknown; hosts?: unknown; metrics?: unknown }> };
+  const rule = group.trim() && policy?.groups && Object.hasOwn(policy.groups, group) ? policy.groups[group] : undefined;
+  if (!rule || typeof rule.selector !== 'string' || !Array.isArray(rule.hosts)
+    || !rule.hosts.length || !rule.hosts.every(h => typeof h === 'string' && h.trim())
+    || !Array.isArray(rule.metrics) || !rule.metrics.every(m => m === 'tabs' || m === 'panes')
+    || !rule.metrics.includes(metric)) {
+    throw new DeviceFanoutError('Company group or operation not authorized');
+  }
+  return { selector: rule.selector, group, hosts: new Set<string>(rule.hosts.map(h => h.toLowerCase())) };
+}
+
 /** Compile a sentence to a read-only API operation. Never forward raw text to a shell or screen. */
-export async function runDeviceFanout(stateRoot: string, selector: string, sentence: string, reader?: DeviceReader) {
+export async function runDeviceFanout(stateRoot: string, target: DeviceTarget, sentence: string, reader?: DeviceReader) {
   const { parse } = await import('yaml');
   const policy = parse(readFileSync(join(import.meta.dir, '../../graphs/policies/rtcu-fanout.yaml'), 'utf8')) as {
     list_path: string; tabs: string[]; panes: string[];
@@ -261,8 +285,13 @@ export async function runDeviceFanout(stateRoot: string, selector: string, sente
   if (!metric) throw new DeviceFanoutError('Only ELS counts are supported before RTCU-NATIVE-SCREEN-LEDGER');
   const { loadHostTagSchema, parseSelector, tagError, matchesSelector } = await import('../kit/resource-facts/host-tags.js');
   const schema = loadHostTagSchema();
-  const terms = parseSelector(selector);
-  if (!terms.length || terms.flat().some(tag => tagError(tag, schema))) throw new DeviceFanoutError('Expected world ledger tags');
+  const scope = resolveDeviceScope(stateRoot, target, metric, parse);
+  const terms = parseSelector(scope.selector);
+  // Health is a guardian-owned row field, separate from writable tag axes.
+  const invalid = terms.flat().some(tag => tag.startsWith('health:')
+    ? !schema.health.includes(tag.slice('health:'.length))
+    : tagError(tag, schema) !== null);
+  if (!terms.length || invalid) throw new DeviceFanoutError('Expected world ledger tags');
   const { deriveHostsFromWorldLedger, readWorldFactsForEls, fetchHostJson } = await import('./hosts.js');
   const facts = readWorldFactsForEls({ stateRoot });
   if (!facts) throw new DeviceFanoutError('World ledger unavailable');
@@ -284,6 +313,9 @@ export async function runDeviceFanout(stateRoot: string, selector: string, sente
       host, tags, state, registryHealth: registryHealth ?? '',
     }, selected, schema)) continue;
     const key = host.toLowerCase();
+    if (scope.hosts && !scope.hosts.has(key)) {
+      throw new DeviceFanoutError('Company group exceeds authorized devices. Review the ledger and group policy.');
+    }
     const vm = peers.get(key)?.route === 'vm' || tags.some(t => t.startsWith('cloud:') && t !== 'cloud:local');
     hands.push({ host, os: tags.find(t => t.startsWith('os:'))?.slice('os:'.length) ?? 'unknown',
       route: local.has(key) ? 'local' : vm ? 'vm' : 'tailnet',
@@ -322,7 +354,7 @@ export async function runDeviceFanout(stateRoot: string, selector: string, sente
   const receipts = gathered.receipts.map(row => ({ ...row, runId }));
   const results = receipts.filter(row => row.count !== undefined && !row.reason);
   const status = results.length === receipts.length ? 'complete' : results.length ? 'partial' : 'failed';
-  const card = { ...gathered, runId, status, receipts, results };
+  const card = { ...gathered, ...(scope.group ? { group: scope.group } : {}), runId, status, receipts, results };
   // Persist only reduced metadata, never the sentence, raw replies or transport errors.
   const dir = join(stateRoot, 'els', 'device-fanout');
   mkdirSync(dir, { recursive: true, mode: 0o700 });

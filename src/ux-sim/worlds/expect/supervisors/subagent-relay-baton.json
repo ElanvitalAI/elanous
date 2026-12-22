@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SUBAGENT-RELAY-BATON-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Fleet entry point must persist, fence and continue exactly one cell."
+    },
+    "supervisors/SUBAGENT-RELAY-host": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Fleet entry point must persist, fence and continue exactly one cell."
+    },
+    "supervisors/SUBAGENT-RELAY-quota": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Fleet entry point must persist, fence and continue exactly one cell."
+    },
+    "supervisors/SUBAGENT-RELAY-storm": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Fleet entry point must persist, fence and continue exactly one cell."
+    },
+    "supervisors/SUBAGENT-RELAY-corrupt": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Fleet entry point must persist, fence and continue exactly one cell."
+    },
+    "supervisors/SUBAGENT-RELAY-park-failure": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Fleet entry point must persist, fence and continue exactly one cell."
+    },
+    "supervisors/SUBAGENT-RELAY-concurrent": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Fleet entry point must persist, fence and continue exactly one cell."
+    }
+  }
+}

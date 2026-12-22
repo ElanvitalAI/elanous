@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CEO-NOTIFY-NOISE-FLOOR-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21 CEO-NOTIFY-NOISE-FLOOR",
+      "reason": "Approved/current self-update and recovered watcher send zero; progress DOWN beyond the threshold with a recorded revive cause sends one. Unknown cause and exact threshold stay routine. Transport receipts drive daily counters."
+    }
+  }
+}

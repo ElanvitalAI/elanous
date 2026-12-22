@@ -4,6 +4,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { resetEffectiveInstanceRoot } from '../instance/resolve.js';
+import { resetResourceFactsCache } from '../kit/resource-facts/facts.js';
+import { recordWorldEvents } from '../resource-ledger/resource-ledger.js';
 import { runPrLand as realRunPrLand, type PrLandDeps, type PrLandOpts } from './pr-cli.js';
 import type { HeavyRemoteInput, HeavyRemoteResult } from './pr-land-heavy-remote.js';
 import { runPrLandRemoteGit, type PrLandRemoteGitInput, type PrLandRemoteGitResult } from './pr-land-remote-git.js';
@@ -12,19 +14,43 @@ import { debug } from '../debug/log.js';
 // LAND-BASE-MAIN-GUARD: 10-11 #26022 was squash-merged into bench/base-night-* because the base was read only AFTER the merge.
 let freezeRoot = '';
 let stateDir = '';
+let ledgerDir = '';
 let savedStateDir: string | undefined;
+let savedTrack: string | undefined;
+let savedTrainRunner: string | undefined;
+let savedLedger: string | undefined;
+let savedPolicy: string | undefined;
 beforeEach(() => {
   freezeRoot = mkdtempSync(join(tmpdir(), 'pr-base-guard-freeze-'));
   stateDir = mkdtempSync(join(tmpdir(), 'pr-base-guard-state-'));
+  ledgerDir = mkdtempSync(join('/tmp', 'pr-base-guard-ledger-'));
   savedStateDir = process.env.ELANOUS_STATE_DIR;
+  savedTrack = process.env.ELANOUS_TRACK;
+  savedTrainRunner = process.env.ELANOUS_TRAIN_RUNNER;
+  savedLedger = process.env.RESOURCE_FACTS_LEDGER;
+  savedPolicy = process.env.RESOURCE_FACTS_POLICY;
   process.env.ELANOUS_STATE_DIR = stateDir;
+  process.env.RESOURCE_FACTS_LEDGER = join(ledgerDir, 'events.jsonl');
+  process.env.RESOURCE_FACTS_POLICY = join(ledgerDir, 'absent-policy.json');
+  delete process.env.ELANOUS_TRACK;
+  delete process.env.ELANOUS_TRAIN_RUNNER;
+  recordWorldEvents([{ event: 'world-actor', at: '2026-12-13T00:00:00.000Z', by: 'loop:guardian',
+    actor: { id: 'host:msb1', kind: 'host', mode: 'owner', registered: true, host: 'msb1', owner: 'RES',
+      meta: { roles: ['gate'], health: 'healthy', priority: 1, registryHealth: 'ready' } } }], process.env.RESOURCE_FACTS_LEDGER);
+  resetResourceFactsCache();
   resetEffectiveInstanceRoot();
 });
 afterEach(() => {
   if (savedStateDir === undefined) delete process.env.ELANOUS_STATE_DIR; else process.env.ELANOUS_STATE_DIR = savedStateDir;
+  if (savedTrack === undefined) delete process.env.ELANOUS_TRACK; else process.env.ELANOUS_TRACK = savedTrack;
+  if (savedTrainRunner === undefined) delete process.env.ELANOUS_TRAIN_RUNNER; else process.env.ELANOUS_TRAIN_RUNNER = savedTrainRunner;
+  if (savedLedger === undefined) delete process.env.RESOURCE_FACTS_LEDGER; else process.env.RESOURCE_FACTS_LEDGER = savedLedger;
+  if (savedPolicy === undefined) delete process.env.RESOURCE_FACTS_POLICY; else process.env.RESOURCE_FACTS_POLICY = savedPolicy;
+  resetResourceFactsCache();
   resetEffectiveInstanceRoot();
   rmSync(freezeRoot, { recursive: true, force: true });
   rmSync(stateDir, { recursive: true, force: true });
+  rmSync(ledgerDir, { recursive: true, force: true });
 });
 
 const PR_URL = 'https://github.com/example/repo/pull/26022';

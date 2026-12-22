@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-RTCU-MAC-RECIPE-LAYER-DOWN-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21 RTCU-MAC-RECIPE-LAYER-DOWN",
+      "reason": "Synthetic Shortcuts at runWithRecipe: approval, screen checks, supervisor, ledger, cancellation and signed recipe retention. Hardware receipt is separate."
+    }
+  }
+}

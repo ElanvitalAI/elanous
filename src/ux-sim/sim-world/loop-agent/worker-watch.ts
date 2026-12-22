@@ -89,8 +89,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       } else { release(); }
       const doctorReport = (await first).report;
       if (incident) {
-        ctx.recorder.event('worker-watch.concurrent', { actual: [...actual], failed: concurrent!.failed });
-        if (JSON.stringify(actual) !== JSON.stringify(['restart:SIM-PANE']) || concurrent!.failed.length !== 1) {
+        ctx.recorder.event('worker-watch.concurrent', { actual: [...actual], failed: concurrent!.failed, deferred: concurrent!.deferred });
+        // 29ae13e6d0: a held restart lease defers the duplicate; it is not an action failure.
+        if (JSON.stringify(actual) !== JSON.stringify(['restart:SIM-PANE']) || concurrent!.failed.length !== 0
+          || concurrent!.acted.length !== 0 || concurrent!.refused.length !== 0
+          || JSON.stringify(concurrent!.deferred) !== JSON.stringify(['SIM-PANE: worker restart already in progress'])) {
           return { ok: false, reason: 'concurrent restart not suppressed', diff: JSON.stringify({ actual, concurrent }) };
         }
       }

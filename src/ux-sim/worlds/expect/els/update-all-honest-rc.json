@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "entries": {
+    "els/ELS-UPDATE-ALL-HONEST-RC-TARGETS": { "expect": "green", "greenSince": "0.4.24", "reason": "No-service workers are excluded; host loss with registered seats remains a failure." },
+    "els/ELS-UPDATE-ALL-HONEST-RC-PROGRESS": { "expect": "green", "greenSince": "0.4.24", "reason": "26 slow seats checkpoint individually, carry on timeout, and resume without interrupting a busy turn." },
+    "els/ELS-UPDATE-ALL-HONEST-RC-FAILED-SEAT": { "expect": "green", "greenSince": "0.4.24", "reason": "The batch continues after a genuine seat failure and reports rc 1 with its seat and cause." }
+  }
+}

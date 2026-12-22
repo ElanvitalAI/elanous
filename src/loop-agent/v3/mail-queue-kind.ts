@@ -70,10 +70,14 @@ export interface QueueItem {
   /** COS 문: the box the row actually sits in when the door moved it there (`door-tier:` ⊕ `forwarded-from:<to>`) — `to` is then
    *  the seat it was addressed to (its queue · its cards), `box` the steward's (its close / ack). Absent = `to`. */
   readonly box?: string;
+  /** COS-FOLDS-REQUEST-WITHOUT-ANSWER: a hand's question or request. `root` = the first ask (a reminder names it with `wait-retry-of:`) ·
+   *  `answered` = somebody other than this agent wrote back to the hand about it. */
+  readonly ask?: { readonly root: number; readonly answered: boolean };
 }
 
 /** COS-LOOP-V4: `delegate` = an OP-bound decision the decision-routing table gives to another owner (the 주인 위임 thread). */
-export type TriageClass = 'pass' | 'answer' | 'close' | 'fold' | 'brief' | 'ask' | 'delegate';
+/** `forward` = a hand's question goes to its owner as one mail of its own; the original stays open until somebody answers the hand. */
+export type TriageClass = 'pass' | 'answer' | 'close' | 'fold' | 'brief' | 'ask' | 'delegate' | 'forward';
 export interface Triage {
   readonly cls: TriageClass; readonly rule: string; readonly why: string;
   readonly answer?: AnswerRule; readonly jev?: { word: string | null; p: number } | null;
@@ -119,6 +123,9 @@ export function triageItem(it: QueueItem, pack: MailQueuePack, o: { jev?: { word
     if (byReason) return viaReason(`Jev ${o.jev.word ?? '?'} ${o.jev.p.toFixed(2)}`);
     return j ?? { cls: 'brief', rule: 'jev-unsure', why: `Jev ${o.jev.word ?? '?'} ${o.jev.p.toFixed(2)} < ${pack.jev.minProbability}`, jev: o.jev };
   }
+  // a hand waits on this one: it is never news, whatever thread it was written in (12-22: 28 asks were folded as «status-reply», no answer)
+  if (it.ask?.answered) return { cls: 'close', rule: 'ask-answered', why: '물은 손에게 답이 갔다' };
+  if (it.ask) return { cls: 'forward', rule: 'hand-ask', why: '손의 물음·요청 — 접지 않고 주인에게 한 통' };
   if (pack.closeReasons.has(it.reason)) return { cls: 'close', rule: `close:${it.reason}`, why: it.reason };
   if (pack.briefReasons.has(it.reason)) return { cls: 'brief', rule: it.reason, why: `구조 필드 ${it.reason}` };
   if (it.reason === 'decision' || it.reason === 'jev-wake' || it.reason === 'hand') {
@@ -377,14 +384,14 @@ export function createMailQueueBody(env: MailQueueEnv, deps: MailQueueDeps = liv
       }
       for (const it of items) {
         seenHeld.add(String(it.id));
-        if (own && !it.hand && !it.box) continue;
-        if (st.handled[String(it.id)]) continue;
+        if (own && !it.hand && !it.box && !it.ask) continue;
+        if (st.handled[String(it.id)] && !(st.handled[String(it.id)]!.cls === 'forward' && it.ask?.answered)) continue;
         // its own briefs · cards · drafts ARE the recipient's queue now — never triaged again (they wait for the recipient)
         if (up(it.from) === pack.actor || pack.actorAliases.includes(up(it.from))) continue;
         const hk = handKey(it);
         const prev = hk ? answeredHands.get(hk) ?? null : null;
         // a brief waiting for its card (COS 문 window · or a bundle gate · v4) keeps its triage — no second Jev call while it waits
-        const cached = st.held[String(it.id)];
+        const cached = it.ask ? undefined : st.held[String(it.id)];
         // v4: new items past the per-tick cap wait for the next tick (a held brief already triaged is not new work)
         if (!cached && (taken >= pn('items_per_tick_max') || classifySpent())) { defer(it); continue; }
         let t: Triage = cached ? { cls: cached.cls ?? 'brief', rule: cached.rule, why: cached.why, ...(cached.jev !== undefined ? { jev: cached.jev } : {}) } : triageItem(it, pack, { answeredBefore: prev });
@@ -453,6 +460,16 @@ export function createMailQueueBody(env: MailQueueEnv, deps: MailQueueDeps = liv
       // the subjects / lessons of this tick name OP decisions only — a delegated row is not one
       for (let i = subjects.length - 1; i >= 0; i -= 1) { const id = Number(subjects[i]!.id.replace(/^msg:/u, '')); if (work.some(w => w.item.id === id && w.t.cls === 'delegate')) subjects.splice(i, 1); }
     }
+    if (work.some(w => w.t.cls === 'forward')) {
+      const { delegateRoute } = runtime.delegation();
+      work = work.map(w => {
+        if (w.t.cls !== 'forward') return w;
+        const r = routing ? delegateRoute(routing, { from: w.item.from, refs: w.item.refs }, w.item.to) : null;
+        const owned = r?.kind && up(r.to) !== pack!.actor && up(r.to) !== up(w.item.from);
+        const seat = up(w.item.to) === pack!.actor ? pack!.recipients.find(x => up(x) !== pack!.actor) ?? w.item.to : w.item.to; // asked of this agent itself → the seat it works for
+        return { item: w.item, t: { ...w.t, route: { to: owned ? r!.to : seat, kind: owned ? r!.kind! : 'hand-ask', dueMin: owned && r!.dueMin > 0 ? r!.dueMin : pn('hand_ask_due_min'), tier: r?.tier ?? '' } } };
+      });
+    }
     const delegateUsedSec = Math.round((clock() - delegateStart) / 100) / 10;
     // ④ 대표 원문 → «소화 초안»
     crownTodo = [];
@@ -509,7 +526,7 @@ export function createMailQueueBody(env: MailQueueEnv, deps: MailQueueDeps = liv
         threadLagMin: Object.fromEntries(threadStats.map(t => [t.id, t.lagMin])) },
       budget, consumed,
       threads: threadStats.map(t => ({ ...t, over: backlog.next[t.id] ?? 0 })),
-      plan: { answer: by('answer'), brief: by('brief'), fold: by('fold'), close: by('close'), delegate: by('delegate'), crown: crownTodo.length },
+      plan: { answer: by('answer'), brief: by('brief'), fold: by('fold'), close: by('close'), delegate: by('delegate'), forward: by('forward'), crown: crownTodo.length },
       outcome: { seen: outcomeSeen, open: outcomeOpen }, jev: { calls: jevCalls, down: jevDown },
       items: work.slice(0, 80).map(w => ({ id: w.item.id, from: w.item.from, cls: w.t.cls, rule: w.t.rule, why: w.t.why })),
     });
@@ -531,6 +548,8 @@ export function createMailQueueBody(env: MailQueueEnv, deps: MailQueueDeps = liv
     // COS-LOOP-V4 주인 위임: one mail per owner (the routing table's owner · never OP)
     for (const owner of [...new Set(work.filter(x => x.t.cls === 'delegate').map(x => x.t.route!.to))])
       out.push({ action: 'delegate', target: owner, why: `${work.filter(x => x.t.cls === 'delegate' && x.t.route!.to === owner).length}건 → 주인 ${owner}(OP 아님)` });
+    for (const owner of [...new Set(work.filter(x => x.t.cls === 'forward').map(x => x.t.route!.to))])
+      out.push({ action: 'forward', target: owner, why: `손의 물음 ${work.filter(x => x.t.cls === 'forward' && x.t.route!.to === owner).length}건 → 한 통씩 ${owner}` });
     for (const r of pack?.recipients ?? []) {
       const n = work.filter(x => x.item.to === r && (x.t.cls === 'brief' || x.t.answer?.door === 'writer-check')).length;
       if (n) out.push({ action: 'brief', target: r, why: `결정 대기 ${n}건 → 카드 1장` });
@@ -804,6 +823,32 @@ export function createMailQueueBody(env: MailQueueEnv, deps: MailQueueDeps = liv
         return { ok: true, line: `${target}: 위임 ${rows.length}건(${kinds.join('·')}) → #${out} · 원본 닫음 ${closed}`, ref: `msg:${out}`, undo: `reopen ${seats[0] ?? target}` };
       },
     },
+    forward: {
+      describe: '손의 물음·요청 — 하나에 한 통씩 주인에게 넘기고 손에게 누가 언제까지 답하는지 알린다 · 원본은 답이 갈 때까지 열어 둔다(같은 물음의 재촉은 그 통에 이어진 짧은 한 줄)',
+      run(target, ctx): ActionResult {
+        const rows = work.filter(w => w.t.cls === 'forward' && w.t.route?.to === target);
+        const out: string[] = [];
+        for (const { item, t } of rows) {
+          const { dueMin } = t.route!; const root = item.ask!.root;
+          const cells = item.refs.filter(r => r.startsWith('cell:') || r.startsWith('pr:'));
+          const id = deps.post({ from: actor(), to: target, kind: 'question', intent: 'request', refs: ['steward-mail:ask', `msg:${root}`, ...cells],
+            body: `[${actor()} · 손의 물음 · 기한 ${dueMin}분] ${item.from} 이 답을 기다린다(#${root}): ${flat(item.body, 700)} — 답: eln msg post --from ${target} --to ${item.from} --reply-to ${root} --kind answer --body '<답>'`,
+            key: `steward-mail:ask:${root}`, deadlineAt: new Date(ctx.now.getTime() + dueMin * 60_000).toISOString() });
+          if (id === null) { out.push(`#${item.id} 실패`); continue; } // not recorded: the next tick writes it
+          const told = deps.post({ from: actor(), to: item.from, kind: 'info', intent: 'info', refs: ['steward-mail:ask-told', `msg:${root}`],
+            body: `#${root} 은 ${target} 에게 넘겼다(#${id}). ${dueMin}분 안에 답이 온다. 답이 올 때까지 이 물음은 열려 있다. 보류 결정은 이름이 적힌 그 칸 하나에만 해당하니 다른 칸은 계속 집는다.`, key: `steward-mail:ask-told:${root}` });
+          // a reminder rides the owner's mail as one short line of its own — the owner sees that the hand still waits
+          const nudged = item.id === root || deps.post({ from: actor(), to: target, kind: 'reminder', intent: 'request', refs: [`wait-retry-of:${id}`, `msg:${root}`],
+            body: `[${actor()} · 재촉] ${item.from} 이 #${root} 의 답을 아직 기다린다(넘긴 우편 #${id}): ${flat(item.body, 200)}`, key: `steward-mail:ask-remind:${item.id}` }) !== null;
+          if (told === null || !nudged) { out.push(`#${item.id} 실패`); continue; } // every write has a key: the next tick repeats only what is missing
+          record({ id: item.id, to: item.to, cls: 'forward', rule: t.rule, at: ctx.now.toISOString(), outId: id });
+          out.push(`#${item.id} → #${id}`);
+        }
+        save();
+        const failed = out.filter(x => x.endsWith('실패')).length;
+        return { ok: failed === 0, line: `${target}: 손의 물음 ${out.length - failed}/${out.length} — ${out.join(' · ')}` };
+      },
+    },
     brief: {
       describe: 'OP 만 정할 일 — 틱당 «결정 대기 N» 카드 1장(같은 꼴은 한 줄 · 상위 3 ⊕ 추천 ⊕ 닫는 명령) ⊕ kit/decision-bus 포인터 · 원본은 handled-by 로 닫는다(✋ 는 사다리에 열린 채)',
       async run(target, ctx): Promise<ActionResult> { return briefBatch(target, ctx); },
@@ -953,11 +998,20 @@ export function liveMailQueueDeps(env: MailQueueEnv, o: LiveMailQueueOptions = {
             refs: m.refs ?? [], replyTo: m.replyTo ?? null, correlationId: m.correlationId ?? null, doneWhen: m.doneWhen ?? null, deadlineAt: m.deadlineAt ?? null,
             replyToSender: m.replyTo ? store.getMessage(m.replyTo)?.from ?? null : null,
           }));
+          const askOf = (m: { id: number; from: string; to: string; kind: string | null; intent: string | null; refs: readonly string[] }, dupOf?: number): QueueItem['ask'] => {
+            if (!/^HAND-\d+$/u.test(up(m.from)) || !(lowerS(m.intent) === 'request' || lowerS(m.intent) === 'decision' || lowerS(m.kind) === 'question' || lowerS(m.kind) === 'request')) return undefined;
+            const root = Number(m.refs.find(r => r.startsWith('wait-retry-of:'))?.slice('wait-retry-of:'.length)) || (dupOf && up(store.getMessage(dupOf)?.from ?? '') === up(m.from) ? dupOf : m.id);
+            // an answer = a reply from the seat it was asked of, OP, or the owner it was handed to. A status line, a relay or a third seat's note is not one.
+            const answered = !!store.db.query(`SELECT 1 FROM msg_messages a WHERE a.recipient = ? AND a.reply_to IN (?, ?) AND LOWER(a.kind) IN ('answer', 'reply', 'decision') AND UPPER(a.sender) <> ?
+              AND (UPPER(a.sender) IN (?, 'OP') OR EXISTS (SELECT 1 FROM msg_messages f WHERE f.recipient = a.sender AND f.id > ? AND f.refs_json LIKE '%"steward-mail:ask"%' AND f.refs_json LIKE ?)) LIMIT 1`)
+              .get(m.from, root, m.id, up(env.card.address), up(m.to), root, `%"msg:${root}"%`);
+            return { root, answered };
+          };
           // An answer from the actual decision maker resolves the original even if its inbox
           // receipt is still open (including originals held in COS's door). Other senders' replies do not.
           const pending = mails.filter(m => {
             const reason = classifyStewardMail(m, { duplicateOf: null }, policy).reason;
-            if (open.has(m.id) || (lowerS(m.intent) !== 'decision' && lowerS(m.kind) !== 'decision' && reason !== 'decision' && reason !== 'hq-reason')) return true;
+            if (open.has(m.id) || askOf(m) || (lowerS(m.intent) !== 'decision' && lowerS(m.kind) !== 'decision' && reason !== 'decision' && reason !== 'hq-reason')) return true;
             return !hasDecisionReply(store, m.id, m.to);
           });
           const dups = findDuplicates(pending, policy.duplicateWindowMs);
@@ -965,8 +1019,9 @@ export function liveMailQueueDeps(env: MailQueueEnv, o: LiveMailQueueOptions = {
             const h = open.get(m.id);
             const d = classifyStewardMail(m, { duplicateOf: dups.get(m.id) ?? null }, policy);
             const cause = (m.refs ?? []).find(r => r.startsWith('cause:'))?.slice(6).trim() || ((m.refs ?? []).some(r => r.startsWith('hand-ask:auto-continue:')) ? 'plan-limit' : null);
+            const ask = h ? undefined : askOf(m, dups.get(m.id));
             return {
-              id: m.id, from: m.from, to: doorTo(m.refs) ?? recipient, ...(doorTo(m.refs) ? { box: recipient } : {}), at: m.createdAt, kind: lowerS(m.kind), intent: lowerS(m.intent), refs: m.refs ?? [], body: m.body, reason: d.reason,
+              ...(ask ? { ask } : {}), id: m.id, from: m.from, to: doorTo(m.refs) ?? recipient, ...(doorTo(m.refs) ? { box: recipient } : {}), at: m.createdAt, kind: lowerS(m.kind), intent: lowerS(m.intent), refs: m.refs ?? [], body: m.body, reason: d.reason,
               hand: h ? { rootId: h.rootId, blockId: h.blockId, blockedSeat: h.blockedSeat, reason: h.reason, cause, personOnly: hr.isCeoOnlyHand({ reason: '', refs: h.refs ?? [] }) } : null,
             };
           });

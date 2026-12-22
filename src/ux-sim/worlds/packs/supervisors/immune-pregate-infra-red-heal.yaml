@@ -1,0 +1,9 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-IMMUNE-PREGATE-INFRA-RED-HEAL-PROOF
+    module: src/ux-sim/sim-world/supervisors/immune-pregate-infra-red-heal.ts
+  - id: IMMUNE-PREGATE-SSH-LOSS
+    module: src/ux-sim/sim-world/supervisors/immune-pregate-infra-red-heal.ts
+  - id: IMMUNE-PREGATE-CONNECT-TIMEOUT
+    module: src/ux-sim/sim-world/supervisors/immune-pregate-infra-red-heal.ts

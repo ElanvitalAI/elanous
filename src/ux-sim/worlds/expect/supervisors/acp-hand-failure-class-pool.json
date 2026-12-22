@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ACP-HAND-FAILURE-CLASS-POOL-PROOF": {"expect": "green", "greenSince": "2026-12-21", "reason": "Synthetic prompt error or update enters the real ACP hand runner; terminal and routing evidence are asserted."},
+    "supervisors/ACP-HAND-SERVER-NOT-AUTH": {"expect": "green", "greenSince": "2026-12-21", "reason": "Synthetic prompt error or update enters the real ACP hand runner; terminal and routing evidence are asserted."},
+    "supervisors/ACP-HAND-LOGIN": {"expect": "green", "greenSince": "2026-12-21", "reason": "Synthetic prompt error or update enters the real ACP hand runner; terminal and routing evidence are asserted."},
+    "supervisors/ACP-HAND-EXPIRED": {"expect": "green", "greenSince": "2026-12-21", "reason": "Synthetic prompt error or update enters the real ACP hand runner; terminal and routing evidence are asserted."},
+    "supervisors/ACP-HAND-UNAUTHORIZED": {"expect": "green", "greenSince": "2026-12-21", "reason": "Synthetic prompt error or update enters the real ACP hand runner; terminal and routing evidence are asserted."},
+    "supervisors/ACP-HAND-POOL-REROUTE": {"expect": "green", "greenSince": "2026-12-21", "reason": "Synthetic prompt error or update enters the real ACP hand runner; terminal and routing evidence are asserted."},
+    "supervisors/ACP-HAND-TIMEOUT": {"expect": "green", "greenSince": "2026-12-21", "reason": "Synthetic prompt error or update enters the real ACP hand runner; terminal and routing evidence are asserted."},
+    "supervisors/ACP-HAND-PROTOCOL": {"expect": "green", "greenSince": "2026-12-21", "reason": "Synthetic prompt error or update enters the real ACP hand runner; terminal and routing evidence are asserted."},
+    "supervisors/ACP-HAND-GATEKEEPER": {"expect": "green", "greenSince": "2026-12-21", "reason": "Synthetic prompt error or update enters the real ACP hand runner; terminal and routing evidence are asserted."},
+    "supervisors/ACP-HAND-REFUSAL": {"expect": "green", "greenSince": "2026-12-21", "reason": "Synthetic prompt error or update enters the real ACP hand runner; terminal and routing evidence are asserted."},
+    "supervisors/ACP-HAND-TURN-CAP": {"expect": "green", "greenSince": "2026-12-21", "reason": "Synthetic prompt error or update enters the real ACP hand runner; terminal and routing evidence are asserted."},
+    "supervisors/ACP-HAND-TOKEN-CAP": {"expect": "green", "greenSince": "2026-12-21", "reason": "Synthetic prompt error or update enters the real ACP hand runner; terminal and routing evidence are asserted."},
+    "supervisors/ACP-HAND-ZERO-TOOLS": {"expect": "green", "greenSince": "2026-12-21", "reason": "Synthetic prompt error or update enters the real ACP hand runner; terminal and routing evidence are asserted."},
+    "supervisors/ACP-HAND-TEXT-ONLY": {"expect": "green", "greenSince": "2026-12-21", "reason": "Synthetic prompt error or update enters the real ACP hand runner; terminal and routing evidence are asserted."}
+  }
+}

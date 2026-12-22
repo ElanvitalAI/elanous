@@ -1,0 +1,9 @@
+schema: 1
+world: land
+scenarios:
+  - id: GOAL-HEAD-MOVE-FINISHER-STORM-PROOF
+    module: src/ux-sim/sim-world/land/head-move-finisher-storm.ts
+  - id: GOAL-HEAD-MOVE-FINISHER-STORM-EDGE-SWAP
+    module: src/ux-sim/sim-world/land/head-move-finisher-storm.ts
+  - id: GOAL-HEAD-MOVE-FINISHER-STORM-EDGE-STALE
+    module: src/ux-sim/sim-world/land/head-move-finisher-storm.ts

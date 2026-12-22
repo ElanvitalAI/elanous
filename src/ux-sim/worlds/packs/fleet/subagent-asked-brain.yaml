@@ -1,0 +1,7 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: SUBAGENT-ASKED-BRAIN-L0
+    module: src/ux-sim/sim-world/fleet/subagent-asked-brain.ts
+  - id: SUBAGENT-ASKED-BRAIN-L2B
+    module: src/ux-sim/sim-world/fleet/subagent-asked-brain.ts

@@ -77,10 +77,17 @@ function toFeature(pr: OpenPrRow, deps: FeatureMapDeps, pol: FeatureMapPolicy): 
 /** Shared changed files of two features (the context block names them · the overlap map owns the pair search). */
 const sharedFiles = (a: Feature, b: Feature): string[] => { const bf = new Set(b.files); return a.files.filter(f => bf.has(f)); };
 
+/** One list per deps object while its open-PR list is the same: a pull asks for the context of every overlapping PR, and each one
+ *  built the features of all open PRs again (WORK-NEXT-LIGHT 12-22: 617 PRs per context, 30 s of CPU in one `eln work next`). */
+const featuresOf = new WeakMap<FeatureMapDeps, { readonly prs: readonly OpenPrRow[]; readonly max: number; readonly list: Feature[] }>();
 function features(deps: FeatureMapDeps, pol: FeatureMapPolicy): Feature[] {
   let prs: OpenPrRow[] = [];
   try { prs = deps.openPrs(); } catch { prs = []; }
-  return prs.map(p => toFeature(p, deps, pol)).sort((x, y) => x.pr - y.pr);
+  const hit = featuresOf.get(deps);
+  if (hit && hit.prs === prs && hit.max === pol.summaryMaxChars) return hit.list;
+  const list = prs.map(p => toFeature(p, deps, pol)).sort((x, y) => x.pr - y.pr);
+  featuresOf.set(deps, { prs, max: pol.summaryMaxChars, list });
+  return list;
 }
 
 function featureLines(label: string, f: Feature, max: number): string[] {
@@ -148,7 +155,7 @@ export function liveFeatureDeps(o: { repoRoot?: string; slug?: string } = {}): F
   let prs: OpenPrRow[] | null = null;
   const draft = new Map<number, boolean>();
   let cells: Map<string, { title: string; doneWhen: string | null; owner: string | null; refs: string[] }> | null = null;
-  let events: Array<{ cell: string; event: string; ref?: string }> | null = null;
+  let events: Map<string, Array<{ cell: string; event: string; ref?: string }>> | null = null; // by cell, in ledger order
   return {
     openPrs() {
       if (prs) return prs;
@@ -177,9 +184,14 @@ export function liveFeatureDeps(o: { repoRoot?: string; slug?: string } = {}): F
       if (!events) {
         const led = require('../../fed-state/ledger.js') as typeof import('../../fed-state/ledger.js');
         const we = require('../../fed-state/work-event.js') as typeof import('../../fed-state/work-event.js');
-        events = we.handWorkEvents(led.readFacts().facts).map(e => ({ cell: e.cell, event: e.event, ...(e.ref ? { ref: e.ref } : {}) }));
+        events = new Map();
+        for (const e of we.handWorkEvents(led.readFacts({ only: we.HAND_WORK_FACTS }).facts)) {
+          const row = { cell: e.cell, event: e.event, ...(e.ref ? { ref: e.ref } : {}) };
+          const of = events.get(e.cell);
+          if (of) of.push(row); else events.set(e.cell, [row]);
+        }
       }
-      return stageOf(events, cell, pr, draft.get(pr));
+      return stageOf((cell ? events.get(cell) : undefined) ?? [], cell, pr, draft.get(pr));
     },
     // The pair search is the overlap map's (kit/feature-overlap · #40886 · `eln land overlap`): read its edges, never recompute.
     // Absent module (before #40886 lands) or any failure → no peers (fail-open: the ladder runs with this PR's context only).

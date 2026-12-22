@@ -16,6 +16,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
+import { parseWaits, waitOf, type WaitDoor, type WaitPolicy } from './waits.js';
 
 export const POLICY_PATH = join(import.meta.dir, '../../../graphs/policies/op-landing-audit.yaml');
 const MIN_MS = 60_000; // not-policy: unit conversion
@@ -38,6 +39,8 @@ export interface AuditPolicy {
   readonly acts: Readonly<Record<string, readonly string[]>>;
   /** LANDING-AUDIT-CANDIDATES-ONLY: rows that are not landing candidates (absent block = nothing dropped). */
   readonly not_candidates?: NotCandidates;
+  /** LANDING-WAITS-NOT-REFUSALS: rows that are a line at a door (absent = none). */
+  readonly waits?: WaitPolicy;
 }
 export interface NotCandidates {
   readonly row_text: readonly string[]; readonly draft_why: readonly string[];
@@ -55,12 +58,14 @@ export function loadAuditPolicy(path = POLICY_PATH): AuditPolicy {
   const classes = Array.isArray(d.classes) ? d.classes as ClassRule[] : [];
   const acts = (d.acts ?? {}) as Record<string, string[]>;
   for (const c of classes) for (const a of c.acts) if (!acts[a]) throw new Error(`op-landing-audit: class ${c.id} names unknown act ${a}`);
+  const waits = d.waits ? parseWaits(d.waits) : null;
+  if (waits?.rules.some(r => r.target_min) && !acts['wait-notice']) throw new Error('op-landing-audit: acts.wait-notice required');
   if (!acts.succession) throw new Error('op-landing-audit: acts.succession required');
   return {
     window_min: num('window_min'), top_n: num('top_n'), cleared_ratio: num('cleared_ratio'), acts_per_class_max: num('acts_per_class_max'),
     act_timeout_ms: num('act_timeout_ms'), tail_bytes: num('tail_bytes'), from: str('from'), escalate_to: str('escalate_to'), stand_in: str('stand_in'),
     receivers: (d.receivers ?? {}) as Record<string, Receiver>, classes, acts,
-    ...(d.not_candidates ? { not_candidates: notCandidatesOf(d.not_candidates) } : {}),
+    ...(d.not_candidates ? { not_candidates: notCandidatesOf(d.not_candidates) } : {}), ...(waits ? { waits } : {}),
   };
 }
 
@@ -74,14 +79,13 @@ function notCandidatesOf(raw: unknown): NotCandidates {
   return { row_text: list('row_text'), draft_why: list('draft_why'), merged_events: list('merged_events'), merged_why: list('merged_why') };
 }
 
-export type ExcludedWhy = 'draft' | 'merged' | 'claimed';
+export type ExcludedWhy = 'draft' | 'merged' | 'claimed' | 'wait';
 /** LANDING-AUDIT-CANDIDATES-ONLY: refusal rows minus the ones that are not landing candidates — a draft PR (its newest draft row is
  *  newer than any other row of it in the tails), a merged PR (a landed row or a «state MERGED» unpark-drop anywhere in the tails), a
  *  row whose text is the single-PR land graph's own claim. `excluded` counts the dropped rows by why (the audit row carries it). */
-export function candidateRows(rows: readonly RefusalRow[], train: readonly Raw[], ledger: readonly Raw[], p: Pick<AuditPolicy, 'not_candidates'>):
+export function candidateRows(rows: readonly RefusalRow[], train: readonly Raw[], ledger: readonly Raw[], p: Pick<AuditPolicy, 'not_candidates' | 'waits'>):
   { rows: RefusalRow[]; excluded: Partial<Record<ExcludedWhy, number>> } {
-  const nc = p.not_candidates;
-  if (!nc) return { rows: [...rows], excluded: {} };
+  const nc = p.not_candidates ?? { row_text: [], draft_why: [], merged_events: [], merged_why: [] };
   const why = (v: unknown) => String(v ?? '');
   const isDraftWhy = (text: string) => nc.draft_why.some(w => text === w || text.startsWith(`${w} `) || text.startsWith(`${w}:`) || text.startsWith(`${w} ·`));
   const merged = new Set<number>();
@@ -98,7 +102,8 @@ export function candidateRows(rows: readonly RefusalRow[], train: readonly Raw[]
   const out = rows.filter(r => {
     const reason: ExcludedWhy | null = nc.row_text.some(t => r.text.includes(t)) ? 'claimed'
       : r.pr !== null && merged.has(r.pr) ? 'merged'
-      : r.pr !== null && (isDraftWhy(r.text) || (draftAt.get(r.pr) ?? -Infinity) > (otherAt.get(r.pr) ?? -Infinity)) ? 'draft' : null;
+      : r.pr !== null && (isDraftWhy(r.text) || (draftAt.get(r.pr) ?? -Infinity) > (otherAt.get(r.pr) ?? -Infinity)) ? 'draft'
+      : waitOf(r.cls, r.text, p.waits) ? 'wait' : null;
     if (reason) excluded[reason] = (excluded[reason] ?? 0) + 1;
     return !reason;
   });
@@ -243,6 +248,8 @@ export interface AuditRow {
   readonly at: string; readonly window_min: number; readonly total: number;
   /** LANDING-AUDIT-CANDIDATES-ONLY: rows dropped before counting (not landing candidates) */
   readonly excluded?: Partial<Record<ExcludedWhy, number>>;
+  /** LANDING-WAITS-NOT-REFUSALS: the lines standing at each door now (count · oldest · the door's owner), never ranked as refusals */
+  readonly waits?: readonly WaitDoor[];
   readonly top: readonly TopClass[];
   /** «정리 대기»: aside classes (ClassRule.aside) — counted here, out of the top N · no act · no succession. */
   readonly aside?: readonly TopClass[];
@@ -268,6 +275,7 @@ export interface AuditRow {
 export interface AuditInput {
   readonly rows: readonly RefusalRow[];
   readonly excluded?: Partial<Record<ExcludedWhy, number>>;
+  readonly waits?: readonly WaitDoor[];
   readonly prev: readonly AuditRow[];
   readonly nowMs: number;
   readonly policy: AuditPolicy;
@@ -328,7 +336,7 @@ export function auditLanding(i: AuditInput): AuditRow {
   const handoffs: SuccessionRow[] = [];
   if (last?.first && i.actedPrs && last.first.owner && last.first.owner !== p.escalate_to && p.receivers[last.first.owner] && state(last.first.owner) === 'up') {
     const o = last.first.owner;
-    const mine = last.acts.filter(a => a.owner === o && a.pr !== null);
+    const mine = last.acts.filter(a => a.owner === o && a.pr !== null && a.act !== 'wait-notice');
     const delivered = mine.filter(a => a.rc === 0);
     const took = delivered.filter(a => i.actedPrs!.has(a.pr!));
     const ok = mine.length === 0 || took.length > 0;
@@ -424,12 +432,22 @@ export function auditLanding(i: AuditInput): AuditRow {
       if (any) done++;
     }
   }
+  // LANDING-WAITS-NOT-REFUSALS: a line older than its door's target goes to that door's owner. The same oldest PR@head still there at
+  // the next audit goes one step up its chain (each step once), so an unanswered line neither repeats one mail nor stays silent.
+  for (const w of i.waits ?? []) {
+    if (!w.over) continue;
+    const told = i.prev.flatMap(a => a.acts).filter(a => a.act === 'wait-notice' && a.class === w.id && a.pr === w.oldest.pr && a.head === w.oldest.head && a.rc === 0);
+    if (told.some(a => a.owner === p.escalate_to)) continue;
+    const { owner } = liveOwner(w.id, w.owner, told.length);
+    const body = `${w.count} waiting · ${w.over} over ${w.target_min} min · oldest #${w.oldest.pr}${w.oldest.head ? ` @${w.oldest.head}` : ''} ${w.oldest.min} min`;
+    acts.push({ class: w.id, act: 'wait-notice', pr: w.oldest.pr, head: w.oldest.head, host: null, owner, argv: fill(p.acts['wait-notice']!, { from: p.from, owner, class: w.id, body }) });
+  }
   for (const sRow of succession) {
     (sRow as { argv: readonly string[] }).argv = fill(p.acts.succession!, { from: p.from, owner: sRow.to, class: sRow.class, body: sRow.why });
   }
   return {
     at: new Date(nowMs).toISOString(), window_min: p.window_min, total: i.rows.length,
-    ...(i.excluded && Object.keys(i.excluded).length ? { excluded: i.excluded } : {}), top, ...(aside.length ? { aside } : {}), first, verify, receivers,
+    ...(i.excluded && Object.keys(i.excluded).length ? { excluded: i.excluded } : {}), ...(i.waits?.length ? { waits: i.waits } : {}), top, ...(aside.length ? { aside } : {}), first, verify, receivers,
     ...(i.observed ? { observed: i.observed } : {}), consumed, notices, acts, succession, escalate,
   };
 }

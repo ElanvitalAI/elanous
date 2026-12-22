@@ -49,7 +49,7 @@ describe.each([1, 2, 3])('orchestrate map sim · seed %i', (seed) => {
     let live = 0, peak = 0;
     const slow: ChildRunner = async () => { live++; peak = Math.max(peak, live); await new Promise((d) => setTimeout(d, 10)); live--; return { code: 0, text: 'VERDICT: y', pane: 'headless', durationMs: 10 }; };
     const tasks = new Map<string, { state: string }>();
-    const guard = new AgentSpawnGuard({ now: () => 1_000_000, taskState: (id) => tasks.get(id) });
+    const guard = new AgentSpawnGuard({ now: () => 1_000_000, taskState: (id) => tasks.get(id), isCoordinator: () => false }); // hand cap 3; a coordinator seat (OP) gets 8 since COORD-RIGHTS (#40349)
     let n = 0;
     const spawn = (d: string) => guardedAgentSpawn({ description: d, prompt: `survey ${d} ${seed} module`, reason: 'parallel' }, async () => { const taskId = `t${++n}`; tasks.set(taskId, { state: 'running' }); return { taskId, background: true }; }, guard, 'OP');
     const map = runMap({ task: 't', items: Array.from({ length: 6 }, (_, i) => `x${i}`), workers: ['sim'], reducer: 'vote', maxParallel: 2 + (seed % 2), outDir: tmp(), runChild: slow, log: () => {} });

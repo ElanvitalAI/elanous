@@ -29,6 +29,9 @@ import { adoptExistingPr, adoptedRunTerminal } from '../task-agent/adopt-pr.js';
 import { cardsBoard, type BoardNode } from '../task-agent/board.js';
 import { resetUserConfig } from '../user-config.js';
 import { defaultTaskLauncher, ELANOUS_CLI_ENTRY, greenCloseDeclaredPaths, podParentLaunchSelectors, readTaskOutcomeModelSize, readTaskOutcomes, registerTasksCommands, spawnDetachedConfirmed, TASK_LAUNCH_SUPERVISOR_ENTRY, taskLauncherArgv, type DetachedSpawn, type TaskDoctorReport, type TaskOutcomeRow, type TasksCliDeps } from './tasks-cli.js';
+import { knownGithubCaller } from '../../test/known-github-caller.js';
+
+knownGithubCaller();
 
 test('Pod in-place worktree opt-in reaches the remote parent without forwarding unrelated HQ env', () => {
   expect(podParentLaunchSelectors({}, { ELANOUS_POD_INPLACE_WORKTREE: '1', ELANOUS_POD_MEMORY_TIER: 'high', SECRET_TOKEN: 'private' }))
@@ -2214,7 +2217,7 @@ test('TMP-DIR-LEAK: task launch stderr scratch is removed after success, child f
     });
     const activeScratch = readdirSync(root);
     expect(activeScratch).toHaveLength(1);
-    expect(readdirSync(join(root, activeScratch[0]!))).toEqual(['.launcher-finished', 'run-scratch-running.stderr']);
+    expect(readdirSync(join(root, activeScratch[0]!)).sort()).toEqual(['.launcher-finished', 'run-scratch-running.stderr']);
     running.exit(0);
     expect(readdirSync(root)).toEqual([]);
 

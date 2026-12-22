@@ -60,6 +60,8 @@ export interface SmartMergeBoundaries {
   now(): number;
 }
 
+export const semanticClash = (cls?: string) => ['merge-conflict', 'conflict-markers', 'revert-guard', 'stale-base-revert', 'verify-red'].includes(cls ?? '');
+
 export interface SmartMergeEnv {
   /** A clone whose `remote` holds main and the PR branches. */
   repo: string;
@@ -70,6 +72,9 @@ export interface SmartMergeEnv {
   known: KnownPatterns;
   generators: Generator[];
   /** Override graph publication for receipt-only board composition. */
+  expectedHead?: string;
+  deltaChecks?: boolean;
+  reworkOwner?: string;
   pushToPr?: boolean;
 }
 
@@ -284,6 +289,7 @@ export function smartMergeHandlers(pr: number, env: SmartMergeEnv, b: SmartMerge
       const at = repoGit(['rev-parse', `refs/smart-merge/${pr}`]).stdout.trim();
       if (!/^[0-9a-f]{40}$/.test(at)) return fail('fetch-failed', `branch ${t.branch} unreadable after fetch`);
       // the PR cache may lag one push behind — the fetched branch tip is the truth (the merge starts from it)
+      if (env.expectedHead && at !== env.expectedHead) { st.outcome = 'gone'; return ok({ why: 'Head moved' }, 'gone'); }
       if (at !== t.head) { debug.log('smart-merge-graph', 'head-from-fetch', { pr, cache: t.head, fetched: at }); st.target = { ...t, head: at }; }
       mkdirSync(join(env.landDir, 'smart-merge', 'wt'), { recursive: true });
       const add = repoGit(['worktree', 'add', '-q', '--detach', wt, at]);
@@ -547,10 +553,11 @@ export function smartMergeHandlers(pr: number, env: SmartMergeEnv, b: SmartMerge
         if (!s.ok) errors.push(s.card ?? 'stale-base-revert');
       }
       if (!errors.length) {
-        const diff = git()(['diff', '--name-only', '-z', st.main!, head]);
+        const checkBase = env.deltaChecks ? st.target!.head : st.main!;
+        const diff = git()(['diff', '--no-renames', '--name-only', '-z', checkBase, head]);
         if (diff.status !== 0) return fail('checks-unmeasured', 'Cannot enumerate changed files');
         const changed = diff.stdout.split('\0').filter(Boolean);
-        const c = await b.checks({ worktree: wt, pr, commit: head, main: st.main!, files: changed });
+        const c = await b.checks({ worktree: wt, pr, commit: head, main: checkBase, files: changed });
         st.checks = c.verdict === 'red' ? 'skipped' : c.verdict; st.checksDetail = c.detail;
         if (c.verdict === 'unmeasured') return fail('checks-unmeasured', c.detail);
         if (c.verdict === 'red') errors.push(c.detail);
@@ -666,6 +673,7 @@ export function smartMergeHandlers(pr: number, env: SmartMergeEnv, b: SmartMerge
     'smart-merge-handoff': async () => {
       const paths = [...st.conflicted, ...st.headMarkers, ...st.resolutions.map(r => r.path)];
       const hits = security4Hits(paths);
+      if (env.reworkOwner && semanticClash(st.failure?.cls)) return ok({ hits, rework: true }, 'rework');
       if (hits.length) return ok({ hits }, 'security');
       const root = dirname(env.landDir);
       const f = st.failure ?? { cls: 'unknown', detail: 'No resolver detail' };
@@ -677,9 +685,9 @@ export function smartMergeHandlers(pr: number, env: SmartMergeEnv, b: SmartMerge
     },
 
     'smart-merge-card': async () => {
-      st.outcome = 'card';
       const f = st.failure ?? { cls: 'unknown', detail: '' };
-      b.card({ pr, head: st.target?.head ?? '', cls: f.cls, detail: f.detail.slice(0, 3000), owner: policy.card.ownerFallback, severity: policy.card.severity, by: policy.card.by });
+      b.card({ pr, head: st.target?.head ?? '', cls: f.cls, detail: (env.reworkOwner ? 'Rework the conflicting change and push a new head.\n' : '') + f.detail.slice(0, 3000), owner: env.reworkOwner || policy.card.ownerFallback, severity: policy.card.severity, by: policy.card.by });
+      st.outcome = 'card';
       return ok({ cls: f.cls });
     },
   };

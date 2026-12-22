@@ -54,7 +54,7 @@ axes:
   brain:
     values: [agy, claude, codex, gemini, glm, grok]
   capability:
-    values: [userns, no-userns, gate-mirror, build-smoke, tsc-slot, disk, desktop-test-win, desktop-test-mac] # declare userns only after the host's unprivileged network namespace probe succeeds
+    values: [windows-sandbox, userns, no-userns, gate-mirror, build-smoke, tsc-slot, disk, desktop-test-win, desktop-test-mac, gh-auth, brain-login, brain-login:grok, brain-login:claude] # declare userns only after the host's unprivileged network namespace probe succeeds
   role:
     # win-test (HOST-HEALTH-WINDOWS-PROBE A5 · 12-16): a Windows real-machine host for the win-receipt runner only — not in
     # gate-review-hand (role:test would make it a pregate · test-run · review candidate · 대표 12-07 «손 배정 없음»)

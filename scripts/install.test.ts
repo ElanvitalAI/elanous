@@ -11,6 +11,9 @@ import { createFakeBins } from '../src/ux-sim/fake-bin.js';
 import { simCli } from '../src/ux-sim/in-process-cli.js';
 import { packageFixture as createPackageFixture, packageVersionFromSource } from './lib/install-test-package.js';
 import { packPwaOutput } from './lib/pack-pwa-output.js';
+import { knownGithubCaller } from '../test/known-github-caller.js';
+
+knownGithubCaller();
 
 // Real Bun/CLI subprocesses can exceed Bun's 5 s test default under gate-pod load (spawn limit plus headroom).
 setDefaultTimeout(60_000);

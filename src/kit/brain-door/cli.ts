@@ -1,11 +1,15 @@
 // `eln brain status|for|report|probe` — the brain door's CLI (GUARDIAN-BRAIN-ROUTER ⑤). Observe first: every refusal and every skip
 // prints its reason; `--json` for graphs and other hosts (the guardian's remote probe reads `eln brain probe --json` over host-exec).
+import { spawnSync } from 'node:child_process';
 import type { Command } from 'commander';
 import { liveBrainDoor, statusCanThink, thisHost, type StatusRow } from './live.js';
 import { liveProbePorts, probeHere } from './probe.js';
 
 const pct = (n: number | null) => (n === null ? '?' : `${Math.round(n)}%`);
 const t = (s: string | null) => (s ? s.slice(5, 16).replace('T', ' ') : '-');
+
+/** Vendors whose CLI login decides on each host — an unmeasured one is unknown, not «can think». */
+const SIGNIN_CHECKED = new Set(['agy', 'claude', 'grok']);
 
 export function statusLines(rows: readonly StatusRow[]): string[] {
   const out = ['host       provider    account                 sign-in  window(used/cap)  resets        pace     last ok      last fail            now'];
@@ -15,7 +19,7 @@ export function statusLines(rows: readonly StatusRow[]): string[] {
       r.host.padEnd(10), r.provider.padEnd(11), r.account.slice(0, 23).padEnd(23),
       (r.signedIn === null ? '?' : r.signedIn ? 'yes' : 'NO').padEnd(8), win.padEnd(17), t(r.resetsAt).padEnd(13), (r.pace ?? '-').padEnd(8),
       t(r.lastOkAt).padEnd(12), (r.lastFail ? `${r.lastFail.class} ${t(r.lastFail.at)}` : '-').padEnd(20),
-      r.hold ? `HELD · ${r.hold.slice(0, 140)}` : !statusCanThink(r) ? `WINDOW FULL${r.resetsAt ? ` until ${t(r.resetsAt)}` : ''}` : 'can think',
+      r.hold ? `HELD · ${r.hold.slice(0, 140)}` : !statusCanThink(r) ? `WINDOW FULL${r.resetsAt ? ` until ${t(r.resetsAt)}` : ''}` : r.signedIn === null && !r.lastOkAt && SIGNIN_CHECKED.has(r.provider) ? 'UNKNOWN · sign-in never measured here' : 'can think',
     ].join(' '));
   }
   return out;
@@ -30,8 +34,10 @@ export function registerBrainCommands(program: Command): void {
       const { errors } = door.policy();
       if (errors.length) console.error(`brain-door.yaml: ${errors.join(' · ')}`);
       const rows = door.status(o.host ? { host: o.host } : {});
-      if (o.json) { console.log(JSON.stringify({ host: thisHost(), rows })); return; }
+      const success = Object.fromEntries((['implement', 'write', 'judge'] as const).map(w => [w, door.success(w)]));
+      if (o.json) { console.log(JSON.stringify({ host: thisHost(), rows, success })); return; }
       for (const l of statusLines(rows)) console.log(l);
+      for (const [work, list] of Object.entries(success)) if (list.length) console.log(`success · ${work}: ${list.map(s => `${s.provider} ${s.ok}/${s.runs}${s.counts ? '' : ' (too few to count)'}`).join(' · ')}`);
     });
   brain.command('for <role>').description('Ask the door: the brain for a role (implement · review · elan · autopsy · decompose · goal-authoring · voice · hand-<tier>) on a host')
     .option('--host <host>', 'the host the body runs on (default: this host)')
@@ -66,8 +72,21 @@ export function registerBrainCommands(program: Command): void {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   (require('../../llm/brain-relay/cli.js') as typeof import('../../llm/brain-relay/cli.js')).registerBrainRelayCommands(brain);
   brain.command('probe').description('Probe this host: sign-in of every brain (provider-detect) ⊕ one tiny turn for a signed-in ACP brain with no fresh fact')
-    .option('--no-ping', 'sign-in only (no turn)').option('--json')
-    .action(async (o: { ping: boolean; json?: boolean }) => {
+    .option('--no-ping', 'sign-in only (no turn)').option('--json').option('--capsule', 'Check the pinned capsule route credential')
+    .action(async (o: { ping: boolean; json?: boolean; capsule?: boolean }) => {
+      if (o.capsule) {
+        const { hasLiveCapsuleBrain } = await import('../../worker/fleet-capsule-brain.js');
+        const { parseAcpModelRef } = await import('../../llm/acp-llm/backends.js');
+        const ref = parseAcpModelRef(process.env.ELANOUS_LLM_MODEL);
+        const row = ref && (await (await import('../../llm/provider-detect.js')).detectProviders()).find(r => r.agent?.cli === ref.backend);
+        const { vendorSignedIn } = await import('./capsule-ready.js');
+        const signedIn = !ref || vendorSignedIn(ref.backend, row?.agent?.loggedIn, script => {
+          const r = spawnSync('sh', ['-c', script], { encoding: 'utf8' });
+          return r.status === 0 ? r.stdout : null;
+        });
+        console.log(JSON.stringify({ ready: signedIn && hasLiveCapsuleBrain(process.env) }));
+        return;
+      }
       const door = liveBrainDoor();
       const { policy, errors } = door.policy();
       if (!policy) { console.error(`brain-door.yaml: ${errors.join(' · ')}`); process.exitCode = 2; return; }

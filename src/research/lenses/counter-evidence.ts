@@ -52,9 +52,9 @@ export function judgeCounterEvidence(assessment: CounterEvidenceAssessment): Res
     return { action: 'deepen', reason: 'no research axes to evaluate; gather axis-level claims and counterevidence', evidence: [], counterEvidenceRefs: [], outsideViewRefs: [], cells: [] };
   }
 
-  const cells = assessment.axes.map((axis): CounterEvidenceCell => {
-    const supporting = [...axis.supportingEvidence].sort((a, b) => rank[b.grade] - rank[a.grade])[0];
-    const counter = [...axis.counterEvidence].sort((a, b) => rank[b.grade] - rank[a.grade])[0];
+  const cells = assessment.axes.map((axis: CounterEvidenceAxis): CounterEvidenceCell => {
+    const supporting: CounterEvidenceSource | undefined = [...axis.supportingEvidence].sort((a, b) => rank[b.grade] - rank[a.grade])[0];
+    const counter: CounterEvidenceSource | undefined = [...axis.counterEvidence].sort((a, b) => rank[b.grade] - rank[a.grade])[0];
     const hasOutsideView = !!axis.referenceClass && axis.referenceClass.description.trim().length > 0
       && axis.referenceClass.source.trim().length > 0 && Number.isFinite(axis.referenceClass.outcomeRate)
       && axis.referenceClass.outcomeRate >= 0 && axis.referenceClass.outcomeRate <= 1

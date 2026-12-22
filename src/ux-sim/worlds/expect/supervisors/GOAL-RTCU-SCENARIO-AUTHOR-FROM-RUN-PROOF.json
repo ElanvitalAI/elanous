@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-RTCU-SCENARIO-AUTHOR-FROM-RUN-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21 RTCU-SCENARIO-AUTHOR-FROM-RUN",
+      "reason": "One completed dry-run authors one scenario consumed by real Play; failed and rejected runs author none. Process lifecycle edges are n/a (in-process authoring)."
+    }
+  }
+}

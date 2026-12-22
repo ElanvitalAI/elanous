@@ -1,0 +1,6 @@
+# CAPSULE-WORKTREE-BASE-SYNC: bounded transport and history; one retry per fetch.
+fetch_timeout_ms: 60000
+lock_wait_ms: 180000
+history_step: 256
+history_rounds: 4
+remote: origin

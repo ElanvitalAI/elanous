@@ -4,6 +4,10 @@
 # 14 seat TUIs (idle work-pull knocks), all on one token. Code reads these numbers — no copy of them lives in src/.
 schema: 1
 
+# LAND-PACED-MERGE-LANE: minimum gap after a train merge attempt (seconds).
+landing:
+  spacing_sec: 15
+
 # Shared open-PR snapshot (<stateRoot>/gh-governor/open-prs-<repo>.json): one refresher (lock), every other reader reads the file.
 open_pr_snapshot:
   ttl_sec: 60                 # a reader within this age reads the file, never GitHub
@@ -15,8 +19,15 @@ open_pr_snapshot:
   work_pull_unverified_max_sec: 21600
   wait_for_refresher_sec: 20  # a reader that lost the lock waits this long for the refresher's file
   lock_stale_sec: 120         # a lock older than this (or of a dead pid) is taken over
+  # OPEN-PR-ONE-COPY: after a failed refresh nobody asks GitHub again for this long; readers get the last copy or the recorded error.
+  # 12-22: 2,644 of 3,009 counted GraphQL calls in one hour were the same failing list, asked again every 0.4–1 s by each reader.
+  failed_retry_sec: 30
   list_limit: 1000            # gh pr list --limit (gh pages by 100 itself)
   files_batch: 25             # PRs per files GraphQL request (only heads the files cache has not seen)
+  # LAND-TICK-COMPLETES: merge state is an optional hint, one rotating batch per refresh. 12-22: 100 PRs with it took 9–10 s
+  # (GitHub's wall → HTTP 502), 50 took 2–6 s.
+  merge_batch: 50
+  merge_timeout_sec: 15
 
 # Global secondary-limit cooldown (<stateRoot>/gh-governor/cooldown.json): every caller skips until it expires — no retry storm.
 cooldown:
@@ -112,3 +123,18 @@ rate_window:
   # Fleet pacing (GitHub's counter = the world fact every host shares): REST reads hold while spent > 5000 × elapsed-share-of-hour
   # + this burst — the 12-04 burn spent 5000 in 18 min from one host.
   rest_pace_burst: 1000
+  # GH-SECOND-REST-BUCKET (12-22): the account has two hourly REST counters of 5000. `rate_limit` shows one; the routes below spend
+  # the other (measured one call each at 20:00 KST from X-RateLimit-Reset). reads stop at this floor, writes and releases keep it.
+  second_rest_read_floor: 500
+  second_rest_routes:
+    - '^$'                                              # the repository itself
+    - '^user$'
+    - '^issues(/(:n|comments))?$'
+    - '^issues/:n/(comments|events)$'
+    - '^pulls/:n/(files|commits|reviews|comments)$'
+    - '^commits/[^/]+/(check-runs|status|statuses)$'
+    - '^contents/'
+    - '^git/(ref|tree)'
+    - '^branches/'
+    - '^actions/'
+    - '^collaborators$'

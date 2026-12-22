@@ -14,10 +14,12 @@ const facts: Facts = {
 test('selects the policy-earliest red stage and drafts its policy prescription deterministically', () => {
   const expected = {
     selection: { candidates: [{ stage: 'supply', metric: 'idle_with_work', bound: 0, below: false,
-      owner: 'DSP', action: '일 있는 유휴 손 배정', cause_key: 'idle-hands', score: 0 }], ignite: false },
+      owner: 'DSP', action: '일 있는 유휴 손 배정', cause_key: 'idle-hands', score: 0,
+      cause_reason: 'binding: idle_with_work=2 > 0' }], ignite: false },
     prescription: { stage: 'supply', metric: 'idle_with_work', bound: 0, below: false,
       owner: 'DSP', action: '일 있는 유휴 손 배정', cause_key: 'idle-hands', score: 0,
-      due_at: '2026-12-07T01:06:00.000Z', verify: 'idle_with_work==0' },
+      due_at: '2026-12-07T01:06:00.000Z', verify: 'idle_with_work==0',
+      cause_reason: 'binding: idle_with_work=2 > 0' },
   };
   expect(diagnoseBottleneck(facts, config)).toEqual(expected);
   expect(diagnoseBottleneck({ ...facts, metrics: { idle_with_work: 2, lands_per_hour: 3 } }, config)).toEqual(expected);
@@ -31,7 +33,7 @@ test('preserves baseline selection for empty, green, and nonmatching observation
   expect(diagnoseBottleneck({ ...facts, metrics: { unrelated: 5, 'non_policy_1': 99 } }, config)).toEqual(baseline);
 });
 
-test('selects earliest red stage deterministically across large multi-red batches', () => {
+test('prioritizes directly constrained throughput across large multi-red batches', () => {
   const extraMetrics = Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`deferred_metric_${i}`, i + 1]));
   const multiRed = {
     ...facts,
@@ -45,15 +47,18 @@ test('selects earliest red stage deterministically across large multi-red batche
     },
   };
   const first = diagnoseBottleneck(multiRed, config);
-  expect(first.selection.candidates[0]?.stage).toBe('supply');
+  expect(first.selection.candidates[0]?.stage).toBe('review');
+  expect(first.selection.candidates[0]?.metric).toBe('review_tick_health');
   expect(first.selection.ignite).toBe(false);
-  expect(first.prescription?.owner).toBe('DSP');
+  expect(first.prescription?.owner).toBe('REVIEW-LOOP');
+  expect(diagnoseBottleneck({ ...multiRed, metrics: Object.fromEntries(Object.entries(multiRed.metrics).reverse()) }, config)).toEqual(first);
 
-  // Clearing earlier red stage promotes next earliest red in policy.order consistently
-  const reversedEntries = Object.entries({ ...multiRed.metrics, idle_with_work: 0 }).reverse();
-  const nextStage = diagnoseBottleneck({ ...multiRed, metrics: Object.fromEntries(reversedEntries) }, config);
-  expect(nextStage.selection.candidates[0]?.stage).toBe('test');
-  expect(nextStage.selection.candidates[0]?.metric).toBe('pregate_waiting');
+  // Once the direct constraint clears, the policy-earliest remaining red is selected.
+  const cleared = { ...multiRed.metrics, review_tick_health: 0 };
+  const nextStage = diagnoseBottleneck({ ...multiRed, metrics: cleared }, config);
+  expect(nextStage.selection.candidates[0]?.stage).toBe('supply');
+  expect(nextStage.selection.candidates[0]?.metric).toBe('idle_with_work');
+  expect(diagnoseBottleneck({ ...multiRed, metrics: Object.fromEntries(Object.entries(cleared).reverse()) }, config)).toEqual(nextStage);
 });
 
 test('derives the draft from changed policy rather than hard-coded text', () => {

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/M5-ONE-TURN-ZERO-COMMIT-FAIL": {
+      "expect": "green",
+      "reason": "Real mission worker persists failed for one turn with zero commits; a replacement body completes only after committing.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

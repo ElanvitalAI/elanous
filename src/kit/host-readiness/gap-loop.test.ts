@@ -31,7 +31,8 @@ test('bundle repository lag and unknown recipe remain explicit gaps', () => {
   const h = fact(['hand'], ['base', 'repo_fresh', 'work_tree', 'git_identity', 'data_disk', 'worker_identity', 'relay_status', 'eln_version']);
   const p = loadGapPolicy(root);
   expect(capabilityGaps(h, now, p)).toEqual([]);
+  // HOTFIX 12-22: B-FLEET max_repo_lag_h is dropped while repo_fresh is unmeasurable from the install dir
+  // (READINESS-REPO-FRESH-HQ-TIP restores it and this expectation) — an unknown lag must not close the fleet.
   const gaps = capabilityGaps({ ...h, readiness: { ...h.readiness!, repoLagH: Infinity } }, now, { recipes: {} });
-  expect(gaps).toHaveLength(1);
-  expect(gaps[0]).toMatchObject({ bundle: 'B-FLEET', missing: ['repo_fresh'], unassigned: ['repo_fresh'], recipes: [] });
+  expect(gaps.filter(g => g.bundle === 'B-FLEET')).toEqual([]);
 });

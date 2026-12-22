@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FU-MAIN-BD623B398FFEC962F4D6": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "FU-MAIN-BD623B398FFEC962F4D6: real recordFailure identity formula holds; failure 8C769415CC29E7D737D6 resolves to src/els/update-all-origin.integration.test.ts > real origin build reports flow through federation into per-host older-seat counts, which passes on main (already green, no fix needed)."
+    }
+  }
+}

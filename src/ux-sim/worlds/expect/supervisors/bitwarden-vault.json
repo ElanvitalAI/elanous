@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-BROWSER-EXTERNAL-VAULT-BITWARDEN-PROOF": {
+      "expect": "green",
+      "reason": "Real hub fill with synthetic bw HTTP and extension events; values remain inside the fill path.",
+      "greenSince": "2026-12-21"
+    },
+    "supervisors/GOAL-BROWSER-EXTERNAL-VAULT-BITWARDEN-LOCKED": {
+      "expect": "green",
+      "reason": "Real hub fill with synthetic bw HTTP and extension events; values remain inside the fill path.",
+      "greenSince": "2026-12-21"
+    },
+    "supervisors/GOAL-BROWSER-EXTERNAL-VAULT-BITWARDEN-WRONG-SITE": {
+      "expect": "green",
+      "reason": "Real hub fill with synthetic bw HTTP and extension events; values remain inside the fill path.",
+      "greenSince": "2026-12-21"
+    },
+    "supervisors/GOAL-BROWSER-EXTERNAL-VAULT-BITWARDEN-DENIED": {
+      "expect": "green",
+      "reason": "Real hub fill with synthetic bw HTTP and extension events; values remain inside the fill path.",
+      "greenSince": "2026-12-21"
+    },
+    "supervisors/GOAL-BROWSER-EXTERNAL-VAULT-BITWARDEN-OVERSIZED": {
+      "expect": "green",
+      "reason": "Real hub fill with synthetic bw HTTP and extension events; values remain inside the fill path.",
+      "greenSince": "2026-12-21"
+    },
+    "supervisors/GOAL-BROWSER-EXTERNAL-VAULT-BITWARDEN-REDIRECT": {
+      "expect": "green",
+      "reason": "Real hub fill with synthetic bw HTTP and extension events; values remain inside the fill path.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

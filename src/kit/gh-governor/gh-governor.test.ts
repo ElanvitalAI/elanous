@@ -52,8 +52,8 @@ describe('classify', () => {
     expect(classifyGhCall(['api', 'graphql', '-f', 'query=mutation { x }'])).toEqual({ kind: 'graphql', write: true, label: 'api graphql' });
     expect(classifyGhCall(['pr', 'view', '40001', '--json', 'number'])).toEqual({ kind: 'graphql', write: false, label: 'pr view' });
     expect(classifyGhCall(['pr', 'ready', '40001'])).toEqual({ kind: 'graphql', write: true, label: 'pr ready' });
-    expect(classifyGhCall(['api', 'repos/o/n/compare/a...b'])).toEqual({ kind: 'rest', write: false, label: 'api rest' });
-    expect(classifyGhCall(['api', '-X', 'POST', 'repos/o/n/issues'])).toEqual({ kind: 'rest', write: true, label: 'api rest' });
+    expect(classifyGhCall(['api', 'repos/o/n/compare/a...b'])).toEqual({ kind: 'rest', write: false, label: 'api rest', route: 'compare/a...b' });
+    expect(classifyGhCall(['api', '-X', 'POST', 'repos/o/n/issues/12/comments'])).toEqual({ kind: 'rest', write: true, label: 'api rest', route: 'issues/:n/comments' });
     expect(classifyGhCall(['api', 'rate_limit'])).toEqual({ kind: 'meta', write: false, label: 'api rate_limit' });
     expect(classifyGhCall(['auth', 'status'])).toEqual({ kind: 'meta', write: false, label: 'auth' });
   });
@@ -344,19 +344,19 @@ describe('open-PR snapshot', () => {
     expect(isGovernorRefusal(err)).toBe(true);
     expect(gh.calls).toEqual(['pr list', 'api graphql']);
   });
-  test('a head that moves between the list and the files read: that PR alone is left out (meta skipped) · next refresh has it', () => {
+  test('a head that moves between the list and the files read: the snapshot is complete, with the new head and its files', () => {
     const root = tmp(); let now = T0;
     const prs = [{ number: 1, headRefOid: 'a'.repeat(40) }, { number: 2, headRefOid: 'b'.repeat(40) }, { number: 3, headRefOid: 'c'.repeat(40) }];
     const gh = fakeGitHub(() => prs, n => [`src/f${n}.ts`]);
     // #2 is pushed while the list answer is in flight: the files read sees its new head.
     const moving: SnapshotDeps['run'] = (args) => { const r = gh.run(args); if (args[0] === 'pr') prs[1] = { number: 2, headRefOid: 'd'.repeat(40) }; return r; };
     const r1 = readOpenPrSnapshot(T, snapDeps(root, () => now, moving));
-    expect([r1.source, r1.prs.map(p => p.number), r1.skipped]).toEqual(['fresh', [1, 3], [{ number: 2, head: 'b'.repeat(40), why: 'head-moved' }]]);
-    expect(readOpenPrSnapshot(T, snapDeps(root, () => now, gh.run))).toMatchObject({ source: 'cache', skipped: [{ number: 2, why: 'head-moved' }] });
+    expect([r1.source, r1.prs.map(p => [p.number, p.headRefOid.slice(0, 1), p.files]), r1.skipped]).toEqual(['fresh',
+      [[1, 'a', [{ path: 'src/f1.ts' }]], [2, 'd', [{ path: 'src/f2.ts' }]], [3, 'c', [{ path: 'src/f3.ts' }]]], undefined]);
     now = T0 + 61_000;
     const r2 = readOpenPrSnapshot(T, snapDeps(root, () => now, gh.run));
     expect([r2.source, r2.prs.map(p => [p.number, p.headRefOid.slice(0, 1)]), r2.skipped]).toEqual(['fresh', [[1, 'a'], [2, 'd'], [3, 'c']], undefined]);
-    expect(gh.calls).toEqual(['pr list', 'api graphql', 'pr list', 'api graphql']); // the second files read = #2 only
+    expect(gh.calls).toEqual(['pr list', 'api graphql', 'pr list']); // nothing left to read again
   });
   test('partial GraphQL errors isolate only the errored alias, even on nonzero exit', () => {
     const root = tmp(); let now = T0;

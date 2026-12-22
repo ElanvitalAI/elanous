@@ -21,6 +21,15 @@ export function readTpRows(stateRoot: string, n: number): TpRow[] {
   return readJsonl<TpRow>(join(stateRoot, 'loops', 'throughput-controller.jsonl')).filter((r) => typeof r.at === 'string').slice(-n);
 }
 
+/** The rows that describe the present hour (kit/op-phase/current-verdicts: the ledger while fresh, else git ⊕ the judge — a measurement
+ *  carries no verdict, so the line says cause «?»). */
+export function tpRowsNow(stateRoot: string, n: number, now = Date.now()): TpRow[] {
+  try {
+    const rows = (require('../op-phase/live.js') as typeof import('../op-phase/live.js')).verdictsNow(stateRoot, now);
+    return rows.some(r => r.source) ? rows.slice(-n).map(({ verdict: _none, ...r }): TpRow => r) : rows.length ? readTpRows(stateRoot, n) : [];
+  } catch { return []; }
+}
+
 /** Land-graph refusals in the window (cls) · null = ledger unreadable. */
 export function readRefusals(stateRoot: string, nowMs: number, windowMin: number): { cls: string }[] | null {
   try {
@@ -94,9 +103,9 @@ export function syncKpiDrop(stateRoot: string, facts: { slots: number | null; id
 }
 
 /** The bulletin's first line from the live rows (fail-open: «?» numbers). */
-export function liveKpiHeadLine(stateRoot: string): string {
+export function liveKpiHeadLine(stateRoot: string, now = Date.now()): string {
   const open = kpiDropOpen(stateRoot);
-  return kpiHeadLine(readTpRows(stateRoot, 2), liveTargets(), open?.open === true);
+  return kpiHeadLine(tpRowsNow(stateRoot, 2, now), liveTargets(), open?.open === true);
 }
 
 /**

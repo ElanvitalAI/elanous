@@ -1,0 +1,9 @@
+# Human response policy, not a measured operating timeout.
+ttl_ms: { default: 300000, min: 1000, max: 3600000 }
+i18n:
+  why: office.needsHuman.why
+  action: office.needsHuman.action
+messages:
+  en:
+    office.needsHuman.why: Windows requires a person to handle elevation or the secure desktop on the listed PCs.
+    office.needsHuman.action: Review and respond to the Windows prompt on each listed PC.

@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-IMMUNE-QUEUE-CAR-STUCK-HEAL-PROOF": {
+      "expect": "green",
+      "greenSince": "GOAL-IMMUNE-QUEUE-CAR-STUCK-HEAL-PROOF",
+      "reason": "Real queue patrol promotes an unchanged overdue car, preserving head and concurrent writer guards."
+    },
+    "supervisors/GOAL-IMMUNE-QUEUE-CAR-STUCK-HEAL-PROOF-STALE-HEAD": {
+      "expect": "green",
+      "greenSince": "GOAL-IMMUNE-QUEUE-CAR-STUCK-HEAL-PROOF",
+      "reason": "Real queue patrol promotes an unchanged overdue car, preserving head and concurrent writer guards."
+    },
+    "supervisors/GOAL-IMMUNE-QUEUE-CAR-STUCK-HEAL-PROOF-CONCURRENT-WRITER": {
+      "expect": "green",
+      "greenSince": "GOAL-IMMUNE-QUEUE-CAR-STUCK-HEAL-PROOF",
+      "reason": "Real queue patrol promotes an unchanged overdue car, preserving head and concurrent writer guards."
+    }
+  }
+}

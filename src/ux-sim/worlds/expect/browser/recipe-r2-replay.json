@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "browser/BROWSER-RECIPE-R2-MODEL-ZERO-REPLAY": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Signed r2 replays portal row four with zero planner calls; the browser badge shows the measured count and unsafe corrections are refused."
+    }
+  }
+}

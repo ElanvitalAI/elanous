@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MISSION-PUSH-SCOPE-TEXT": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "The owner approved this wording on 12-22 14:15 after refused pushes; the text is compared whole."
+    },
+    "supervisors/MISSION-PUSH-SCOPE-OFF": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Edge: off by default."
+    },
+    "supervisors/MISSION-PUSH-SCOPE-OTHER-ADDRESS": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Edge: the facts are true for one repository only."
+    },
+    "supervisors/MISSION-PUSH-SCOPE-OTHER-BRANCH": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Edge: only a launcher-made OP/ branch is named."
+    },
+    "supervisors/MISSION-PUSH-SCOPE-COUNT": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Pushes and PRs outside the scope are counted from real git push logs."
+    }
+  }
+}

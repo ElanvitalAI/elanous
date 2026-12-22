@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-RTCU-ELEMENT-ANCHOR-STABLE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21 RTCU-ELEMENT-ANCHOR-STABLE",
+      "reason": "Three UI variations replay with zero model calls at the intended target; missing, ambiguous, covered and renamed anchors stop before input. Process lifecycle edges are n/a: no processes created."
+    }
+  }
+}

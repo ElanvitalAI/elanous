@@ -8,5 +8,8 @@ train_slowdown_during_main_red: 0
 period_min: 5
 status_max_age_min: 10
 open_repair_cap: 20
+open_repairs_keep_min: 120 # GitHub unread: the last list of open repair PRs still counts for the cap this long
+running_max: 4 # main repairs the fleet runs at once, ahead of the roster (DIRECTOR 2026-12-22)
 poll_sec: 30
+web_build_min: 60 # shared source changed: build the web screen from a clean copy of main at most this often (a web or desktop change builds at once)
 reserved_gates: 1

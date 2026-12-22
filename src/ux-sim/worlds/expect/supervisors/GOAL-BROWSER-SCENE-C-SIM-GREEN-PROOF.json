@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-BROWSER-SCENE-C-SIM-GREEN-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Real recipe/Play/render entry points with synthetic media tool I/O; old text renderer is RED. Actual decoding is opt-in live coverage."
+    },
+    "supervisors/BROWSER-SCENE-C-TIMEOUT": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Synthetic timeout at sessionToMotion must reject, preserve existing delivery and remove staging."
+    },
+    "supervisors/BROWSER-SCENE-C-DURATION": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Synthetic duration at sessionToMotion must reject, preserve existing delivery and remove staging."
+    }
+  }
+}

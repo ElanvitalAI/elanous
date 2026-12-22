@@ -1,0 +1,14 @@
+# UNION-SPEC §3: numeric defaults/caps and the public-kind → picker manifest seam.
+version: 1
+levels: { L0: 1, L1: 2, L2a: 3, L2b: 4, L3: 5 }
+verbLevels: { watch: L0, research: L1, decide: L0, make: L2a, execute: L2b, verify: L2a, remember: L0 }
+bodyKinds: { subagent: subagent, child-harness: child-harness, mission: elan, ta-pod: ta, hand-tab: hand, windows-member: hand }
+limits:
+  members: { default: 16, cap: 64 }
+  wallMs: { default: 2700000, cap: 14400000 }
+  gbHours: { default: 6, cap: 64 }
+  maxShards: { default: 24, cap: 256 }
+  replicas: { default: 3, cap: 32 }
+  ladderUp: { default: 2, cap: 2 }
+  retry: { default: 1, cap: 5 }
+  maxShare: { default: 0.8, cap: 1 }

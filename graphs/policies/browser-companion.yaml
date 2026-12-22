@@ -6,6 +6,11 @@
 # its own copy of the port and the deny lists in apps/browser-extension/policy.js (a test keeps the two equal).
 version: 1
 
+# MV3 side-panel floor; managed installation requires explicit organization policy.
+edge:
+  minimum_major: 116
+  managed_install_allowed: false
+
 # Per-user service identity and crash restart delay.
 service:
   name: ai.elanous.browser-companion
@@ -23,6 +28,10 @@ hub:
   # Accessibility snapshot: at most this many lines, each line at most this many characters.
   snapshot_max_lines: 400
   snapshot_line_chars: 160
+
+extension:
+  reconnect_ms: 3000
+  reconnect_max_ms: 30000
 
 pairing:
   # The hub prints a code of this many digits; the person types it into the extension's side panel.

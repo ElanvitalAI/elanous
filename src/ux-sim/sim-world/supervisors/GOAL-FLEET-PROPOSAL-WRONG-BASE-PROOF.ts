@@ -24,6 +24,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       git('commit', '-qm', 'base', '--allow-empty');
       git('branch', 'owner');
       writeFileSync(join(seed, 'fresh'), 'main');
+      // The hook runs the checkout's type check when a commit adds TypeScript. Here it has nothing to say.
+      mkdirSync(join(seed, 'scripts')); writeFileSync(join(seed, 'scripts/ci-typecheck-changed.ts'), 'process.exit(0);\n');
       git('add', '.'); git('commit', '-qm', 'advance main');
       git('clone', '-q', '--bare', '.', remote);
       git('switch', '-q', 'owner');
@@ -36,24 +38,42 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const publish = prompt.match(/`(git push [^`]+)`/)![1]!;
       const checkout = fleetMissionCheckoutScript({ ...policy, placement: { ...policy.placement,
         remoteRepo: join(root, 'checkout'), repoUrl: remote } }, 7, join(root, 'absent'));
-      for (const mode of ['stale', 'outside', 'cap', 'normal']) {
+      // `scene`: the fix plus the one proof scene its task asks for, always four new files. `scenes`: a second scene is outside work.
+      // `moved`: another PR lands on main, and a neighbour fetches it, while the body works. That excuses no
+      // file outside the PR (`moved-outside`).
+      // `named`: the one scene, plus four files that only borrow its name. A name is not a place, so they are outside work too.
+      const scene = (id: string) => `mkdir -p src/ux-sim/sim-world/fleet src/ux-sim/worlds/packs/fleet src/ux-sim/worlds/expect/fleet
+          touch src/ux-sim/sim-world/fleet/${id}.ts src/ux-sim/sim-world/fleet/${id}.sim.test.ts
+          touch src/ux-sim/worlds/packs/fleet/${id}.yaml src/ux-sim/worlds/expect/fleet/${id.toLowerCase()}.json`;
+      for (const mode of ['stale', 'outside', 'cap', 'scenes', 'named', 'moved-outside', 'scene', 'moved', 'normal']) {
+        const accepted = ['scene', 'moved', 'normal'].includes(mode);
+        if (mode === 'moved' || mode === 'normal') git('push', '-q', remote, ':refs/heads/' + proposal);
         const work = join(root, mode);
         mkdirSync(work);
         const script = missionLaunchScript({ pathEnv: '', work, checkout, guard, command: `
           test -f fresh && test -f target || exit 2
           gh() { echo "$@" > "$w/opened"; }
           ${mode === 'stale' ? 'git checkout -q --detach "$repair_head"' : ''}
-          ${mode === 'outside' ? 'touch a b c d' : mode === 'cap' ? 'touch $(seq 1 61)' : 'echo fixed >> target'}
+          ${mode.endsWith('outside') ? 'touch a b c d' : mode === 'cap' ? 'touch $(seq 1 61)' : 'echo fixed >> target'}
+          ${['scene', 'scenes', 'named'].includes(mode) ? scene('GOAL-LAND-REPAIR-7-PROOF') : ''}
+          ${mode === 'scenes' ? scene('ANOTHER-SCENE') : ''}
+          ${mode === 'named' ? `mkdir -p src/ux-sim/sim-world/ops
+            touch src/ux-sim/GOAL-LAND-REPAIR-7-PROOF.ts src/ux-sim/GOAL-LAND-REPAIR-7-PROOF.json
+            touch src/ux-sim/sim-world/ops/GOAL-LAND-REPAIR-7-PROOF.ts src/ux-sim/sim-world/fleet/GOAL-LAND-REPAIR-7-PROOF.test.ts` : ''}
           git add . && git -c user.name=sim -c user.email=sim@example.invalid commit -qm fix || exit 3
+          ${mode.startsWith('moved') ? 'git update-ref refs/remotes/origin/main "$(git -c user.name=sim -c user.email=sim@example.invalid commit-tree -p origin/main -m landed origin/main^{tree})"' : ''}
           ${publish} || exit 4
           touch "$w/receipt.tmp"` });
         const run = spawnSync('sh', ['-c', script], { encoding: 'utf8' });
         ctx.recorder.event('proposal.push', { mode, status: run.status });
-        assert.equal(run.status, mode === 'normal' ? 0 : 4, run.stderr);
-        assert.equal(existsSync(join(work, 'opened')), mode === 'normal');
-        assert.equal(git('ls-remote', remote, 'refs/heads/' + proposal) !== '', mode === 'normal');
+        assert.equal(run.status, accepted ? 0 : 4, run.stderr);
+        assert.equal(existsSync(join(work, 'opened')), accepted);
+        assert.equal(git('ls-remote', remote, 'refs/heads/' + proposal) !== '', accepted);
       }
       assert(readFileSync(join(root, 'cap/diff-refused'), 'utf8').includes('files 62/60'));
+      assert(readFileSync(join(root, 'scenes/diff-refused'), 'utf8').includes('outside target 4/3'));
+      assert(readFileSync(join(root, 'moved-outside/diff-refused'), 'utf8').includes('outside target 4/3'));
+      assert(readFileSync(join(root, 'named/diff-refused'), 'utf8').includes('outside target 4/3'));
       assert(readFileSync(join(root, 'normal/opened'), 'utf8').includes('pr create --draft --base main'));
       const dir = join(root, 'agents', 'fleet'), id = 'LAND-REPAIR-7';
       mkdirSync(dir, { recursive: true });

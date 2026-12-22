@@ -1,0 +1,152 @@
+/**
+ * JUDGE-FACTS-LOCAL-BATCH — a merged PR's signing facts come from the local git mirror, many PRs per pass.
+ *
+ * S: 12-22 11:16 KST — 671 of 684 unsigned cells said «Waiting for PR facts» on every tick. 784 of the 846 unread PRs had no
+ *    `landed` row in the land ledger (the train and direct merges write none), so no job was ever submitted for them and no
+ *    row could be cached: 637 cells could never be judged. The rest cost one GraphQL read and one fleet job per PR although
+ *    5 077 PR metas were already cached on this host.
+ * C: a merged PR never changes. Its head, own diff and scenes are in git; only title/body/labels need GitHub, once, many PRs per call.
+ * A: after the tick has signed what was ready, one pass (bounded by judging.yaml pr_facts_cache.local_batch_sec) fetches the
+ *    pull refs in one git call and publishes rows into the signing cache in short locked chunks. Without a ledger row the head
+ *    is GitHub's merged head AND must equal the fetched pull ref — anything else stays unread.
+ * 세 얼굴: 관측 = desk event `facts-local` / 판단 근거 = pull ref ⊕ PR meta ⊕ judging.yaml / 수복과 인계 = an unread PR is retried next tick.
+ */
+import { mkdirSync, readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { runGhCliWithResult } from '../../git-fs/gh-cli.js';
+import { collectPrFacts, type CollectorDeps, type PrMeta } from '../../judge-butler/collector.js';
+import { writeTickRecord } from '../tick-clock/progress.js';
+import type { DeskStore } from '../gate-desk/index.js';
+import { SHA40 } from '../smart-merge/delta.js';
+import { judgeMirror } from './judge-mirror.js';
+import { judgeLimits, readMeta } from './meta-batch.js';
+import type { signingCache } from './sign-cache.js';
+import { receiptDeltaVerdict } from './worker.js';
+
+const CHUNK = 15; // not-policy: PRs per sign-cache lock (the desk breaks a lock held for 30 s)
+const REFS_PER_FETCH = 400; // not-policy: pull refs on one git command line
+
+type Rest = Omit<PrMeta, 'files'> & { readonly head: string; readonly base: string; readonly changedFiles: number };
+
+/** What GitHub said about one batch · `refused` = it did not answer (cooldown · limit · failure): ask nothing more this pass. */
+export interface MergedRead { readonly rows: ReadonlyMap<number, Rest>; readonly refused: boolean }
+
+/** JUDGE-FACTS-GRAPHQL-BATCH: many merged PRs in one GraphQL call. One REST call per PR sent 60–200 calls in a row, which
+ *  kept asking after GitHub had begun to refuse (12-22 19:55 KST: 200 asked, none read). Files come from git. */
+export function mergedPrsAtOnce(cwd: string, prs: readonly number[], run: typeof runGhCliWithResult = runGhCliWithResult): MergedRead {
+  const rows = new Map<number, Rest>();
+  const fields = prs.map(n => `p${n}:pullRequest(number:${n}){number state headRefOid headRefName baseRefOid baseRefName title body changedFiles additions deletions labels(first:100){nodes{name}}}`);
+  try {
+    const r = run(['api', 'graphql', '-F', 'owner={owner}', '-F', 'repo={repo}', '-f', `query=query($owner:String!,$repo:String!){repository(owner:$owner,name:$repo){${fields.join(' ')}}}`], { cwd, timeoutMs: 30_000 });
+    // gh exits 1 when one alias is unknown and still prints the others: the data decides, not the exit code.
+    const data = r.refused ? null : JSON.parse(r.stdout.toString('utf8') || 'null')?.data?.repository;
+    if (!data) return { rows, refused: true };
+    for (const pr of prs) {
+      const p = data[`p${pr}`];
+      if (p?.number !== pr || p.state !== 'MERGED' || !SHA40.test(p.headRefOid) || !SHA40.test(p.baseRefOid) || !Number.isSafeInteger(p.changedFiles)) continue;
+      rows.set(pr, { head: p.headRefOid, headRef: p.headRefName, base: p.baseRefOid, baseRef: p.baseRefName, title: p.title, body: p.body ?? '', state: 'MERGED',
+        labels: (p.labels?.nodes ?? []).map((l: { name: string }) => l.name), changedFiles: p.changedFiles, additions: p.additions, deletions: p.deletions });
+    }
+    return { rows, refused: false };
+  } catch { return { rows, refused: true }; }
+}
+
+export interface LocalFactsDeps {
+  readonly store: Pick<DeskStore, 'withLock' | 'event'>;
+  /** Opened again under each lock: another publisher may have written the cache file. */
+  open(): { cache: ReturnType<typeof signingCache>; sources: CollectorDeps };
+  readonly metaFile: string;
+  readonly repo: string;
+  readonly budgetMs: number;
+  /** PRs GitHub may be asked for in one pass. */
+  readonly restMax: number;
+  readonly mirror?: (prs: number[]) => ReturnType<typeof judgeMirror>;
+  readonly merged?: (prs: readonly number[]) => MergedRead;
+  /** PRs per GitHub call (land-gh-reads.yaml judge_batch_size). */
+  readonly perCall?: number;
+  /** PRs per sign-cache lock. */
+  readonly chunk?: number;
+  readonly now?: () => number;
+}
+
+/** Collect in the caller's order until the budget ends. Unfinished PRs are simply asked again by the next tick.
+ *  Slow answers never empty a pass: what GitHub said is saved and published after each call, its reads start only in the first half of
+ *  the budget, and one chunk of the PRs already read goes out even when the budget is gone. A PR tried in vain goes behind the ones not
+ *  tried since (`facts-tried.json`), so a caller that asks for the same list again still reaches the end of it. */
+export function collectLocalFacts(d: LocalFactsDeps, asked: Iterable<number>) {
+  const now = d.now ?? Date.now, start = now();
+  const hasTime = (share = 1) => now() - start < d.budgetMs * share;
+  const chunk = d.chunk ?? CHUNK;
+  const mirrorOf = d.mirror ?? (prs => judgeMirror(d.repo, prs));
+  const mergedOf = d.merged ?? (batch => mergedPrsAtOnce(d.repo, batch));
+  const { cache: published, sources } = d.open();
+  const triedFile = join(dirname(d.metaFile), 'facts-tried.json');
+  let tried: Record<string, number> = {};
+  try { tried = JSON.parse(readFileSync(triedFile, 'utf8')) as Record<string, number>; } catch { /* the first pass has no record */ }
+  const attempt = new Set<number>();
+  const prs = [...new Set(asked)].filter(pr => sources.merged.has(pr) && !(published.tier(pr, sources) === 'reuse' && published.cached(pr, sources)))
+    .sort((a, b) => (tried[a] ?? 0) - (tried[b] ?? 0)); // stable: the caller's order among equals
+  const stats = { asked: prs.length, published: 0, rest: 0, calls: 0, refused: false, unread: 0 };
+
+  const out = new Set<number>();
+  const publish = (batch: number[], mirror: ReturnType<typeof judgeMirror>) => {
+    for (let i = 0; i < batch.length && (i === 0 || hasTime()); i += chunk) d.store.withLock('sign-cache', () => {
+      const { cache, sources: live } = d.open();
+      collectPrFacts(batch.slice(i, i + chunk), { ...live, signingCache: cache, deferMissingMeta: true, prMeta: () => null,
+        ownChange: mirror.ownChange,
+        receiptDelta: (pr, old, head) => {
+          const delta = mirror.delta(pr, old, head);
+          return delta && receiptDeltaVerdict({ receiptHead: old, head, ...delta });
+        } });
+      cache.flush(true);
+      for (const pr of batch.slice(i, i + chunk)) if (cache.tier(pr, live) === 'reuse') out.add(pr);
+        else attempt.add(pr);
+    });
+  };
+
+  const meta = readMeta(d.metaFile);
+  const complete = (pr: number) => { const m = meta[pr]; return !!m?.head && !!m.files && m.body !== undefined && (sources.landedHead(pr) ?? m.head) === m.head; };
+  const known = prs.filter(complete);
+  const readFromGitHub = (cold: number[], share: number) => {
+    const wanted = cold.slice(0, d.restMax - stats.rest), perCall = d.perCall ?? judgeLimits().size;
+    for (let i = 0; i < wanted.length && hasTime(share) && !stats.refused; i += perCall) {
+      const batch = wanted.slice(i, i + perCall), answer = mergedOf(batch), read = new Map<number, Rest>();
+      stats.calls++; stats.rest += batch.length;
+      for (const pr of batch) attempt.add(pr);
+      stats.refused = answer.refused; // one refusal ends the pass: the next tick asks again
+      for (const [pr, row] of answer.rows) if ((sources.landedHead(pr) ?? row.head) === row.head) read.set(pr, row);
+      if (!read.size) continue;
+      const mirror = mirrorOf([...read.keys()]);
+      const fresh: Record<string, PrMeta> = {};
+      for (const [pr, row] of read) {
+        const files = mirror.head(pr) === row.head ? mirror.paths(row.base!, row.head) : null;
+        if (files && files.length === row.changedFiles) fresh[pr] = { ...row, files };
+      }
+      if (Object.keys(fresh).length) {
+        d.store.withLock('sign-cache', () => {
+          mkdirSync(dirname(d.metaFile), { recursive: true });
+          writeTickRecord(d.metaFile, { ...readMeta(d.metaFile), ...fresh });
+        });
+        publish(Object.keys(fresh).map(Number), mirror);
+      }
+    }
+  };
+  // GitHub first: a few calls. After the cached PRs it got nothing in 7 of 14 passes on 12-22, whenever those used the whole budget.
+  readFromGitHub(prs.filter(pr => !complete(pr)), 0.5);
+  const moved: number[] = [];
+  for (let i = 0; i < known.length && (i === 0 || hasTime()); i += REFS_PER_FETCH) {
+    const group = known.slice(i, i + (hasTime() ? REFS_PER_FETCH : chunk)), mirror = mirrorOf(group);
+    const verified = group.filter(pr => mirror.head(pr) === meta[pr]!.head);
+    for (const pr of group) if (!verified.includes(pr)) { moved.push(pr); attempt.add(pr); }
+    publish(verified, mirror);
+  }
+  readFromGitHub(moved, 1);
+  stats.published = out.size;
+  const at = now();
+  mkdirSync(dirname(triedFile), { recursive: true });
+  // Kept only for PRs still asked for: a published or gone PR starts fresh.
+  writeTickRecord(triedFile, Object.fromEntries(prs.filter(pr => !out.has(pr)).flatMap(pr => (attempt.has(pr) ? [[pr, at]] : tried[pr] ? [[pr, tried[pr]]] : []))));
+  stats.unread = stats.asked - stats.published;
+  d.store.event({ ev: 'facts-local', ...stats, ms: now() - start });
+  return stats;
+}

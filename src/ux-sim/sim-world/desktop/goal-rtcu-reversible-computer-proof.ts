@@ -11,11 +11,11 @@
 import { mkdtempSync } from 'node:fs';
 import { join } from 'node:path';
 import { runnerPolicy } from '../../../land-graph/win-receipt-runner-policy.js';
-import { runReversibleScript } from '../../../rtcu/reversible-run.js';
+import { confirmReversibleScript, runReversibleScript } from '../../../rtcu/reversible-run.js';
 import type { PrlRun } from '../../../land-graph/win-scenario-prlctl-transport.js';
 import { writeHost } from '../../../resource-ledger/host-registry.js';
 import { resourceLedgerPath } from '../../../resource-ledger/resource-ledger.js';
-import { applyToRealPc, runReversibly, type ReversibleCard, type ReversibleDeps, type RiskyTask } from '../../../rtcu/reversible-computer.js';
+import { applyToRealPc, loadReversiblePolicy, runReversibly, type ReversibleCard, type ReversibleDeps, type RiskyTask } from '../../../rtcu/reversible-computer.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
 const SECRET = 'sk-proj-reversible9876543210SECRET';
@@ -93,6 +93,15 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       return simWorldFailure(JSON.stringify({ okCard, failCard, realPc }), 'risky work was not contained in the VM');
     }
 
+    const slow = mk('ok', () => ({ ok: true, reason: 'completed' }));
+    const slowCard = await runReversibly(task('install', 'Install the PDF tool'), ref('slow'), {
+      ...slow.deps, policy: { ...loadReversiblePolicy(), restoreTargetMs: -1 },
+    });
+    if (slowCard.status !== 'needs-human' || slowCard.receipt || slowCard.realPc.apply !== 'not-offered'
+      || !failCard.restore?.withinTarget || failCard.restore.ms > 10_000) {
+      return simWorldFailure(JSON.stringify({ slowCard, failCard }), 'rollback budget did not invalidate approval');
+    }
+
     // 2. C1 — the real PC only after the user confirms; a rolled-back card is never applied.
     const applied: string[] = [];
     const apply = async (r: { what: string }) => { applied.push(r.what); };
@@ -127,7 +136,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const other = await runReversibly(task('delete-everything', 'Wipe the disk'), ref('kind'), bare.deps);
     ctx.recorder.event('rtcu.reversible.stop-rules', { noHost: noHost.step, other: other.step });
     if (noHost.status !== 'needs-human' || noHost.step !== 'vm-select' || other.status !== 'needs-human' || other.step !== 'policy'
-      || calls.some(c => c.includes('REAL-PC')) || calls.length !== 3 || JSON.stringify(realPc) !== realPcBefore) {
+      || calls.some(c => c.includes('REAL-PC')) || calls.length !== 4 || JSON.stringify(realPc) !== realPcBefore) {
       return simWorldFailure(JSON.stringify({ noHost, other, calls }), 'stop rules did not hold');
     }
 
@@ -176,6 +185,27 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           } };
         },
       });
+      const script = 'Set-Content $env:TEMP\\sample.txt value';
+      let prompts = 0;
+      let pcCalls = 0;
+      const ports = {
+        async confirm() { prompts++; return true; },
+        async execute(body: string) {
+          if (body !== script) throw Error('script changed');
+          pcCalls++;
+        },
+      };
+      const changed = await confirmReversibleScript(c, script + '; changed', ports);
+      const declined = await confirmReversibleScript(c, script, { ...ports, confirm: async () => false });
+      const [first, duplicate] = await Promise.all([
+        confirmReversibleScript(c, script, ports), confirmReversibleScript(c, script, ports),
+      ]);
+      if (changed.applied || declined.applied || pcCalls !== (mode === 'ok' ? 1 : 0)
+        || Number(first.applied) + Number(duplicate.applied) !== (mode === 'ok' ? 1 : 0)
+        || prompts !== (mode === 'ok' ? 2 : 0)) {
+        return simWorldFailure(JSON.stringify({ mode, changed, declined, first, duplicate, pcCalls, prompts }),
+          'confirmation did not bind exactly one PC attempt to the verified script');
+      }
       const expected = [carrier, 'lock'];
       if (mode !== 'busy') expected.push('switch:{base}', 'probe', ...(mode === 'shared' ? [] : ['put', 'task']), 'switch:{base}', 'unlock');
       const status = mode === 'ok' ? 'done' : mode === 'failed' ? 'rolled-back' : 'needs-human';

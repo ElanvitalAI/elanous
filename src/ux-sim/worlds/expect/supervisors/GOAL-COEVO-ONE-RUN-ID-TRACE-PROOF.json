@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-COEVO-ONE-RUN-ID-TRACE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "The CLI shows the seven recorded stages and the matching Play ID."
+    },
+    "supervisors/GOAL-COEVO-ONE-RUN-ID-TRACE-PROOF-INTERLEAVED": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Only exact run matches appear, without correction text."
+    },
+    "supervisors/GOAL-COEVO-ONE-RUN-ID-TRACE-PROOF-MISSING": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Unknown runs give recovery guidance without creating a ledger."
+    }
+  }
+}

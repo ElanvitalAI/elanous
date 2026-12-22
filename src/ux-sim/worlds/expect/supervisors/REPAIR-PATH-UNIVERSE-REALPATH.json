@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REPAIR-PATH-UNIVERSE-REALPATH": {
+      "expect": "green",
+      "greenSince": "2026-12-22 REPAIR-PATH-UNIVERSE-REALPATH",
+      "reason": "The fleet batch door runs a repair started from HQ's real state folder when the operating root is a link to it, and still refuses a test universe that links to HQ, a missing or unreadable state folder and a different folder. The real waiver graph launches at most two repairs a run, launches nothing for a PR that merged after the plan, and gives a head handed on for that refusal one more series only."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FU-RECOVERY-AA5A00AA9F5ADEAFAD4E-256": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "The fixed train refreshes exhausted gate capacity; fleet retry preserves its pin and harvests its PR."
+    }
+  }
+}

@@ -15,6 +15,7 @@ export function tickLoadPolicy(read = () => readFileSync(join(import.meta.dir, '
   }
   const windowSec = bounded('idle_window_sec', 60, 86400);
   const max = bounded('max_children', 1, 64);
+  let own = 0; // slots taken out of max_children by `from_ordinary` shares: the total of both never exceeds max_children
   // All graphs in a share point to the same reservation counter in tickRoom.
   const stages = new Map<string, { name: string; max: number; dedicated?: boolean }>();
   const council = { graphs: new Set<string>(), missed: 2, cardTo: '' };
@@ -39,11 +40,12 @@ export function tickLoadPolicy(read = () => readFileSync(join(import.meta.dir, '
       if (!graphs.size) continue;
       const share = { name, max: limit, ...(spec.dedicated === true ? { dedicated: true } : {}) };
       for (const id of graphs) stages.set(id, share);
+      if (spec.from_ordinary === true && own + limit < max) own += limit;
     }
   }
   const saturation = typeof raw.saturation_card_to === 'string' && raw.saturation_card_to.trim()
     ? { cardTo: raw.saturation_card_to.trim(), windowMin: bounded('saturation_window_min', 1, 1440) } : undefined;
-  return { max, saturation, ceiling: bounded('max_children_ceiling', max, 64), stages, council, cpu: bounded('idle_cpu_percent', 1, 100),
+  return { max: max - own, saturation, ceiling: Math.max(max - own, bounded('max_children_ceiling', max, 64) - own), stages, council, cpu: bounded('idle_cpu_percent', 1, 100),
     windowSec, sampleSec: bounded('sample_sec', 5, windowSec / 2) };
 }
 

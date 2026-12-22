@@ -55,7 +55,7 @@ const kept = (demand: number, why: string) => [['kept', 'applied'], demand, why,
 const quiet = Array(2).fill(kept(0, 'unmeasured-no-demand'));
 const frozen = [[['reverted', 'applied'], 1, null, [], 0], [['reverted', 'frozen'], 1, null, ['test'], 1]];
 export const expectedGuardian = { empty: quiet, stale: quiet, invalid: quiet,
-  mixed: frozen, cap: Array(2).fill(kept(1, 'cap-bound')), tie: frozen, host: frozen };
+  mixed: [[[], undefined, null, [], 0], [[], undefined, null, [], 0]], cap: Array(2).fill(kept(1, 'cap-bound')), tie: frozen, host: frozen };
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'GOAL-GUARDIAN-KNOB-NOEFFECT-FALSE-FREEZE-PROOF',

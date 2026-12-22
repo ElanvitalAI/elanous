@@ -15,7 +15,7 @@ const facts = (hosts: HostFact[]): ResourceFacts => ({ hosts } as unknown as Res
 describe('HOST-CAPACITY-ORDER (12-04 07:13 «pregate/preflight host = current load, not list position»)', () => {
   test('the shipped policy carries the free-RAM line', () => {
     // 출처: #42633 — the checked-in policy file
-    expect(loadCapacityPolicy()).toEqual({ minFreeCores: 4, maxLoadPerCpu: 0.85, maxFactAgeMin: 15, minMemAvailGb: 12, localBonusCores: 8 });
+    expect(loadCapacityPolicy()).toEqual({ minFreeCores: 4, maxLoadPerCpu: 0.85, maxFactAgeMin: 15, minMemAvailGb: 12, localBonusCores: 8, cpuSpanMinSec: 20 });
     expect(parseCapacityPolicy('capacity: { min_free_cores: 1, max_load_per_cpu: 1, max_fact_age_min: 5 }').minMemAvailGb).toBe(0);
     expect(() => parseCapacityPolicy('capacity: { min_free_cores: 1, max_load_per_cpu: 1, max_fact_age_min: 5, min_mem_avail_gb: -1 }')).toThrow('capacity.min_mem_avail_gb');
   });

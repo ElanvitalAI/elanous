@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "release/RELEASE-NO-FREEZE-GUARD-2": {
+      "expect": "green",
+      "reason": "The publish node accepts an unchanged release identity after main advances and refuses changes to the cut SHA or release branch.",
+      "greenSince": "2026-12-07 RELEASE-NO-FREEZE-GUARD-2"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/BROWSER-VAULT-CLI-LAUNCH": {
+      "expect": "green",
+      "reason": "Runs the shipped launch rule for the installed CLI on a Windows body and on a Mac app opened from the Dock; a bare command name or a .cmd is RED, and so is starting anything when no CLI is installed. Process lifecycle edges are not applicable: no child processes are introduced.",
+      "greenSince": "2026-12-22 BROWSER-VAULT-CLI-LAUNCH"
+    }
+  }
+}

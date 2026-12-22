@@ -14,7 +14,9 @@
 //             before and after the run.
 //   judge:    the outcome decides the card status; a focus change overrides «done» (the background promise broke).
 //   repair:   failed / needs-human cards carry the blocked step and one human action — the hand-off.
+import { deliverTelegramResultCard, type TelegramResultTarget } from './telegram-result-card.js';
 import type { ScreenFrame } from '../../apps/desktop/src/computer-use-ledger.js';
+import { desktopOnly } from '../platform/desktop-only.js';
 import type { RecipeDriver, RecipeStore } from '../graph-runner/capability-providers/computer-use-recipe.js';
 import type { ScreenRecording } from '../graph-v2/play/screen-recording.js';
 import { acquireLockAsync, type AsyncLockHandle } from '../storage/file-lock.js';
@@ -25,7 +27,7 @@ import { policy, type Shotlist } from '../kit/atelier-storyboard/shotlist.js';
 import { redactSecretText } from '../debug/secret-redaction.js';
 import { createComputerUseProvider, type ComputerUseHost } from '../graph-runner/capability-providers/computer-use.js';
 import type { GraphCapabilityProvider } from '../graph-runner/capabilities.js';
-import { OUTPUT_CARD_KIND, REPLAY_LABEL, type CardButton, type OutputCard, type OutputCardStatus, type OutputRunRef } from './output-card-types.js';
+import { OUTPUT_CARD_KIND, REPLAY_LABEL, outputCardLayerRow, type LayerCounts, type CardButton, type OutputCard, type OutputCardStatus, type OutputRunRef } from './output-card-types.js';
 
 export { OUTPUT_CARD_KIND, REPLAY_LABEL, type OutputCard, type OutputCardStatus, type OutputRunRef } from './output-card-types.js';
 /** The only progress line the chat ever shows for a run (사용자 브레인 보호 · 대표 12-09). */
@@ -44,6 +46,8 @@ export interface FocusProbe {
 }
 
 export interface OutputFirstDeps {
+  /** Explicit per-run destination for an away result. Omit to keep the card local. */
+  readonly telegram?: TelegramResultTarget;
   /** The computer-use provider. Default = the landed adapter bound to `host`. */
   readonly provider?: GraphCapabilityProvider;
   readonly host?: ComputerUseHost;
@@ -65,6 +69,30 @@ interface HumanStep { readonly what: string; readonly humanAction: string }
 
 // Stop reasons the adapter emits → the one human action. Unknown reasons fall back to RETRY_STEP.
 const HUMAN_STEP_FOR_STOP: Readonly<Record<string, HumanStep>> = {
+  'supervisor: repeat-frame': {
+    what: 'The screen stopped changing while the same action repeated.',
+    humanAction: 'Choose a different approach for this task.',
+  },
+  'supervisor: time-limit': {
+    what: 'The screen task exceeded its time limit.',
+    humanAction: 'Ask for a smaller part of this task.',
+  },
+  'supervisor: out-of-target': {
+    what: 'The next action would leave the requested app.',
+    humanAction: 'Name the app this task should use.',
+  },
+  'supervisor: unconfirmed-irreversible': {
+    what: 'An irreversible action needs your confirmation.',
+    humanAction: 'Review the pending action in View process.',
+  },
+  'supervisor: unclassifiable': {
+    what: 'The next screen action could not be verified.',
+    humanAction: 'Describe the intended next step in plain language.',
+  },
+  'supervisor: immune-preblock': {
+    what: 'This task previously stopped on the same app.',
+    humanAction: 'Choose a different approach for this task.',
+  },
   'guardian gateway key required': {
     what: 'The screen gateway credential is missing.',
     humanAction: 'Register the gateway credential with eln secret.',
@@ -102,6 +130,14 @@ function clean(text: string): string {
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
+}
+
+function layerCounts(value: unknown): LayerCounts | undefined {
+  const counts = asRecord(value);
+  if (!counts) return undefined;
+  const { api, dom, a11y, screen } = counts;
+  if (![api, dom, a11y, screen].every(n => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0)) return undefined;
+  return { api, dom, a11y, screen } as LayerCounts;
 }
 
 function strings(value: unknown): string[] {
@@ -145,7 +181,12 @@ export async function runOutputFirstCard(
   const after = await deps.focus.current();
   const focusChanged = before !== after;
   const frames = strings(evidence.frameHashes);
-  const steps = strings(evidence.lines).filter(line => !line.startsWith('cleanup:')).length;
+  // Keep tool arguments (including typed text) out of serialized chat cards.
+  const stepLines = strings(evidence.lines).filter(line => !line.startsWith('cleanup:')).map(line => {
+    const action = line.trim().split(/\s+/)[0];
+    return action === 'click' ? 'Pointer action' : action === 'type' ? 'Text entry' : 'Recorded action';
+  });
+  const steps = stepLines.length;
   const stopReason = thrown ? 'Freefall unavailable' : clean(typeof evidence.stopReason === 'string' ? evidence.stopReason : 'no stop reason');
   let status = thrown ? 'failed' as OutputCardStatus : statusOf(outcome);
   let step: HumanStep | undefined;
@@ -160,7 +201,7 @@ export async function runOutputFirstCard(
   const result = status === 'done'
     ? `Planned ${steps} steps in ${app} (preview; no screen input).`
     : `${status === 'needs-human' ? 'Needs your help' : 'Failed'} — ${step!.what}`;
-  return {
+  const card: OutputCard = {
     kind: OUTPUT_CARD_KIND,
     ref: { ...ref },
     buttons: outputCardButtons(ref.run, status),
@@ -172,6 +213,8 @@ export async function runOutputFirstCard(
     evidence: {
       mode: typeof evidence.mode === 'string' ? evidence.mode : 'dry-run',
       steps,
+      stepLines,
+      layerCounts: layerCounts(evidence.layerCounts),
       frameHashes: frames,
       stopReason,
       startedAt: typeof evidence.startedAt === 'string' ? evidence.startedAt : null,
@@ -181,13 +224,18 @@ export async function runOutputFirstCard(
     ...(step ? { blocked: { what: step.what, humanAction: step.humanAction } } : {}),
     focus: { before, after, changed: focusChanged },
   };
+  return deps.telegram
+    ? { ...card, telegram: await deliverTelegramResultCard(card, deps.telegram) }
+    : card;
 }
 
 /** The chat text for a card. Tool lines and intermediate output are never part of it. */
 export function renderOutputCard(card: OutputCard): string {
   const head = card.status === 'done' ? '✓ Done' : card.status === 'needs-human' ? '✋ Needs your help' : '✗ Failed';
   const rows = [`${head} · ${card.title}`, card.result];
+  rows.push(outputCardLayerRow(card.evidence.layerCounts));
   if (card.blocked) rows.push(`Blocked: ${card.blocked.what}`, `Next step: ${card.blocked.humanAction}`);
+  if (card.telegram === 'failed') rows.push('Telegram delivery failed. Your result remains available here.');
   rows.push(`Evidence: ${card.evidence.frameHashes.length} frames · ${card.evidence.mode}`, `${card.replay.label}: ${card.replay.href}`);
   rows.push(card.buttons.map(b => b.disabled ? `[${b.label} (disabled)]` : `[${b.label}]`).join(' '));
   return rows.join('\n');
@@ -313,7 +361,7 @@ async function replayLocked(root: string, card: OutputCard, input: ReplayInput, 
   if (!play.ok || play.play.status !== 'done' || play.detail.screenInputs !== 0 || play.play.playId !== `${run}-play`)
     throw new Error('Review the Weave Play result before preparing video.');
   const video = draft(card, 'video');
-  const { createScreenLedger } = await import('../../apps/desktop/src/computer-use-ledger.js');
+  const { createScreenLedger } = await desktopOnly(() => import('../../apps/desktop/src/computer-use-ledger.js'));
   const ledger = createScreenLedger({ dir: storeDir, runId: run, allowedApps: [card.app] });
   const safe = ledger.redact(motionFrame);
   if (safe.blocked) throw new Error('Remove the blocked app before capture.');

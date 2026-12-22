@@ -1,0 +1,11 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-SKYDIVE-WIN-OFFICE-DEMO-SCENE-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-SKYDIVE-WIN-OFFICE-DEMO-SCENE-PROOF.ts
+  - id: SKYDIVE-OFFICE-HOST-LOSS
+    module: src/ux-sim/sim-world/supervisors/GOAL-SKYDIVE-WIN-OFFICE-DEMO-SCENE-PROOF.ts
+  - id: SKYDIVE-OFFICE-UAC
+    module: src/ux-sim/sim-world/supervisors/GOAL-SKYDIVE-WIN-OFFICE-DEMO-SCENE-PROOF.ts
+  - id: SKYDIVE-OFFICE-STOP-LATCH
+    module: src/ux-sim/sim-world/supervisors/GOAL-SKYDIVE-WIN-OFFICE-DEMO-SCENE-PROOF.ts

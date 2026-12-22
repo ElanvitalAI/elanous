@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "worker/GOAL-SUBAGENT-SEVEN-VERBS-LIVE-PROOF": {
+      "expect": "green",
+      "reason": "Actual M1 entry, scoped door, persisted unit result and error continuation.",
+      "greenSince": "2026-12-22"
+    },
+    "worker/SUBAGENT-SEVEN-VERBS-UNDECLARED": {
+      "expect": "green",
+      "reason": "Actual M1 entry, scoped door, persisted unit result and error continuation.",
+      "greenSince": "2026-12-22"
+    },
+    "worker/SUBAGENT-SEVEN-VERBS-NO-MEMBER": {
+      "expect": "green",
+      "reason": "Actual M1 entry, scoped door, persisted unit result and error continuation.",
+      "greenSince": "2026-12-22"
+    },
+    "worker/SUBAGENT-SEVEN-VERBS-BRAIN-FAILURE": {
+      "expect": "green",
+      "reason": "Actual M1 entry, scoped door, persisted unit result and error continuation.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

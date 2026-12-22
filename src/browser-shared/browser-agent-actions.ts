@@ -5,6 +5,7 @@
 // Shared by the desktop browser (apps/desktop) and the companion hub (src/browser-companion) — lives under src/ so the
 // published package carries it (ELANOUS-BROWSER-EXT-COMPANION packaging P0 · 0.4.5).
 
+import { estimateTokens } from '../tokens.js';
 import { formAnnotation } from './browser-form.js';
 import { permitsNavigation, handoffRequired } from './page-trust.js';
 import { CLICK_KIND_EXPRESSION, decideReversibility, type ClickKind } from '../harness/browser-act-reversibility.js';
@@ -62,7 +63,7 @@ const findTarget = `(selector, doc = document) => {
   return search(doc);
 }`;
 
-async function previewTarget(limits: TargetActions, action: 'click' | 'type' | 'scroll', at: CursorTarget, paused: boolean): Promise<{ cursor?: CursorStatus }> {
+async function previewTarget(limits: TargetActions, action: 'click' | 'type' | 'scroll', at: CursorTarget, paused: boolean): Promise<{ cursorPoint?: { x: number; y: number }; cursor?: CursorStatus }> {
   if (!limits.preview) return {};
   let cursor: CursorStatus;
   try {
@@ -74,7 +75,7 @@ async function previewTarget(limits: TargetActions, action: 'click' | 'type' | '
     cursor = 'cursor_failed';
   }
   limits.recordCursor?.(cursor);
-  return { cursor };
+  return { cursor, ...(cursor === 'cursor_shown' ? { cursorPoint: { x: at.x, y: at.y } } : {}) };
 }
 
 /** Wait (bounded) for `selector`, scroll it into view, and return its viewport center + facts. */
@@ -114,7 +115,10 @@ async function locate(
     const kind = ${CLICK_KIND_EXPRESSION};
     const label = (el.getAttribute('aria-label') || el.labels?.[0]?.innerText || el.innerText || (tag === 'a' || tag === 'button' ? el.textContent : '') || el.getAttribute('placeholder') || selector).replace(/\\s+/g, ' ').trim();
     const link = el.closest('a[href],area[href]');
-    const href = link?.href ?? (el.form ? (el.hasAttribute('formaction') ? el.formAction : el.form.action) : undefined);
+    // Native getter: a control named "action" shadows form.action and would never compare equal.
+    const Form = el.ownerDocument.defaultView.HTMLFormElement;
+    const formAction = (form) => form instanceof Form ? Object.getOwnPropertyDescriptor(Form.prototype, 'action').get.call(form) : undefined;
+    const href = link?.href ?? (el.hasAttribute('formaction') && el.form ? el.formAction : formAction(el.form));
     return { href, download: link?.hasAttribute('download'), x, y, w: r.width, h: r.height, label, kind, page: location.href, vw: innerWidth, vh: innerHeight, same,
       type: (el.getAttribute('type') || '').toLowerCase(),
       editable: tag === 'input' || tag === 'textarea' || el.isContentEditable };
@@ -171,14 +175,17 @@ export async function clickAction(
   limits: TargetActions,
   sleep = realSleep,
   now = Date.now,
-): Promise<{ clicked?: string; x?: number; y?: number; cursor?: CursorStatus; confirmation?: Record<string, unknown> }> {
+): Promise<{ clicked?: string; x?: number; y?: number; cursorPoint?: { x: number; y: number }; cursor?: CursorStatus; confirmation?: Record<string, unknown> }> {
   const selector = requireSelector(args.selector);
   const mark = limits.preview ? targetMark() : undefined;
   const at = { ...(await locate(cdp, selector, limits.actionTimeoutMs, sleep, now, true, mark ? { mark } : undefined)), mark };
   if (at.download || (at.href !== undefined && !permitsNavigation(at.page ?? '', at.href))) {
     throw new BrowserActionError('refused', handoffRequired);
   }
-  const paused = Boolean(limits.confirm && !decideReversibility({ kind: at.kind, policy: 'navigation-only' }).allowed);
+  const paused = !decideReversibility({ kind: at.kind, policy: 'navigation-only' }).allowed;
+  if (paused && !limits.confirm) {
+    throw new BrowserActionError('refused', 'This action requires a decision card. Hand the tab to the person to complete it.');
+  }
   const cursor = await previewTarget(limits, 'click', at, paused);
   if (limits.preview) await assertSameTarget(cdp, selector, at, 'clicking', sleep, now);
   limits.beforeInput?.();
@@ -196,7 +203,7 @@ export async function typeAction(
   limits: TargetActions,
   sleep = realSleep,
   now = Date.now,
-): Promise<{ typed: number; into: string; submitted: boolean; cursor?: CursorStatus; confirmation?: Record<string, unknown> }> {
+): Promise<{ typed: number; into: string; submitted: boolean; cursorPoint?: { x: number; y: number }; cursor?: CursorStatus; confirmation?: Record<string, unknown> }> {
   const selector = requireSelector(args.selector);
   if (typeof args.text !== 'string') throw new BrowserActionError('bad-request', 'text must be a string');
   const mark = limits.preview ? targetMark() : undefined;
@@ -208,7 +215,10 @@ export async function typeAction(
   if (submit && at.href !== undefined && !permitsNavigation(at.page ?? '', at.href)) {
     throw new BrowserActionError('refused', handoffRequired);
   }
-  const paused = Boolean(limits.confirm && submit);
+  const paused = submit;
+  if (paused && !limits.confirm) {
+    throw new BrowserActionError('refused', 'Submitting requires a decision card. Hand the tab to the person to complete it.');
+  }
   const cursor = await previewTarget(limits, 'type', at, paused);
   if (limits.preview) await assertSameTarget(cdp, selector, at, 'typing', sleep, now);
   limits.beforeInput?.();
@@ -298,7 +308,7 @@ export async function scrollAction(
   cdp: Cdp,
   args: { selector?: unknown },
   limits: TargetActions,
-): Promise<{ scrolled: string; cursor?: CursorStatus }> {
+): Promise<{ scrolled: string; cursorPoint?: { x: number; y: number }; cursor?: CursorStatus }> {
   const selector = requireSelector(args.selector);
   // Preview first (the target as it is now, held on the visible edge if it is off-screen), then scroll.
   const before = await locate(cdp, selector, limits.actionTimeoutMs, realSleep, Date.now, false);
@@ -356,13 +366,44 @@ const FIELD_ROLES = new Set(['textbox', 'searchbox', 'combobox', 'spinbutton']);
 export async function snapshotAction(
   cdp: Cdp,
   limits: Pick<ActionLimits, 'snapshotMaxLines' | 'snapshotLineChars'>,
-): Promise<{ trust: 'untrusted'; snapshot: string; lines: number; truncated: boolean }> {
+  args: { selector?: unknown } = {},
+): Promise<{ trust: 'untrusted'; snapshot: string; lines: number; truncated: boolean; estimatedTokens: number; namedContentNodes: number }> {
+  let backendNodeId: number | undefined;
+  if (args.selector !== undefined) {
+    const selector = requireSelector(args.selector);
+    const doc = await cdp('DOM.getDocument', {});
+    let match: Record<string, unknown>;
+    try {
+      match = await cdp('DOM.querySelector', { nodeId: (doc.root as { nodeId: number }).nodeId, selector });
+    } catch (error) {
+      if (error instanceof BrowserActionError) throw error;
+      throw new BrowserActionError('bad-request', 'Cannot resolve snapshot selector. Check the CSS selector and retry.');
+    }
+    if (!match.nodeId) throw new BrowserActionError('not-found', 'Snapshot region not found. Omit selector to inspect the page.');
+    const described = await cdp('DOM.describeNode', { nodeId: match.nodeId });
+    backendNodeId = (described.node as { backendNodeId?: number } | undefined)?.backendNodeId;
+    if (!backendNodeId) throw new BrowserActionError('not-found', 'Snapshot region is no longer available. Retry the snapshot.');
+  }
   const res = await cdp('Accessibility.getFullAXTree', {});
   const nodes = (res.nodes as AxNode[] | undefined) ?? [];
   const byId = new Map(nodes.map((n) => [n.nodeId, n]));
-  const roots = nodes.filter((n) => !n.parentId || !byId.has(n.parentId));
+  let roots = nodes.filter((n) => !n.parentId || !byId.has(n.parentId));
+  if (backendNodeId !== undefined) {
+    const region = nodes.find((n) => n.backendDOMNodeId === backendNodeId);
+    if (!region) throw new BrowserActionError('not-found', 'Region has no accessibility node. Omit selector or request a screenshot if visual context is needed.');
+    // Starting inside an editable subtree must not bypass field-value suppression.
+    const seen = new Set<string>();
+    for (let parent = region.parentId && byId.get(region.parentId); parent; parent = parent.parentId && byId.get(parent.parentId)) {
+      if (seen.has(parent.nodeId) || FIELD_ROLES.has(String(parent.role?.value))) {
+        throw new BrowserActionError('refused', 'Select the field itself or a containing region.');
+      }
+      seen.add(parent.nodeId);
+    }
+    roots = [region];
+  }
   const out: Array<string | Promise<string>> = [];
   let truncated = false;
+  let namedContentNodes = 0;
   const visit = (node: AxNode, depth: number): void => {
     if (out.length >= limits.snapshotMaxLines) { truncated = true; return; }
     const role = typeof node.role?.value === 'string' ? node.role.value : '';
@@ -370,6 +411,7 @@ export async function snapshotAction(
     const keep = !node.ignored && role !== '' && !SKIP_ROLES.has(role) && !(role === 'StaticText' && name === '');
     let nextDepth = depth;
     if (keep) {
+      if (name && !['RootWebArea', 'WebArea', 'document'].includes(role)) namedContentNodes++;
       const flags = (node.properties ?? [])
         .filter((p) => ['focused', 'checked', 'disabled', 'expanded', 'selected'].includes(p.name) && p.value?.value === true)
         .map((p) => p.name);
@@ -390,7 +432,8 @@ export async function snapshotAction(
   };
   for (const root of roots) visit(root, 0);
   const lines = await Promise.all(out);
-  return { trust: 'untrusted', snapshot: lines.join('\n'), lines: lines.length, truncated };
+  const snapshot = lines.join('\n');
+  return { trust: 'untrusted', snapshot, lines: lines.length, truncated, estimatedTokens: estimateTokens(snapshot), namedContentNodes };
 }
 
 export async function screenshotAction(cdp: Cdp): Promise<{ mediaType: 'image/png'; dataB64: string }> {

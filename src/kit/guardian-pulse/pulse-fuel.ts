@@ -36,6 +36,21 @@ export const liveFuelPhasePorts: BuildFuelPhasePorts = (stateRoot, memory, now, 
   const tz = (() => { try { return j.readJournalPolicy().tz; } catch { return 'Asia/Seoul'; } })();
   const decisions = () => { const m = require('../../decisions/decision-ledger.js') as typeof import('../../decisions/decision-ledger.js'); return new m.DecisionLedger({ stateDir: stateRoot }); };
   return {
+    creditBurn: {
+      sources: (require('../resource-facts/codex-credit-usage.js') as typeof import('../resource-facts/codex-credit-usage.js')).liveCodexCreditSources(now, (require('../resource-facts/llm-accounts.js') as typeof import('../resource-facts/llm-accounts.js')).loadLlmAccountPack().pack?.levels.creditBurnAlertMin ?? 0),
+      incident: (require('../resource-facts/llm-state-watch.js') as typeof import('../resource-facts/llm-state-watch.js')).liveStateWatchIo(stateRoot, 'GUARDIAN'),
+      alert: body => {
+        const { sendTelegramDirect } = require('../../domains/outbound-alert.js') as typeof import('../../domains/outbound-alert.js');
+        // Reuse the CEO operations route; P0 bypasses quiet-hour deferral. Secrets travel on stdin only.
+        return sendTelegramDirect(body, 'ops-alert', { sendRaw: (token, chat, text) => {
+          try {
+            const { execFileSync } = require('node:child_process') as typeof import('node:child_process');
+            const input = `url = ${JSON.stringify('https://api.telegram.org/bot' + token + '/sendMessage')}\nheader = "Content-Type: application/json"\ndata = ${JSON.stringify(JSON.stringify({ chat_id: chat, text }))}\n`;
+            return JSON.parse(execFileSync('curl', ['--silent', '--max-time', '15', '--config', '-'], { input, encoding: 'utf8', timeout: 20000 })).ok === true;
+          } catch { return false; }
+        } });
+      },
+    },
     now, day: j.dayKey(now, tz), sent, mark,
     usage: () => {
       try {

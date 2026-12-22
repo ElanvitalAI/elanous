@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/GOAL-OFFICE-RELAY-BROWSER-APPROVAL-STEP-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Remote-step approval controller: fill, card, tap; drift/timeout/secure desktop stop submission."
+    },
+    "desktop/GOAL-OFFICE-RELAY-BROWSER-APPROVAL-STEP-SELECTOR-DRIFT": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Remote-step approval controller: fill, card, tap; drift/timeout/secure desktop stop submission."
+    },
+    "desktop/GOAL-OFFICE-RELAY-BROWSER-APPROVAL-STEP-CARD-TIMEOUT": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Remote-step approval controller: fill, card, tap; drift/timeout/secure desktop stop submission."
+    },
+    "desktop/GOAL-OFFICE-RELAY-BROWSER-APPROVAL-STEP-SECURE-DESKTOP": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Remote-step approval controller: fill, card, tap; drift/timeout/secure desktop stop submission."
+    }
+  }
+}

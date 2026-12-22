@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-M5-UNION-ONE-MACHINE-PACK-PROOF": {
+      "expect": "green",
+      "reason": "One local composition produces a cell-bound receipt only after review, child verification and supervision pass; rejection and veto produce no receipt.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

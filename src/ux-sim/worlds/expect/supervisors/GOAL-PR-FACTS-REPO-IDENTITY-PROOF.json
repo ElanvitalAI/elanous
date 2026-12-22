@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-PR-FACTS-REPO-IDENTITY-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22 PR-FACTS-REPO-IDENTITY",
+      "reason": "Explicit canonical identity reaches gh for facts and sibling worker."
+    },
+    "supervisors/PR-FACTS-REPO-IDENTITY-MISSING": {
+      "expect": "green",
+      "greenSince": "2026-12-22 PR-FACTS-REPO-IDENTITY",
+      "reason": "Missing identity fails before dispatch without retry."
+    },
+    "supervisors/PR-FACTS-REPO-IDENTITY-TWO-UPSTREAMS": {
+      "expect": "green",
+      "greenSince": "2026-12-22 PR-FACTS-REPO-IDENTITY",
+      "reason": "Interleaved upstreams on a shared body keep separate identities."
+    }
+  }
+}

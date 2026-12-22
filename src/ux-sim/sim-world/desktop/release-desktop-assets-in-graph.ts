@@ -73,6 +73,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         }
         if (program === 'git') {
           if (args[0] === 'clone') mkdirSync(args.at(-1)!);
+          else if (args[0] === 'ls-tree') return ok('100644 blob 0\tpackage.json');
           else assert.deepEqual(args, ['checkout', '--detach', commit]);
           return ok();
         }
@@ -105,7 +106,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         if (program === 'gcloud' && args[1] === 'cp') {
           const object = args.at(-1)!.slice(feed.bucket.length + 1);
           if (object === pointerObject) assert.ok(args.includes('--if-generation-match=42'));
-          assert.ok(assets.some(asset => asset.name.endsWith('.exe')));
+          // Windows signing was partial here: the unsigned installer must never reach the public release.
+          assert.ok(!assets.some(asset => asset.name.endsWith('.exe')));
           assert.ok(assets.some(asset => asset.name.endsWith('.dmg')));
           objects.set(object, readFileSync(args.at(-2)!));
           writes.push(object);
@@ -143,7 +145,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       assert.equal(node, 'desktop-build');
       ctx.recorder.step('desktop-build');
       outputs['desktop-build'] = await handlers['desktop-build']();
-      assert.equal(next('desktop-build', 'error'), 'traffic-failed-restore');
+      // Windows signs the verified cut even when the Mac build or notarization failed (#48996).
+      assert.equal(next('desktop-build', 'error'), 'desktop-win-sign');
       node = next('desktop-build', String(outputs['desktop-build'].outcome));
       assert.equal(node, 'desktop-win-sign');
       assert.equal(next('desktop-win-sign', 'ok'), 'desktop-win-feed-stage');
@@ -162,7 +165,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       }
       assert.equal(node, 'traffic-verify-complete');
       assert.equal(smoked, 1, 'the boot smoke ran on the staged build');
-      assert.ok(assets.some(asset => asset.name === policy.notice_file));
+      // The installer notice belongs to the Windows installer, so a Windows skip leaves it out too.
+      assert.ok(!assets.some(asset => asset.name === policy.notice_file));
       assert.equal(writes.at(-1), pointerObject);
       const pointer = JSON.parse(objects.get(pointerObject)!.toString());
       assert.deepEqual(pointer.channels, { dev: { version }, stable: { version: '0.4.11' } });

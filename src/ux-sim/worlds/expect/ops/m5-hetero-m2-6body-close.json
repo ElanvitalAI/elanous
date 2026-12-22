@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/M5-HETERO-M2-6BODY-CLOSE": {
+      "expect": "green",
+      "reason": "M5-HETERO-M2-6BODY-CLOSE: 6/6 distinct bodies pass parity verification across two distinct remote hostnames (including remote child-harness), while 5/6, single-host, local-only child-harness, unverified subagent, exhausted-quota, and non-live claims are rejected.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

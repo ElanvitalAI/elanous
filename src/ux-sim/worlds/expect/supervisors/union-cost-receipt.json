@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-M5-UNION-COST-RECEIPT-PROOF": {
+      "expect": "green",
+      "reason": "Persist measured subscription runtime and pace.",
+      "greenSince": "2026-12-22"
+    },
+    "supervisors/GOAL-M5-UNION-COST-RECEIPT-RECLAIM": {
+      "expect": "green",
+      "reason": "Lost attempt remains unknown and suppresses complete pace.",
+      "greenSince": "2026-12-22"
+    },
+    "supervisors/GOAL-M5-UNION-COST-RECEIPT-VERIFY": {
+      "expect": "green",
+      "reason": "Failed verification runtime survives retry.",
+      "greenSince": "2026-12-22"
+    },
+    "supervisors/GOAL-M5-UNION-COST-RECEIPT-MISSING": {
+      "expect": "green",
+      "reason": "Missing billing never becomes a free subscription.",
+      "greenSince": "2026-12-22"
+    },
+    "supervisors/GOAL-M5-UNION-COST-RECEIPT-ZERO-TIME": {
+      "expect": "green",
+      "reason": "Zero elapsed time never produces infinite pace.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

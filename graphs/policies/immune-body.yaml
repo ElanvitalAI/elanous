@@ -5,3 +5,10 @@ bodies:
   - { kind: hand-tab, normal: 'Hand tab progresses or has a living owner.', thresholdMinutes: 30, owner: GUARDIAN }
   - { kind: harness-child, normal: 'Harness child progresses or has a living owner.', thresholdMinutes: 30, owner: GUARDIAN }
   - { kind: subagent, normal: 'Subagent progresses or has a living owner.', thresholdMinutes: 30, owner: GUARDIAN }
+# Field captains consume the shared census/conductor verdicts; they do not judge liveness.
+field_captains:
+  - { kind: capsule, owner: RUN-DOCTOR, source: conductor, bodies: [] }
+  - { kind: ta-pod, owner: RUN-DOCTOR, source: census, bodies: [ta, pod] }
+  - { kind: hand-tab, owner: RUN-DOCTOR, source: census, bodies: [hand, seat-tab, cli] }
+  - { kind: harness-child, owner: RUN-DOCTOR, source: census, bodies: [harness-child] }
+  - { kind: subagent, owner: RUN-DOCTOR, source: census, bodies: [subagent] }

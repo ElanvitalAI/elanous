@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CEO-NOTIFY-NOISE-FLOOR-V2-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21 CEO-NOTIFY-NOISE-FLOOR repair",
+      "reason": "Unmatched events send; empty input fails; actionable overlaps pass; mixed origin kinds remain one batch."
+    },
+    "supervisors/GOAL-CEO-NOTIFY-NOISE-FLOOR-V2-GUARD": {
+      "expect": "green",
+      "greenSince": "2026-12-21 CEO-NOTIFY-NOISE-FLOOR repair",
+      "reason": "Unfaked direct/outbound/deferred entry points refuse routine notices; protected ledger root remains untouched."
+    }
+  }
+}

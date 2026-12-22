@@ -131,7 +131,7 @@ test('SIM-CHAIN-OPS: Pod leak holds dispatch; idle traffic queues work; quota ex
         const result = gh.run('gh', ['pr', 'list', '--limit', '1']);
         return result.stdout;
       } },
-      collectAuthor: () => ({ seats: [], unreadable: [], receiptCounts: { held: 0, queuedForAuthor: 0 } }),
+      collectAuthor: () => ({ proposals: [], seats: [], unreadable: [], receiptCounts: { held: 0, queuedForAuthor: 0 } }),
     });
     expect(idle.result.seats.find(row => row.seat === 'TC')).toMatchObject({ idle: true, nextCell: { id: 'SIM-IDLE' } });
     expect(readFileSync(join(trafficRoot, 'seat-requests', 'requests.jsonl'), 'utf8')).toBe(before);

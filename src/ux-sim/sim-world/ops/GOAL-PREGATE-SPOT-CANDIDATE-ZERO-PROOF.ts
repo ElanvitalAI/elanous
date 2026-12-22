@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { workerFixture } from '../../../../scripts/dr/hq-golden-bake.test-fixture.js';
 import { capacityRefusalStreaks } from '../../../kit/capacity-door/live.js';
 import { decideCapacity, parseCapacityPolicy, type CapRow, type RequestRow } from '../../../kit/gate-desk/capacity.js';
 import { laneRoomByHost } from '../../../kit/gate-desk/live.js';
@@ -21,6 +22,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const home = realpathSync(ctx.universeRoot);
     const bin = join(home, '.bun/bin');
     mkdirSync(bin, { recursive: true });
+    const seatState = join(home, 'elanous-hq', 'seat-state');
+    mkdirSync(join(seatState, 'bin'), { recursive: true });
+    workerFixture(seatState);
     const policy = parseCapacityPolicy(read(join(root, 'graphs/policies/job-kinds.yaml')));
     const gate = loadReadinessPolicy();
     const offer = catchupArg(loadSpotPolicy(), null);
@@ -53,11 +57,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     shim('ssh', `cmd="\${@: -1}"
 case "$cmd" in
   "eln --version") echo "${'a'.repeat(40)}" ;;
-  unshare*|dpkg*) exit 0 ;;
   *"bun add"*) exec bash -c "$cmd" ;;
+  "bash -s"|*"'fleet-repo'"*|*"git config --global"*) exit 0 ;;
+  unshare*|dpkg*|*spot/packages-missing*) exit 0 ;;
   *) exit 2 ;;
 esac`);
-    shim('bun', `echo "$PWD $*" >> "$HOME/calls"
+    shim('bun', `if [ "\${1:-}" = "install" ]; then exit 0; fi
+if [ "\${1:-}" != "add" ]; then exec "$REAL_BUN" "$@"; fi
+echo "$PWD $*" >> "$HOME/calls"
 [ "$FAIL_INSTALL" = no ] || exit 1
 flags=("$1" "$2" "$3")
 shift 3
@@ -70,7 +77,7 @@ exec "$REAL_BUN" "\${flags[@]}" "\${pkgs[@]}"`);
     const lane = 'pregate';
     const measure = (): HostFact => {
       // Run the probe's checkout selection and node require calls. Other machine observations are fixed.
-      const script = probeScript(gate).split('\n').filter(line => /^(R=|M=|if \[ -n "\$M")/.test(line)).join('\n');
+      const script = probeScript(gate).split('\n').filter(line => /^(R=|M=|if \[ -n "\$M" \] && command -v node )/.test(line)).join('\n');
       const probe = parseProbe(execFileSync('bash', ['-c', script], { env, encoding: 'utf8' }));
       const j = judgeReadiness({ ...probe, epoch: '1', tailnet: 'ok', bun: '1', node: 'v25.0.0', git: 'git',
         mem_total_kb: '33554432', disk_free_kb: '209715200' }, gate, 0);

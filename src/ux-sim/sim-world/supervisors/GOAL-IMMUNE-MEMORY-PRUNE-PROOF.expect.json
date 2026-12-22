@@ -1,0 +1,5 @@
+{
+  "quiet": { "actions": ["requeue"], "receipts": 1, "recall": "miss" },
+  "refresh": { "actions": ["retry"], "receipts": 3, "recall": "hit" },
+  "recurrence": { "actions": ["requeue", "requeue"], "receipts": 2, "recall": "miss" }
+}

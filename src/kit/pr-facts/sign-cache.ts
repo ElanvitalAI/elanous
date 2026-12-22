@@ -10,6 +10,7 @@ import { security4Hits, type PrFacts } from '../../judge-butler/done-when.js';
 import { bindingOf } from '../../land-graph/pr-binding.js';
 import { getDefaultLogStore, type LogStore } from '../../mss/logging/log-store.js';
 import { reviewFacts } from '../requirement-judge/review-index.js';
+import { sceneNameComparable } from '../requirement-judge/sim-evidence.js';
 import { loadSimEvidencePolicy } from '../requirement-judge/sim-evidence-policy.js';
 import { scenesNamed } from '../requirement-judge/sim-evidence-scenes.js';
 import { readMeta } from './meta-batch.js';
@@ -25,22 +26,32 @@ export function logFacts(row: Outcome, store: LogStore | null = getDefaultLogSto
 /** JUDGE-CACHE-MISS-UNCHANGED-HEAD: graphs/policies/judging.yaml pr_facts_cache. `inactiveRefreshTicks` = a PR whose head and
  *  land/review generation did not change is read fresh at most once per this many collect passes (1 = every pass · absent file
  *  or key = 1, the behaviour before the cache was persisted). */
-export interface PrFactsCachePolicy { readonly inactiveRefreshTicks: number }
+export interface PrFactsCachePolicy { readonly inactiveRefreshTicks: number;
+  /** JUDGE-FACTS-LOCAL-BATCH: seconds one tick may spend reading facts after signing · REST reads in that time. */
+  readonly localBatchSec: number; readonly localRestMax: number }
 const policyFile = fileURLToPath(new URL('../../../graphs/policies/judging.yaml', import.meta.url));
 export function loadPrFactsCachePolicy(path: string = policyFile): PrFactsCachePolicy {
   try {
-    const y = withOpsValues('judging.yaml', parse(readFileSync(path, 'utf8'))) as { pr_facts_cache?: { inactive_refresh_ticks?: unknown } } | null;
-    const n = y?.pr_facts_cache?.inactive_refresh_ticks;
-    if (typeof n === 'number' && Number.isSafeInteger(n) && n >= 1) return { inactiveRefreshTicks: Math.max(1, Math.min(1000, n)) };
+    const y = withOpsValues('judging.yaml', parse(readFileSync(path, 'utf8'))) as { pr_facts_cache?: { inactive_refresh_ticks?: unknown; local_batch_sec?: unknown; local_rest_max?: unknown } } | null;
+    const num = (n: unknown, max: number, absent: number) => typeof n === 'number' && Number.isSafeInteger(n) && n >= 1 ? Math.min(max, n) : absent;
+    const c = y?.pr_facts_cache;
+    return { inactiveRefreshTicks: num(c?.inactive_refresh_ticks, 1000, 1), localBatchSec: num(c?.local_batch_sec, 300, 60), localRestMax: num(c?.local_rest_max, 200, 20) };
   } catch { /* unreadable policy = refresh every pass */ }
-  return { inactiveRefreshTicks: 1 };
+  return { inactiveRefreshTicks: 1, localBatchSec: 60, localRestMax: 20 };
 }
+
+/** The cache's knobs and the review supply's (how often · how long · how many) judge nothing: changing one must not drop every collected fact. */
+const ruleOf = (doc: unknown): unknown => {
+  if (!doc || typeof doc !== 'object') return doc;
+  const { pr_facts_cache: _knobs, postland_review: _supply, ...rules } = doc as Record<string, unknown>;
+  return rules;
+};
 
 /** JUDGE-CACHE-STILL-MISS-AFTER-49478: the rules the persisted facts were derived under, by meaning — the parsed judging.yaml ⊕
  *  judge-standards.yaml (a comment or whitespace edit is not a new rule). Unreadable = null (nothing carried across processes). */
 export function prFactsCacheRulesHash(root: string, files: readonly string[] = ['judging.yaml', 'judge-standards.yaml']): string | null {
   try {
-    return createHash('sha256').update(JSON.stringify(files.map(f => parse(readFileSync(join(root, 'graphs/policies', f), 'utf8')) as unknown))).digest('hex');
+    return createHash('sha256').update(JSON.stringify(files.map(f => ruleOf(parse(readFileSync(join(root, 'graphs/policies', f), 'utf8')))))).digest('hex');
   } catch { return null; }
 }
 
@@ -153,17 +164,26 @@ export function signingCache(root: string, land: (pr: number) => unknown, log: (
   const current = (pr: number, d: CollectorDeps): Row | undefined => {
     load();
     const row = rows.get(pr);
-    if (!row || !d.merged.has(pr) || d.landedHead(pr) !== row.facts.ledgerHead) return;
+    if (!row || !d.merged.has(pr)) return;
+    const ledger = d.landedHead(pr);
+    if ((ledger ?? undefined) !== row.facts.ledgerHead || (ledger ?? d.mergedHead?.(pr) ?? null) !== row.facts.landedHead) return;
     const stamp = generation(pr);
     if (!stamp || stamp.land !== row.land || stamp.review !== row.review) return;
     return row;
   };
   return {
-    token(pr: number): string { load(); return JSON.stringify([epochOf(), generation(pr), rows.get(pr)?.pass ?? null, digestOf(scenesOf())]); },
-    /** Fleet readers never invoke receipt/git collectors; generation changes invalidate immediately. */
+    token(pr: number): string {
+      load();
+      const row = rows.get(pr), scenes = scenesOf();
+      // Only registrations this PR can read belong to its generation. Unknown facts remain conservative.
+      const paths = row && scenes ? loadSimEvidencePolicy().scenePaths : [];
+      const relevant = scenes && row ? [...scenes].filter(([id, world]) => sceneSensitive(row.facts, new Map([[id, world]]), paths)) : scenes ? [...scenes] : null;
+      return JSON.stringify([epochOf(), generation(pr), row?.pass ?? null, digestOf(relevant?.sort())]);
+    },
+    /** Reuse is cheap; due rows re-read mutable evidence before serving while their refresh waits. */
     cached(pr: number, d: CollectorDeps, ready = true) {
       const start = performance.now(), row = current(pr, d);
-      const facts = ready && row ? rebind(pr, row.facts, d) : undefined;
+      const facts = row && (ready || stillValid(row.facts, d)) ? rebind(pr, row.facts, d) : undefined;
       report({ phase: 'collect', pr, head: d.landedHead(pr), outcome: facts ? 'hit' : 'miss', ms: performance.now() - start });
       return facts;
     },
@@ -183,9 +203,9 @@ export function signingCache(root: string, land: (pr: number) => unknown, log: (
       return (facts: PrFacts, complete: boolean) => {
         const prior = rows.get(pr);
         rows.delete(pr);
-        if (complete && stamp && facts.ledgerHead && facts.files && !facts.carried && !facts.diffReadFailed) {
+        if (complete && stamp && facts.landedHead && facts.files && !facts.carried && !facts.diffReadFailed) {
           rows.set(pr, { ...stamp, facts, pass, checked: true, bound: true });
-        } else if (prior && stamp && facts.ledgerHead && prior.facts.ledgerHead === facts.ledgerHead && prior.land === stamp.land && prior.review === stamp.review) {
+        } else if (prior && stamp && facts.landedHead && prior.facts.landedHead === facts.landedHead && prior.facts.ledgerHead === facts.ledgerHead && prior.land === stamp.land && prior.review === stamp.review) {
           // An incomplete re-read (diff quota · facts job still pending) does not evict a complete row of the same generation;
           // its mutable evidence is checked again before the next use and its refresh waits another interval.
           rows.set(pr, { ...prior, pass, checked: false });
@@ -230,25 +250,28 @@ export function changedScenes(saved: unknown, now: ReadonlyMap<string, string> |
 
 /** Could this PR's scene facts read a changed registry id? Its body names one (collector `scenes` = body ∩ own diff), its stored
  *  scene sets hold one, or — only when the body bound no scene, the one case the collector reads the diff for scenes
- *  (`diffScenes`) — its own change touches a scene path. */
-export function sceneSensitive(f: Pick<PrFacts, 'body' | 'scenes' | 'diffScenes' | 'files'>, changed: ReadonlyMap<string, string>, scenePaths: readonly string[]): boolean {
+ *  (`diffScenes`) — its own change touches a scene path. SIGN-CACHE-SCENE-NAMES: with the names of that change stored, only a changed
+ *  id among them counts (12-22: every registration dropped the same 140 of 636 rows, whichever scene was added). */
+export function sceneSensitive(f: Pick<PrFacts, 'body' | 'scenes' | 'diffScenes' | 'diffNames' | 'files'>, changed: ReadonlyMap<string, string>, scenePaths: readonly string[]): boolean {
   if (!changed.size) return false;
   if (f.body && scenesNamed(f.body, changed).length) return true;
   if ([...(f.scenes ?? []), ...(f.diffScenes ?? [])].some(s => changed.has(s))) return true;
-  return !f.scenes?.length && (f.files ?? []).some(file => scenePaths.some(p => file.startsWith(p)));
+  if (f.scenes?.length) return false;
+  if (f.diffNames && [...changed.keys()].every(sceneNameComparable)) return f.diffNames.some(name => changed.has(name));
+  return (f.files ?? []).some(file => scenePaths.some(p => file.startsWith(p)));
 }
 
 /** A persisted row's cell binding is recomputed against this tick's cells (same meta cache and rule as the collector). */
 function rebind(pr: number, f: PrFacts, d: CollectorDeps): PrFacts | null {
   if (!d.cells) return { ...f, binding: null };
   const meta = d.cacheDir ? readMeta(join(d.cacheDir, 'pr-meta.json'))[String(pr)] : undefined;
-  if (!meta || meta.head !== f.ledgerHead) return null;
+  if (!meta || meta.head !== f.landedHead) return null;
   const binding = bindingOf(pr, meta, { cells: d.cells, ...(d.pipelineCells ? { pipeline: d.pipelineCells } : {}), ...(d.trail ? { trail: d.trail } : {}), ...(d.policy ? { policy: d.policy } : {}) });
   return { ...f, binding };
 }
 
 function stillValid(f: PrFacts, d: CollectorDeps) {
-  const { pr, ledgerHead: head } = f;
+  const { pr, landedHead: head } = f;
   if (!head) return false;
   try {
     if (!isDeepStrictEqual(d.receipt(pr, head), f.receipt) ||

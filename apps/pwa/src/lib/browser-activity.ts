@@ -18,6 +18,7 @@ type ToolBlock = Extract<ChatBlock, { kind: 'tool_use' }>;
 
 /** Facts one desktop_browser_* result carries about the page (attached to its tool_use block by chat-runtime). */
 export interface BrowserFacts {
+  recipeBadge?: string;
   shownByRequest?: true;
   url?: string;
   title?: string;
@@ -107,6 +108,10 @@ export function browserFactsFromOutput(rawOutput: unknown, maxCaptureChars: numb
   if (!top) return null;
   const body = record(top.structured) ?? top;
   const facts: BrowserFacts = {};
+  const replay = record(body.replay);
+  if (body.outcome === 'done' && replay && Number.isSafeInteger(replay.revision) && Number(replay.revision) > 0
+    && Number.isSafeInteger(replay.modelCalls) && Number(replay.modelCalls) >= 0)
+    facts.recipeBadge = `r${replay.revision} · LLM ${replay.modelCalls}`;
   if (body.shownByRequest === true) facts.shownByRequest = true;
   const url = text(body.url);
   const title = text(body.title);
@@ -134,9 +139,11 @@ export function browserWidget(blocks: readonly ChatBlock[], streaming: boolean, 
   let handoff: string | null = null;
   let session: string | null = null;
   const sources: string[] = [];
+  let recipeBadge: string | undefined;
   const steps: BrowserWidgetStep[] = [];
   for (const t of tools) {
     const f = t.browser;
+    recipeBadge = t.status === 'done' ? f?.recipeBadge : undefined;
     const stepUrl = text(f?.url) ?? (browserVerb(t.name) === 'open' ? text(t.args?.url) : null);
     // A new page: the old page's title and capture go with it (never one card mixing two pages).
     if (stepUrl && stepUrl !== url) { title = null; capture = null; }
@@ -157,7 +164,7 @@ export function browserWidget(blocks: readonly ChatBlock[], streaming: boolean, 
   const elapsedMs = starts.length && ends.length ? Math.max(0, Math.max(...ends) - Math.min(...starts)) : null;
   return {
     ...(tools.some(t => t.browser?.shownByRequest) ? { shownByRequest: true as const } : {}),
-    title, url, capture, crop: null, chips: [], sources, steps,
+    title, url, capture, crop: null, chips: recipeBadge ? [recipeBadge] : [], sources, steps,
     live: !!running,
     step: running ? browserStepWords(running.name, running.args) : steps.at(-1)?.text ?? null,
     handoff, elapsedMs, startedAt: starts.length ? Math.min(...starts) : null, session,

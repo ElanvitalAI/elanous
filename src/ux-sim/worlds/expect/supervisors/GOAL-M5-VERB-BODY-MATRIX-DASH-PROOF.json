@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-M5-VERB-BODY-MATRIX-DASH-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "The first-class graph verb-matrix CLI counts distinct verified unit runs, reports observed brains and preserves empty cells."
+    }
+  }
+}

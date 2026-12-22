@@ -1,6 +1,7 @@
 // ChatInput — seat requests, local commands, skills, and the minimal composer (WEB-CHAT-MINIMAL-SURFACE).
 
-import { readFileSync } from 'node:fs';
+import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -9,6 +10,8 @@ import { act, create } from 'react-test-renderer';
 import { DaemonContext } from '@/components/providers/DaemonProvider';
 import { dispatchMeta, META_COMMANDS } from '@/lib/chat-runtime';
 import { ChatInput } from './ChatInput';
+import { KoreanDictation } from './KoreanDictation';
+import { harness } from '../../../../../src/ux-sim/sim-world/desktop/rtcu-chat-voice-screen';
 import { DaemonClient, SeatRequestError } from '@/lib/daemon-client';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -296,4 +299,38 @@ describe('WEB-CHAT-MINIMAL-SURFACE · composer', () => {
       expect(CHAT_INPUT_SRC).not.toContain(removed);
     }
   });
+});
+
+test('RTCU voice callback sends one screen task without pressing Send', async () => {
+  const universe = mkdtempSync(join(tmpdir(), 'chat-voice-callback-'));
+  const voice = harness(universe, 1);
+  const chat: string[] = [];
+  const daemon = {
+    client: { listSeatRequests: async () => ({ items: [], seats: [] }) } as never,
+    config: { baseUrl: '', token: '', provider: '' }, sessionId: '',
+    setSessionId: () => {}, setConfig: () => {},
+  };
+  let tree: ReturnType<typeof create> | undefined;
+  try {
+    await act(async () => {
+      tree = create(<DaemonContext.Provider value={daemon}>
+        <ChatInput screenGate={voice.gate} onSubmit={(text) => { chat.push(text); }} />
+      </DaemonContext.Provider>);
+    });
+    await act(async () => {
+      await tree!.root.findByType(KoreanDictation).props.onTranscript(':screen Notes: new note');
+    });
+    expect(voice.runs()).toBe(1);
+    expect(voice.events.filter(event => event.type === 'card')).toHaveLength(1);
+    expect(tree!.root.findByType('textarea').props.value).toBe('');
+    expect(chat).toEqual([]);
+    await act(async () => {
+      await tree!.root.findByType(KoreanDictation).props.onTranscript('ordinary dictated words');
+    });
+    expect(tree!.root.findByType('textarea').props.value).toBe('ordinary dictated words');
+    expect(voice.runs()).toBe(1);
+  } finally {
+    if (tree) await act(async () => { tree!.unmount(); });
+    rmSync(universe, { recursive: true, force: true });
+  }
 });

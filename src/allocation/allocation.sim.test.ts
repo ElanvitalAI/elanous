@@ -121,7 +121,8 @@ describe('budget advisor seeds', () => {
   });
 
   test('prepaid runway short → top-up card (provider · amount · why · runway)', () => {
-    const p = adviseBudget({ ...base(snap(30, 0)), hosts: [], queues: null });
+    const policy = { ...DEFAULT_ALLOC_POLICY, paidDailyCapUsd: 50, providers: { ...DEFAULT_ALLOC_POLICY.providers, openrouter: { ...DEFAULT_ALLOC_POLICY.providers.openrouter, dailyUsd: 50 } } };
+    const p = adviseBudget({ ...base(snap(30, 0), policy), hosts: [], queues: null });
     const t = p.find(x => x.kind === 'topup')!;
     expect([t.title, t.route, t.costUsd, t.why]).toEqual(['OpenRouter 크레딧 $350 충전', 'ceo', 350, '잔액 0 — 바닥 사다리(glm) 사라짐']);
   });

@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { handleOnboardingRefusal, OnboardingRefusedError } from '../onboarding.js';
 import { UNATTENDED_SETUP_COMMAND, unattendedSetupHint } from '../onboarding/entry-hints.js';
+import { prodInstanceRoot } from '../instance/resolve.js';
 
 // Real Bun/CLI subprocesses can exceed Bun's 5 s test default under gate-pod load (spawn limit plus headroom).
 setDefaultTimeout(60_000);
@@ -172,7 +173,7 @@ describe('agent CLI onboarding refusal', () => {
       });
       expect(result.error).toBeUndefined();
       expect(result.status, result.stderr).toBe(2);
-      expect(result.stdout).toContain(`다음: elanous setup llm (또는 ${UNATTENDED_SETUP_COMMAND})`);
+      expect(result.stdout).toContain(`Set up a provider with elanous setup llm (or ${UNATTENDED_SETUP_COMMAND}).`);
       expect(`${result.stdout}${result.stderr}`).not.toContain('elanous agent needs a configured LLM');
       expect(result.stderr).not.toContain('unavailable');
       expect(result.stderr).not.toMatch(/^\s*at /m);
@@ -238,7 +239,9 @@ describe('agent CLI chat-turn errors', () => {
 
   test('real chat CLI with no provider emits only setup guidance on stderr and exits 2', () => {
     const home = mkdtempSync(join(tmpdir(), 'elanous-agent-cli-no-provider-'));
-    const configDir = join(home, 'state');
+    // TEST-UNIVERSE-SEAT-CWD-LEAK (#43475): `--test` / test-kind instance roots pin ELANOUS_LLM_MODE=fake.
+    // Use the temp HOME's operating house root with ELANOUS_LLM_MODE=real so the no-provider branch runs.
+    const configDir = prodInstanceRoot(home);
     mkdirSync(configDir);
     writeFileSync(join(configDir, 'config.json'), JSON.stringify({
       onboarding: { completed: true },
@@ -255,9 +258,10 @@ describe('agent CLI chat-turn errors', () => {
     // fake provider is a real provider to resolveDefaultProvider — the «no provider» branch then never runs (exit 0).
     // '0' is the explicit opt-out the baseline preserves; this test is about the machine with nothing configured.
     withoutCredentials.ELANOUS_TEST_FAKE_LLM = '0';
+    withoutCredentials.ELANOUS_LLM_MODE = 'real';
     expect(withoutCredentials.XDG_CONFIG_HOME).toBeUndefined();
     try {
-      const result = spawnSync(process.execPath, ['bin/elanous.mjs', `--test=${configDir}`, 'chat', '--new', '--json', 'hello'], {
+      const result = spawnSync(process.execPath, ['bin/elanous.mjs', 'chat', '--new', '--json', 'hello'], {
         cwd: root,
         env: {
           ...withoutCredentials, HOME: home,

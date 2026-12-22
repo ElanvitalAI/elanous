@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-IMMUNE-OUTPUT-DROP-SUSPECT-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Zero landings produce at least three hypothesis verification rows through the live guardian door; failed reads cannot confirm, and failed joint writes remain visible. Process lifecycle cases are not applicable."
+    }
+  }
+}

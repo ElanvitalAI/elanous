@@ -3,6 +3,8 @@
 //   `import.meta.main` 은 항상 false — 실행은 여기서 명시적으로 건다(#6701 회귀).
 // ⛔ 워커 스레드 안에서 이 파일이 «다시 적재» 되면 CLI 를 걸지 않는다 — `harness progress` 하위 조회는
 //   전용 엔트리(`../src/harness/progress-worker-entry.ts`)를 직접 적재하므로 이 파일은 조회를 담당하지 않는다(HARNESS-PROGRESS-HANG).
+// Pin the resolved tree for every installed CLI, including watchdog children.
+(await import('../src/version/directory-lease.ts')).pinInstalledEntry(import.meta.dir);
 // Hide Windows consoles before any CLI or daemon child starts.
 (await import('../src/platform/windows-child-hide.ts')).installWindowsChildHide();
 const { shouldRunCliEntry } = await import('../src/harness/progress-worker-runtime.ts');
@@ -17,6 +19,8 @@ if (!shouldRunCliEntry()) {
     const { installCliSpawnLedger } = await import('../src/cli/cli-spawn-ledger.ts');
     const setSpawnRoute = installCliSpawnLedger(args);
     installCliShutdown(args);
+    // STDOUT-PIPE-CUT: a listing over 64 KiB reaches a slower reader whole.
+    (await import('../src/cli/stdout-flush.ts')).installPipeSafeConsole();
     await dispatch(setSpawnRoute);
   }
 }

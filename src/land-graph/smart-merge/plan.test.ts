@@ -111,3 +111,11 @@ test('acceptFixup: only shown files · no markers · under the cap', () => {
   expect(acceptFixup(['a.ts'], { 'a.ts': 'z'.repeat(policy.fixup.maxChars + 1) }, policy.fixup.maxChars, marks).ok).toBe(false);
   expect(acceptFixup(['a.ts'], { 'a.ts': 'export const ok = 1;\n' }, policy.fixup.maxChars, marks)).toEqual({ ok: true, files: ['a.ts'] });
 });
+
+
+test('head-move backoff clamps policy values on read', () => {
+  const yaml = readFileSync(join(import.meta.dir, '../../../graphs/policies/smart-merge-graph.yaml'), 'utf8');
+  for (const [input, expected] of [[0, 60], [99999, 1440]]) {
+    expect(parseSmartMergeGraphPolicy(yaml.replace(/head_move_backoff_max_min: .*/, `head_move_backoff_max_min: ${input}`)).headMoveBackoffMaxMin).toBe(expected!);
+  }
+});

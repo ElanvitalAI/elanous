@@ -62,6 +62,8 @@ export interface StageSignal<S extends string = Stage> {
   readonly stage: S;
   /** Units ready for the stage but waiting for a slot this tick. */
   readonly waiting: number;
+  /** Units currently occupying stage slots this tick (present for fleet-impl queue signals). */
+  readonly running?: number;
   /** The slot count the consumer ran this tick with. */
   readonly cap: number;
   /** Units that went through the stage this tick (landed). */
@@ -108,7 +110,8 @@ export function stageSignals<S extends string>(rows: readonly unknown[], stage: 
     const waitMinutes: number[] = Array.isArray(o.waitMinutes)
       ? o.waitMinutes.filter((n): n is number => typeof n === 'number' && Number.isFinite(n) && n >= 0)
       : stage === 'land' && typeof o.readyAgeP50Min === 'number' && Number.isFinite(o.readyAgeP50Min) && o.readyAgeP50Min >= 0 ? [o.readyAgeP50Min] : [];
-    out.push({ at, stage, ...(typeof o.source === 'string' ? { source: o.source } : {}), ...(waitMinutes.length ? { waitMinutes } : {}), waiting: o.waiting, cap: o.cap, done: typeof o.done === 'number' ? o.done : 0, refused, ...(carried ? { carried } : {}), ...(sensed ? { sensed } : {}) });
+    const running = typeof o.running === 'number' && Number.isFinite(o.running) && o.running >= 0 ? Math.floor(o.running) : undefined;
+    out.push({ at, stage, ...(typeof o.source === 'string' ? { source: o.source } : {}), ...(waitMinutes.length ? { waitMinutes } : {}), waiting: o.waiting, ...(running !== undefined ? { running } : {}), cap: o.cap, done: typeof o.done === 'number' ? o.done : 0, refused, ...(carried ? { carried } : {}), ...(sensed ? { sensed } : {}) });
   }
   return out.sort((a, b) => a.at - b.at);
 }
@@ -253,7 +256,7 @@ export interface StageCapPlan {
  * not hosts» · its needSlots) ⊕ TC's stage table (<stateRoot>/stage-capacity/latest.json · a red row = below its target with its queue
  * piled). `need` = slots wanted above the cap in force · `source` names the row · `ageMin` its age (a stale row is never demand).
  */
-export interface StageDemand { readonly need: number; readonly source: string; readonly ageMin: number }
+export interface StageDemand { readonly ceilingSlots?: number; readonly need: number; readonly source: string; readonly ageMin: number }
 
 /** Desk lane → allocator stage (the gate desk's lanes the stage-slots caps bound). */
 const DESK_LANE_STAGE: Readonly<Record<string, Stage>> = { pregate: 'test' };
@@ -268,7 +271,7 @@ export function stageDemandOf(o: { now: number; policy: StageSlotsPolicy; deskSc
   const out: Partial<Record<Stage, StageDemand>> = {};
   const put = (stage: Stage, d: StageDemand) => {
     const cur = out[stage];
-    out[stage] = !cur ? d : { need: Math.max(cur.need, d.need), source: `${cur.source} ⊕ ${d.source}`, ageMin: Math.max(cur.ageMin, d.ageMin) };
+    out[stage] = !cur ? d : { ...cur, ...d, need: Math.max(cur.need, d.need), source: `${cur.source} ⊕ ${d.source}`, ageMin: Math.max(cur.ageMin, d.ageMin) };
   };
   const fresh = (stage: Stage, atRaw: unknown): number | null => {
     const p = o.policy.stages[stage];
@@ -281,10 +284,13 @@ export function stageDemandOf(o: { now: number; policy: StageSlotsPolicy; deskSc
   if (desk && Array.isArray(desk.lanes)) {
     for (const l of desk.lanes as Array<Record<string, unknown>>) {
       const stage = typeof l?.lane === 'string' ? DESK_LANE_STAGE[l.lane] : undefined;
-      if (!stage || l.jobKind !== undefined || l.capBound !== true || typeof l.needSlots !== 'number' || !(l.needSlots > 0)) continue;
+      if (!stage || l.jobKind !== undefined) continue;
       const age = fresh(stage, desk.at);
       if (age === null) continue;
-      put(stage, { need: Math.ceil(l.needSlots), source: `GATE-DESK cap-bound(줄 ${String(l.queued ?? '?')} · room ${String(l.room ?? '?')})`, ageMin: age });
+      const ceilingSlots = typeof l.requiredSlots === 'number' && Number.isFinite(l.requiredSlots) && l.requiredSlots >= 0 ? Math.ceil(l.requiredSlots) : undefined;
+      const need = l.capBound === true && typeof l.needSlots === 'number' && Number.isFinite(l.needSlots) ? Math.max(0, Math.ceil(l.needSlots)) : 0;
+      if (!need && ceilingSlots === undefined) continue;
+      put(stage, { ...(ceilingSlots === undefined ? {} : { ceilingSlots }), need, source: `GATE-DESK cap-bound(줄 ${String(l.queued ?? '?')} · room ${String(l.room ?? '?')})`, ageMin: age });
     }
   }
   const t = o.stageTable as { schema?: unknown; at?: unknown; stages?: unknown } | null;
@@ -366,6 +372,7 @@ export function planStageCap(input: {
     review: '리뷰 계정',
     release: '발행 슬롯 상한',
     author: 'author concurrency limit',
+    'fleet-impl': 'measured mission hosts',
   };
   // REVIEW-LOOP-HOL-ROUND-CAP: the room's real binding constraint — the review stage's room is the reviewer setting, not hosts.
   const roomBlock: StageCapBlock = input.stage === 'review' ? 'reviewer-slots' : 'host-room';
@@ -389,8 +396,9 @@ export function planStageCap(input: {
     return bound(hold, `${head} — 신호 없음(${latest ? `${Math.round((now - latest.at) / MIN)}분 전` : '없음'} > ${p.signalMaxAgeMin}분) · ${hold === prev ? '그대로' : `마지막 정상값/시작값 ${hold}`}`, 'no-signal');
   }
   if (p.demand) {
-    const cap = clamp(Math.ceil(fresh.waiting / p.waitPerSlotUp));
-    return bound(cap, `${p.demand.scalerOwner} · ${p.demand.jobKind} · ${fresh.waiting} waiting · target ${p.waitPerSlotUp} per slot`);
+    const running = typeof fresh.running === 'number' && Number.isFinite(fresh.running) && fresh.running > 0 ? Math.floor(fresh.running) : 0;
+    const cap = clamp(running + Math.ceil(fresh.waiting / p.waitPerSlotUp));
+    return bound(cap, `${p.demand.scalerOwner} · ${p.demand.jobKind} · ${fresh.waiting} waiting${running ? ` · ${running} running` : ''} · target ${p.waitPerSlotUp} per slot`);
   }
   const cooling = inCooldown(p, now, input.lastChangeAt);
   const fast = input.fast ?? null;
@@ -498,6 +506,7 @@ export interface StageSlotsSnapshotReview extends StageWaitDuration {
   readonly room: number; readonly reviewers: readonly string[];
 }
 export interface StageSlotsSnapshotStage extends StageWaitDuration {
+  readonly demandCeiling?: number;
   /** GUARDIAN-SLOT-STALE-GH-BUDGET: since when the same bound holds (ISO) · its age in minutes · null = not bound. */
   readonly blockedSince?: string | null; readonly blockedMin?: number | null;
   readonly requestedCap?: number;
@@ -560,6 +569,8 @@ export function stageSlotsTick(input: {
   implHosts?: readonly LaneHost[];
   /** Release stage available slot room · absent = policy ceiling. */
   releaseRoom?: number;
+  /** Fleet room counts hosts with fresh measured B-MISSION evidence. */
+  fleetRoom?: number;
   /** THROUGHPUT-FAST-MODE: the FAST window when one is open now (fastWindowOf) · null/absent = normal rules. */
   fast?: FastWindow | null;
   /** PIPELINE-RNR-ONE-STREAM: a stage's ceiling in force from its ceiling_knob (COS desired › phase table › policies) · absent = the
@@ -632,12 +643,10 @@ export function stageSlotsTick(input: {
       lane: { open: lane.open, room: lane.room, roomAll: lane.roomAll, closed: lane.closed, dropped: lane.dropped }, ratchetHosts: ratchetOrder(lane.open, plan.cap) };
     lines.push(`착지 슬롯 ${plan.prev}→${plan.cap}${plan.blocked ? ` [${plan.blocked}]` : ''} · 대기 p50 ${kpi.waitP50 ?? '?'} · 원격 레인 ${lane.open.map((o) => `${o.host}:${o.room}`).join(',') || '없음'}${lane.dropped.length ? ` · 닫힘 ${lane.dropped.map((d) => d.host).join(',')}` : ''}${silence.incident ? ` · 신호 끊김 ${silence.min ?? '∞'}분` : ''}`);
   } else lines.push('착지 슬롯 미배선');
-  // KNOB-FREEZE-HOST-LOSS (OP 12-14 14:4x «값 리터럴 금지»): the test (pregate) ceiling in force = its ceiling_knob (GATE-DESK
-  // scale_slots_max · COS desired › phase table › policies) like review's — the literal ceiling is only the fallback when unreadable.
-  // 12-14: 7 spots gave the pregate lane 32 slots of room and the literal 12 was the only bound with no door to move it.
+  // Pregate demand replaces only the fixed desk ceiling; legacy policies retain their knob.
   const tp0 = input.policy.stages.test;
   const tCeil = input.ceilings?.test;
-  const tp = tp0 && typeof tCeil === 'number' && Number.isFinite(tCeil) && tCeil >= tp0.floor ? { ...tp0, ceiling: tCeil } : tp0;
+  let tp = tp0 && !tp0.demandCeiling && typeof tCeil === 'number' && Number.isFinite(tCeil) && tCeil >= tp0.floor ? { ...tp0, ceiling: tCeil } : tp0;
   if (tp) {
     const signals = stageSignals(input.signalRows, 'test');
     const prev = previousStage(input.prev, 'test');
@@ -645,14 +654,22 @@ export function stageSlotsTick(input: {
     const all = tp.remoteLane ? planRemoteLane({ hosts: testHosts, need: Number.MAX_SAFE_INTEGER, prevOpen: [], policy: tp.remoteLane }) : null;
     const room = all ? all.roomAll : tp.ceiling;
     const current = prev.cap ?? signals.at(-1)?.cap ?? null;
+    const demand = input.demand?.test;
+    const latest = signals.at(-1);
+    const fresh = latest && latest.at <= input.now && input.now - latest.at <= tp.signalMaxAgeMin * MIN;
+    const needed = demand && demand.ageMin <= tp.signalMaxAgeMin && demand.ceilingSlots !== undefined
+      ? demand.ceilingSlots : fresh && latest.waiting === 0 ? tp.floor : room;
+    if (tp.demandCeiling) tp = { ...tp, ceiling: Math.min(room, Math.max(tp.floor, needed)) };
     testPlan = planStageCap({ now: input.now, stage: 'test', policy: tp, signals, current, lastChangeAt: prev.changedAt, lastGood: prev.lastGood, laneRoom: room,
       ghShareLeft: input.ghShareLeft, throughput: input.throughput?.[tp.behind.target] ?? null , demand: input.demand?.test ?? null });
+    if (tp.demandCeiling) testPlan = { ...testPlan, why: `${testPlan.why} · demand ceiling ${tp.ceiling} (host room ${room}, required ${needed})` };
     testLane = tp.remoteLane ? planRemoteLane({ hosts: testHosts, need: testPlan.cap, prevOpen: prev.open, policy: tp.remoteLane }) : null;
     const changedAt = testPlan.delta !== 0 ? at : prev.changedAt !== null ? new Date(prev.changedAt).toISOString() : null;
     const kpi = { waitP50: waitP50(signals, input.now, input.policy.kpiWindowMin), waitPerSlot: testPlan.waitPerSlot, conflictRate: testPlan.conflictRate };
     const silence = silenceOf(signals, input.now, tp);
     stages.test = { ...(testPlan.queueDepth !== undefined ? { queueDepth: testPlan.queueDepth, signalAgeMin: testPlan.signalAgeMin } : {}), ...(typeof testPlan.doneInWindow === 'number' ? { doneInWindow: testPlan.doneInWindow } : {}), ...(testPlan.requestedCap !== undefined ? { requestedCap: testPlan.requestedCap } : {}), waitP50Min: waitP50Min(signals, input.now, input.policy.kpiWindowMin),
       cap: testPlan.cap, prev: testPlan.prev, delta: testPlan.delta, blocked: testPlan.blocked ?? null, why: testPlan.why, changedAt,
+      ...(tp.demandCeiling ? { demandCeiling: tp.ceiling } : {}),
       lastGoodCap: testPlan.blocked === 'no-signal' ? prev.lastGood : testPlan.cap, silence, kpi, room,
       ...(testLane ? { lane: { open: testLane.open, room: testLane.room, roomAll: testLane.roomAll, closed: testLane.closed, dropped: testLane.dropped }, hostOrder: ratchetOrder(testLane.open, testPlan.cap) } : {}),
     };
@@ -726,10 +743,11 @@ export function stageSlotsTick(input: {
     if (!config) continue;
     const signals = stageSignals(input.signalRows, stage);
     const prev = previousStage(input.prev, stage);
+    const room = stage === 'fleet-impl' ? (input.fleetRoom ?? 0) : config.ceiling;
     const plan = planStageCap({
       now: input.now, stage, policy: config, signals,
       current: prev.cap ?? signals.at(-1)?.cap ?? null, lastChangeAt: prev.changedAt,
-      lastGood: prev.lastGood, laneRoom: config.ceiling, ghShareLeft: null,
+      lastGood: prev.lastGood, laneRoom: room, ghShareLeft: null,
     });
     const duration = (config.demand ? reviewWaitP50Min : waitP50Min)(signals, input.now, input.policy.kpiWindowMin);
     stages[stage] = {
@@ -737,7 +755,7 @@ export function stageSlotsTick(input: {
       wired: true, cap: plan.cap, prev: plan.prev, delta: plan.delta, blocked: plan.blocked ?? null, why: plan.why,
       changedAt: plan.delta !== 0 ? at : prev.changedAt === null ? null : new Date(prev.changedAt).toISOString(),
       lastGoodCap: plan.blocked === 'no-signal' ? prev.lastGood : plan.cap,
-      silence: silenceOf(signals, input.now, config), room: config.ceiling, waitP50Min: duration,
+      silence: silenceOf(signals, input.now, config), room, waitP50Min: duration,
       kpi: { waitP50: waitP50(signals, input.now, input.policy.kpiWindowMin), waitPerSlot: plan.waitPerSlot, conflictRate: plan.conflictRate },
     };
     lines.push(`${stage === 'author' ? 'Author' : stage} slots ${plan.prev} → ${plan.cap} · queue age p50 ${duration === null ? 'unavailable' : `${duration} min`}`);
@@ -800,7 +818,7 @@ export function landSlotsFrom(snapshot: unknown, now: number, maxAgeMin: number)
 }
 
 /** A consumer's read of a generic stage (test · impl · release): fresh cap (+ optional hostOrder) · null when stale/absent. */
-function stageSlotsFrom(snapshot: unknown, stage: 'test' | 'impl' | 'release' | 'author', now: number, maxAgeMin: number): { cap: number; hostOrder: string[]; why: string } | null {
+function stageSlotsFrom(snapshot: unknown, stage: 'test' | 'impl' | 'release' | 'cheap-check' | 'author' | 'fleet-impl', now: number, maxAgeMin: number): { cap: number; hostOrder: string[]; why: string } | null {
   const s = snapshot as Partial<StageSlotsSnapshot> | null;
   const at = typeof s?.at === 'string' ? Date.parse(s.at) : NaN;
   const st = s?.stages?.[stage] as Partial<StageSlotsSnapshotStage> | undefined;
@@ -818,7 +836,7 @@ export const testSlotsFrom = (snapshot: unknown, now: number, maxAgeMin: number)
  *  a consumer read that never answers «no cap». Fresh → the guardian's cap. Stale (older than maxAgeMin · or dated in the future) →
  *  the last cap a fresh signal judged (`lastGoodCap`) or the stage floor, why «snapshot stale N min». No snapshot at all (a fresh
  *  install) → the stage policy start, bounded to floor…ceiling. Only a stage the snapshot cannot name stays null (caller's config). */
-export function stageSlotsOrBound(snapshot: unknown, stage: 'test' | 'impl' | 'release', now: number, maxAgeMin: number,
+export function stageSlotsOrBound(snapshot: unknown, stage: 'test' | 'impl' | 'release' | 'cheap-check', now: number, maxAgeMin: number,
   bound: { readonly floor: number; readonly start: number; readonly ceiling: number }): { cap: number; hostOrder: string[]; why: string } {
   const fresh = stageSlotsFrom(snapshot, stage, now, maxAgeMin);
   if (fresh) return fresh;
@@ -853,3 +871,5 @@ export function reviewSlotsFrom(snapshot: unknown, now: number, maxAgeMin: numbe
   if (!Number.isFinite(at) || now - at > maxAgeMin * MIN || now < at - MIN || !st || typeof st.cap !== 'number' || !Number.isFinite(st.cap) || st.cap < 1) return null;
   return { cap: Math.floor(st.cap), why: typeof st.why === 'string' ? st.why : '' };
 }
+
+export const fleetSlotsFrom = (snapshot: unknown, now: number, maxAgeMin: number) => stageSlotsFrom(snapshot, 'fleet-impl', now, maxAgeMin);

@@ -1,3 +1,4 @@
+import { sweepWorkspaceGc, type WorkspaceGcPort, type WorkspaceRow } from './capsule-workspace-gc.js';
 // ELAN-WORKDIR-CONTRACT (0.4.5 P0 · TC · 대표 12-03 21:09 «엘란 워크트리당 디렉토리 계약을 잘 챙기게 — 우주 고려 등 정리된 형태로»).
 // Design = 내부 문서 `ELAN-WORKDIR-CONTRACT` · policy = graphs/policies/elan-workdir.yaml.
 //
@@ -12,14 +13,14 @@
 // A: this contract. `resolveElanWorkdirContract` (pure, from parent facts ⊕ the YAML) → `elanWorkdirBody` (pure, per body id)
 //    → `validateElanWorkdirContract` (pure, typed refusal reasons) at each spawn site → `materializeElanWorkdir` (dirs ⊕ the
 //    eln shim first on PATH). Cleanup = `elanWorkdirCleanupVerdict` (done → remove · failed → keep for autopsy · stopped →
-//    remove) ⊕ `sweepElanAutopsy` (expired autopsy worktrees go at the next spawn).
+//    remove) ⊕ `sweepElanAutopsy` (legacy marker adapter; readiness owns scheduled collection).
 // 세 얼굴: 관측 = the contract in the run envelope ⊕ `eln elan contract [--json]` ⊕ the refusal line ·
 //          판단 근거 = graphs/policies/elan-workdir.yaml ⊕ the parent's resolved universe (src/instance/*) ·
 //          수복과 인계 = a refused spawn names its typed reason (the organ row keeps it) · a failed body's worktree stays for
 //          autopsy with a marker, swept after `autopsy_max_age_h`.
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { delimiter, isAbsolute, join, relative, resolve } from 'node:path';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { basename, delimiter, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { isInstalledPackagePath } from '../instance/installed-package.js';
 import type { ElanWorldGate, ElanWorldWorkdir } from '../loop-agent/v5/world.js';
@@ -113,6 +114,7 @@ export interface ElanWorkdirBody {
 }
 
 export interface ElanWorkdirContract {
+  readonly workspace?: import('./capsule-isolation.js').CapsuleWorkspace;
   readonly version: 1;
   /** The lease / owner id of the run (the Elan instance · batch · mission) — bodies are named under it. */
   readonly run: string;
@@ -178,9 +180,32 @@ export interface ElanWorkdirParentFacts {
 
 const digest = (s: string): string => createHash('sha256').update(s).digest('hex').slice(0, 12);
 const norm = (p: string): string => resolve(p.trim().replace(/\/+$/u, ''));
-const inside = (p: string, root: string): boolean => {
-  const rel = relative(norm(root), norm(p));
+/** Where a path really is: links followed, a part that does not exist yet kept as written · null = cannot be read (a dangling
+ *  link, a loop, no permission). */
+function realOf(path: string): string | null {
+  const p = norm(path);
+  try { return realpathSync(p); } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT' || dirname(p) === p) return null;
+    try { lstatSync(p); return null; } catch (missing) { if ((missing as NodeJS.ErrnoException).code !== 'ENOENT') return null; }
+    const up = realOf(dirname(p));
+    return up === null ? null : join(up, basename(p));
+  }
+}
+const readable = (p: string): boolean => { try { realpathSync(norm(p)); return true; } catch { return false; } };
+/** Two spellings of one directory (HQ's ~/.elanous is a link to the real state folder) · null = cannot tell; the caller refuses. */
+const sameDir = (a: string, b: string): boolean | null => {
+  if (norm(a) === norm(b)) return true;
+  const x = realOf(a), y = realOf(b);
+  return x === null || y === null ? null : x === y;
+};
+const within = (p: string, root: string): boolean => {
+  const rel = relative(root, p);
   return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+};
+/** Judged by where both really are: a link inside `root` that leads out of it is outside. Unreadable = not inside. */
+const inside = (p: string, root: string): boolean => {
+  const x = realOf(p), y = realOf(root);
+  return x !== null && y !== null && within(x, y);
 };
 const safeId = (id: string): string => id.replace(/[^A-Za-z0-9._-]/gu, '-').slice(0, 96) || 'body';
 export const elanRunDir = (stateRoot: string, run: string, policy: ElanWorkdirPolicy): string => join(norm(stateRoot), policy.dirs.runs, safeId(run));
@@ -267,14 +292,19 @@ export interface ElanWorkdirValidateOptions {
   readonly extraEnv?: readonly string[];
 }
 
-/** Check a contract before a spawn (pure) — every broken rule is a typed reason; a refused spawn starts nothing. */
+/** Check a contract before a spawn (reads links on disk, changes nothing) — every broken rule is a typed reason; a refused spawn starts nothing. */
 export function validateElanWorkdirContract(c: unknown, o: ElanWorkdirValidateOptions): ElanWorkdirVerdict {
   const reasons: ElanWorkdirRefusal[] = [];
   const no = (code: ElanWorkdirRefusalCode, detail: string): void => { reasons.push({ code, detail }); };
   if (!isContract(c)) return { ok: false, reasons: [{ code: 'bad-shape', detail: 'not an Elan workdir contract (version 1)' }] };
-  const prodState = norm(c.stateRoot) === norm(c.prodRoot);
-  if (c.universe === 'prod' && !prodState) no('universe-mismatch', `universe prod but state root ${c.stateRoot} is not the operating root ${c.prodRoot}`);
-  if (c.universe !== 'prod' && prodState) no('universe-mismatch', `universe ${c.universe} but state root is the operating root ${c.prodRoot}`);
+  if (c.workspace && (!['L0', 'L1', 'L2a', 'L2b', 'L3'].includes(c.workspace.level) || !c.workspace.tag)) no('bad-shape', 'invalid workspace isolation decision');
+  if (c.workspace && ['L0', 'L1'].includes(c.workspace.level) && c.body?.worktree) no('bad-shape', 'read-only workspace cannot own a writable worktree');
+  const prodState = sameDir(c.stateRoot, c.prodRoot);
+  // A test or sim state root may not exist before its first run. The operating root always does.
+  if (c.universe === 'prod' && !readable(c.stateRoot)) no('universe-mismatch', `universe prod but state root ${c.stateRoot} cannot be read`);
+  else if (c.universe === 'prod' && prodState !== true) no('universe-mismatch', `universe prod but state root ${c.stateRoot} is not the operating root ${c.prodRoot}`);
+  if (c.universe !== 'prod' && prodState !== false) no('universe-mismatch', prodState ? `universe ${c.universe} but state root is the operating root ${c.prodRoot}`
+    : `universe ${c.universe} but state root ${c.stateRoot} cannot be read, so it may be the operating root ${c.prodRoot}`);
   if (c.worldUniverse && c.worldUniverse !== c.universe) no('universe-mismatch', `the world says universe ${c.worldUniverse} but this parent runs in ${c.universe}`);
   // a tree parent in a test/sim/replay universe hands its bodies its own tree eln — never the installed one (12-03 gcp4 leak).
   // An installed parent run with --config-dir (a script mission) keeps its own installed eln: same code as the parent, no leak.
@@ -285,7 +315,7 @@ export function validateElanWorkdirContract(c: unknown, o: ElanWorkdirValidateOp
     if (i < 0 || c.eln.argv[i + 1] !== c.configDir) no('universe-mismatch', `a ${c.universe}-universe eln argv must carry --config-dir ${c.configDir}`);
   }
   const first = (c.env.PATH ?? '').split(delimiter)[0] ?? '';
-  if (norm(first || '/') !== norm(c.eln.binDir)) no('eln-path-order', `PATH starts with ${first || '(empty)'} — the contract's eln dir ${c.eln.binDir} must be first`);
+  if (sameDir(first || '/', c.eln.binDir) !== true) no('eln-path-order', `PATH starts with ${first || '(empty)'} — the contract's eln dir ${c.eln.binDir} must be first`);
   for (const [what, p] of [['run dir', c.runDir], ['memory dir', c.memoryDir], ['eln dir', c.eln.binDir], ['logs root', c.logsRoot],
     ...(c.body ? [['scratch dir', c.body.scratchDir], ['artifacts dir', c.body.artifactsDir]] : [])] as const) {
     if (!inside(p, c.stateRoot)) no('dir-outside-universe', `${what} ${p} is outside the universe's state root ${c.stateRoot}`);
@@ -304,8 +334,8 @@ export function validateElanWorkdirContract(c: unknown, o: ElanWorkdirValidateOp
     if (!wt || !c.worktreeRoot) no('worktree-outside-root', 'the body has no worktree under a declared worktree root');
     else {
       if (!inside(c.worktreeRoot, c.repo)) no('worktree-outside-root', `worktree root ${c.worktreeRoot} is outside the repo ${c.repo}`);
-      if (!inside(wt, c.worktreeRoot) || norm(wt) === norm(c.worktreeRoot)) no('worktree-outside-root', `worktree ${wt} is not a dir under the root ${c.worktreeRoot}`);
-      if ((o.liveWorktrees ?? []).some((p) => norm(p) === norm(wt))) no('worktree-shared', `worktree ${wt} belongs to another live body`);
+      if (!inside(wt, c.worktreeRoot) || sameDir(wt, c.worktreeRoot) !== false) no('worktree-outside-root', `worktree ${wt} is not a dir under the root ${c.worktreeRoot}`);
+      if ((o.liveWorktrees ?? []).some((p) => sameDir(p, wt) !== false)) no('worktree-shared', `worktree ${wt} belongs to another live body`);
       else if (o.exists?.(wt)) no('worktree-shared', `worktree ${wt} already exists — a body never reuses another body's worktree`);
     }
   }
@@ -379,14 +409,20 @@ export function sweepElanAutopsy(salvageRoot: string | null, nowMs: number, remo
     try { found.push({ dir: join(salvageRoot, d), m: JSON.parse(readFileSync(p, 'utf8')) as ElanAutopsyMarker }); } catch { /* unreadable marker stays */ }
   }
   const removed: string[] = [];
-  for (const m of expiredElanAutopsies(found.map((x) => x.m), nowMs)) {
-    const at = found.find((x) => x.m === m)!;
-    try {
-      if (existsSync(m.worktree)) removeWorktree(m.repo, m.worktree);
+  const due = expiredElanAutopsies(found.map(x => x.m), nowMs);
+  // Legacy marker adapter: the same sweeper owns expiry; the already-saved artifacts remain outside the tree.
+  const port: WorkspaceGcPort = {
+    exclusive: fn => fn(), rows: () => due.map(m => ({ path: m.worktree, kind: 'autopsy', state: 'harvested',
+      changedAt: Date.parse(m.keptAt), ownerAlive: false, bytes: 0, upperBytes: 0, mounts: [] } as WorkspaceRow)),
+    folders: () => [], freeBytes: () => Infinity, put: () => {}, salvage: () => {}, unmount: () => {},
+    refusal: () => {}, prescription: () => {}, observe: () => {}, remove: row => {
+      const at = found.find(x => x.m.worktree === row.path)!;
+      if (existsSync(row.path)) removeWorktree(at.m.repo, row.path);
       renameSync(join(at.dir, ELAN_AUTOPSY_MARKER), join(at.dir, 'autopsy-swept.json'));
-      removed.push(m.worktree);
-    } catch { /* stays for the next sweep */ }
-  }
+      removed.push(row.path);
+    },
+  };
+  sweepWorkspaceGc(port, { yellow: 0, red: 0, grace: Infinity, ttl: Infinity, quota: 0, evictionOrder: [] }, nowMs);
   return removed;
 }
 

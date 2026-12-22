@@ -1,3 +1,4 @@
+import { getElanousConfigDirOverride, getElanousConfigDirOverrideSource, resetElanousConfigDir, setElanousConfigDir } from '../../../elanous-config-dir.js';
 // BROWSER-AGENT-PLAYTEST-P2 — GOAL-BROWSER-AGENT-PLAYTEST-PROOF (doneProof of BROWSER-AGENT-PLAYTEST · 0.4.19). The REAL
 // BrowserPane runs its agent actions (open · click · type · snapshot) through the REAL agent-drive PlaytestDriver
 // (apps/desktop/src/browser-pane-playtest-driver.ts) and the REAL bug-card module (src/browser-shared/browser-playtest.ts),
@@ -139,6 +140,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'GOAL-BROWSER-AGENT-PLAYTEST-PROOF',
   title: 'Agent-drive playtest on the real browser pane: cards for two planted bugs, re-checked after the fix, policy bounds and scope fail closed',
   async run(ctx) {
+    const oldRoot = getElanousConfigDirOverride(), oldSource = getElanousConfigDirOverrideSource();
+    setElanousConfigDir(ctx.universeRoot);
+    try {
     const failures: string[] = [];
     const emitted: string[] = [];
     const check = (name: string, pass: boolean) => {
@@ -276,5 +280,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       ShopWc.shop = null;
     }
     return failures.length ? { ok: false, reason: failures[0], diff: failures.join('\n') } : { ok: true };
+    } finally {
+      resetElanousConfigDir();
+      if (oldRoot) setElanousConfigDir(oldRoot, oldSource);
+    }
   },
 }];

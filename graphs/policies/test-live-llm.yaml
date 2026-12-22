@@ -1,0 +1,8 @@
+# One isolated CLI run. The ceilings also bound accidental policy edits.
+maxCalls: 8
+maxTokens: 32000
+maxWallMs: 120000
+ceilings:
+  maxCalls: 100
+  maxTokens: 200000
+  maxWallMs: 900000

@@ -1364,6 +1364,7 @@ export async function runCoreTurn(
     const streamOptions = (availableTools: typeof tools, signal: AbortSignal = ctx.signal) => ({
       tools: availableTools,
       onFinishReason: (reason: string) => { providerFinishReason = reason; },
+      ...(ctx.callbacks?.onResolvedProvider ? { onResolvedProvider: ctx.callbacks.onResolvedProvider } : {}),
       ...(!researchTurn ? { onToolBudgetExhausted: () => { toolBudgetExhausted = true; } } : {}),
       longAnswer: /설계|아키텍처|RFC|상세|자세히|보고서|design|architecture|detailed|comprehensive/i.test(ctx.userText ?? ''),
       // OP #124624 — every core-turn stream call carries a turn-kind usageRole so `llm.usage` rows keep `role`:

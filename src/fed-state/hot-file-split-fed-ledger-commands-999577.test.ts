@@ -21,7 +21,8 @@ test('both phase mounts and the fed help order stay compatible', () => {
   const standalone = new Command('world-phase');
   registerWorldPhaseCommands(standalone);
   const child = (name: string) => fed.commands.find(c => c.name() === name)!;
-  expect(fed.commands.map(c => c.name())).toEqual(['record', 'kpi', 'terrain', 'show', 'phase', 'backfill', 'health']);
+  expect(fed.commands.map(c => c.name())).toEqual(['record', 'kpi', 'terrain', 'board', 'show', 'phase', 'backfill', 'health']);
+  expect(child('kpi').options.map(o => o.flags)).toContain('--section <section>');
   expect(child('health').commands.map(c => c.name())).toEqual(['tail', 'post', 'telegram']);
   expect(child('terrain').options.map(o => o.flags)).toEqual(['--json', '--write', '--static']);
   for (const phase of [child('phase'), standalone]) {

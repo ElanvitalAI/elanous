@@ -19,6 +19,9 @@ function base(now: number): Readings {
       greens_per_hour: 12, 'target:greens_per_hour': 10, lands_per_hour: 55 } } },
     doctor_state: { ok: true, value: { episodes: [] } },
     fed_kpi: { ok: true, value: { aux: { workNext: 50, claims: 30 }, idleWithWorkHands: 0, stalledHolders: [] } },
+    hand_reap: { ok: true, value: { stuck_hands_open: 0, stuck_hand_reap_minutes: 0, heal_success_ratio: 1 } },
+    dsp: { ok: true, value: { at: iso(now, 5), kpi: 0 } },
+    hand_leases: { ok: true, rows: [] },
     job_capacity: { ok: true, value: { last: { at: iso(now, 5), lanes: [{ lane: 'pregate', oldestAgeMin: 2, room: 20, empty: false }, { lane: 'test-run', oldestAgeMin: 90, room: 24, empty: false }, { lane: 'ta-launch', room: 0, empty: true }] } } },
     situation: { ok: true, value: { at: iso(now, 5), targets: { lands_per_hour: 50, greens_per_hour: 10 }, fleetGoalsDonePerHour: 60, opsInstallLagMin: 10,
       lastInstall: { outcome: 'ok' }, openPrInventory: 80, prAgeP90H: 12, draftStale24h: 0, redFailUntouched4h: 0, pipelineSupplyLagMaxMin: 0 } },
@@ -39,7 +42,7 @@ const scenes: Scene[] = [
   { name: '판정 재의뢰 누락', stage: 'judge', owner: 'REVIEW-LOOP', signal: 'judge_rerequest_missing',
     edit: (r, now) => { (r.judge!.value as { door: unknown }).door = Object.fromEntries([1, 2, 3, 4].map(i => [`CELL-${i}`, { reason: 'no-receipt', at: iso(now, 120) }])); } },
   { name: 'impl 동결', stage: 'impl', owner: 'RUN-DOCTOR', signal: 'impl_freeze',
-    edit: r => { (r.fed_kpi!.value as { stalledHolders: unknown }).stalledHolders = [{ seat: 'HAND-X' }, { seat: 'HAND-Y' }]; } },
+    edit: (r, now) => { r.hand_leases = { ok: true, rows: [{ cell: 'CELL-1', version: '0.4.24', seat: 'HAND-X', endedAt: null, claimAt: iso(now, 60) }] }; } },
   { name: '손 영수 미도착', stage: 'pregate', owner: 'GATE-DESK', signal: 'hand_receipt_missing',
     edit: r => { r.hq_receipts = { ok: true, ageMin: 240 }; } },
   { name: '빈 열차', stage: 'land', owner: 'TRAIN-MANAGER', signal: 'empty_train',
@@ -149,7 +152,12 @@ describe('pipeline council — the six 12-10 scenes (pure fold)', () => {
     const r = base(now); r.fed_kpi = { ok: false, error: 'timeout' };
     const table = foldTable(policy, verdictsOf(r, now), owners);
     expect(table.find(x => x.id === 'claim')!.state).toBe('unmeasured');
-    expect(table.find(x => x.id === 'impl')!.state).toBe('unmeasured');
+    expect(table.find(x => x.id === 'impl')!.state).toBe('green');
+    r.dsp = { ok: false, error: 'missing' };
+    r.hand_leases = { ok: false, error: 'missing' };
+    const blind = foldTable(policy, verdictsOf(r, now), owners);
+    expect(blind.find(x => x.id === 'claim')!.state).toBe('unmeasured');
+    expect(blind.find(x => x.id === 'impl')!.state).toBe('unmeasured');
   });
 });
 

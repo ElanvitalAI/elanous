@@ -340,6 +340,7 @@ export function buildMsgPostTool(): LLMToolSpec {
         to: { type: 'string', description: 'Recipient seat: OP · MK · TC · UX · ALL or another canonical seat id.' },
         body: { type: 'string', description: 'Message body (nonempty).' },
         kind: { type: 'string', enum: [...MSG_POST_KINDS], description: 'What this mail is (MAIL-ANTI-FLOOD E · closed set). Omitted → tagged from replyTo/refs/sender role: info unless the structure says otherwise.' },
+        refs: { type: 'array', items: { type: 'string' }, description: 'Structured references, including act:<door> for an order to a coordinator.' },
         needsReply: { type: 'boolean', description: 'true only when you wait for an answer (default true for question · decision). false → the receiver reads it in its digest, no turn.' },
         replyTo: { type: 'integer', description: 'Question message ID this reply points at (default: the recipient\'s newest unanswered question/decision to you).' },
         noReplyTo: { type: 'boolean', description: 'Do not thread this post onto the recipient\'s unanswered question.' },
@@ -377,11 +378,13 @@ function senderAboveOf(from: string, to: string): { senderAbove?: boolean } {
 
 export async function dispatchMsgPost(rawArgs: Record<string, unknown>, deps: MsgLedgerDeps = {}): Promise<MsgPostResult> {
   const apply = parseApplyField(rawArgs.apply);
+  const refs = filledArray(rawArgs.refs, 'refs');
   if (apply !== null && (rawArgs.replyTo === undefined || rawArgs.replyTo === null || rawArgs.replyTo === 0)) throw new Error("'apply' needs 'replyTo' (the announce message ID)");
   const envelope = validateMessageEnvelope({
     from: requiredString(rawArgs.from, 'from'),
     to: requiredString(rawArgs.to, 'to'),
     body: redactSecretText(requiredString(rawArgs.body, 'body')),
+    ...(refs === undefined ? {} : { refs }),
     ...(filledString(rawArgs.kind, 'kind') === undefined ? {} : { kind: requiredString(rawArgs.kind, 'kind') }),
     ...(rawArgs.replyTo === undefined || rawArgs.replyTo === null || rawArgs.replyTo === 0
       ? {} : { replyTo: integerArg(rawArgs.replyTo, 'replyTo', 1, Number.MAX_SAFE_INTEGER) }),

@@ -216,9 +216,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       // 4. Train intake -> verifyReceipt -> review writes & reads terra WARN -> security-4 car boards and lands.
       const ledgerEvents: Array<Record<string, unknown>> = [];
       const observed: {
-        verify: { reviewRequired: boolean } | { why: string } | null;
+        verifies: Array<{ reviewRequired: boolean } | { why: string }>;
         review: { verdict: string; securityFindings: string[] } | null;
-      } = { verify: null, review: null };
+      } = { verifies: [], review: null };
       const landedPrs: number[] = [];
 
       const ports: TrainPorts = {
@@ -232,7 +232,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
             : rh.cls === 'review-required'
               ? { reviewRequired: true }
               : { why: rh.why };
-          observed.verify = out;
+          observed.verifies.push(out);
           return out;
         },
         securityRequired: (car) => car.reviewRequired === true,
@@ -286,9 +286,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         reviewHold: rehomedAfterWarn,
       });
 
-      const trainBoardedAndLanded = observed.verify !== null
-        && 'reviewRequired' in observed.verify
-        && observed.verify.reviewRequired === true
+      const firstVerify = observed.verifies[0] ?? null;
+      const lastVerify = observed.verifies.at(-1) ?? null;
+      const trainBoardedAndLanded = firstVerify !== null
+        && 'reviewRequired' in firstVerify
+        && firstVerify.reviewRequired === true
+        && lastVerify !== null
+        && 'reviewRequired' in lastVerify
+        && lastVerify.reviewRequired === false
         && terraAfter?.verdict === 'WARN'
         && terraAfter.securityFindings.length === 0
         && rehomedAfterWarn.admit === true
@@ -303,7 +308,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       ctx.recorder.event('done-when', {
         id: 'train-review-reads-terra-warn-and-boards',
         pass: trainBoardedAndLanded,
-        verifyResult: observed.verify,
+        verifyResult: firstVerify,
+        verifyResults: observed.verifies,
         terraVerdict: terraAfter?.verdict ?? null,
         rehomedAfterWarn: rehomedAfterWarn.admit ? rehomedAfterWarn.via : rehomedAfterWarn.cls,
         trainStatus: trainOut.status,
@@ -314,7 +320,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         return {
           ok: false,
           reason: 'security-4 car with rehomed receipt did not board after terra WARN',
-          diff: `expected pr 42863 to pass train review on terra WARN and land; observed ${JSON.stringify({ verifyResult: observed.verify, terraAfter, rehomedAfterWarn, reviewResult: observed.review, trainStatus: trainOut.status, landedPrs, sentBack: trainOut.sentBack, decideAfterWarn })}`,
+          diff: `expected pr 42863 to pass train review on terra WARN and land; observed ${JSON.stringify({ verifyResults: observed.verifies, terraAfter, rehomedAfterWarn, reviewResult: observed.review, trainStatus: trainOut.status, landedPrs, sentBack: trainOut.sentBack, decideAfterWarn })}`,
         };
       }
 

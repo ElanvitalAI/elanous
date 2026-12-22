@@ -23,3 +23,23 @@ export type { ScopedSeedVerdict, SimSummaryIn } from './sim-evidence-receipts.js
 export function diffScenesOf(ownChange: string, index: ReadonlyMap<string, string>, policy: Pick<SimEvidencePolicy, 'scenePaths'> = loadSimEvidencePolicy()): string[] {
   return scenesInOwnDiff(ownChange, index, policy);
 }
+
+/** SIGN-CACHE-SCENE-NAMES: every name the lines diffScenesOf reads could bind once it is registered — the same files, lines and token
+ *  boundaries, without a registry. A later registration can change this PR's diffScenes only when its id is one of these.
+ *  Over `max` names = undefined (unknown · the caller stays conservative). */
+export function sceneDiffNames(ownChange: string, policy: Pick<SimEvidencePolicy, 'scenePaths'> = loadSimEvidencePolicy(), max = 4000): string[] | undefined {
+  const names = new Set<string>();
+  let on = false;
+  for (const line of ownChange.split('\n')) {
+    if (line.startsWith('diff --git ')) {
+      const path = /^diff --git a\/(\S+) b\//u.exec(line)?.[1] ?? '';
+      on = !path.endsWith('.test.ts') && policy.scenePaths.some(p => path.startsWith(p));
+    } else if (on && !line.startsWith('+++') && !line.startsWith('---') && (line.startsWith('+') || line.startsWith('-'))) {
+      for (const name of line.slice(1).match(/[A-Za-z0-9_-]+/gu) ?? []) if (/[A-Z0-9]/u.test(name)) names.add(name);
+      if (names.size > max) return undefined;
+    }
+  }
+  return [...names].sort();
+}
+/** A registry id sceneDiffNames can hold as one whole token. */
+export const sceneNameComparable = (id: string): boolean => /^[A-Za-z0-9_-]+$/u.test(id) && /[A-Z0-9]/u.test(id);

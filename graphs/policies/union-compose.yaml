@@ -1,0 +1,13 @@
+# CAPTAIN-COMPOSE (내부 문서 `WEAVE-DYNAMIC-ELAN` §10 · src/kit/union-spec/compose.ts): which Union template a mission starts from.
+version: 1
+# completion kind (src/task-agent/task-hand.ts COMPLETION_KINDS) → template under graphs/unions/templates/
+templates:
+  code-pr: code-pipeline
+  research-report: research-three-ways
+  decision-support: judged-vote
+# used as is = 0 model calls · a variation = one captain turn (elan-captain.yaml profiles), never a second
+max_mission_chars: 12000
+# the tool names a captain may ask for; a body advertises these, and an invented name matches no body
+tools: [excel]
+# the mission starts from the plain template when the captain has not answered by then
+captain_wait_ms: 300000

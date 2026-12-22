@@ -88,9 +88,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const { res, lands, checks } = await run(ctx, queue, new Set([205]));
       ctx.recorder.event('isolate', { status: res.status, lands, checks, culprits: res.culprits });
       const landed = [...lands].sort().join(',');
-      // checks: the 8-car train · the 7 without #205 · #205 alone
-      if (res.status !== 'done' || landed !== '201,202,203,204,206,207,208' || res.culprits.map((c) => c.pr).join(',') !== '205' || checks.length !== 3 || checks[1]!.includes(205))
-        return { ok: false, reason: 'isolation lost green cars or the culprit', diff: `expected 7 lands, culprit 205, 3 checks (8 · 7 without 205 · 205); observed ${JSON.stringify({ lands, culprits: res.culprits, checks })}` };
+      // max_ejects=0 (TRAIN-BATCH-PARTIAL-FAIL-ISOLATE #49108): bisects without risk-guessing, lands all 7 green cars, isolates #205 in nine checks (halves down to one car, each red one asked twice).
+      if (res.status !== 'done' || landed !== '201,202,203,204,206,207,208' || res.culprits.map((c) => c.pr).join(',') !== '205' || checks.length !== 9 || checks[1]!.includes(205))
+        return { ok: false, reason: 'isolation lost green cars or the culprit', diff: `expected 7 lands, culprit 205, #205 excluded from the green half, 9 checks; observed ${JSON.stringify({ lands, culprits: res.culprits, checks })}` };
       return { ok: true };
     },
   },
@@ -148,10 +148,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     title: 'an unmeasured combined check sends the cars back — never a culprit, never a land',
     async run(ctx) {
       const queue = [501, 502, 503].map((n) => car(n, [`src/u-${n}/a.ts`]));
-      const { res, lands, checks } = await run(ctx, queue, new Set(), { unmeasuredChecks: 1 });
+      // Initial check + 1 independent-host retry (#49108) both unmeasured → sends all 3 back.
+      const { res, lands, checks } = await run(ctx, queue, new Set(), { unmeasuredChecks: 2 });
       ctx.recorder.event('unmeasured', { status: res.status, lands, checks, sentBack: res.sentBack, culprits: res.culprits });
-      if (res.status !== 'done' || lands.length || res.culprits.length || checks.length !== 1 || res.sentBack.map((s) => s.pr).join(',') !== '501,502,503')
-        return { ok: false, reason: 'unmeasured treated as a verdict', diff: `expected 1 check, 0 lands, 0 culprits, 501..503 sent back; observed ${JSON.stringify({ lands, culprits: res.culprits, sentBack: res.sentBack, checks })}` };
+      if (res.status !== 'done' || lands.length || res.culprits.length || checks.length !== 2 || res.sentBack.map((s) => s.pr).join(',') !== '501,502,503')
+        return { ok: false, reason: 'unmeasured treated as a verdict', diff: `expected 2 checks, 0 lands, 0 culprits, 501..503 sent back; observed ${JSON.stringify({ lands, culprits: res.culprits, sentBack: res.sentBack, checks })}` };
       return { ok: true };
     },
   },
@@ -187,8 +188,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     async run(ctx) {
       const { res, lands, checks } = await run(ctx, [car(901, ['seat-state/RES/tools/pregate.py'])], new Set(), { flakyOnce: new Set([901]) });
       ctx.recorder.event('flaky-recheck', { checks, lands, culprits: res.culprits });
-      if (res.status !== 'done' || res.culprits.length || lands.join(',') !== '901' || checks.length !== 3 || checks[1]!.length !== 0)
-        return { ok: false, reason: 'a host timeout blamed the car', diff: `expected 3 checks (901 · plain main · 901 again), 901 landed, no culprit; observed ${JSON.stringify({ checks, lands, culprits: res.culprits })}` };
+      if (res.status !== 'done' || res.culprits.length || lands.join(',') !== '901' || checks.length !== 2)
+        return { ok: false, reason: 'a host timeout blamed the car', diff: `expected 2 checks (901 · 901 retry), 901 landed, no culprit; observed ${JSON.stringify({ checks, lands, culprits: res.culprits })}` };
       return { ok: true };
     },
   },

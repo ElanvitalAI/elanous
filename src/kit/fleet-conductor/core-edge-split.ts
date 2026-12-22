@@ -87,6 +87,8 @@ export interface EdgeCell {
   readonly source: string;
   readonly edge: string;
   readonly contract: GoalContract;
+  readonly body?: string;
+  readonly predecessors?: readonly string[];
 }
 
 export interface SplitInput {
@@ -176,7 +178,8 @@ export function liveCellAdd(cell: EdgeCell, p: CoreEdgeSplitPolicy, deps: {
   const file = deps.writeTemp(`${cell.id}.contract.json`, JSON.stringify(cell.contract));
   const [bin, ...args] = p.addArgv;
   const r = deps.spawn(bin!, [...args, cell.id, cell.title, '--version', cell.version, '--priority', cell.priority, '--kind', 'code',
-    '--contract', file, '--done', cell.done, '--source', cell.source], { env: { ...process.env, ...p.addEnv }, timeoutMs: p.addTimeoutSec * 1000 });
+    '--contract', file, '--done', cell.done, '--source', cell.source,
+    ...(cell.body ? ['--body', cell.body] : []), ...(cell.predecessors?.length ? ['--predecessor', ...cell.predecessors] : [])], { env: { ...process.env, ...p.addEnv }, timeoutMs: p.addTimeoutSec * 1000 });
   if (r.status === 0) return 'added';
   return r.out.includes(p.existsMarker) ? 'exists' : false;
 }

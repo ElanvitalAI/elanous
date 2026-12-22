@@ -230,8 +230,8 @@ test('judge and grok bypass paths each leave one llm.usage row', async () => {
       });
     });
     expect(observed.usage).toEqual([
-      expect.objectContaining({ site: 'goals.judge', model: 'judge-model', billingProvider: 'judge-bypass', inputTokens: 9, outputTokens: 4 }),
-      expect.objectContaining({ site: 'grok.direct', model: 'grok-model', billingProvider: 'grok-bypass', inputTokens: 6, outputTokens: 2 }),
+      expect.objectContaining({ site: 'goals-judge', model: 'judge-model', billingProvider: 'judge-bypass', inputTokens: 9, outputTokens: 4 }),
+      expect.objectContaining({ site: 'grok-analyzer', model: 'grok-model', billingProvider: 'grok-bypass', inputTokens: 6, outputTokens: 2 }),
     ]);
   } finally {
     resolve.mockRestore();

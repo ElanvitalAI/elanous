@@ -1,0 +1,9 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-READINESS-VERIFY-BUDGET-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-READINESS-VERIFY-BUDGET-PROOF.ts
+  - id: GOAL-READINESS-VERIFY-BUDGET-PROOF-STUCK
+    module: src/ux-sim/sim-world/supervisors/GOAL-READINESS-VERIFY-BUDGET-PROOF.ts
+  - id: GOAL-READINESS-VERIFY-BUDGET-PROOF-FITS-THE-LANE
+    module: src/ux-sim/sim-world/supervisors/GOAL-READINESS-VERIFY-BUDGET-PROOF.ts

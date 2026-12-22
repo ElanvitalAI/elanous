@@ -6,6 +6,8 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { runGraph } from '../../../graph-runner/runner.js';
 import { executeDirectLandGitFirst } from '../../../land-guard/direct-land-git.js';
+import { fileLeaseStore } from '../../../hq/lease.js';
+import type { HqDeps } from '../../../hq/hq.js';
 import { loadOpsWorkPolicy, readOpsHeader } from '../../../kit/ops-work/index.js';
 import { readStepContext, runOpsStep, type ShellPort } from '../../../kit/ops-work/step.js';
 import { rankHostsByCapacity, loadCapacityPolicy } from '../../../land-graph/land-check-hosts.js';
@@ -49,7 +51,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       ssh: (host, args, script) => {
         if (script.endsWith('/tsc-remote.sh')) return { status: 0, stdout: 'TSC_PREFLIGHT result=passed\n', stderr: '' };
         writeFileSync(gateLog, '');
-        const result = spawnSync('bash', [script, ...args], { encoding: 'utf8', env: { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}`, GATE_LOG: gateLog, GATE_BASELINE: baseline } });
+        const result = spawnSync('bash', [script, ...args.slice(0, 4)], { encoding: 'utf8', env: { ...process.env, HOME: home, ELN_LAND_SRC_DIRS: args[4] ?? '', PATH: `${bin}:${process.env.PATH}`, GATE_LOG: gateLog, GATE_BASELINE: baseline } });
         const dirs = readFileSync(gateLog, 'utf8').trim().split('\n').filter(Boolean);
         for (const cwd of dirs) calls.push({ host, bundle: args[3] ?? '', cwd: cwd.split('/').pop() ?? '' });
         return { status: result.status, stdout: result.stdout ?? '', stderr: result.stderr ?? '' };
@@ -73,6 +75,16 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     let malformedProbe = false;
     const originalProbe = io.probe!;
     io.probe = (host, timeout) => failProbe ? { status: 255, stdout: '' } : malformedProbe ? { status: 0, stdout: '' } : originalProbe(host, timeout);
+    const leasePath = join(root, 'hq-lease.json');
+    writeFileSync(leasePath, JSON.stringify({ holder: 'sim-hq', generation: 1, acquiredAt: 100, renewedAt: 100, ttlSeconds: 1500 }));
+    const hqDeps: HqDeps = {
+      config: { hostName: 'sim-hq', standby: '' },
+      hostPath: join(root, 'hq-host'),
+      localPath: join(root, 'hq-local.json'),
+      store: fileLeaseStore(leasePath, () => 200),
+      now: () => 200,
+      log: () => {},
+    };
     const shell: ShellPort = async (body, opts) => {
       const node = String(opts.env.OPS_NODE);
       if (/\b(?:tsc\s+--noEmit|ci-isolation-hardcode-gate\.ts|isolation-merge-check\.sh)\b/.test(body)) localChecks.push(body);
@@ -88,7 +100,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         localChecks.push(body);
       }
       if (node === 'merge' && body.includes('direct-land-git.ts merge ')) {
-        const result = executeDirectLandGitFirst({ repo: root, pr: 42, expectedHead: input.head, snapshotRow: null,
+        const result = executeDirectLandGitFirst({ repo: root, pr: 42, expectedHead: input.head, snapshotRow: null, hqDeps,
           git: (_repo, args) => ({ ok: true, status: 0, stderr: '', stdout: args[0] === 'ls-remote' ? `${input.head}\trefs/pull/42/head\n` : args[0] === 'rev-parse' || args[0] === 'merge-base' ? `${input.main}\n` : '' }),
           gh: (_repo, args) => { merges.push(args.join(' ')); return { ok: true, status: 0, stdout: '', stderr: '' }; },
         });
@@ -135,7 +147,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const checks = [
       { reason: 'tsc preflight does not select by CPU load and available memory', got: { cpuOrder, memory: [first.host, first.status, second.host, second.status] }, want: { cpuOrder: [facts[1]!.host, facts[0]!.host], memory: [facts[1]!.host, 'passed', facts[0]!.host, 'passed'] } },
       { reason: 'both isolation gates do not execute remotely against the same bundle', got: { host: isolation.host, status: isolation.status, gates: calls.slice(0, 2).map(c => [c.host, c.cwd]), sameBundle: calls.length >= 2 && calls[0]?.bundle === calls[1]?.bundle && calls[0]?.bundle !== '-' }, want: { host: facts[1]!.host, status: 'failed', gates: [[facts[1]!.host, 'merged'], [facts[1]!.host, 'main']], sameBundle: true } },
-      { reason: 'landing orchestration does not run checks remotely and merge without local checks', got: { status: graph.status, remote: successRemote, local: localChecks.length, merges: successMerges }, want: { status: 'done', remote: ['tsc', 'isolation'], local: 0, merges: ['pr merge 42 --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'] } },
+      { reason: 'landing orchestration does not run checks remotely and merge without local checks', got: { status: graph.status, remote: successRemote, local: localChecks.length, merges: successMerges }, want: { status: 'done', remote: ['tsc', 'isolation'], local: 0, merges: [`pr merge 42 --squash --match-head-commit ${'a'.repeat(40)} --body PR: #42\n\nSeat: -\nRuntime: -\nModel: -\nLand-Path: -`] } },
       { reason: 'failed isolation gate reaches merge', got: { done: failedGateGraph.status === 'done', merges: failedGateMerges, rejected: failedGateSteps.some(s => s.startsWith('isolation:') && s.includes('ISOLATION_PREFLIGHT result=failed') && s.includes('"rc":1')) }, want: { done: false, merges: [], rejected: true } },
       { reason: 'failed host probes reach merge', got: { done: failedProbeGraph.status === 'done', merges: failedProbeMerges, rejected: failedProbeSteps.some(s => s.startsWith('tsc-preflight:') && s.includes('TSC_PREFLIGHT result=unmeasured') && s.includes('"rc":2')) }, want: { done: false, merges: [], rejected: true } },
       { reason: 'empty successful host probes reach merge', got: { done: malformedProbeGraph.status === 'done', merges: malformedProbeMerges, rejected: malformedProbeSteps.some(s => s.startsWith('tsc-preflight:') && s.includes('TSC_PREFLIGHT result=unmeasured') && s.includes('"rc":2')) }, want: { done: false, merges: [], rejected: true } },

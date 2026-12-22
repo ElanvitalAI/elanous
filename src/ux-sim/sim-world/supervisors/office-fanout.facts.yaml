@@ -1,0 +1,12 @@
+# Synthetic office ledger and task; no real host addresses or accounts.
+tags: [office-test]
+task: Install and verify the office application
+pcs:
+  - { id: fake-pc-a, tags: [office-test] }
+  - { id: fake-pc-b, tags: [office-test] }
+  - { id: fake-pc-c, tags: [office-test] }
+  - { id: fake-pc-d, tags: [office-test] }
+plan:
+  - { layer: ps, task: Install application }
+  - { layer: cim, task: Verify installation }
+  - { layer: screen, task: Open application and capture first screen }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/FLEET-DESKTOP-VIEW": {
+      "expect": "green",
+      "reason": "Real registry and Fleet tab render two live capsule rows, exactly three KPI tiles, an empty state, and grey offline rows.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

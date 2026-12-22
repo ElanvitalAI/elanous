@@ -91,10 +91,13 @@ function utc(value: string): string {
   if (!Number.isFinite(parsed.getTime()) || parsed.toISOString().slice(0, 19) !== value.slice(0, 19)) throw new Error(`UTC timestamp required: ${value}`);
   return parsed.toISOString();
 }
+/** Does this text fit one SCQA line of a card? */
+export function fitsScqa(text: string): boolean {
+  return Array.from(text).length <= 240 && text.split(/[.!?。！？]+(?:\s+|$)/).filter(part => part.trim()).length <= 2;
+}
 function scqaField(value: string, name: string): string {
   const original = required(value, `SCQA ${name}`);
-  const sentences = original.split(/[.!?。！？]+(?:\s+|$)/).filter(part => part.trim());
-  if (Array.from(original).length > 240 || sentences.length > 2) throw new Error(`SCQA ${name} exceeds 2 sentences or 240 characters`);
+  if (!fitsScqa(original)) throw new Error(`SCQA ${name} exceeds 2 sentences or 240 characters`);
   return safe(original);
 }
 // REQ-BLOCK-ROUTE-TO-ASKEE (CEO 11-25 19:2x «is this something that should come to me?») — the requirement loop

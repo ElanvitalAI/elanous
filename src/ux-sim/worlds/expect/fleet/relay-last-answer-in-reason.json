@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/RELAY-LAST-ANSWER-IN-REASON": {
+      "expect": "green",
+      "greenSince": "2026-12-22 RELAY-LAST-ANSWER-IN-REASON",
+      "reason": "A relay mission without a commit leaves the brain's redacted last answer in the fleet ledger; a split or missing prerequisite is needs-decompose, and quoted failure words pick no class."
+    }
+  }
+}

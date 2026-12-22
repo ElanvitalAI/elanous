@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-COEVO-MOTION-ONBOARDING-SET-NEXT-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Three reviewed screen recordings export together. A customer edit blocks the whole set."
+    }
+  }
+}

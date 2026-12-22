@@ -33,6 +33,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       let url = '';
       let scale = 1;
       let opens = 0;
+      let shots = 0;
+      let captureFailure = false;
+      let navigateDuringCapture = false;
       // The desktop browser behind the bridge: a page with two measured elements. The driver's evaluate expression is run
       // as sent (the product's captureLayoutView source) against this page's document.
       const element = (id: string, visible: boolean, width: number) => ({
@@ -51,6 +54,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         if (tool === 'desktop_browser_click') {
           if (args.selector === '#summary' && url === 'https://preview.invalid/') url += 'summary';
           return { ok: true };
+        }
+        if (tool === 'desktop_browser_screenshot') {
+          shots++;
+          if (navigateDuringCapture) url += '?changed';
+          return captureFailure ? { ok: false, error: 'Capture unavailable' }
+            : { ok: true, mediaType: 'image/png', dataB64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aWZkAAAAASUVORK5CYII=' };
         }
         if (tool === 'desktop_browser_evaluate') {
           const value = new Function('document', `return ${String(args.expression)}`)(document());
@@ -87,6 +96,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           assert.deepEqual(saved.outside, ['note']);
           assert.equal(saved.runId, runId);
           assert.equal(saved.recipeId, 'review');
+          assert.equal(saved.screenshot, 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aWZkAAAAASUVORK5CYII=');
           ledger.push(saved.cards.length);
           ctx.recorder.event('design.frame.verification', { frameId: 'summary', scale, ...saved });
         }
@@ -100,6 +110,15 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       assert.equal(opens, before);
       assert.equal(opens, 4);
       assert.deepEqual(ledger, [2, 0, 2, 0]);
+      assert.equal(shots, 4);
+      const previous = store.loadBoard('board')!.frames[0]!.verification;
+      captureFailure = true;
+      assert.equal((await verify()).status, 400);
+      assert.deepEqual(store.loadBoard('board')!.frames[0]!.verification, previous);
+      captureFailure = false;
+      navigateDuringCapture = true;
+      assert.equal((await verify()).status, 400);
+      assert.deepEqual(store.loadBoard('board')!.frames[0]!.verification, previous);
       return { ok: true };
     } catch (error) { return simWorldFailure(String(error)); }
   },

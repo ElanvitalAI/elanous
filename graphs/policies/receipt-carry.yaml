@@ -9,3 +9,14 @@ kinds:
     rerun:
       limit: 1
       window_seconds: 86400
+  review-clear:
+    carry: receipt-carry
+    paths: pr-own
+  pregate-green:
+    carry: receipt-carry
+    paths: pr-own
+  cheap-check:
+    carry: receipt-carry
+    # GREEN-OUTLIVES-MAIN: the PR's own files and their paired tests decide. An always-ratchet main gained since runs alone.
+    max_behind: { from: land-train.yaml, key: freshness.max_behind }
+    paths: pr-own

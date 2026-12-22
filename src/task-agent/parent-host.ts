@@ -601,6 +601,17 @@ export function resolveOwnerGrokAccessMirror(opts: {
   return { key: credential.token, expiresAt: credential.expiresAt };
 }
 
+/**
+ * SPOT-NO-LOGIN-COPY: a subscription login never sits on a spot, whichever command or loop asked. 12-10 to 12-22 the 30-min mirror sent
+ * access tokens to every spot that carried the hand role. The door is the same reader as the static-key lease; an unread ledger refuses.
+ */
+function refuseSpotLogin(host: string): void {
+  const { defaultSpotHost } = require('../secret/static-lease.js') as typeof import('../secret/static-lease.js');
+  let spot = true;
+  try { spot = defaultSpotHost(host.toLowerCase().replace(/^.*@/, '')); } catch { /* an unreadable fleet cannot clear a host */ }
+  if (spot) throw new Error(`${host}: a spot host receives no subscription login`);
+}
+
 /** Install one HQ-selected Grok access token over SSH stdin; never copy refresh or other scopes. */
 export function installRemoteGrokAccess(
   target: ParentHostConfig,
@@ -612,6 +623,7 @@ export function installRemoteGrokAccess(
     || !Number.isFinite(Date.parse(mirror.expiresAt)) || Date.parse(mirror.expiresAt) <= now() + 120_000) {
     throw new Error('invalid Grok access mirror');
   }
+  refuseSpotLogin(target.host);
   const payload = JSON.stringify({ key: mirror.key, expires_at: mirror.expiresAt });
   const code = [
     'const fs=require("node:fs"),path=require("node:path"),os=require("node:os");',
@@ -640,6 +652,7 @@ export function installRemoteCodexAccess(target: ParentHostConfig, mirror: { ela
     || typeof codexTokens?.access_token !== 'string' || !codexTokens.access_token || codexTokens.refresh_token !== '' || codexTokens.refreshToken !== '')
     throw new Error('Codex access mirror must contain a versioned store, auth mode, access tokens, and empty refresh tokens');
 
+  refuseSpotLogin(target.host);
   const account = mirror.account ?? 'default';
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(account)) throw new Error('invalid Codex mirror account name');
 
@@ -675,6 +688,7 @@ export const REMOTE_MIRROR_LOCK_RELEASE = '}finally{const releaseGuard=guardLock
 /** Replace the remote Codex account set with one HQ-owned, refresh-free snapshot. */
 export function installRemoteCodexAccessBatch(target: ParentHostConfig, mirrors: readonly { elanousAuth: string; codexAuth: string; account: string }[], ssh: SshRunner = defaultSshRunner): void {
   if (!mirrors.length) throw new Error('Codex access mirror batch is empty');
+  refuseSpotLogin(target.host);
   const seen = new Set<string>();
   const accounts = mirrors.map((mirror) => {
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(mirror.account) || seen.has(mirror.account)) throw new Error('invalid or duplicate Codex mirror account name');
@@ -725,6 +739,7 @@ export function installRemoteCodexCliMirror(
 /** Install Grok and Claude subscription access beside the Codex snapshot. The remote never receives refresh credentials. */
 export function installRemoteProviderAccessMirrors(target: ParentHostConfig, mirrors: readonly ProviderAccessMirror[], ssh: SshRunner = defaultSshRunner): void {
   if (!mirrors.length) return;
+  refuseSpotLogin(target.host);
   const now = Date.now();
   if (mirrors.some((m) => !['grok', 'claude'].includes(m.provider) || !m.access || !Number.isFinite(m.expiresAt) || m.expiresAt <= now + 120_000))
     throw new Error('provider access mirror contains an unusable credential');

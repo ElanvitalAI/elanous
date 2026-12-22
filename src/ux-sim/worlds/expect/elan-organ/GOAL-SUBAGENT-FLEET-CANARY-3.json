@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/GOAL-SUBAGENT-FLEET-CANARY-3-PROOF": {
+      "expect": "green",
+      "reason": "Three verified subagent lane receipts release the hold.",
+      "greenSince": "2026-12-21"
+    },
+    "elan-organ/GOAL-SUBAGENT-FLEET-CANARY-3-FAILURE": {
+      "expect": "green",
+      "reason": "One incorrect receipt holds dispatch and persists a reason card.",
+      "greenSince": "2026-12-21"
+    },
+    "elan-organ/GOAL-SUBAGENT-FLEET-CANARY-3-SUBSTITUTE": {
+      "expect": "green",
+      "reason": "An offline canary host is replaced by fleet-pool using ledger facts.",
+      "greenSince": "2026-12-21"
+    },
+    "elan-organ/GOAL-SUBAGENT-FLEET-CANARY-3-MISSING": {
+      "expect": "green",
+      "reason": "An unavailable spot lane times out and holds dispatch.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, rmSync, symlinkSync, realpathSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, symlinkSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { enableWorktreeConfigShellLines } from './worktree-config-shell.js';
@@ -30,6 +30,20 @@ describe('FLEET-SPOT-WORKTREE-BARE', () => {
       // runs again on a repo already moved: nothing breaks
       execFileSync('sh', ['-c', enableWorktreeConfigShellLines('').join('\n')], { cwd: fleet, encoding: 'utf8' });
       expect(git(fleet, 'rev-parse', '--is-inside-work-tree')).toBe('true');
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  test('trees set up at the same moment wait for the shared config instead of failing on its lock', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'wtc-'));
+    try {
+      const seed = join(root, 'seed'), bare = join(root, 'repo.git'); mkdirSync(seed);
+      git(seed, 'init', '-q', '-b', 'main'); git(seed, '-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'seed');
+      git(root, 'clone', '-q', '--bare', seed, bare);
+      const trees = Array.from({ length: 8 }, (_, i) => join(root, `tree-${i}`)); for (const t of trees) git(bare, 'worktree', 'add', '-q', '--detach', t, 'main');
+      writeFileSync(join(bare, 'config.lock'), ''); setTimeout(() => rmSync(join(bare, 'config.lock'), { force: true }), 300);
+      const codes = await Promise.all(trees.map(t => Bun.spawn(['sh', '-c', enableWorktreeConfigShellLines(`-C "${t}"`).join('\n')]).exited));
+      expect(codes).toEqual(trees.map(() => 0));
+      expect(trees.map(t => git(t, 'rev-parse', '--is-inside-work-tree'))).toEqual(trees.map(() => 'true'));
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 });

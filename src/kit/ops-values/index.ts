@@ -22,8 +22,12 @@ export interface OpsKeyRule {
   /** string keys that name a comma-separated list: each member must be one of these */
   readonly allowed?: readonly string[];
   readonly owner?: string;
+  /** which way gives more room (capacity keys only): `up` = a larger value, `down` = a smaller one */
+  readonly wider?: 'up' | 'down';
 }
 export interface OpsRegistry {
+  /** hours before a value expires back to a narrower default that its owner is told · absent = nobody is told */
+  readonly expiryNoticeHours?: number;
   readonly writers: readonly string[];
   readonly keys: readonly OpsKeyRule[];
   /** keys that are operating values but NOT ledger-adjustable yet → the door refuses them by name */
@@ -61,6 +65,7 @@ export function parseOpsRegistry(doc: unknown): OpsRegistry {
     };
     const allowed = Array.isArray(r.allowed) ? r.allowed.filter((x): x is string => typeof x === 'string' && !!x) : undefined;
     if (r.allowed !== undefined && !allowed?.length) throw new Error(`ops-values.yaml: keys.${pattern}.allowed must list strings`);
+    if (r.wider !== undefined && r.wider !== 'up' && r.wider !== 'down') throw new Error(`ops-values.yaml: keys.${pattern}.wider must be up | down`);
     const currency = r.type === 'money' ? r.currency : undefined;
     const min = num('min'), max = num('max');
     if (r.type === 'paid-int' && (min === undefined || min < 0 || !Number.isSafeInteger(min) || !Number.isSafeInteger(max)))
@@ -72,6 +77,7 @@ export function parseOpsRegistry(doc: unknown): OpsRegistry {
       pattern, file: sp.file, path: sp.path, type: r.type as OpsValueType, min, max, sum: num('sum'),
       ...(currency === 'KRW' || currency === 'USD' ? { currency } : {}),
       ...(allowed ? { allowed } : {}), owner: typeof r.owner === 'string' ? r.owner : undefined,
+      ...(r.wider === 'up' || r.wider === 'down' ? { wider: r.wider } : {}),
     };
     if (rule.min !== undefined && rule.max !== undefined && rule.min > rule.max) throw new Error(`ops-values.yaml: keys.${pattern} min above max`);
     keys.push(rule);
@@ -82,7 +88,9 @@ export function parseOpsRegistry(doc: unknown): OpsRegistry {
     if (keys.some(r => r.pattern === k)) throw new Error(`ops-values.yaml: ${k} is both a key and deferred`);
     deferred[k] = String(why ?? '');
   }
-  return { writers, keys, deferred };
+  const notice = doc.expiry_notice_hours;
+  if (notice !== undefined && (typeof notice !== 'number' || !(notice > 0))) throw new Error('ops-values.yaml: expiry_notice_hours must be a positive number');
+  return { writers, keys, deferred, ...(typeof notice === 'number' ? { expiryNoticeHours: notice } : {}) };
 }
 
 /** The rule a concrete key falls under (exact first, then a `*` pattern of the same length) · null = not an operating value. */

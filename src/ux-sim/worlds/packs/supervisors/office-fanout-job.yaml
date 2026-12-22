@@ -1,0 +1,11 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-OFFICE-FANOUT-JOB-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-OFFICE-FANOUT-JOB-PROOF.ts
+  - id: OFFICE-FANOUT-HOST-LOSS
+    module: src/ux-sim/sim-world/supervisors/GOAL-OFFICE-FANOUT-JOB-PROOF.ts
+  - id: OFFICE-FANOUT-STOP-AND-UAC
+    module: src/ux-sim/sim-world/supervisors/GOAL-OFFICE-FANOUT-JOB-PROOF.ts
+  - id: OFFICE-FANOUT-INVALID-INPUT
+    module: src/ux-sim/sim-world/supervisors/GOAL-OFFICE-FANOUT-JOB-PROOF.ts

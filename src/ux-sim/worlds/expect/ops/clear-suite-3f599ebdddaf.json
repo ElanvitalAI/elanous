@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/CLEAR-SUITE-3F599EBDDDAF": {
+      "expect": "green",
+      "reason": "CLEAR-SUITE-3F599EBDDDAF: Keep SIM-ISOLATION-STRIP-LAND-TRAIN-QUEUE longDir within PATH_MAX",
+      "greenSince": "CLEAR-SUITE-3F599EBDDDAF"
+    }
+  }
+}

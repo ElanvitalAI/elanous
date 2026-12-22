@@ -1,0 +1,6 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-SUBAGENT-FANOUT-WITHIN-CELL-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-SUBAGENT-FANOUT-WITHIN-CELL-PROOF.ts }
+  - { id: SUBAGENT-FANOUT-OVERLAP, module: src/ux-sim/sim-world/supervisors/GOAL-SUBAGENT-FANOUT-WITHIN-CELL-PROOF.ts }
+  - { id: SUBAGENT-FANOUT-STALE, module: src/ux-sim/sim-world/supervisors/GOAL-SUBAGENT-FANOUT-WITHIN-CELL-PROOF.ts }

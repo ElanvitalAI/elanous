@@ -1,3 +1,4 @@
+import { ceoNotifyFloor, classifyCeoNotice, reconcileNotifyLiveness } from '../../domains/ceo-notify-floor.js';
 // kit/homeostasis/live — the live ports of the homeostasis kit (inner sidecar · outer pass · playbooks · off-HQ probe). Every door
 // is an existing one: the eln CLI of THIS package (bin/elanous.mjs) for ticks · the msg store receipts for the fold · the world
 // ledger host rows for exclusion · kit/host-exec for remote hosts · the telegram report door for cards · the agent memory for case
@@ -83,6 +84,11 @@ const cmdline = (pid: number): string => { try { return readFileSync(`/proc/${pi
 // ── cards (Telegram through the existing report door ⊕ one COS digest row) ────────────────────────────────────────────────
 const pending: Promise<unknown>[] = [];
 export function sendCard(stateRoot: string, key: string, line: string, repeatMin: number, now: Date, digestTo: string): boolean {
+  if (classifyCeoNotice(line, 'op-report', { root: stateRoot, now }) === 'routine') {
+    ceoNotifyFloor(line, 'op-report', { root: stateRoot, now });
+    digestRow(stateRoot, digestTo, line, now);
+    return false;
+  }
   if (!cardDue(stateRoot, key, repeatMin, now)) return false;
   appendJsonl(join(homeoRoot(stateRoot), 'cards.jsonl'), { at: now.toISOString(), key, line });
   if (process.env.ELANOUS_HOMEOSTASIS_NO_NOTIFY !== '1') {
@@ -97,7 +103,10 @@ export function sendCard(stateRoot: string, key: string, line: string, repeatMin
 export function digestRow(stateRoot: string, to: string, line: string, now: Date): void {
   appendJsonl(join(homeoRoot(stateRoot), 'digest.jsonl'), { at: now.toISOString(), to, line });
 }
-export async function flushCards(): Promise<void> { await Promise.allSettled(pending.splice(0)); }
+export async function flushCards(): Promise<void> {
+  // Renewal may enqueue a handoff card while it runs. Drain that notification too.
+  while (pending.length) await Promise.allSettled(pending.splice(0));
+}
 
 // ── case rows ⊕ lessons (the owner's existing memory) ──────────────────────────────────────────────────────────────────────
 export function recordRung(stateRoot: string, spec: HomeostasisSpec | null, agent: string, kind: string, subject: string, why: string, extra: Record<string, unknown>, now: Date): void {
@@ -285,6 +294,24 @@ export function kitPorts(stateRoot = liveStateRoot(), digestTo = 'COS', cardRepe
       const ck = require('../credential-keeper/index.js') as typeof import('../credential-keeper/index.js');
       return ck.packCredentialHomes().map(h => { const m = ck.codexAuthMeta(h.home); return { id: `${h.provider}:${h.account}`, expiresAtMs: m?.expiresAt ?? null }; });
     },
+    renewCredentials(warnHours) {
+      const now = this.now();
+      const row = (outcome: string) => this.row({ at: now.toISOString(), kind: 'credential-renewal', outcome });
+      pending.push((async () => {
+        try {
+          const { renewExpiringHandles } = await import('../../res-policy/credential-renewal.js');
+          const { resolveResPolicy } = await import('../../res-policy/policy.js');
+          const policy = resolveResPolicy(undefined);
+          await renewExpiringHandles(join(stateRoot, 'vault'), me,
+            { ...policy, credentials: { ...policy.credentials, expiryWarnHours: warnHours } }, now,
+            ({ body }, key) => this.card(key, body));
+          row('completed');
+        } catch {
+          row('failed');
+          this.card('credential-renewal-failed', 'Credential renewal failed. Check the renewal audit and complete renewal with the credential owner.');
+        }
+      })());
+    },
     reap(host, pid, match) {
       // exact pid only · the command line must still contain `match` at signal time (pid reuse guard) · never pkill
       const q = `'${match.replace(/'/gu, `'\\''`)}'`;
@@ -464,6 +491,7 @@ export function outerPorts(stateRoot = liveStateRoot(), policy: KitPolicy): Oute
       prev[agent] = rows.map(r => ({ id: r.id, state: r.state })); writeJsonAtomic(dutyStatePath, prev);
     },
     outerBeat: (as, at, summary) => writeJsonAtomic(join(homeoRoot(stateRoot), 'outer', `${as.toUpperCase()}.json`), { as, at, summary }),
+    peerProgress: as => { const r = reconcileNotifyLiveness(stateRoot, as, new Date()); return r.state === 'UP' ? new Date(r.progress).toISOString() : null; },
     peerBeat: as => readJson<{ at: string }>(join(homeoRoot(stateRoot), 'outer', `${as.toUpperCase()}.json`))?.at ?? null,
     address: id => specOf(id)?.address ?? id.toUpperCase(),
     readMarks: as => readJson<Record<string, string>>(join(homeoRoot(stateRoot), 'outer-marks', `${as}.json`)) ?? {},

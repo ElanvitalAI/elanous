@@ -1,0 +1,11 @@
+schema: 1
+world: worker
+scenarios:
+  - id: GOAL-CAPSULE-COW-OVERLAY-PATCH-PROOF
+    module: src/ux-sim/sim-world/worker/GOAL-CAPSULE-COW-OVERLAY-PATCH-PROOF.ts
+  - id: CAPSULE-COW-PREEMPT
+    module: src/ux-sim/sim-world/worker/GOAL-CAPSULE-COW-OVERLAY-PATCH-PROOF.ts
+  - id: CAPSULE-COW-BINARY-ESCAPE
+    module: src/ux-sim/sim-world/worker/GOAL-CAPSULE-COW-OVERLAY-PATCH-PROOF.ts
+  - id: CAPSULE-COW-REPOSITORY
+    module: src/ux-sim/sim-world/worker/GOAL-CAPSULE-COW-OVERLAY-PATCH-PROOF.ts

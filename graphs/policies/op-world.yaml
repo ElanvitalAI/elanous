@@ -27,14 +27,11 @@ lens:
 # «조력자 건강 ok n/m · failing <id> (why)». A helper is a registered trigger graph (its newest fires: never fired ·
 # latest finished fire = exception · newest fire older than max_age_min) or a JSONL ledger under the instance root (its
 # newest row's at/ts, or the newest row whose fields equal `match`, older than max_age_min). max_age_min = the helper's
-# slowest cadence ⊕ its max wait — op-pulse: night rhythm 90 min ⊕ slack · op-bulletin: max_wait 30 ⊕ slack ·
-# world-sweep: every 15 min ⊕ slack · throughput/next-action: written by every pulse · fed turns: OP turns at all.
+# slowest cadence ⊕ its max wait — op-bulletin: max_wait 30 ⊕ slack ·
+# world-sweep: every 15 min ⊕ slack · op-pulse and the two ledgers it wrote were retired 2026-12-18 · fed turns: OP turns at all.
 helpers:
-  - { id: op-pulse, trigger: op-pulse, max_age_min: 130 }
   - { id: op-bulletin, trigger: op-bulletin, max_age_min: 60 }
   - { id: world-sweep, trigger: world-sweep, max_age_min: 45 }
-  - { id: throughput, ledger: loops/throughput-controller.jsonl, max_age_min: 130 }
-  - { id: next-action, ledger: loops/op-next-action.jsonl, max_age_min: 130 }
   - { id: fed-turns, ledger: fed-state/facts.jsonl, match: { type: turn, seat: OP }, max_age_min: 180 }
   # FED-ANALYST-LOOP-AGENT: the 30-min analyst (cron 2,32) — two windows ⊕ slack
   - { id: fed-analyst, trigger: fed-analyst-agent, max_age_min: 70 }

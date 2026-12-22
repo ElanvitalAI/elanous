@@ -311,19 +311,31 @@ describe('LAND-DECIDE-SLOW-PR · ssh-down memory across ticks', () => {
       expect(keys.length).toBe(2 * each);
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
-  test('a torn memory file reads as empty (asked again · rewritten) · a host that answers is never remembered', () => {
+  // #47075 (ssh-down memory persistence failures): an unreadable memory file is never overwritten — it reads as empty (asked again)
+  // and stays byte-for-byte for a human to look at; was «rewritten».
+  test('a torn memory file reads as empty (asked again · kept, not overwritten) · a host that answers is never remembered', () => {
     const root = mkdtempSync(join(tmpdir(), 'ssh-down-torn-'));
     try {
       const t = Date.parse('2026-12-14T17:53:00Z');
       mkdirSync(join(root, 'land-graph'), { recursive: true });
       writeFileSync(sshDownPath(root), '{"gone-spot": torn');
       const calls: string[] = [];
-      const grep = createLedgerSshGrep((host: string) => { calls.push(host); return host === 'live' ? { status: 3, stdout: 'RAW-MISSING' } : { status: null, stdout: '' }; }, () => null, fileSshDownMemory(root, 60_000, () => t));
+      const warns: string[] = [];
+      const ask = (host: string) => { calls.push(host); return host === 'live' ? { status: 3, stdout: 'RAW-MISSING' } : { status: null, stdout: '' }; };
+      const grep = createLedgerSshGrep(ask, () => null, fileSshDownMemory(root, 60_000, () => t, { warn: (m) => warns.push(m) }));
       const r = (host: string): Receipt => ({ dir: join(root, host), head: HEAD_A, host, focused: ['src/x.test.ts'], rawDir: '/tmp/raw', focusedExit: 0 });
       for (const h of ['gone-spot', 'live']) mkdirSync(join(root, h), { recursive: true });
       readFocused(r('gone-spot'), grep);
       readFocused(r('live'), grep);
       expect(calls).toEqual(['gone-spot', 'live']);
+      expect(readFileSync(sshDownPath(root), 'utf8')).toBe('{"gone-spot": torn');
+      expect(warns.length).toBeGreaterThan(0);
+      expect(warns.every((m) => m.includes('read failed'))).toBe(true);
+      // once the memory is readable again, only the host that failed to connect is written — the one that answered never is
+      rmSync(sshDownPath(root));
+      const again = createLedgerSshGrep(ask, () => null, fileSshDownMemory(root, 60_000, () => t));
+      readFocused(r('gone-spot'), again);
+      readFocused(r('live'), again);
       expect(Object.keys(JSON.parse(readFileSync(sshDownPath(root), 'utf8')))).toEqual(['gone-spot']);
       expect(sshDownRememberMin()).toBe(30);
     } finally { rmSync(root, { recursive: true, force: true }); }

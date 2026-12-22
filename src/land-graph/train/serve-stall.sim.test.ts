@@ -124,7 +124,7 @@ test('real worker preserves its parked queue and exits 75 after an infinite awai
         take: (prs) => { lines = lines.filter(l => !prs.includes(l.pr)); save(); },
         requeue: (back) => { lines = [...back, ...lines]; save(); },
       };
-      const car = { pr: 91, head: 'abc123', base: 'main', files: ['a.ts'], p: 0.99 };
+      const car = { pr: 91, head: 'abc123', base: 'main', files: ['a.ts'], p: 0.99, receipt: 'r' };
       let calls = 0;
       const policy = parseLandTrainPolicy(require('node:fs').readFileSync('graphs/policies/land-train.yaml', 'utf8'));
       policy.intake.workers = 1; policy.intake.idleSec = 0.05; policy.intake.stallSec = 0.2;

@@ -122,6 +122,8 @@ export function budget<State = never>(
 const active = new AsyncLocalStorage<readonly TickBudget<unknown>[]>();
 export const withTickBudget = <T>(clock: TickBudget<unknown>, run: () => T): T =>
   active.run([...(active.getStore() ?? []), clock], run);
+/** Run one stage on its own clock instead of the enclosing ones: time the tick promised it and an earlier stage already spent. */
+export const withOwnTickBudget = <T>(clock: TickBudget<unknown>, run: () => T): T => active.run([clock], run);
 /** Give one stage a shorter deadline while retaining all enclosing reserves. */
 export function withTickSlice<T>(limitMs: number, run: () => T): T {
   const clock = active.getStore()?.at(-1);

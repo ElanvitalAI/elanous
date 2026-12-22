@@ -15,6 +15,7 @@
 // 세 얼굴 — 관측: `world-host-observation` rows ⊕ `eln world host show <h>` (registryReason names the tick) · 판단 근거: the policy
 //   block (window · streak · transport rc · common-failure hold · HQ never down) · 수복과 인계: down ⊕ ready are both the guardian's
 //   own reversible writes; a transition whose verify fails is an incident row (`result: failed`) for the guardian's next pulse.
+import { WORKER_ROLES } from '../resource-facts/route.js';
 import { reconcileHostLifecycle, reflexLeaseHold } from '../../res-graphs/host-ledger-lifecycle.js';
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
@@ -536,6 +537,8 @@ export interface HostHealthTickReport {
   readonly commonFailure: boolean;
   /** GUARDIAN-HOST-HEAL: every registry-down host with its class ⊕ repair owner (red = down too long — a down is never quiet) */
   readonly downAging?: readonly HostDownAging[];
+  /** Durable HEAL incident ids or retryable handoff errors from the live tick. */
+  readonly healHandoffs?: ReadonlyArray<{ host: string; id?: string; error?: string }>;
   /** HOST-RECOVERED-TRIGGER (live tick only): hosts whose recovery emitted a `host.recovered` event · and the ones debounced */
   readonly recoverySteps?: readonly string[];
   readonly recoveredEvents?: readonly string[];
@@ -666,6 +669,9 @@ export function liveHostHealthTick(now = new Date(), opts: {
   } catch { rxFile = null; /* the cognition rows still carry the transition */ }
   let seen: readonly { event: string }[] = [];
   const rowOf = (host: string) => { const actors = wr.foldWorld(rl.readResourceLedger(path), new Date()).actors; return hr.hostRowOf(actors, host); };
+  // Health monitoring includes services. Only worker roles enter the worker repair queue.
+  // workerHosts() also requires healthy transport, which would exclude every down worker.
+  const workers = new Set<string>();
   const revisions = new Map<string, number | undefined>();
   let report = hostHealthTick({
     now, policy,
@@ -674,8 +680,9 @@ export function liveHostHealthTick(now = new Date(), opts: {
       const actors = wr.foldWorld(events, now).actors;
       // GUARDIAN-OP-ANSWER-NOT-APPLIED: only registry rows are judged — a code-default seed host that was never registered cannot be
       // written (refused «not in the registry»), and judging it re-appended the same refusal every tick (12-11 ~680×/day).
-      return rf.resourceFacts(opts.ledgerPath ? { ledgerPath: opts.ledgerPath } : {}).hosts.filter(f => (f.state ?? 'active') === 'active' && hr.hostRowOf(actors, f.host)?.registered === true).map(f => {
+      return rf.resourceFacts({ ledgerPath: path, fresh: true, now }).hosts.filter(f => (f.state ?? 'active') === 'active' && hr.hostRowOf(actors, f.host)?.registered === true).map(f => {
         const row = hr.hostRowOf(actors, f.host);
+        if (!f.hq && f.roles.some(role => WORKER_ROLES.includes(role))) workers.add(f.host);
         revisions.set(f.host, row?.registryHealthRevision);
         // the reason of the write that MOVED health — a later tag / proposal row overwrites meta.registryReason but not the health
         // (12-17 elangram: an OP tag proposal at 09:52 replaced the transport reason → «down for another reason» held it forever)
@@ -692,6 +699,18 @@ export function liveHostHealthTick(now = new Date(), opts: {
     },
     ...(rxFile && rxPolicy ? { rx: { policy: rxPolicy, append: (rows: readonly RxRow[]) => appendRx(rxFile, rows), appendOnce: (rows: readonly RxRow[]) => { appendRxOnce(rxFile, rows); } } } : {}),
   });
+  // Consume the single reconciled liveness result. Repeated ticks update one open incident;
+  // appendOnce mails HEAL once, and a failed handoff remains visible for the next tick to retry.
+  const healHandoffs: Array<{ host: string; id?: string; error?: string }> = [];
+  for (const down of report.downAging ?? []) {
+    if (!workers.has(down.host) || (!down.class && down.downSince === null)) continue;
+    try {
+      const { requestHostHeal } = require('../failure-inbox/index.js') as typeof import('../failure-inbox/index.js');
+      const root = opts.stateRoot ?? (require('../../instance/resolve.js') as typeof import('../../instance/resolve.js')).effectiveInstanceRoot();
+      healHandoffs.push({ host: down.host, id: requestHostHeal(root, now.getTime(), down.host, JSON.stringify(down), down.downSince) });
+    } catch (error) { healHandoffs.push({ host: down.host, error: String(error) }); }
+  }
+  if (healHandoffs.length) report = { ...report, healHandoffs };
   const returned = report.applied.filter(t => t.from === policy.downHealth && t.to === policy.readyHealth).map(t => t.host);
   if (returned.length) {
     try {

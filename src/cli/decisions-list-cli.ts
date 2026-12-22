@@ -23,6 +23,13 @@ export function registerDecisionsListCommand(program: Command, config: DecisionL
           key: { command: 'decisions-list', filters: { ...stableFilters, since: o.since ?? null } }, sourcePaths: [ledger.path], ttlMs: 500,
           load: () => ledger.list(stableFilters) });
         const rows = filterDecisionKind(filterDecisionListSince(cachedRows, since), o.kind);
+        const elsewhere = rows.length || config.stateDir ? null : (await import('../hq/ledger-read-view.js')).ledgerNotHere('decisions list');
+        if (elsewhere) {
+          if (o.json) await writeStdoutFully(JSON.stringify(elsewhere));
+          console.error(elsewhere.say);
+          process.exitCode = elsewhere.exit;
+          return;
+        }
         const status = o.kind ? readCardStatus(dirname(dirname(ledger.path))) : null;
         const line = o.json ? JSON.stringify(rows) : rows.length ? rows.map(e => (status ? formatDecisionRowWithStatus(e, status) : formatDecisionRow(e))).join('\n') : '결정 0건';
         if (o.json) await writeStdoutFully(line);

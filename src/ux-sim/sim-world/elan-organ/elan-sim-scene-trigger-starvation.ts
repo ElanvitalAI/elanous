@@ -12,7 +12,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const root = join(ctx.universeRoot, name);
       mkdirSync(root, { recursive: true });
       const file = join(root, 'scene.yaml');
-      writeFileSync(file, `schema: elan-sim-scene@1\nid: STARVATION-${name.toUpperCase()}\nagent: brd\nstart: "2026-12-11T00:00:00Z"\ntick_min: 60\nticks:\n  - { wake: false, measures: { readyToClaimPerH: ${value} } }\n  - { wake: false, measures: { readyToClaimPerH: ${value} } }\n  - { wake: false, measures: { readyToClaimPerH: ${value} } }\n  - { wake: false, measures: { readyToClaimPerH: ${value} } }\nexpect:\n  - { kind: alarm, alarm: silence, ${breached ? 'count: 1' : 'none: true'} }\n`);
+      writeFileSync(file, `schema: elan-sim-scene@1\nid: STARVATION-${name.toUpperCase()}\nagent: brd\nstart: "2026-12-11T00:00:00Z"\ntick_min: 60\noverlay: { merge: { card: { control_kpi: ready_to_claim_per_hour } } }\nticks:\n  - { wake: false, measures: { readyToClaimPerH: ${value} } }\n  - { wake: false, measures: { readyToClaimPerH: ${value} } }\n  - { wake: false, measures: { readyToClaimPerH: ${value} } }\n  - { wake: false, measures: { readyToClaimPerH: ${value} } }\nexpect:\n  - { kind: alarm, alarm: silence, ${breached ? 'count: 1' : 'none: true'} }\n`);
       const result = await simCli(['sim', 'elan', 'brd', '--scene', file, '--json'], {
         mode: 'spawn', allowPaths: [['sim', 'elan']], stateRoot: root,
         env: { TMPDIR: root }, timeoutMs: 60_000,

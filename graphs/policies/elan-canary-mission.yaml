@@ -1,0 +1,6 @@
+# M5-ELAN-CANARY-MISSION: one live, read-only mission per UTC day.
+# Mission budget and organ selection remain owned by the mission template and world.
+template: mission
+owner: TC
+goal: Summarize the current project's purpose in one evidence row. Do not modify files.
+done_when: [probe:evidence-row]

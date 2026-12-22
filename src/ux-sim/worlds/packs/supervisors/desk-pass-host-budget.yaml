@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-DESK-PASS-HOST-BUDGET-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-DESK-PASS-HOST-BUDGET-PROOF.ts }
+  - { id: GOAL-DESK-PASS-HOST-BUDGET-PROOF-REREAD, module: src/ux-sim/sim-world/supervisors/GOAL-DESK-PASS-HOST-BUDGET-PROOF.ts }

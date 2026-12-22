@@ -1,0 +1,9 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-UNION-LINT-LINE-FIX-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-UNION-LINT-LINE-FIX-PROOF.ts
+  - id: UNION-LINT-EMPTY
+    module: src/ux-sim/sim-world/supervisors/GOAL-UNION-LINT-LINE-FIX-PROOF.ts
+  - id: UNION-LINT-TWO
+    module: src/ux-sim/sim-world/supervisors/GOAL-UNION-LINT-LINE-FIX-PROOF.ts

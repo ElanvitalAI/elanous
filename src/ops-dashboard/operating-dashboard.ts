@@ -40,6 +40,7 @@ export interface ProbeContext {
   /** Metrics gathered by probes that ran earlier in this build (throughput runs first). */
   metrics: Record<string, number>;
   hqRoot: string;
+  stateRoot?: string;
   version: string;
   /** OP-CURRENT-VERSION-AWARE: the resolver result for this build — the 판 row reads it; a probe without it resolves again. */
   current?: CurrentVersion;
@@ -88,6 +89,21 @@ export const rosterProbe: Probe = async (ctx) => {
   const green1h = list.history.filter((h) => h.field === 'status' && (h.to === 'green' || h.to === 'done') && nowMs - Date.parse(h.at) <= 60 * 60_000).length;
   return { value: `${ctx.version} cells ${items.length} · green/done ${green} · +green 1h ${green1h} · unowned ${unowned} · no progress 2h ${stale}`,
     metrics: { cells: items.length, greenTotal: green, green1h, unowned, stale2h: stale } };
+};
+
+export const recoveryProbe: Probe = async (ctx) => {
+  const { failureNumbers } = await import('../kit/failure-inbox/numbers.js');
+  const root = ctx.stateRoot ?? (await import('../autopilot/state-paths.js')).elanousStateRoot();
+  try {
+    const facts = failureNumbers(root, ctx.now.getTime());
+    return {
+      value: facts.line.replaceAll('\n', ' · '),
+      metrics: { recoveryOpen: facts.open, recoveryOldestMin: facts.oldestMin, recoveryClosed1h: facts.closedPerHour },
+    };
+  } catch {
+    // JSON parse errors can quote private failure evidence in the shared snapshot.
+    throw new Error('cannot read recovery metrics');
+  }
 };
 
 export const seatsProbe: Probe = async (ctx) => {
@@ -178,6 +194,7 @@ export const DEFAULT_PROBES: ReadonlyArray<{ axis: string; probe: Probe }> = [
   { axis: '판', probe: versionProbe },
   { axis: 'throughput', probe: throughputProbe },
   { axis: 'roster', probe: rosterProbe },
+  { axis: 'RECOVERY', probe: recoveryProbe },
   { axis: 'seats', probe: seatsProbe },
   { axis: 'cost↔speed', probe: costSpeedProbe },
   { axis: 'cache', probe: cacheProbe },

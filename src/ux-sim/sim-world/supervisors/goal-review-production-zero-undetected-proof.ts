@@ -24,7 +24,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const env = { card, stateRoot };
     const live = liveReviewLoopDeps(env, { greenDir, resultsDir, slotRoot: join(stateRoot, 'slots') });
     const authorLookups: number[] = [];
-    const body = createReviewLoopBody(env, { ...live,
+    const body = createReviewLoopBody(env, { ...live, hostRoom: () => null, currentHeads: () => null,
       // Synthetic heads have no checkout or GitHub metadata. Keep the waiting PR held.
       identityKey: () => null,
       authorFamilies(pr) { authorLookups.push(pr); return null; },

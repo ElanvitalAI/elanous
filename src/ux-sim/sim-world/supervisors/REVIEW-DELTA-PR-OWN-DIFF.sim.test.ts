@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { isInsideOpsRoot } from '../../../instance/test-write-guard.js';
 import { LAND_REVIEW_HOLD_POLICY_FILE, loadReviewHoldPolicy, reviewAdmission, type ReviewHoldFacts } from '../../../land-graph/review-hold.js';
 import type { SimWorldScenarioContext } from '../types.js';
 import {
@@ -18,8 +19,10 @@ const PR = 46280;
 const MAIN_ONLY = ['src/main-big.ts', 'apps/studio/main-csp.html'];
 const git = (...args: string[]) => spawnSync('git', ['-C', repo.dir, ...args], { encoding: 'utf8' });
 
+const scratchRoot = (prefix: string) => mkdtempSync(join(isInsideOpsRoot(join(tmpdir(), `${prefix}probe`)) ? '/tmp' : tmpdir(), prefix));
+
 beforeAll(() => {
-  root = mkdtempSync(join(tmpdir(), 'review-delta-pr-own-diff-'));
+  root = scratchRoot('review-delta-pr-own-diff-');
   repo = buildPrOwnDiffRepo(root, 3);
 });
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -169,7 +172,7 @@ test('supervisors/REVIEW-DELTA-PR-OWN-DIFF sim scenario passes and matches its s
   };
   expect(expectDoc.entries?.['supervisors/REVIEW-DELTA-PR-OWN-DIFF']?.expect).toBe('green');
   expect(simWorldScenarios.map(scene => scene.id)).toEqual(['REVIEW-DELTA-PR-OWN-DIFF']);
-  const universeRoot = mkdtempSync(join(tmpdir(), 'sim-review-delta-pr-own-diff-'));
+  const universeRoot = scratchRoot('sim-review-delta-pr-own-diff-');
   try {
     const ctx = {
       world: 'supervisors', scenarioId: 'REVIEW-DELTA-PR-OWN-DIFF', seed: 7, engine: 'graph',

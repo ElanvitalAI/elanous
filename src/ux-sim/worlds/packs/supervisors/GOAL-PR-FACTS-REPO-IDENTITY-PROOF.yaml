@@ -1,0 +1,9 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-PR-FACTS-REPO-IDENTITY-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-PR-FACTS-REPO-IDENTITY-PROOF.ts
+  - id: PR-FACTS-REPO-IDENTITY-MISSING
+    module: src/ux-sim/sim-world/supervisors/GOAL-PR-FACTS-REPO-IDENTITY-PROOF.ts
+  - id: PR-FACTS-REPO-IDENTITY-TWO-UPSTREAMS
+    module: src/ux-sim/sim-world/supervisors/GOAL-PR-FACTS-REPO-IDENTITY-PROOF.ts

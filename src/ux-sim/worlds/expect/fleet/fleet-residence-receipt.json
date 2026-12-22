@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/FLEET-RESIDENCE-RECEIPT": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Every finished body names its home and the conductor's ledger keeps it."
+    },
+    "fleet/FLEET-RESIDENCE-UNKNOWN-HOME": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A missing or unreadable home stays absent in the ledger."
+    }
+  }
+}

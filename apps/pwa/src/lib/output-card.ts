@@ -17,6 +17,7 @@ function isCard(rec: Record<string, unknown>): boolean {
   const blocked = rec.blocked as Record<string, unknown> | null | undefined;
   return !!ref && typeof ref === 'object' && text(ref.run) && text(ref.graph) && text(ref.node)
     && !!evidence && typeof evidence === 'object' && text(evidence.mode)
+    && (evidence.stepLines === undefined || (Array.isArray(evidence.stepLines) && evidence.stepLines.every(text)))
     && Array.isArray(evidence.frameHashes) && evidence.frameHashes.every(text)
     && text(rec.title) && text(rec.result) && text(rec.status)
     && !!replay && typeof replay === 'object' && text(replay.href) && text(replay.label)

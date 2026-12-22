@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MOTION-LECTURE-AV-DIGEST-PROOF": {
+      "expect": "green",
+      "reason": "Synthetic own lecture through the real entry produces six chapters and Korean cues within 0.5 seconds; consent and frame-only handoffs. Meter enforcement remains upstream.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

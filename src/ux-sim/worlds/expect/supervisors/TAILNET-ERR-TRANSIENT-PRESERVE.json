@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TAILNET-ERR-TRANSIENT-PRESERVE": {
+      "expect": "green",
+      "greenSince": "2026-12-20 TAILNET-ERR-TRANSIENT-PRESERVE",
+      "reason": "A failed cached status refresh preserves transient exclusions through the availability pulse."
+    }
+  }
+}

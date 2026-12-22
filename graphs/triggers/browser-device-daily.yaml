@@ -1,0 +1,20 @@
+graph_id: browser-device-daily
+version: 1
+supervisors:
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, cleanup] }
+loop:
+  title: Daily real-device browser regression
+  managed_by: trigger-registry
+  owner: OP
+  lane: reflex
+  goal: { kind: file-mtime, path: '{stateRoot}/browser-device-lane/daily-sealed.json' }
+  description: Seal yesterday's A–D receipts and create a failure cell for each failed or missing scene.
+  trigger: { cron: '15 0 * * *', time_zone: UTC }
+entry_node: daily
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: daily, kind: agent, recipe: 'cmd:browser-device-daily', max_visits: 1 }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: daily, on: outcome, map: { ok: done, fail: failed, error: failed } }

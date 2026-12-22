@@ -1,6 +1,7 @@
 import { getProviderForConfig, streamLLM, type LLMMessage, type LLMOpts, type LLMProvider } from '../llm.js';
 import { getUserConfig, resolveRoleLlm, type RoleLlmResolution, type UserConfig } from '../user-config.js';
 import type { ModelRole } from '../user-config/types.js';
+import { llmConfigFor } from './provider-credentials.js';
 import { inferRuntimeLlmModelFamily } from './runtime-model-family.js';
 import type { LLMProviderName } from '../user-config/types.js';
 
@@ -46,7 +47,7 @@ export function streamRoleLlm(
     : base!;
   const streamProvider = deps.getProviderForConfig({
     ...config,
-    llm: { ...config.llm, provider: selected.provider, model: selected.model },
+    llm: llmConfigFor(config.llm, selected.provider, selected.model),
   }, selected.model);
   return deps.streamLLM(messages, onChunk, {
     ...streamOptions,

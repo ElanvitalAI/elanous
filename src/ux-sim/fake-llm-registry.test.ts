@@ -45,8 +45,7 @@ test('production universe: test-fake-llm stays an unknown provider (literal mess
   productionUniverse();
   expect(() => finalizeProviderModelCompatibility({ provider: 'test-fake-llm' as never, model: 'm', auth: 'none' }))
     .toThrow('Cannot establish provider-model compatibility: unknown provider "test-fake-llm" for model "m"');
-  // `--fake-llm` is a mode, not a universe: the fake is chosen, but its name is still not registered in production.
+  // `--fake-llm` (`ELANOUS_LLM_MODE=fake`) short-circuits `getProviderForConfig` to `testUniverseProvider()` (#43475, #50125).
   process.env.ELANOUS_LLM_MODE = 'fake';
-  expect(() => getProviderForConfig(autoConfig, 'grok-4'))
-    .toThrow('Cannot establish provider-model compatibility: unknown provider "test-fake-llm" for model "grok-4"');
+  expect(getProviderForConfig(autoConfig, 'grok-4').name).toBe('test-fake-llm');
 });

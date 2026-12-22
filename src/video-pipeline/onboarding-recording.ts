@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { ScreenFrame } from '../../apps/desktop/src/computer-use-ledger.js';
+import { desktopOnly } from '../platform/desktop-only.js';
 import type { RecipeStore, ScreenView } from '../graph-runner/capability-providers/computer-use-recipe.js';
 import type { RecipeRepairRow } from '../rtcu/recipe-weave.js';
 import type { OnboardingTopic } from '../kit/atelier-storyboard/shotlist.js';
@@ -219,7 +220,7 @@ export async function recordOnboardingSet(input: RecordingSet, upload = privateF
   // Loaded here, not at module top: scripts/video-pipeline.ts imports this module for probe and plan on hosts
   // without sharp's native runtime or the libc the recipe store's lease module opens.
   const { default: sharp } = await import('sharp');
-  const { redactScreenFrame, screenLedgerPolicy } = await import('../../apps/desktop/src/computer-use-ledger.js');
+  const { redactScreenFrame, screenLedgerPolicy } = await desktopOnly(() => import('../../apps/desktop/src/computer-use-ledger.js'));
   const { recipeKey, runWithRecipe } = await import('../graph-runner/capability-providers/computer-use-recipe.js');
   const { RECIPE_REPAIRS_FILE } = await import('../rtcu/recipe-weave.js');
   const { onboardingShots } = await import('../kit/atelier-storyboard/shotlist.js');
@@ -307,6 +308,8 @@ export async function recordOnboardingSet(input: RecordingSet, upload = privateF
 }
 
 export interface MotionStep {
+  /** Hash of the stored masked RGBA bytes; dimensions define the compared region. */
+  frameSha256?: string;
   start_ms: number;
   end_ms: number;
   frame: string;
@@ -325,4 +328,20 @@ export function writeMotionTracks(dir: string, runId: string, shotId: string, st
   const subtitles = 'reasons.vtt';
   writeFileSync(join(dir, subtitles), 'WEBVTT\n\n' + cues.join(''), { flag: 'wx' });
   writeFileSync(join(dir, 'timeline.json'), JSON.stringify({ runId, shotId, complete, subtitles, steps }), { flag: 'wx' });
+}
+
+// Only the reviewed edits may leave as generic tutorials. A new capture (including
+// changes to pixels, audio or container metadata) needs a fresh privacy review.
+export function exportGenericOnboarding(out: string, source = new URL('../../docs/samples/onboarding/', import.meta.url)) {
+  const masters = new Map<string, Buffer>();
+  for (const topic of ['install', 'signup', 'chat'] as const) {
+    const file = topic + '.mp4';
+    const bytes = readFileSync(new URL(file, source));
+    if (digest(bytes) !== motion.reviewed_sha256[topic]) throw Error('Unreviewed onboarding video: ' + topic);
+    masters.set(file, bytes);
+  }
+  // Validate the entire set before creating a fresh directory. Write the exact
+  // bytes checked above, even if a source file changes during export.
+  mkdirSync(out, { mode: 0o700 });
+  for (const [file, bytes] of masters) writeFileSync(join(out, file), bytes, { mode: 0o600, flag: 'wx' });
 }

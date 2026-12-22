@@ -1,0 +1,147 @@
+// FAIL-STRUCT-BD4828B3ACF1E576F60D-99 — Fleet placement stays above target with running work and free hosts.
+// Drives queueSignals, stageSlotsTick, liveFleetSlots, liveStageVerification, nodeExecution, nodePlace, and catchTick against fake devices in ctx.universeRoot.
+import assert from 'node:assert/strict';
+import { mkdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { catchTick } from '../../../kit/director-catch/live.js';
+import { nodeExecution, nodePlace, readLedger, type ConductorPorts, type GoalRow, type Ledger } from '../../../kit/fleet-conductor/graph-nodes.js';
+import { writeJsonAtomic } from '../../../kit/homeostasis/ledger.js';
+import { fleetSlotsFrom, stageSlotsTick } from '../../../kit/stage-slots/index.js';
+import { liveFleetSlots, liveStageSlotsPolicy, stageSlotsSnapshotPath, writeStageSlotsSnapshot } from '../../../kit/stage-slots/live.js';
+import { queueSignals } from '../../../kit/stage-slots/queues.js';
+import { liveStageVerification } from '../../../kit/stage-slots/verify-demand.js';
+import { rig } from '../fleet/spot-edge-conductor.js';
+import { simWorldFailure, type SimWorldScenario } from '../types.js';
+
+function seedUniverse(root: string, now: Date, freeHosts: string[]) {
+  const dir = join(root, 'loop-agents', 'fleet-conductor');
+  mkdirSync(dir, { recursive: true });
+  const doneAt = new Date(now.getTime() - 20 * 60_000).toISOString();
+  const placedAt = new Date(now.getTime() - 40 * 60_000).toISOString();
+  const waitAt = new Date(now.getTime() - 2 * 60_000).toISOString();
+  const template = rig(join(root, '_template'), 'SEED-0', () => false);
+  const baseGoal = readLedger(template.d(now)).goals['SEED-0']!;
+  const goals: Record<string, GoalRow> = {};
+  for (let i = 0; i < 22; i++) {
+    const id = `DONE-${i}`;
+    goals[id] = { ...baseGoal, id, status: 'done', at: doneAt, progressAt: doneAt };
+  }
+  const runningIds: string[] = [];
+  for (let i = 0; i < 5; i++) {
+    const id = `RUN-${i}`;
+    runningIds.push(id);
+    goals[id] = { ...baseGoal, id, status: 'placed', batch: 'running-batch', host: 'busy-host', at: placedAt, progressAt: placedAt };
+  }
+  for (let i = 0; i < 3; i++) {
+    const id = `WAIT-${i}`;
+    goals[id] = { ...baseGoal, id, status: 'verified', at: waitAt, progressAt: waitAt, isolationLevel: 'L3', files: [] };
+  }
+  const ledger: Ledger = {
+    goals,
+    batches: {
+      'running-batch': {
+        id: 'running-batch', host: 'busy-host', goals: runningIds, at: placedAt, state: 'placed',
+        account: null, executionPath: 'capsule', hostClass: 'local',
+      },
+    },
+    pregates: {},
+  };
+  writeJsonAtomic(join(dir, 'ledger.json'), ledger);
+  writeJsonAtomic(join(dir, 'candidates.json'), { at: now.toISOString(), capacity: { room: 20, freeHosts: freeHosts.length, queued: 3 } });
+  writeJsonAtomic(join(root, 'loop-agents', 'fleet-lead', 'last-tick.json'), { at: now.getTime(), canary_pass_ratio: 0 });
+  const launched: string[] = [];
+  const ports = {
+    ...template.d(now).ports,
+    hosts: () => freeHosts,
+    batchHost: (hostname: string) => ({ hostname, cpus: 8, load1: 0, freeRamMb: 32_768, totalRamMb: null }),
+    accountPin: () => ({ account: null, why: 'sim' }),
+    launch: (host: string, _batchId: string, batchGoals: readonly { id: string }[]) => {
+      launched.push(...batchGoals.map(g => `${host}:${g.id}`));
+      return { ok: true, detail: 'started' };
+    },
+    readBatch: () => null,
+    mail: () => true,
+  } as unknown as ConductorPorts;
+  return { dir, ports, basePolicy: { ...template.d(now).policy, yield: { ...template.d(now).policy.yield, explorationShare: 0, subagentShare: 0 } }, launched };
+}
+
+export const simWorldScenarios: readonly SimWorldScenario[] = [
+  {
+    id: 'FAIL-STRUCT-BD4828B3ACF1E576F60D-99',
+    title: 'Fleet placement stays above target with running work and free hosts',
+    async run(ctx) {
+      const now = new Date('2026-12-22T07:00:00.000Z');
+      const freeHosts = Array.from({ length: 10 }, (_, i) => `free-host-${i}`);
+      const slotPolicy = liveStageSlotsPolicy();
+
+      // E1: Reproduce the pre-fix failure mode where running work is omitted from the fleet-impl slot budget.
+      const brokenRoot = join(ctx.universeRoot, 'broken');
+      const broken = seedUniverse(brokenRoot, now, freeHosts);
+      const rawSignals = queueSignals(brokenRoot, +now, slotPolicy, null);
+      const strippedSignals = rawSignals.map(s => s.stage === 'fleet-impl' ? { ...s, running: undefined } : s);
+      const brokenTick = stageSlotsTick({ now: +now, policy: slotPolicy, signalRows: strippedSignals, prev: null, hosts: [], ghShareLeft: null, fleetRoom: 20 });
+      const brokenCap = (brokenTick.snapshot.stages['fleet-impl'] as { cap: number }).cap;
+      assert.equal(brokenCap, 3);
+      nodeExecution({ dir: broken.dir, now, policy: broken.basePolicy, runId: 'broken', ports: broken.ports });
+      const brokenPlace = nodePlace({ dir: broken.dir, now, policy: broken.basePolicy, runId: 'broken', ports: { ...broken.ports, implementationCap: () => brokenCap } });
+      assert.equal(brokenPlace.outcome, 'none');
+      assert.equal(broken.launched.length, 0);
+      const brokenCalls: string[][] = [];
+      const brokenCatch = catchTick(brokenRoot, +now + 60_000, {
+        git: () => ({ status: 1, stdout: '', stderr: '' }),
+        hosts: () => freeHosts,
+        decisions: [],
+        snapshot: null,
+        door: args => { brokenCalls.push([...args]); return { rc: 0, out: '' }; },
+      }).result;
+      ctx.recorder.event('reproduced-failure', { brokenCap, active: brokenCatch.active, numbers: brokenCatch.numbers });
+      if (!brokenCatch.active.includes('Fleet placement below target:fleet-placement')) {
+        return simWorldFailure('Expected Fleet placement below target on broken path', JSON.stringify(brokenCatch));
+      }
+
+      // C1: Fixed path accounts for running goals, cooldown, verification headroom, and missing-table fallback.
+      const fixedRoot = join(ctx.universeRoot, 'fixed');
+      const fixed = seedUniverse(fixedRoot, now, freeHosts);
+      const fallback = liveFleetSlots({ now: +now, stateRoot: fixedRoot, inflight: new Map() });
+      assert.match(fallback.why, /stage table 6 \(no fresh table\)/);
+
+      const signals = queueSignals(fixedRoot, +now, slotPolicy, null);
+      const fleetSignal = signals.find(s => s.stage === 'fleet-impl');
+      assert.equal(fleetSignal?.waiting, 3);
+      assert.equal(fleetSignal?.running, 5);
+
+      const tick = stageSlotsTick({ now: +now, policy: slotPolicy, signalRows: signals, prev: null, hosts: [], ghShareLeft: null, fleetRoom: 20 });
+      const stageCap = (tick.snapshot.stages['fleet-impl'] as { cap: number }).cap;
+      assert.equal(stageCap, 8);
+      assert.ok(writeStageSlotsSnapshot(tick.snapshot, stageSlotsSnapshotPath(fixedRoot)));
+
+      const measured = fleetSlotsFrom(JSON.parse(readFileSync(stageSlotsSnapshotPath(fixedRoot), 'utf8')), +now, slotPolicy.snapshotMaxAgeMin);
+      assert.equal(measured?.cap, 8);
+      const verification = liveStageVerification(fixedRoot, +now, [])('fleet-impl', stageCap, 20, 3);
+      assert.equal(verification?.capRoom, 3);
+      assert.equal(verification?.work?.running, 5);
+
+      nodeExecution({ dir: fixed.dir, now, policy: fixed.basePolicy, runId: 'fixed', ports: fixed.ports });
+      const placed = nodePlace({ dir: fixed.dir, now, policy: fixed.basePolicy, runId: 'fixed', ports: { ...fixed.ports, implementationCap: () => Math.min(measured!.cap, 20) } });
+      assert.equal(placed.outcome, 'placed');
+      assert.equal(fixed.launched.length, 3);
+
+      const fixedCalls: string[][] = [];
+      const fixedCatch = catchTick(fixedRoot, +now + 60_000, {
+        git: () => ({ status: 1, stdout: '', stderr: '' }),
+        hosts: () => freeHosts,
+        decisions: [],
+        snapshot: null,
+        door: args => { fixedCalls.push([...args]); return { rc: 0, out: '' }; },
+      }).result;
+      ctx.recorder.event('fixed-placement', { stageCap, launched: fixed.launched.length, active: fixedCatch.active, numbers: fixedCatch.numbers });
+      if (fixedCatch.numbers.placed_per_30m !== 3 || fixedCatch.numbers.done_1h !== 22 || fixedCatch.numbers.failed_1h !== 0 || fixedCatch.numbers.canary_pass_ratio !== 0) {
+        return simWorldFailure('Unexpected catch numbers after placement', JSON.stringify(fixedCatch.numbers));
+      }
+      if (fixedCatch.active.some(a => a.startsWith('Fleet placement below target')) || fixedCalls.some(c => c[2] === 'Fleet placement below target')) {
+        return simWorldFailure('Fleet placement below target still triggered after fix', JSON.stringify({ active: fixedCatch.active, fixedCalls }));
+      }
+      return { ok: true };
+    },
+  },
+];

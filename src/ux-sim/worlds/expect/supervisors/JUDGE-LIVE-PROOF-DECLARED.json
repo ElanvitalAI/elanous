@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/JUDGE-LIVE-PROOF-DECLARED": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A cell that declares a real run stays unsigned on synthetic proof, is counted apart, and signs once the run is attached."
+    }
+  }
+}

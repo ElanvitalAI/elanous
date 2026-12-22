@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-IMMUNE-FAILURE-TO-STRUCT-P0-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Synthetic repeats in the real inbox ledger: at repeat_structural_min one STRUCTURAL P0 cell is raised and linked; below threshold, closed rows, re-sweeps and a failed board write raise none or retry once. Process lifecycle edges (setsid, double-fork, sync-busy, reaper, windows, inherited-fd) are not applicable: no process lifecycle behavior changes."
+    }
+  }
+}

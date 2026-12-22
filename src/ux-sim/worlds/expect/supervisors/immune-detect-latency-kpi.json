@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-IMMUNE-DETECT-LATENCY-KPI-PROOF": {
+      "expect": "green",
+      "reason": "Existing tick-holder drill injects synthetic facts through the real immune door; immune kpi --json measures first detection minus each injection and separates universes. Zero-latency mutation is RED. Process lifecycle edges are n/a: read-only reporting.",
+      "greenSince": "2026-12-21 IMMUNE-DETECT-LATENCY-KPI"
+    }
+  }
+}

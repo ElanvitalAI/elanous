@@ -93,6 +93,6 @@ describe('a signed-out body becomes a door fact and is never placed there (real 
     const written: unknown[] = [];
     const r = await runBrainSupplyNode('survey', {}, { door, host: 'hq-sim', hosts: () => ['msb1'], probeLocal: async () => [], probeRemote: () => ({ rows: [] }), writeSurvey: (x) => { written.push(x); } });
     expect(r.outcome).toBe('ok');
-    expect(Object.keys(written[0] as object)).toEqual(['at', 'served', 'unserved', 'out']);
+    expect(Object.keys(written[0] as object)).toEqual(['at', 'served', 'unserved', 'out', 'paidSuspects']);
   });
 });

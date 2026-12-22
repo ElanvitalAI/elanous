@@ -73,7 +73,11 @@ async function runOnce(root: string, tag: string, w: World, cards: StewardCards,
   const s = join(root, tag); mkdirSync(s, { recursive: true });
   if (o.seedLedger !== false) for (let i = 0; i < w.pastLands; i++) appendLedger(s, { at: new Date(NOW - (5 + i * 4) * MIN).toISOString(), pr: 40000 + i, head: hx(40000 + i), mode: 'live', event: 'landed' });
   const lines: string[] = []; const posts: string[] = []; const mails: string[] = []; const sent = new Set<string>();
-  const ports: StewardPorts = { memory: fileMemory(s), channel: l => { lines.push(l); }, report: (key, to, body) => { if (!sent.has(key)) { sent.add(key); mails.push(`${to} ${body}`); } } };
+  const ports: StewardPorts = {
+    // First-parent git log -z supplies the KPI independently of the steward ledger.
+    runLandGit: () => ({ status: 0, stdout: Array.from({ length: w.pastLands }, (_, i) =>
+      [new Date(NOW - (5 + i * 4) * MIN).toISOString(), hx(40000 + i), `land (#${40000 + i})`, '', ''].join('\0')).join('') }),
+    memory: fileMemory(s), channel: l => { lines.push(l); }, report: (key, to, body) => { if (!sent.has(key)) { sent.add(key); mails.push(`${to} ${body}`); } } };
   let report!: StewardReport;
   for (let t = 0; t < (o.ticks ?? 1); t++) report = await stewardTick(deps(s, w, org, posts, (o.nowMs ?? NOW) + t * 3_000, o.extra), ports, cards);
   const strip = (txt: string) => txt.split('\n').filter(Boolean).map(l => { const j = JSON.parse(l) as Record<string, unknown>; delete j.doneAt; return JSON.stringify(j); }).join('\n');

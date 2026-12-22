@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TRAIN-HAND-SHADOW-REMEASURE": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Bounded shadow batch re-measures recent hand GREEN/RED heads on hand main, one check per host, never lands, and compare separates unmeasured from pairs."
+    }
+  }
+}

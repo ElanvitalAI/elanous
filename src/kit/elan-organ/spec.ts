@@ -70,7 +70,7 @@ export interface OrganSpec {
   /** A contested hand goes to the lower number first. */
   readonly priority: number;
   readonly members: readonly OrganMember[];
-  readonly form: { readonly source: string; readonly unitsAtLeast: number; readonly windowMin: number; readonly repairProgressMin?: number; readonly agedFailMin?: number;
+  readonly form: { readonly source: string; readonly unitsAtLeast: number; readonly windowMin: number; readonly repairProgressMin?: number; readonly bodyShiftMax?: number; readonly agedFailMin?: number;
     /** TC-ELAN-ACT-ZERO: the front-red row's due (min) · absent = the wait target (or window) as before */
     readonly rxDueMin?: number;
     /** TC-ELAN-ACT-ZERO: the addresses a missed front-red row climbs through before the policy tail (OP · DIRECTOR) · absent = the organ's own address */
@@ -284,6 +284,7 @@ export function parseOrganSpec(text: string, liaison?: LiaisonSource): { spec: O
     id, title: str(doc.title, 'title'), goal: str(doc.goal, 'goal'), level, ...(audience ? { audience } : {}), priority: num(doc.priority, 'priority'), members,
     form: { source: str(form.source, 'form.source'), unitsAtLeast: num(form.units_at_least, 'form.units_at_least'), windowMin: num(form.window_min, 'form.window_min'),
       ...(form.repair_progress_min === undefined ? {} : { repairProgressMin: num(form.repair_progress_min, 'form.repair_progress_min') }),
+      ...(form.body_shift_max === undefined ? {} : { bodyShiftMax: Math.max(0, Math.floor(num(form.body_shift_max, 'form.body_shift_max'))) }),
       ...(form.aged_fail_min === undefined ? {} : { agedFailMin: num(form.aged_fail_min, 'form.aged_fail_min') }),
       ...(form.rx_due_min === undefined ? {} : { rxDueMin: num(form.rx_due_min, 'form.rx_due_min') }),
       ...(form.rx_ladder === undefined ? {} : { rxLadder: list(form.rx_ladder, 'form.rx_ladder').map(a => a.toUpperCase()) }),

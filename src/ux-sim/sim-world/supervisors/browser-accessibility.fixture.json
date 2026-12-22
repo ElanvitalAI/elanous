@@ -1,0 +1,32 @@
+{
+  "url": "https://gallery.invalid/",
+  "frames": [
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC",
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNg+M8AAAICAQB7CYF4AAAAAElFTkSuQmCC"
+  ],
+  "nodes": [
+    {
+      "nodeId": "root",
+      "role": {
+        "value": "RootWebArea"
+      },
+      "name": {
+        "value": "Gallery"
+      },
+      "childIds": [
+        "canvas"
+      ]
+    },
+    {
+      "nodeId": "canvas",
+      "parentId": "root",
+      "backendDOMNodeId": 2,
+      "role": {
+        "value": "canvas"
+      },
+      "name": {
+        "value": ""
+      }
+    }
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-BROWSER-DEMO-FAKE-PORTAL-PACK-PROOF": {
+      "expect": "green",
+      "reason": "Scene B serves one isolated expense portal, repeats three rows, corrects to r2 and verifies submitted rows. Process lifecycle edges are not applicable: no child processes are introduced.",
+      "greenSince": "2026-12-21 BROWSER-DEMO-FAKE-PORTAL-PACK"
+    }
+  }
+}

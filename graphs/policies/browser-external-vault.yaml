@@ -1,0 +1,18 @@
+# BROWSER-EXTERNAL-VAULT-1PASSWORD: companion browser credentials only; HQ secrets are unchanged.
+# Set provider: op and map exact lowercase page hosts to {password: 'op://vault/item/field', username: 'op://vault/item/field'}.
+# References only. Supply OP_SERVICE_ACCOUNT_TOKEN to the companion service environment, never here.
+provider: local
+op:
+  timeout_ms: 5000
+  max_bytes: 16384
+  sites: {}
+# BROWSER-EXTERNAL-VAULT-BITWARDEN: set provider: bw and map each exact page host to one Bitwarden item UUID.
+# Start/unlock bw serve yourself; Elanous never launches it or handles the master password.
+# https://bitwarden.com/help/vault-management-api/
+bw:
+  endpoint: http://127.0.0.1:8087
+  # Literal loopback addresses only: no DNS lookup or remote vault transport.
+  loopback_hosts: [127.0.0.1, '[::1]']
+  timeout_ms: 3000
+  max_response_bytes: 65536
+  items: {}

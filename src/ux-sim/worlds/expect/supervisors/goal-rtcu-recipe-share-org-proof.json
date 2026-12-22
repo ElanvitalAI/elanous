@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-RTCU-RECIPE-SHARE-ORG-PROOF": {
+      "expect": "green",
+      "reason": "Two connected members use the real CLI and members API: share, import with a separate local key, replay with recipient field values and bucket transfer receipts.",
+      "greenSince": "2026-12-21 RTCU-RECIPE-SHARE-ORG"
+    },
+    "supervisors/RTCU-RECIPE-SHARE-ORG-REVOKED": {
+      "expect": "green",
+      "reason": "Membership revoked after publication: import fails without a local recipe or browser input.",
+      "greenSince": "2026-12-21 RTCU-RECIPE-SHARE-ORG"
+    },
+    "supervisors/RTCU-RECIPE-SHARE-ORG-STALE": {
+      "expect": "green",
+      "reason": "Changed artifact bytes fail the pinned revision check; a second import never overwrites an existing local recipe.",
+      "greenSince": "2026-12-21 RTCU-RECIPE-SHARE-ORG"
+    }
+  }
+}

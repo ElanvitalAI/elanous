@@ -6,7 +6,7 @@ import { greenMainHead, railLedgerRun } from './rail-ledger-cli.js';
 // RAIL-WRAPPER-AUTO-PIN-GREEN: a bare `rail run -- <cmd>` takes the newest GREEN main instead of refusing rc=78.
 const writeStatus = (root: string, status: object) => {
   mkdirSync(join(root, 'land-rail'), { recursive: true });
-  writeFileSync(join(root, 'land-rail', 'main-status.json'), JSON.stringify(status));
+  writeFileSync(join(root, 'land-rail', 'main-status.json'), JSON.stringify({ checkedAt: '2026-12-22T00:00:00Z', ...status }));
 };
 
 test('greenMainHead reads only a green, valid head', () => {

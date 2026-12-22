@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileMemory } from '../judge-butler/memory.js';
@@ -146,6 +146,9 @@ describe('guardian thin body — pulse aggregates, spawns sub-agents (one line e
     const h = harness();
     const r = runResidentPulse(h.deps(T0));
     expect(r.spawned.map(s => s.split('(')[0]).sort()).toEqual(['fuel', 'host-baseline', 'keys', 'lease', 'macrophage', 'neuron', 'patrol', 'post', 'pulse', 'vm']);
+    const captains = JSON.parse(readFileSync(join(h.root, 'immune/body-captains.json'), 'utf8'));
+    expect(captains.map((row: { kind: string }) => row.kind)).toEqual(['capsule', 'ta-pod', 'hand-tab', 'harness-child', 'subagent']);
+    expect(captains.every((row: { observed: number | null; incomplete: string | null }) => row.observed === null && row.incomplete)).toBe(true);
     expect(r.spawned).toContain('lease(event host-overload)');
     expect(r.spawned).toContain('pulse(event supervisor-dead)');
     // LOOP-AGENTS-AS-PLUGINS P1: a dead trigger is the registry's (refire · retry · owner card) — the 맥박 only counts it
@@ -518,4 +521,16 @@ describe('pulse hardening — policy defaults, ledger-outage queue, lease-vs-fue
     expect(p0Override.posts.length).toBe(1);
     expect(p0Override.heldCases).toEqual([]);
   });
+});
+
+test('GUARDIAN-IDLE-WHILE-QUEUED: every pulse calls the idle organ and persists a breach verdict', () => {
+  const h = harness(); let calls = 0;
+  try {
+    const deps = h.deps(T0);
+    runResidentPulse({ ...deps, idleCapacity: () => { calls++; return { ok: false, kpis: { queued_while_room_min: 428, local_load_spread: null }, verdicts: { queued_while_room_min: false, local_load_spread: false }, actions: [] } as unknown as ReturnType<NonNullable<PulseDeps['idleCapacity']>>; } });
+    const s = JSON.parse(readFileSync(join(h.root, 'loop-agents/guardian/state.json'), 'utf8'));
+    expect(readPulseSnapshot(h.root)?.kpi.find(k => k.kpi === 'queued_while_room_min')).toMatchObject({ value: '428', ok: false });
+    expect(calls).toBe(1); expect(s.ticks).toBe(1); expect(s.lastKpi).toBeGreaterThan(0);
+    expect(s.kpiOk).toBe(false); expect(s.breachSince).toBe(T0.toISOString());
+  } finally { rmSync(h.root, { recursive: true, force: true }); }
 });

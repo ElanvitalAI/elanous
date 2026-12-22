@@ -10,3 +10,4 @@
 // door · sync · show). This module is the one import path every caller uses.
 export * from './reader.js';
 export * from './door.js';
+export * from './expiry-notice.js';

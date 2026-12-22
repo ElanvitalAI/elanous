@@ -55,6 +55,7 @@ export async function runClaudeAcpImplement(input: ClaudeAcpImplementInput): Pro
   debug.log('self-implement.claude-acp', 'start', { cap, proxy: proxyBaseUrl !== undefined, model: input.model ?? '(default)', ...(input.runId ? { runId: input.runId } : {}) });
   const implement = makeAcpImplementer({
     worktree: input.cwd,
+    ownFolder: true,
     env,
     ...(proxyBaseUrl ? { proxyBaseUrl } : {}),
     ...(input.model ? { model: input.model } : {}),

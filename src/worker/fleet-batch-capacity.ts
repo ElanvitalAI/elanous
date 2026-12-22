@@ -1,3 +1,4 @@
+import { atLeast, workLimits, type WorkLimits } from './work-limits.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { parse as parseYaml } from 'yaml';
 import { workerFleetPolicyPath } from './fleet.js';
@@ -94,10 +95,10 @@ export function parseFleetBatchPolicy(text: string): { policy: FleetBatchPolicy 
 /** TRAIN-MANAGER-REVIEW-FAIL-REPAIR-LEVER ②: a batch whose every goal names its own wallclock (`timeoutMin` · the review-reject repair
  *  owner computes it from the PR's core findings and files) runs under the largest of them instead of the one policy cap — the
  *  finalize reserve must still fit inside it (else the policy cap stays). Pure. */
-export function batchGoalTimeout(policy: FleetBatchPolicy, goals: readonly { readonly timeoutMin?: number }[]): FleetBatchPolicy {
+export function batchGoalTimeout(policy: FleetBatchPolicy, goals: readonly { readonly timeoutMin?: number }[], limits: WorkLimits = workLimits()): FleetBatchPolicy {
   const own = goals.map((g) => g.timeoutMin);
   if (!own.length || own.some((m) => typeof m !== 'number' || !Number.isInteger(m) || m < 1)) return policy;
-  const min = Math.max(...(own as number[]));
+  const min = atLeast(Math.max(...(own as number[])), 'body_wall_min', limits);
   if ((policy.wallclockFinalizeReserveMs ?? 0) >= min * 60_000) return policy; // not-policy: minutes → ms
   return { ...policy, goalTimeoutMin: min };
 }
@@ -106,7 +107,7 @@ export function loadFleetBatchPolicy(path = workerFleetPolicyPath()): FleetBatch
   if (!existsSync(path)) throw new Error(`worker-fleet policy missing: ${path}`);
   const parsed = parseFleetBatchPolicy(readFileSync(path, 'utf8'));
   if (!parsed.policy) throw new Error(parsed.errors.join('; '));
-  return parsed.policy;
+  return { ...parsed.policy, goalTimeoutMin: atLeast(parsed.policy.goalTimeoutMin, 'body_wall_min') };
 }
 
 // ---------- slots ----------
@@ -120,6 +121,8 @@ export interface BatchHost {
   readonly cpus: number;
   /** 1-minute load average — a busy host (pregate · other capsules) gives fewer CPU slots. */
   readonly load1?: number;
+  /** When these numbers were measured · absent = unknown. */
+  readonly measuredAt?: string;
 }
 
 export type SlotLimit = 'ram' | 'cpu' | 'llm';
@@ -152,4 +155,12 @@ export function batchSlots(host: BatchHost, policy: FleetBatchPolicy, llmSlots: 
   let [limitedBy, slots] = candidates[0]!;
   for (const [k, n] of candidates.slice(1)) if (n < slots) { limitedBy = k; slots = n; }
   return { slots, ramSlots, cpuSlots, llmSlots: llm, limitedBy, perCapsuleMb, usableRamMb };
+}
+
+/** Subagents use the pool's in-process price; code goals additionally reserve the existing test peak. */
+export function subagentBatchPolicy(policy: FleetBatchPolicy, code: boolean,
+  pool: import('./fleet-pool.js').FleetPoolPolicy): FleetBatchPolicy {
+  const body = pool.bodies['in-process'];
+  return { ...policy, capsuleRssMb: body.rssMb, cpuPerCapsule: body.cpu,
+    osReserveMb: pool.osReserveMb, testPeakMb: code ? policy.testPeakMb : 0, lightBodies: undefined };
 }

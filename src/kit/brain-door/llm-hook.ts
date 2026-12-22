@@ -33,3 +33,20 @@ export function brainHeldHere(providerName: string): string | null {
     return door.holdNow(thisHost(), usageOf(policy, catalog), '*');
   } catch { return null; }
 }
+
+/** Why a turn may not move to this subscription by itself on this host (null = it may). A vendor whose logins are measured per account
+ *  (Claude) gets the door's full answer: its stop line, a forbidden or paid-suspect account, a login nobody measured. Others: the hold. */
+export function brainOutHere(providerName: string): string | null {
+  const held = brainHeldHere(providerName);
+  if (held) return held;
+  const catalog = runtimeToCatalog(providerName);
+  try {
+    const { liveBrainDoor, usageOf } = require('./live.js') as typeof import('./live.js');
+    const door = liveBrainDoor();
+    const { policy } = door.policy();
+    if (!policy?.providers[catalog]?.hostLogin) return null;
+    const provider = usageOf(policy, catalog);
+    const choice = door.ask({ role: 'implement', candidates: door.candidatesFor('implement').filter(c => c.provider === provider), quiet: true });
+    return choice.ok ? null : choice.refused;
+  } catch (e) { return catalog === 'claude' ? `brain door unreadable: ${String(e).slice(0, 160)}` : null; }
+}

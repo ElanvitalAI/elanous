@@ -7,6 +7,34 @@ import { runAgyAcpMission, handEventsPath } from './agy-acp-mission.js';
 import type { MissionOutRecord } from './mission-out.js';
 
 describe('agy ACP retry boundary', () => {
+  test('the one turn of a mission may last as long as the mission', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'agy-wall-')), out = join(root, 'out');
+    // A turn that says something every five minutes for `min` minutes, on a clock the test moves.
+    const work = async (min: number) => {
+      const record: MissionOutRecord = { missionId: `m${min}`, agent: 'agy', prompt: 'x', cwd: root, outputPath: out, targetOutputPath: out, status: 'running', createdAt: '', updatedAt: '' };
+      let now = 0, id = 0, wall = 0;
+      const due = new Map<number, { at: number; fn: () => void }>();
+      const clock = { now: () => now, setTimeout: (fn: () => void, ms: number) => { due.set(++id, { at: now + ms, fn }); return id as never; }, clearTimeout: (t: unknown) => { due.delete(t as number); } };
+      const r = await runAgyAcpMission(root, record, 'x', { runTurn: opts => runAcpHandTurn({ ...opts, clock, createAgent: () => ({
+        start: async () => {}, newSession: async () => 's', selectSessionModel: async () => null,
+        prompt: async (_s, _p, update) => {
+          for (let m = 5; m <= min && !wall; m += 5) {
+            now = m * 60_000;
+            for (const [k, t] of [...due]) if (t.at <= now) { due.delete(k); t.fn(); }
+            await Promise.resolve();
+            update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'done' } });
+          }
+          return { stopReason: 'end_turn' as const };
+        },
+        cancel: async () => { wall = now / 60_000; }, stop: async () => {},
+      }) }) });
+      return { ok: r.failureClass === undefined, wall };
+    };
+    try {
+      expect(await work(200)).toEqual({ ok: true, wall: 0 });
+      expect(await work(300)).toEqual({ ok: false, wall: 240 });
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
   for (const scenario of ['auth', 'thought', 'plan', 'permission', 'running', 'setup'] as const) {
     test(`${scenario} provider evidence`, async () => {
       const root = mkdtempSync(join(tmpdir(), 'agy-boundary-'));

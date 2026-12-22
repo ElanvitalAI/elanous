@@ -1,0 +1,9 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: OFFICE-HELPDESK-CIM-DIAG
+    module: src/ux-sim/sim-world/desktop/office-helpdesk-cim-diag.ts
+  - id: OFFICE-HELPDESK-CIM-DIAG-EVENT-DENIED
+    module: src/ux-sim/sim-world/desktop/office-helpdesk-cim-diag.ts
+  - id: OFFICE-HELPDESK-CIM-DIAG-EVENT-CAP
+    module: src/ux-sim/sim-world/desktop/office-helpdesk-cim-diag.ts

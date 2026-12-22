@@ -102,6 +102,7 @@ import {
   PROJECT_HAND_RUNTIMES,
   type ProjectHandRuntime,
 } from '../els/project-space-onboard.js';
+import { writeFullySync } from './stdout-flush.js';
 import { emitCliHookState, type CliHookSource } from '../els/cli-hook-state.js';
 import { elsHostName, elsSocketPath, elsSocketTaken, elsToolSocketPath, type ElsRequest } from '../els/protocol.js';
 // CLI-LAZY-IMPORT — the server (`side serve` · ~2,000 modules), the ACP bridge, the attach app and the element renderers belong
@@ -115,7 +116,7 @@ import { federation, federationListing, loopRowsForListing } from '../els/federa
 import { ensureServer, elanousCommandFor, serveCommandFor, supervisorOff, supervisorOn, supervisorPaths, supervisorStatus, type SupervisorDeps } from '../els/supervisor.js';
 
 function emit(result: ElsResult): void {
-  (result.exitCode === 0 ? process.stdout : process.stderr).write(`${result.message}\n`);
+  writeFullySync(result.exitCode === 0 ? 1 : 2, `${result.message}\n`);
   process.exit(result.exitCode);
 }
 
@@ -164,6 +165,7 @@ export function buildUpdateAllDeps(o: {
   readonly sender: () => string | null;
   readonly approvedTarget?: string;
   readonly localOnly?: boolean;
+  readonly onlyTabs?: readonly string[];
   readonly preApproved?: boolean;
   readonly progress: (message: string) => void;
   readonly onInstallStatus?: (status: 'already up to date (skipped)' | 'updated') => void;
@@ -204,8 +206,9 @@ export function buildUpdateAllDeps(o: {
     },
     target: () => ({ desired: desiredSha(), installed: readInstalledIdentity().installedCommit }),
     list: async () => {
+      const fed = federation(); // Derives and syncs targets before binding the execution snapshot.
       listedRegistry = loadHostRegistry(registryPath);
-      const listed = await federation(listedRegistry).list();
+      const listed = await fed.list();
       if (listed.exitCode !== 0) throw new Error(listed.message);
       const all = JSON.parse(listed.message) as { panes: UpdatePane[]; hosts: { name: string; reach: string }[]; hostsProblem?: string; rejectedHosts?: string[] };
       return o.localOnly ? { ...all, panes: all.panes.filter(pane => pane.reach === 'local'), hosts: all.hosts.filter(host => host.reach === 'local') } : all;
@@ -271,6 +274,8 @@ export function buildUpdateAllDeps(o: {
     sleep: (ms) => new Promise(resolve => setTimeout(resolve, ms)),
     now: () => Date.now(),
     localOnly: o.localOnly,
+    onlyTabs: o.onlyTabs,
+    deferBusy: o.localOnly,
     // ELS-BATON-AUTO-ON-RESTART: acting seat first, hand OP → TC, then OP; the server returns it when the new OP registers.
     baton: {
       acting: AUTO_ACTING_SEAT,
@@ -309,13 +314,13 @@ function updatePreviewAsk(approvedTarget: string | undefined): () => Promise<boo
 
 /** The SSH child of a remote update (`side update-all --local-only --json`): this host only, the in-process engine,
  *  one machine-readable result line for the parent's remote node. Unchanged behavior, through the rail ledger door. */
-async function runLocalOnlyUpdateAll(o: { sender: () => string | null; approvedTarget?: string; json: boolean }): Promise<void> {
+async function runLocalOnlyUpdateAll(o: { sender: () => string | null; approvedTarget?: string; json: boolean; onlyTabs?: readonly string[] }): Promise<void> {
   let installStatus: 'already up to date (skipped)' | 'updated' | undefined;
   const { liveRailDoor } = await import('../kit/stage-ledger/rail-live.js');
   const run = async (): Promise<void> => {
     try {
       const result = await updateAllElsTabs(buildUpdateAllDeps({
-        sender: o.sender, approvedTarget: o.approvedTarget, localOnly: true, onInstallStatus: s => { installStatus = s; },
+        sender: o.sender, approvedTarget: o.approvedTarget, localOnly: true, onlyTabs: o.onlyTabs, onInstallStatus: s => { installStatus = s; },
         askTerminal: updatePreviewAsk(o.approvedTarget),
         progress: message => {
           if (o.json) {
@@ -1186,11 +1191,20 @@ export function registerElsCommands(program: Command): void {
   side.command('update-all').description('Catch up registered ELS hosts to desiredSha, migrate seat tabs at their turn boundary, and print one result row per tab')
     .option('--background', 'Queue a rail migration for the update graph')
     .option('--local-only', 'SSH child: only this host; do not fan out')
+    .option('--only-tabs <json>', 'SSH child: exact local tab addresses for this seat step')
     .option('--json', 'emit a machine-readable result for the pinned SSH parent')
     .option('--expected-desired <sha>', 'require the SSH parent-approved exact desired commit')
     .option('--grant-standing [note]', 'one-time policy: after one terminal approval, OP migrations no longer ask once the published build is installed on this host')
     .option('--revoke-standing', 'remove the standing approval; OP migrations ask on the terminal again')
-    .action(async (opts: { background?: boolean; localOnly?: boolean; json?: boolean; expectedDesired?: string; grantStanding?: string | boolean; revokeStanding?: boolean }) => {
+    .action(async (opts: { background?: boolean; localOnly?: boolean; onlyTabs?: string; json?: boolean; expectedDesired?: string; grantStanding?: string | boolean; revokeStanding?: boolean }) => {
+      let onlyTabs: string[] | undefined;
+      if (opts.onlyTabs !== undefined) {
+        try {
+          const value: unknown = JSON.parse(opts.onlyTabs);
+          if (!opts.localOnly || !Array.isArray(value) || value.some(v => typeof v !== 'string' || !v)) throw new Error('invalid selection');
+          onlyTabs = value;
+        } catch { process.exitCode = 1; process.stderr.write('els update-all: --only-tabs requires --local-only and a JSON string array\n'); return; }
+      }
       // CLAUDE-OP-PROXY-IDENTITY — ELANOUS_TRACK=CLAUDE-OP from the verified proxy session acts as OP (audited · noticed).
       const sender = opts.revokeStanding || opts.grantStanding !== undefined ? () => detectSeatTui(process.cwd())?.seat ?? null
         : proxyAwareSender('update-all', opts.localOnly ? 'local' : 'all hosts', () => detectSeatTui(process.cwd())?.seat ?? null);
@@ -1228,7 +1242,7 @@ export function registerElsCommands(program: Command): void {
       if (opts.localOnly) {
         // The SSH child (one host · its parent's remote node) keeps the in-process engine: it is a transport of the graph's
         // remote node, not an orchestrator of its own.
-        await runLocalOnlyUpdateAll({ sender, approvedTarget, json: opts.json === true });
+        await runLocalOnlyUpdateAll({ sender, approvedTarget, json: opts.json === true, onlyTabs });
         return;
       }
       // UPDATE-ALL-GRAPH (대표 12-01 09:4x «update all 도 그래프러너로»): this command is a thin door — it resolves the actor and the

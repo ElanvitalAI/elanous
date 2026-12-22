@@ -1,0 +1,9 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-IMMUNE-REPAIR-TO-READY-RATIO-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-IMMUNE-REPAIR-TO-READY-RATIO-PROOF.ts
+  - id: GOAL-IMMUNE-REPAIR-TO-READY-RATIO-PROOF-STALE
+    module: src/ux-sim/sim-world/supervisors/GOAL-IMMUNE-REPAIR-TO-READY-RATIO-PROOF.ts
+  - id: GOAL-IMMUNE-REPAIR-TO-READY-RATIO-PROOF-EMPTY
+    module: src/ux-sim/sim-world/supervisors/GOAL-IMMUNE-REPAIR-TO-READY-RATIO-PROOF.ts

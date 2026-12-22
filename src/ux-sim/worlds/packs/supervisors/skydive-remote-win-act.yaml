@@ -1,0 +1,13 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-SKYDIVE-REMOTE-WIN-ACT-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-SKYDIVE-REMOTE-WIN-ACT-PROOF.ts
+  - id: SKYDIVE-REMOTE-WIN-OFFLINE
+    module: src/ux-sim/sim-world/supervisors/GOAL-SKYDIVE-REMOTE-WIN-ACT-PROOF.ts
+  - id: SKYDIVE-REMOTE-WIN-STOP
+    module: src/ux-sim/sim-world/supervisors/GOAL-SKYDIVE-REMOTE-WIN-ACT-PROOF.ts
+  - id: SKYDIVE-REMOTE-WIN-RETRY
+    module: src/ux-sim/sim-world/supervisors/GOAL-SKYDIVE-REMOTE-WIN-ACT-PROOF.ts
+  - id: SKYDIVE-REMOTE-WIN-UNCERTAIN
+    module: src/ux-sim/sim-world/supervisors/GOAL-SKYDIVE-REMOTE-WIN-ACT-PROOF.ts

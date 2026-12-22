@@ -1,3 +1,4 @@
+import { openOfficeRun } from './office/stop-all.js';
 import { describe, expect, test } from 'bun:test';
 import { TelegramBot, type TgCallbackQuery, type TgMessageReaction } from './telegram.js';
 import type { ContextNowAnswer } from './context-bus/context-now.js';
@@ -197,4 +198,26 @@ describe('telegram owner gate', () => {
     await bot.start();
     expect(handled.map((event) => event.userId)).toEqual([10]);
   });
+});
+
+test('Telegram /stop bypasses capture and stops only the verified owner’s office run', async () => {
+  const start = (id: number) => openOfficeRun(`telegram:${id}`, [{
+    handle: String(id), async stopInputs() { return true; }, async cancelJobs() { return true; },
+    onReconnect: () => () => {},
+  }]);
+  const owner = start(10);
+  const other = start(11);
+  try {
+    const { bot, turns } = setup([10], [message(1, 11, 11, '/stop'), message(2, 10, 10, '/stop')]);
+    const captured: string[] = [];
+    bot.captureNextText(10, undefined, text => captured.push(text ?? ''));
+    await bot.start();
+    expect(turns).toEqual([]);
+    expect(captured).toEqual([]);
+    expect(owner.rows()[0]?.status).toBe('stopped');
+    expect(other.rows()[0]?.status).toBe('running');
+  } finally {
+    owner.close();
+    other.close();
+  }
 });

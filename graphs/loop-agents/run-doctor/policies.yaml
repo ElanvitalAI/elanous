@@ -46,10 +46,14 @@ brain_choice_hands_max: 6   # the brain's table: stalled hands considered (oldes
 block_resolve_p50_max_min: 60   # Source: graphs/policies/block-heal.yaml escalate.after_min 60 — 한 단계 오르기 전에 풀린다
 deputy_takeover_max_min: 15   # Source: incident P0 사다리 한 단 15분(throughput-targets drop · severity P0)
 # LOOP-V4-WAVE2-RUN-DOCTOR — repair work leaves the main tick (COS-LOOP-V4 #42029 shape). The main tick only decides.
-tick_budget_sec: 90
+tick_budget_sec: 90 # observe only, further clipped by the runtime act/maintenance/finish reserves
+run_ledger_budget_sec: 20 # leave room for RED receipts and loop evidence
 tick_wall_budget_sec: 120
 tick_act_reserve_sec: 15
 tick_maintenance_reserve_sec: 5
+restart_quiet_start_kst_min: 200   # 03:20 KST, before the release cut: no hand is restarted until restart_quiet_end_kst_min
+restart_quiet_end_kst_min: 420     # 07:00 KST
+restart_person_quiet_min: 30       # a person typed in or watched the pane this recently = leave it alone
 tick_finish_reserve_sec: 10
 repair_budget_sec: 60
 repair_lag_target_min: 15

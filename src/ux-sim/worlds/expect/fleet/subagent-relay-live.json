@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SUBAGENT-RELAY-LIVE-HANDS-OVER": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "After two compactions a fresh subagent goes on in the same folder, once the old one and its processes have ended; nothing is left behind."
+    },
+    "fleet/SUBAGENT-RELAY-LIVE-TOOL-RUNNING": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "No fresh subagent starts while a tool of the old one still runs."
+    },
+    "fleet/SUBAGENT-RELAY-LIVE-OTHER-PROCESS": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "No fresh subagent starts beside a process this body did not start, and that process is left alone."
+    },
+    "fleet/SUBAGENT-RELAY-LIVE-OFF": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "With the switch off one subagent goes on compacting in place."
+    }
+  }
+}

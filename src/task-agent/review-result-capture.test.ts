@@ -12,6 +12,9 @@ import { capturedSelfReview, captureReviewResults, parseReviewResultOutput, reju
 import { recordTaskAgentShadowMove } from './shadow.js';
 import { nextMoveFor, readTaskCard, writeTaskCards, type TaskCard } from './task-hand.js';
 import { repairReviewDigest, repairMustFixFromReview } from './repair-review.js';
+import { knownGithubCaller } from '../../test/known-github-caller.js';
+
+knownGithubCaller();
 
 const HEAD = 'b'.repeat(40);
 const job = (over: Partial<SupervisorJobResult> = {}): SupervisorJobResult =>

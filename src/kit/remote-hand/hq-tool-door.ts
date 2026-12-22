@@ -80,9 +80,11 @@ export async function runHqToolDoor(runtimeId: string, input: { argsB64: string;
     } catch (error) { return { answer: { ok: false, error: `review_findings: ${error instanceof Error ? error.message : String(error)}` }, exit: 0 }; }
   }
   if (runtimeId === HQ_LLM_STATE) {
-    const { latestState, readLocalLlmPolicyEvents } = require('../resource-facts/llm-decide.js') as typeof import('../resource-facts/llm-decide.js');
+    const { latestState, readLocalLlmPolicyEvents, foldOverrides } = require('../resource-facts/llm-decide.js') as typeof import('../resource-facts/llm-decide.js');
     const { events, warning } = readLocalLlmPolicyEvents();
-    return { answer: warning ? { ok: false, error: warning } : { ok: true, result: latestState(events) }, exit: 0 };
+    const state = latestState(events);
+    const overrides = foldOverrides(events, state, new Date()).active;
+    return { answer: warning ? { ok: false, error: warning } : { ok: true, result: overrides.length ? { state, overrides } : state }, exit: 0 };
   }
   if (runtimeId === HQ_ACCOUNT_PACE) {
     try {

@@ -26,7 +26,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const root = ctx.universeRoot;
     const sessions = join(root, 'sessions');
     mkdirSync(sessions, { recursive: true });
-    writeFileSync(join(root, 'config.json'), JSON.stringify({ onboarding: { completed: true }, errorReports: { enabled: false }, llm: { memoryJudge: { enabled: false, crossRecall: false } }, chat: { autoCompact: { enabled: false } } }));
+    writeFileSync(join(root, 'config.json'), JSON.stringify({ onboarding: { completed: true }, errorReports: { enabled: false }, llm: { memoryJudge: { enabled: false, crossRecall: false } } }));
     const session = createSession({ source: 'tui', title: 'Typing latency OP history' }, sessions);
     for (let i = 0; i < 300; i++) {
       const content = Array.from({ length: 50 }, (_, n) => `HISTORY ${i}-${n} ${'X'.repeat(56)}`).join('\n');
@@ -37,7 +37,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const fixture = join(root, 'fixture.txt');
     writeFileSync(fixture, 'TOOL-RESULT-MARKER\n'.repeat(100));
     const bin = resolve(import.meta.dir, '../../../../bin/elanous.mjs');
-    const env = { PATH: process.env.PATH ?? '', HOME: root, LANG: 'C.UTF-8', TERM: 'xterm-256color', ELANOUS_SKIP_LOGIN_ENV: '1', ELANOUS_SESSION_ROOT: sessions, ELANOUS_STATE_DIR: root, ELANOUS_STATE_DIR_SOURCE: stateDirSourceForChild(root), ELANOUS_UX_SIM_RUN_ID: 'typing-latency', ELANOUS_TEST_FAKE_LLM: '1', ELANOUS_TEST_FAKE_LLM_AS_PROVIDER: '1', ELANOUS_LLM_MODE: 'fake', ELANOUS_TEST_FAKE_LLM_RESPONSE: Array.from({ length: 2400 }, (_, i) => `STREAM-${i}`).join(' '), ELANOUS_TEST_FAKE_LLM_DELAY_MS: '350', ELANOUS_TEST_FAKE_LLM_CHUNK_SIZE: '24', ELANOUS_TEST_FAKE_LLM_CHUNK_DELAY_MS: '40', ELANOUS_TEST_FAKE_LLM_TOOL_CALL: JSON.stringify({ when: 'RUN-TYPING', calls: Array.from({ length: 10 }, () => ({ name: 'Read', args: { file_path: fixture } })) }) };
+    const env = { PATH: process.env.PATH ?? '', HOME: root, LANG: 'C.UTF-8', TERM: 'xterm-256color', ELANOUS_SKIP_LOGIN_ENV: '1', ELANOUS_SESSION_ROOT: sessions, ELANOUS_STATE_DIR: root, ELANOUS_STATE_DIR_SOURCE: stateDirSourceForChild(root), ELANOUS_UX_SIM_RUN_ID: 'typing-latency', ELANOUS_TEST_FAKE_LLM: '1', ELANOUS_TEST_FAKE_LLM_AS_PROVIDER: '1', ELANOUS_LLM_MODE: 'fake', ELANOUS_TEST_FAKE_LLM_RESPONSE: Array.from({ length: 2400 }, (_, i) => `STREAM-${i}`).join(' '), ELANOUS_TEST_FAKE_LLM_RESPONSE_RULES: JSON.stringify([{ when: 'Transcript to summarise:', text: 'Compacted summary.' }]), ELANOUS_TEST_FAKE_LLM_DELAY_MS: '350', ELANOUS_TEST_FAKE_LLM_DELAY_WHEN: 'RUN-TYPING', ELANOUS_TEST_FAKE_LLM_CHUNK_SIZE: '24', ELANOUS_TEST_FAKE_LLM_CHUNK_DELAY_MS: '40', ELANOUS_TEST_FAKE_LLM_TOOL_CALL: JSON.stringify({ when: 'RUN-TYPING', calls: Array.from({ length: 10 }, () => ({ name: 'Read', args: { file_path: fixture } })) }) };
     const terminal = new Terminal({ rows: 24, cols: 200, scrollback: 0, allowProposedApi: true });
     const pty = bunSpawnPty(process.execPath, [bin, `--test=${root}`, '--config-dir', root, '--test-state-dir', root, '--tui', 'next', '--resume', session.id], { cwd: root, cols: 200, rows: 24, env });
     const typed = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';

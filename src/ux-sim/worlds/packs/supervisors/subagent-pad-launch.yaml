@@ -1,0 +1,11 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-SUBAGENT-PAD-LAUNCH-ENABLE-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-SUBAGENT-PAD-LAUNCH-ENABLE-PROOF.ts
+  - id: GOAL-SUBAGENT-PAD-LAUNCH-ENABLE-OLD-BUILD
+    module: src/ux-sim/sim-world/supervisors/GOAL-SUBAGENT-PAD-LAUNCH-ENABLE-PROOF.ts
+  - id: GOAL-SUBAGENT-PAD-LAUNCH-ENABLE-NO-TOOLS
+    module: src/ux-sim/sim-world/supervisors/GOAL-SUBAGENT-PAD-LAUNCH-ENABLE-PROOF.ts
+  - id: GOAL-SUBAGENT-PAD-LAUNCH-ENABLE-LOST-PAD
+    module: src/ux-sim/sim-world/supervisors/GOAL-SUBAGENT-PAD-LAUNCH-ENABLE-PROOF.ts

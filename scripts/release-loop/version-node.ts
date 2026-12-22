@@ -504,6 +504,22 @@ export function queueDevBumpOnTrain(worktree: string, title: string, target: str
   if (!number) {
     const branch = sh('git', ['rev-parse', '--abbrev-ref', 'HEAD']).stdout?.trim() ?? '';
     if (!branch || branch === 'HEAD') return null;
+    // `pr land` type-checks before it commits, and on the HQ that check now runs on another host, which refuses an uncommitted tree
+    // («dirty-tree» · 0.4.23). HEAD was then still main: the pushed branch carried no bump and no PR could be opened from it.
+    const dirty = sh('git', ['status', '--porcelain']);
+    if (dirty.status !== 0) return null;
+    if (dirty.stdout.trim()) {
+      const added = sh('git', ['add', '-A']);
+      // The push door refuses a commit without author trailers, and a cron-started release has no session to take them from:
+      // name the release graph itself, as notes-land.ts does.
+      const seat = process.env.ELANOUS_TRACK?.trim() || 'REL';
+      const message = `${title}\n\nSeat: ${seat}\nRuntime: release-graph(dev-bump)\nCo-Authored-By: Elanous Release Graph <release-graph@elanous.invalid>`;
+      const committed = added.status === 0 ? sh('git', ['commit', '-m', message]) : added;
+      if (committed.status !== 0) {
+        debug.log('release-loop.version-dev-bump', 'commit-failed', { branch, target, reason: `${committed.stderr ?? ''}`.trim().slice(-400), next: 'commit the bump by hand' });
+        return null;
+      }
+    }
     const headResult = sh('git', ['rev-parse', '--verify', 'HEAD']);
     const head = headResult.status === 0 ? headResult.stdout?.trim() : '';
     const ref = `refs/heads/${branch}`;
@@ -523,10 +539,19 @@ export function queueDevBumpOnTrain(worktree: string, title: string, target: str
       }
     }
     debug.log('release-loop.version-dev-bump', 'push-result', { pushed, branch, head, reason: pushed === 'pushed' ? 'push succeeded' : 'remote ref equals HEAD', next: 'create PR' });
-    const created = sh('gh', ['pr', 'create', '--head', branch, '--base', 'main', '--title', title,
-      '--body', `Set package.json version to ${target}.\n\nQueued on the land train (p0) by the release graph: ${why.slice(0, 400)}`]);
-    number = /\/pull\/(\d+)\b/.exec(`${created.stdout ?? ''}`)?.[1] ?? null;
-    if (created.status !== 0 || !number) return null;
+    const body = `Set package.json version to ${target}.\n\nQueued on the land train (p0) by the release graph: ${why.slice(0, 400)}`;
+    const created = sh('gh', ['pr', 'create', '--head', branch, '--base', 'main', '--title', title, '--body', body]);
+    number = created.status === 0 ? /\/pull\/(\d+)\b/.exec(`${created.stdout ?? ''}`)?.[1] ?? null : null;
+    if (!number) {
+      // `gh pr create` spends the GraphQL allowance, which is often gone at the cut; the REST door has its own.
+      const rest = sh('gh', ['api', '--method', 'POST', 'repos/{owner}/{repo}/pulls', '-f', `head=${branch}`, '-f', 'base=main', '-f', `title=${title}`,
+        '-f', `body=${body}`, '--jq', '.html_url']);
+      number = rest.status === 0 ? /\/pull\/(\d+)\b/.exec(`${rest.stdout ?? ''}`)?.[1] ?? null : null;
+      if (!number) {
+        debug.log('release-loop.version-dev-bump', 'pr-open-failed', { branch, target, reason: `${created.stderr ?? ''} · ${rest.stderr ?? ''}`.trim().slice(-400), next: 'open the PR for this branch by hand' });
+        return null;
+      }
+    }
   } else {
     sh('bun', ['bin/elanous.mjs', 'gh', 'pr', 'ready', number]);
   }

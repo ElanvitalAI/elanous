@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-GUARDIAN-IDLE-WHILE-QUEUED-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22 GUARDIAN-IDLE-WHILE-QUEUED",
+      "reason": "Real idle-capacity tick with synthetic desk and resource events; persisted KPI and action evidence."
+    },
+    "supervisors/GUARDIAN-IDLE-CAP-BOUND": {
+      "expect": "green",
+      "greenSince": "2026-12-22 GUARDIAN-IDLE-WHILE-QUEUED",
+      "reason": "Real idle-capacity tick with synthetic desk and resource events; persisted KPI and action evidence."
+    },
+    "supervisors/GUARDIAN-IDLE-REFUSED-TWICE": {
+      "expect": "green",
+      "greenSince": "2026-12-22 GUARDIAN-IDLE-WHILE-QUEUED",
+      "reason": "Real idle-capacity tick with synthetic desk and resource events; persisted KPI and action evidence."
+    },
+    "supervisors/GUARDIAN-IDLE-STALE-DESK": {
+      "expect": "green",
+      "greenSince": "2026-12-22 GUARDIAN-IDLE-WHILE-QUEUED",
+      "reason": "Real idle-capacity tick with synthetic desk and resource events; persisted KPI and action evidence."
+    },
+    "supervisors/GUARDIAN-IDLE-LOST-HOST": {
+      "expect": "green",
+      "greenSince": "2026-12-22 GUARDIAN-IDLE-WHILE-QUEUED",
+      "reason": "Real idle-capacity tick with synthetic desk and resource events; persisted KPI and action evidence."
+    },
+    "supervisors/GUARDIAN-IDLE-DEGRADED-READY": {
+      "expect": "green",
+      "greenSince": "2026-12-22 GUARDIAN-IDLE-WHILE-QUEUED",
+      "reason": "Real idle-capacity tick with synthetic desk and resource events; persisted KPI and action evidence."
+    },
+    "supervisors/GUARDIAN-IDLE-BALANCED": {
+      "expect": "green",
+      "greenSince": "2026-12-22 GUARDIAN-IDLE-WHILE-QUEUED",
+      "reason": "Real idle-capacity tick with synthetic desk and resource events; persisted KPI and action evidence."
+    }
+  }
+}

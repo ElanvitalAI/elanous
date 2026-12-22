@@ -1533,7 +1533,7 @@ describe('headless goal-loop child file heartbeat — 갈림 ① ㉢ · ② ㉠'
     expect(DEFAULT_MAX_HARD_WAIT_SEC).toBe(6_900);
     const src = readFileSync(join(import.meta.dir, 'headless-elanous-driver.ts'), 'utf8');
     expect(src).toContain('const softI = opts.maxWaitSec ?? 600;');
-    expect(src).toContain('opts.maxHardWaitSec ?? DEFAULT_MAX_HARD_WAIT_SEC');
+    expect(src).toContain('implementWallSec(opts.maxHardWaitSec ?? DEFAULT_MAX_HARD_WAIT_SEC)');
     expect(src).toContain('opts.screenStallTermination?.enabled ?? false');
     expect(src).not.toContain('queryObservationStore');
   });

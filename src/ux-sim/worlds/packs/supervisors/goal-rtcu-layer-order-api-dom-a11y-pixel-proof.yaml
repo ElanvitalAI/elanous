@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-RTCU-LAYER-ORDER-API-DOM-A11Y-PIXEL-PROOF
+    module: src/ux-sim/sim-world/supervisors/goal-rtcu-layer-order-api-dom-a11y-pixel-proof.ts

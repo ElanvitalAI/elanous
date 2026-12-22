@@ -408,7 +408,33 @@ describe('JUDGE-DOOR-BEFORE-FRESH-1: door pre-check & non-target behavior parity
   "capsuleEvidence": {
     "candidates": 0,
     "withCommand": 0,
+    "landed": 0,
     "blocked": 0
+  },
+  "deviceTopics": [],
+  "factsMissDeferred": 0,
+  "fleetGoals": [],
+  "liveProof": [],
+  "stageDecision": {
+    "at": "2026-12-09T01:00:00.000Z",
+    "owner": "REVIEW-LOOP",
+    "k": 1,
+    "bodyLimit": 0,
+    "bodyShare": 0,
+    "previousFixedRequest": 0,
+    "conversion": {
+      "action": "request",
+      "desired": 1,
+      "to": "GUARDIAN"
+    },
+    "inputs": {
+      "waitingCells": 1,
+      "evidenceBacklog": 0,
+      "availableBodies": 0,
+      "busyBodies": 0,
+      "cacheHitRatio": null,
+      "costLastHour": null
+    }
   },
   "woke": [],
   "budget": {

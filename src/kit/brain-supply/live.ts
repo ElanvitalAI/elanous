@@ -1,8 +1,8 @@
 // BRAIN-SUPPLY-RECEIPT — the live port: seed = the env names a body's brain rides (workdir allowlist) · ping = ONE real call on that
 // brain that must reach a tool call (a text-only answer is not supply — 12-09: 89 capsule children answered text, called nothing).
-import { livePayerCurve } from '../resource-facts/llm-mix.js';
+import { livePayerCurve, livePoolFactor } from '../resource-facts/llm-mix.js';
 import { debug } from '../../debug/log.js';
-import { catalogRoute, loadLlmCatalog, resolveCatalog, type LlmCatalog } from '../resource-facts/llm-catalog.js';
+import { routePayerKey, catalogRoute, loadLlmCatalog, resolveCatalog, type CatalogRoute, type LlmCatalog } from '../resource-facts/llm-catalog.js';
 import type { BrainEntry, BrainSupplyPort, PingResult } from './index.js';
 
 const PING_TOOL = 'supply_ping';
@@ -34,12 +34,28 @@ export async function pingBrainTool(brain: BrainEntry, timeoutMs: number): Promi
 
 const ACP_PROVIDERS = new Set(['agy', 'claude']);
 
+const acpBrain = (name: string, modelId: string, billing: string, route: CatalogRoute): BrainEntry =>
+  ({ name, model: `${route.provider}:${modelId}`, billing, ...(route.pool ? { poolKey: routePayerKey(route) } : {}) });
+
 /** A ladder / requisition name → a brain: an LLM catalog route (the one place a model id lives) or an ACP ref («agy:<model>» ·
- *  «claude:<model>» — the vendor CLI's own subscription sign-in). An ACP route rides as its ACP ref; any other route rides as the
+ *  «claude:<model>» — the vendor CLI's own subscription sign-in; <model> = its model id, a catalog model or a route name). An ACP route rides as its ACP ref; any other route rides as the
  *  catalog model id on the route's provider. */
 export function resolveBrain(name: string, catalog: LlmCatalog = loadLlmCatalog()): BrainEntry | null {
   const acp = /^(agy|claude):(.+)$/u.exec(name);
-  if (acp) return { name, model: name, billing: 'subscription' };
+  if (acp) {
+    const [, provider, id] = acp as unknown as [string, string, string];
+    const routes = catalog.models.flatMap(m => m.routes).filter(r => r.provider === provider);
+    const exact = routes.find(r => r.modelId === id);
+    if (exact) return acpBrain(name, id, 'subscription', exact);
+    // FLEET-BRAIN-ROUTE-REF-RESOLVE (12-22: «agy:gemini-acp-medium» refused, every capsule chain scene red at S1): the part after
+    // the provider may be the provider's own route — it rides as that route's model id, never as the raw route name.
+    const hit = resolveCatalog(id, catalog);
+    if (hit?.route?.provider === provider) return acpBrain(name, hit.route.modelId, hit.route.billing, hit.route);
+    // A provider without quota pools takes any id its CLI knows; a pooled one needs a catalog route to know which pool pays.
+    if (!routes.some(r => r.pool)) return { name, model: name, billing: 'subscription' };
+    const own = hit && !hit.route ? hit.model.routes.find(r => r.provider === provider && r.billing === 'subscription') : undefined;
+    return own ? acpBrain(name, own.modelId, own.billing, own) : null;
+  }
   let route;
   try { route = catalogRoute(name, catalog); } catch {
     // FLEET-REPAIR-NO-COMMIT (12-19: `fleet batch --brain gpt-6.1-terra` silently became gemini — a model id is not a route, the
@@ -48,11 +64,11 @@ export function resolveBrain(name: string, catalog: LlmCatalog = loadLlmCatalog(
     const sub = hit && (hit.kind === 'model' || hit.kind === 'alias') ? hit.model.routes.find((r) => r.billing === 'subscription') : undefined;
     return sub ? resolveBrain(sub.name, catalog) : null;
   }
-  if (route.channel === 'acp' && ACP_PROVIDERS.has(route.provider)) return { name, model: `${route.provider}:${route.modelId}`, billing: route.billing };
-  return { name, model: route.model, provider: route.provider, billing: route.billing, ...(route.account ? { account: route.account } : {}) };
+  if (route.channel === 'acp' && ACP_PROVIDERS.has(route.provider)) return acpBrain(name, route.modelId, route.billing, route);
+  return { name, model: route.model, provider: route.provider, billing: route.billing, ...(route.pool ? { poolKey: routePayerKey(route) } : {}), ...(route.account ? { account: route.account } : {}) };
 }
 
 export function liveBrainSupplyPort(payerCurve = livePayerCurve): BrainSupplyPort {
   const catalog = loadLlmCatalog();
-  return { payerCurve, resolve: (name) => resolveBrain(name, catalog), seed: seedBrainEnv, ping: (brain, _env, timeoutMs) => pingBrainTool(brain, timeoutMs), now: () => Date.now() };
+  return { payerCurve, poolFactor: livePoolFactor, resolve: (name) => resolveBrain(name, catalog), seed: seedBrainEnv, ping: (brain, _env, timeoutMs) => pingBrainTool(brain, timeoutMs), now: () => Date.now() };
 }

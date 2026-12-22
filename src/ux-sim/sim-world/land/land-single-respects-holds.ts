@@ -56,7 +56,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         land: async k => { landCalls.push(k.number); return { rc: 0, text: '' }; }, post: () => {}, record: () => {},
         queueDrop: k => readDrops().get(k) ?? null,
         reviewHold: p => reviewAdmission({ pr: p.number, head: p.head, title: p.title, labels: [], files: p.files, landHold: null,
-          pregateSecurity: null, reviews, waivers: [], now: NOW.getTime(),
+          pregateSecurity: null, reviews, waivers: [], now: NOW.getTime(), repairPush: () => false,
           carries: () => (sameDiff ? { same: true, via: 'patch-id', patchId: 'sim-own-diff' } : { same: false }) as IdentityMatch }, policy),
         ...extra });
       const decision = async (extra: Partial<LandDeps> = {}): Promise<Decision & { pr: number }> => {
@@ -130,6 +130,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const unclassified = await w.decision();
       check('C1 an unclassified FAIL on the earlier head is unconfirmed → awaits the delta verdict', unclassified, 'wait · review-required',
         unclassified.action === 'wait' && unclassified.cls === 'review-required' && unclassified.why.includes('core fix awaiting delta verdict'));
+      w.setReviews([{ head: h1, verdict: 'fail', reviewer: 'terra', at: '2026-12-15T12:57:48Z', security: 0, must: 4 }]);
+      const noSecurity = await w.decision();
+      check('C1 a FAIL with no security finding on the earlier head awaits the delta verdict too', noSecurity, 'wait · review-required',
+        noSecurity.action === 'wait' && noSecurity.cls === 'review-required' && noSecurity.why.includes('core fix awaiting delta verdict'));
+      w.setReviews([{ head: h1, verdict: 'fail', reviewer: 'terra', at: '2026-12-15T12:57:48Z', security: 0, must: 4 }, clear(h2, '2026-12-15T13:20:00Z')]);
+      const noSecurityNext = await w.decision();
+      check('E1 its delta clear releases', noSecurityNext, 'land', noSecurityNext.action === 'land');
       w.setReviews([fail({ headX: h1, core: false, at: '2026-12-15T12:57:48Z' })]);
       const edgeOnly = await w.decision();
       check('E1 an edge-only FAIL on the earlier head does not hold the fix head', edgeOnly, 'land', edgeOnly.action === 'land');

@@ -1,0 +1,45 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CODEX-ACCOUNT-HOME-ROTATION": {
+      "expect": "green",
+      "reason": "Real applyCodexCliHome with policy decision and synthetic access-only mirrors; restoring mirror-first bypass must fail.",
+      "greenSince": "2026-12-21"
+    },
+    "supervisors/CODEX-ACCOUNT-HOME-PINNED-SKIP": {
+      "expect": "green",
+      "reason": "Real applyCodexCliHome with policy decision and synthetic access-only mirrors; restoring mirror-first bypass must fail.",
+      "greenSince": "2026-12-21"
+    },
+    "supervisors/CODEX-ACCOUNT-HOME-EXPIRED-MIRROR": {
+      "expect": "green",
+      "reason": "Real applyCodexCliHome with policy decision and synthetic access-only mirrors; restoring mirror-first bypass must fail.",
+      "greenSince": "2026-12-21"
+    },
+    "supervisors/CODEX-CREDIT-BURN-DEDUP": {
+      "expect": "green",
+      "reason": "Synthetic credit samples at runFuelPhase; one P0 and retryable CEO line, durable overrides, no sibling-room false positive. Watcher-off mutation fails burn scenes.",
+      "greenSince": "2026-12-21"
+    },
+    "supervisors/CODEX-CREDIT-ALL-EXHAUSTED": {
+      "expect": "green",
+      "reason": "Synthetic credit samples at runFuelPhase; one P0 and retryable CEO line, durable overrides, no sibling-room false positive. Watcher-off mutation fails burn scenes.",
+      "greenSince": "2026-12-21"
+    },
+    "supervisors/CODEX-CREDIT-ALERT-RETRY": {
+      "expect": "green",
+      "reason": "Synthetic credit samples at runFuelPhase; one P0 and retryable CEO line, durable overrides, no sibling-room false positive. Watcher-off mutation fails burn scenes.",
+      "greenSince": "2026-12-21"
+    },
+    "supervisors/CODEX-CREDIT-STALE-STATE": {
+      "expect": "green",
+      "reason": "Synthetic credit samples at runFuelPhase; one P0 and retryable CEO line, durable overrides, no sibling-room false positive. Watcher-off mutation fails burn scenes.",
+      "greenSince": "2026-12-21"
+    },
+    "supervisors/GOAL-CODEX-CREDIT-BURN-ALERT-AND-PAD-ACCOUNT-ROTATION-PROOF": {
+      "expect": "green",
+      "reason": "Aggregate real-entry mirror and fuel proofs, including L2 edges and unknown host attribution.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

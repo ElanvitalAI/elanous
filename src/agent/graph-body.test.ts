@@ -47,10 +47,18 @@ describe('which body', () => {
     expect(declaredOutputs('Do it.\nDone when:\n- report.md\n- `summary.json`\n\nOutputs: a, b', MARKERS)).toEqual(['report.md', 'summary.json', 'a', 'b']);
   });
 
+  test('a completion condition is not an output the answer must repeat, a name under it still is', () => {
+    const read = (text: string) => declaredOutputs(text, MARKERS, ['done when:']);
+    expect(read('Done when: a finished goal reports its memory, and names the source.')).toEqual([]);
+    expect(read('Done when:\n- the gate is green\n- report.md')).toEqual(['report.md']);
+    expect(read('Done when: a.md, b.md\nOutputs: test log')).toEqual(['a.md', 'b.md', 'test log']);
+  });
+
   test('the policy loader lists every missing key', () => {
     expect(parseSubagentGraphBodyPolicy('enabled: yes\n').errors).toEqual([
       'enabled: true | false is required', 'template: a repo-relative graph path is required', 'min_step_lines: a positive integer is required',
-      'output_markers: a list of line markers is required', 'max_reworks: an integer ≥ 0 is required',
+      'output_markers: a list of line markers is required', 'condition_markers: a list of line markers is required', 'max_reworks: an integer ≥ 0 is required',
+      'code_template: a repo-relative graph path is required', 'edit_tools: a list of tool names is required', 'idle_ms: a positive integer is required', 'tool_ms: a positive integer is required', 'stop_grace_ms: a positive integer is required',
     ]);
   });
 });

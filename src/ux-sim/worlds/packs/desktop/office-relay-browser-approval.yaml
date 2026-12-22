@@ -1,0 +1,11 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: GOAL-OFFICE-RELAY-BROWSER-APPROVAL-STEP-PROOF
+    module: src/ux-sim/sim-world/desktop/office-relay-browser-approval.ts
+  - id: GOAL-OFFICE-RELAY-BROWSER-APPROVAL-STEP-SELECTOR-DRIFT
+    module: src/ux-sim/sim-world/desktop/office-relay-browser-approval.ts
+  - id: GOAL-OFFICE-RELAY-BROWSER-APPROVAL-STEP-CARD-TIMEOUT
+    module: src/ux-sim/sim-world/desktop/office-relay-browser-approval.ts
+  - id: GOAL-OFFICE-RELAY-BROWSER-APPROVAL-STEP-SECURE-DESKTOP
+    module: src/ux-sim/sim-world/desktop/office-relay-browser-approval.ts

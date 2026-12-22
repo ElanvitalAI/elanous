@@ -7,7 +7,7 @@ import type { DesktopMenuRequirement } from './desktop-menu-tree';
 
 /** Built-in views the /utility page can render. A manifest may instead point at an existing app route. */
 // `stock` (DESKTOP-DEFAULT-HOME-GENERIC): the stock indicators view moved off the general home into an opt-in utility.
-export const UTILITY_VIEWS = ['absorb', 'notes', 'stock'] as const;
+export const UTILITY_VIEWS = ['absorb', 'notes', 'stock', 'fleet'] as const;
 export type UtilityView = typeof UTILITY_VIEWS[number];
 
 /** Icon words a manifest may use (the PWA maps each to one icon). */

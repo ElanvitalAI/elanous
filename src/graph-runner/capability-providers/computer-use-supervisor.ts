@@ -116,6 +116,8 @@ export function attachComputerUseSupervisor(run: SupervisorRun, deps: Supervisor
   const now = deps.now ?? Date.now;
   const startedAt = now();
   const frames = new Map<number, string>();
+  const frameEvidence: { seq: number | null; sha256: string }[] = [];
+  const steps: { step: number; frameSha256: string | null }[] = [];
   let closed = false;
   let cleared = false;
   let latestFrame = '';
@@ -146,6 +148,7 @@ export function attachComputerUseSupervisor(run: SupervisorRun, deps: Supervisor
       return hit ? stop('immune-preblock', `remembered ${keys.get(hit.key)} on this goal and app`) : undefined;
     },
     frame(seq: number | undefined, hash: string) {
+      frameEvidence.push({ seq: seq ?? null, sha256: hash });
       latestFrame = hash;
       if (seq !== undefined) frames.set(seq, hash);
     },
@@ -163,13 +166,14 @@ export function attachComputerUseSupervisor(run: SupervisorRun, deps: Supervisor
           active: () => !closed && !deadline.aborted });
         return undefined;
       };
+      const frame = (snapshot.frame_seq !== undefined ? frames.get(snapshot.frame_seq) : undefined) ?? latestFrame;
+      steps.push({ step: steps.length + 1, frameSha256: frame || null });
       const late = this.tick();
       if (late) return late;
       const tokens = words(snapshot.line);
       const verb = tokens[0] ?? '';
       // Only actions on the policy allowlist are classified. Anything else is not judged safe: blocked (fail-closed).
       if (!known.has(verb)) return stop('unclassifiable', 'command action is not on the policy allowlist');
-      const frame = (snapshot.frame_seq !== undefined ? frames.get(snapshot.frame_seq) : undefined) ?? latestFrame;
       const step = `${frame}\u0000${tokens.join(' ')}`;
       repeats = step === previousStep ? repeats + 1 : 1;
       previousStep = step;
@@ -199,6 +203,10 @@ export function attachComputerUseSupervisor(run: SupervisorRun, deps: Supervisor
       const at = new Date(now()).toISOString();
       const rows: Record<string, unknown>[] = [{ type: 'computer-use.clocks', at, runId: run.runId, nodeId: run.nodeId,
         graphId: run.graphId, targetApp: run.targetApp, outcome, clocks: { ...clocks } }];
+      // One run receipt links observed frames to attempted steps without persisting screen bytes or command text.
+      rows.push({ type: 'computer-use.receipt', schema: 1, at, runId: run.runId, nodeId: run.nodeId,
+        graphId: run.graphId, outcome, startedAt: new Date(startedAt).toISOString(),
+        frames: frameEvidence, steps });
       let card: NeedsHumanCard | undefined;
       if (verdict) {
         card = { kind: 'needs-human', cardId: `cu-${run.runId}-${run.nodeId}-${verdict.kind}`,

@@ -1,5 +1,7 @@
-import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { liveTrainRepo, portableHostPathLive } from '../../kit/host-paths/live.js';
 import { appendJsonl, readJson, writeJsonAtomic } from '../../kit/homeostasis/ledger.js';
@@ -9,35 +11,44 @@ import { projectReviewLedger, requestReview, reviewSubject } from '../../kit/sta
 import { liveRepairConductorFleet } from '../../kit/elan-implement/live.js';
 import { elanGoalContract } from '../../kit/fleet-conductor/external-goal.js';
 import { liveBoard } from '../../ux-sim/elan-sim/sweep/board.js';
-import { gateRemoteHostCap, placementRemoteHosts, resolveGateRemoteSettings, runOnRemote } from '../../self-implement/gate-remote.js';
+import { gateRemoteHostCap, placementRemoteHosts, prepareRemoteRun, realGateRemoteRunner, resolveGateRemoteSettings, type RemoteRunOutcome } from '../../self-implement/gate-remote.js';
+import { launchRemote, markCollected, pollRemote } from '../../kit/gate-desk/detached.js';
+import { spawnElanousSync } from '../../instance/spawn-elanous.js';
 import { getUserConfig } from '../../user-config/reader.js';
 import { readLedgerIndex } from '../land-graph.js';
+import { compareFailures, type TestRun } from '../../kit/gate-desk/failure-compare.js';
 import { ratchetIncident } from './main-red-state.js';
 
-const checks = {
-  typecheck: ['bun', 'node_modules/typescript/bin/tsc', '--noEmit'],
-  suite: ['bun', 'run', 'test:deterministic'],
-  worlds: ['bun', 'src/land-graph/train/clear-sweep.ts', 'simkit'],
-};
-type Check = keyof typeof checks;
+// CLEAR-SWEEP-FREES-SLOT. Until 12-22 this graph held one of HQ's six tick slots for two hours of every four, waiting on ssh, and never
+// once finished a verdict: the whole suite and the whole world list each hit their 60 minutes, and a cut run was written down as RED.
+// Now each check is cut into pieces that run detached on gate hosts. A tick starts or collects pieces and returns; the run's state is
+// `land-graph/clear-run.json`. A piece says «fail» only when it ran to its end. A dead host, a cut run or no host is «unknown».
+const CHECKS = ['typecheck', 'suite', 'worlds'] as const;
+type Check = typeof CHECKS[number];
 type Head = { pr: number; head: string };
 type Batch = { at: string; pending: Head[] };
-type Result = { outcome: string; at?: string; main?: string; why?: string; cells?: string[]; repairs?: string[]; pending?: Head[] };
+type Result = { outcome: string; at?: string; main?: string; why?: string; cells?: string[]; repairs?: string[]; pending?: Head[];
+  failing?: string[]; fresh?: string[]; unknown?: string[] };
 type Context = { input: { vars: { stateRoot: string } }; outputs: Record<string, Result> };
+export interface Piece { check: Check; index: number; of: number; state: 'queued' | 'running' | 'ok' | 'fail' | 'unknown'; tries: number;
+  id?: string; host?: string; startedAt?: string; why?: string; failing?: string[]; avoid?: string[] }
+interface Run { at: string; main: string; batch: Result; pieces: Piece[]; done?: boolean }
+/** What a piece prints as its last line on the gate host. */
+interface PieceReport { ran: number; failing: string[]; cut?: string }
 
-function remote(check: Check, main: string, root: string, argv: string[]) {
-  const settings = resolveGateRemoteSettings(getUserConfig().gateRemote);
-  const timeoutMs = opsNumber('clear-sweep.yaml#check_minutes', root) * 60_000;
-  const hosts = placementRemoteHosts(check === 'typecheck' ? 'tsc' : 'pregate', main + check);
-  for (const host of hosts) {
-    const result = runOnRemote({ repo: liveTrainRepo(), host, mirror: settings.mirror, commit: main,
-      argv, timeoutMs, hostCap: gateRemoteHostCap(settings, host), installPwa: true });
-    if (result.kind === 'busy') continue;
-    if (result.kind === 'infra') throw Error(result.reason);
-    return { host, outcome: result.rc === 0 ? 'ok' : 'fail', rc: result.rc,
-      why: Buffer.concat([result.stdout, result.stderr]).toString().slice(-1200) };
-  }
-  throw Error('No available remote gate host');
+const REPORT = '__CLEAR_PIECE__=';
+const knob = (key: string, root: string): number => opsNumber(`clear-sweep.yaml#${key}`, root);
+const handle = (p: Piece) => ({ id: p.id!, host: p.host!, ssh: realGateRemoteRunner.ssh.bind(realGateRemoteRunner), timeoutMs: 60_000 }); // not-policy: one ssh call bound
+
+/** One verdict from a finished remote run: only a printed report can be «ok» or «fail». */
+export function readPiece(o: RemoteRunOutcome): Pick<Piece, 'state' | 'why' | 'failing'> {
+  if (o.kind !== 'ran') return { state: 'unknown', why: o.kind === 'busy' ? 'host busy' : o.reason.slice(0, 300) };
+  const out = o.stdout.toString();
+  const line = out.split('\n').reverse().find(l => l.startsWith(REPORT));
+  if (!line) return { state: 'unknown', why: `rc ${o.rc} without a report: ${(out + o.stderr.toString()).trim().slice(-300)}` };
+  const rep = JSON.parse(line.slice(REPORT.length)) as PieceReport;
+  if (rep.cut) return { state: 'unknown', why: rep.cut, failing: rep.failing };
+  return rep.failing.length ? { state: 'fail', failing: rep.failing } : { state: 'ok' };
 }
 
 const live = {
@@ -46,13 +57,82 @@ const live = {
     git('fetch', '-q', '--no-write-fetch-head', 'origin', 'refs/heads/main:refs/remotes/origin/main');
     return git('rev-parse', 'refs/remotes/origin/main^{commit}');
   },
-  remote,
+  hosts: (p: Piece, main: string) => placementRemoteHosts(p.check === 'typecheck' ? 'tsc' : 'test-run', `${main}${p.check}${p.index}`),
+  launch(p: Piece, main: string, root: string): { state: 'running' } | { state: 'unknown'; why: string } {
+    const settings = resolveGateRemoteSettings(getUserConfig().gateRemote);
+    const timeoutMs = knob('check_minutes', root) * 60_000;
+    const prepared = prepareRemoteRun({ repo: liveTrainRepo(), host: p.host!, mirror: settings.mirror, commit: main, mainCommit: main,
+      argv: ['bun', 'src/land-graph/train/clear-sweep.ts', 'piece', p.check, String(p.index), String(p.of)],
+      timeoutMs, hostCap: gateRemoteHostCap(settings, p.host!), installPwa: true }, realGateRemoteRunner, true);
+    if (prepared.kind === 'infra') return { state: 'unknown', why: prepared.reason };
+    const l = launchRemote(handle(p), prepared.script, { keepDays: knob('keep_days', root), deadlineMs: Date.now() + timeoutMs });
+    return l.kind === 'pending' ? { state: 'running' } : { state: 'unknown', why: l.reason };
+  },
+  poll(p: Piece, main: string): ReturnType<typeof pollRemote> { return pollRemote({ ...handle(p), retireMissing: false }, main); },
+  collected(p: Piece): void { markCollected(handle(p)); },
+  alarm(body: string): void {
+    const r = spawnElanousSync(['msg', 'post', '--from', 'TRAIN-MANAGER', '--to', 'DIRECTOR', '--kind', 'report', '--body', body], { encoding: 'utf8', timeout: 60_000 }); // not-policy: one door call bound
+    if (r.status !== 0) throw Error(`msg post rc ${r.status}: ${String(r.stderr).slice(-200)}`);
+  },
   async judge(stateRoot: string) {
     const { KIND_RUNNERS } = await import('../../loop-agent/v3/kind-runners.js');
     const { summary, text } = await KIND_RUNNERS['judge-butler.tick']!({ stateRoot });
     const tick = summary as { signed?: string[]; partial?: boolean };
     return { outcome: tick.signed && !tick.partial ? 'ok' : 'error', signed: tick.signed, why: text };
   },
+};
+
+/** One short step of the open run: collect what finished, start what fits. Never waits. */
+export function advance(run: Run, root: string, ports: Pick<typeof live, 'hosts' | 'launch' | 'poll' | 'collected'>, now: Date): void {
+  const settle = (p: Piece, r: Pick<Piece, 'state' | 'why' | 'failing'>): void => {
+    if (r.state === 'unknown') {
+      p.avoid = [...new Set([...(p.avoid ?? []), p.host!])];
+      if (p.tries < knob('piece_tries', root)) { Object.assign(p, { state: 'queued', why: r.why, id: undefined, host: undefined, startedAt: undefined }); return; }
+    }
+    Object.assign(p, r);
+  };
+  const late = (knob('check_minutes', root) + knob('late_grace_minutes', root)) * 60_000;
+  for (const p of run.pieces.filter(x => x.state === 'running')) {
+    const o = ports.poll(p, run.main);
+    const age = +now - Date.parse(p.startedAt!);
+    if (o.kind === 'pending' || (o.kind === 'missing' && age < 120_000)) { // not-policy: a launch may still be creating its folder
+      if (age > late) settle(p, { state: 'unknown', why: `no result after ${Math.round(age / 60_000)} min on ${p.host}` });
+      continue;
+    }
+    settle(p, o.kind === 'missing' ? { state: 'unknown', why: `the run is gone from ${p.host}` } : readPiece(o));
+    if (o.kind !== 'missing') ports.collected({ ...p, host: p.host });
+  }
+  for (const p of run.pieces.filter(x => x.state === 'queued')) {
+    const running = run.pieces.filter(x => x.state === 'running');
+    if (running.length >= knob('parallel', root)) break;
+    const hosts = ports.hosts(p, run.main).filter(h => !p.avoid?.includes(h) && running.filter(x => x.host === h).length < knob('per_host', root));
+    const host = hosts[0];
+    if (!host) continue;
+    Object.assign(p, { id: randomUUID().replaceAll('-', ''), host, startedAt: now.toISOString(), tries: p.tries + 1, state: 'running' });
+    writeRun(root, run); // the id is on disk before the script leaves, so a lost answer is still collected
+    const l = ports.launch(p, run.main, root);
+    if (l.state === 'unknown') settle(p, l);
+  }
+}
+
+const runPath = (root: string): string => join(root, 'land-graph', 'clear-run.json');
+const writeRun = (root: string, run: Run): void => writeJsonAtomic(runPath(root), run);
+
+/** ok / fail / unknown per check. `fresh` = failing now and not in the last finished sweep. */
+export function checkResults(run: Run, before: Record<string, Result> | undefined): Record<string, Result> {
+  return Object.fromEntries(CHECKS.map(check => {
+    const mine = run.pieces.filter(p => p.check === check);
+    const failing = [...new Set(mine.flatMap(p => p.failing ?? []))].sort();
+    const unknown = mine.filter(p => p.state !== 'ok' && p.state !== 'fail').map(p => `${p.index + 1}/${p.of}: ${p.why ?? p.state}`);
+    const known = before?.[check]?.failing;
+    return [check, { main: run.main, outcome: failing.length ? 'fail' : unknown.length ? 'unknown' : 'ok', failing, unknown,
+      ...(known ? { fresh: failing.filter(f => !known.includes(f)) } : {}) }];
+  }));
+}
+
+const reports = (root: string): { outputs?: Record<string, Result>; status?: string }[] => {
+  const p = join(root, 'land-graph', 'clear.jsonl');
+  return existsSync(p) ? readFileSync(p, 'utf8').split('\n').filter(Boolean).slice(-10).map(l => JSON.parse(l)) : []; // not-policy: only the last few rows are compared
 };
 
 function cell(board: ReturnType<typeof liveBoard>, id: string, body: string, edge: boolean) {
@@ -73,9 +153,15 @@ export async function clearNode(operation: string, { input, outputs }: Context, 
   const at = now.toISOString();
   try {
     if (operation === 'batch') {
-      main = ports.pin();
+      const open = readJson<Run>(runPath(root));
+      if (open && !open.done) return open.batch;
       const prior = readJson<Batch>(cursor);
-      const since = prior ? Date.parse(prior.at) : +now - opsNumber('clear-sweep.yaml#period_hours', root) * 3600_000;
+      if (prior && +now - Date.parse(prior.at) < knob('period_hours', root) * 3600_000) {
+        if (open) writeRun(root, open); // the tick is alive: the trigger's goal is this file's mtime
+        return { outcome: 'idle' };
+      }
+      main = ports.pin();
+      const since = prior ? Date.parse(prior.at) : +now - knob('period_hours', root) * 3600_000;
       const heads = new Map((prior?.pending ?? []).map(h => [reviewSubject(h.pr, h.head), h]));
       for (const { event, mode, at, pr, head } of readLedgerIndex(root).rows(false)) {
         if (event === 'landed' && mode === 'live' && Date.parse(at) >= since && Date.parse(at) < +now)
@@ -91,11 +177,19 @@ export async function clearNode(operation: string, { input, outputs }: Context, 
           trainRepo: portableHostPathLive(liveTrainRepo()), refreshAfterMs: +now - since }, now);
         if (!ask.ok) errors.push(ask.reason);
       }
-      return { outcome: errors.length ? 'error' : 'ok', main, at, count: pending.length, errors };
+      const batch = { outcome: 'ok', main, at, count: pending.length, errors };
+      const of = { typecheck: 1, suite: knob('suite_pieces', root), worlds: knob('worlds_pieces', root) };
+      writeRun(root, { at, main, batch, pieces: CHECKS.flatMap(check => Array.from({ length: of[check] }, (_, index): Piece => ({ check, index, of: of[check], state: 'queued', tries: 0 }))) });
+      return batch;
     }
-    if (Object.hasOwn(checks, operation)) {
-      if (!main) throw Error('Main was not pinned');
-      return ports.remote(operation as Check, main, root, checks[operation as Check]);
+    if (operation === 'checks') {
+      const run = readJson<Run>(runPath(root));
+      if (!run || run.done) throw Error('No open run');
+      advance(run, root, ports, now);
+      const left = run.pieces.filter(p => p.state === 'queued' || p.state === 'running').length;
+      if (!left) run.done = true;
+      writeRun(root, run);
+      return left ? { outcome: 'pending', why: `${left} of ${run.pieces.length} pieces left` } : { outcome: 'ok', main: run.main };
     }
     if (operation === 'review') {
       const batch = readJson<Batch>(cursor);
@@ -121,52 +215,88 @@ export async function clearNode(operation: string, { input, outputs }: Context, 
       writeJsonAtomic(cursor, { at: batch.at, pending });
       return { outcome: errors.length ? 'error' : 'ok', pending, repairs, cells, errors };
     }
-    const failed = ['batch', ...Object.keys(checks), 'review'].filter(k => outputs[k]?.outcome !== 'ok');
-    if (operation === 'judge') return failed.length ? { outcome: 'fail', why: 'Incomplete verification', failed } : await ports.judge(root);
+    const run = readJson<Run>(runPath(root));
+    if (!run?.done) throw Error('The run is not finished');
+    main = run.main;
+    const before = [...reports(root)].reverse().find(r => CHECKS.every(c => r.outputs?.[c]?.failing));
+    const results = checkResults(run, before?.outputs);
+    if (operation === 'judge') return CHECKS.every(c => results[c]!.outcome === 'ok') && outputs.review?.outcome === 'ok' ? await ports.judge(root)
+      : { outcome: 'skipped', why: 'The checks are not all clear' };
     if (operation !== 'report') throw Error('Unknown sweep node');
-    if (outputs.judge?.outcome !== 'ok') failed.push('judge');
-    let incident;
-    try { incident = ratchetIncident(root); } catch { failed.push('incident-read'); }
+    let incident; let incidentUnread = false;
+    try { incident = ratchetIncident(root); } catch { incidentUnread = true; }
     const cells = [...(outputs.review?.cells ?? [])];
-    for (const k of failed) {
-      if (!Object.hasOwn(checks, k) || !main || incident?.head === main && incident.ratchetNames?.some(name => name && outputs[k]?.why?.includes(name))) continue;
-      try { cells.push(cell(liveBoard(), 'CLEAR-' + k.toUpperCase() + '-' + main.slice(0, 12).toUpperCase(),
-        JSON.stringify({ main, check: k, evidence: outputs[k] }), false)); }
-      catch (err) { outputs[k] = { ...outputs[k]!, why: String(err) + ' ' + outputs[k]?.why }; }
+    for (const c of CHECKS) {
+      const fresh = results[c]!.fresh ?? [];
+      if (fresh.length) cells.push(cell(liveBoard(), 'CLEAR-' + c.toUpperCase() + '-' + main.slice(0, 12).toUpperCase(),
+        JSON.stringify({ main, check: c, fresh }), false));
     }
-    const outcome = failed.length ? 'fail' : 'ok';
-    const status = incident || outputs.review?.repairs?.length || Object.keys(checks).some(k => outputs[k]?.outcome === 'fail')
-      ? 'red' : failed.length ? 'unmeasured' : outputs.review?.pending?.length ? 'pending' : 'clear';
-    appendJsonl(join(dir, 'clear.jsonl'), { at, main, outcome, status, failed, cells, outputs, incident,
+    const all = { ...outputs, ...results };
+    const red = !!incident || !!outputs.review?.repairs?.length || CHECKS.some(c => results[c]!.outcome === 'fail');
+    const unknown = incidentUnread || ['batch', ...CHECKS, 'review'].some(k => !['ok', 'fail'].includes(all[k]?.outcome ?? '')) || all.judge?.outcome === 'error';
+    const status = red ? 'red' : unknown ? 'unknown' : outputs.review?.pending?.length ? 'pending' : 'clear';
+    const measured = !CHECKS.some(c => results[c]!.unknown!.length);
+    const last = reports(root).at(-1) as { measured?: boolean } | undefined;
+    if (!measured && last && last.measured !== true) try {
+      ports.alarm(`[전체 검증] 두 번 이어서 끝까지 재지 못했습니다(main ${main.slice(0, 12)}). ${CHECKS.flatMap(c => results[c]!.unknown!.map(u => `${c} ${u}`)).slice(0, 3).join(' · ')}`);
+    } catch (e) { all.alarm = { outcome: 'error', why: String(e) }; }
+    appendJsonl(join(dir, 'clear.jsonl'), { at, startedAt: run.at, main, status, measured, cells, outputs: all, incident,
       kpi: readJson(join(dir, 'main-red-kpi.json')) });
-    return { outcome, failed, cells };
+    return { outcome: 'ok', status, cells };
   } catch (err) { return { outcome: 'error', main, why: String(err) }; }
 }
 
-// Executed inside the gate runner's isolated checkout of the pinned commit.
-export async function sweepWorlds() {
+// ── executed on the gate host, inside its isolated checkout of the pinned commit ────────────────────────────────────────────────────
+const share = <T>(all: readonly T[], index: number, of: number): T[] => all.filter((_, i) => i % of === index);
+
+/** `path > test name` for every failure of a test:deterministic run, and whether that run reached its end. */
+export function readSuiteRun(run: TestRun): PieceReport {
+  const log = run.log;
+  const ran = [...log.matchAll(/^Ran (\d+) tests? across/gmu)].reduce((n, m) => n + Number(m[1]), 0);
+  return { ran, failing: run.junit ? compareFailures(run).all : [], ...(ran && run.junit ? {} : { cut: `the suite ended before it wrote its result: ${log.trim().slice(-200)}` }) };
+}
+
+export async function runPiece(check: Check, index: number, of: number): Promise<PieceReport> {
+  const sh = (cmd: string[]) => spawnSync(cmd[0]!, cmd.slice(1), { encoding: 'utf8', maxBuffer: Infinity });
+  if (check === 'typecheck') {
+    const r = sh(['bun', 'node_modules/typescript/bin/tsc', '--noEmit', '--pretty', 'false']);
+    const failing = [...new Set([...r.stdout.matchAll(/^(\S+?)\(\d+,\d+\): error (TS\d+)/gmu)].map(m => `${m[1]} ${m[2]}`))];
+    return { ran: 1, failing, ...(r.status !== 0 && !failing.length ? { cut: `tsc rc ${r.status}: ${(r.stdout + r.stderr).trim().slice(-200)}` } : {}) };
+  }
+  if (check === 'suite') {
+    const files = sh(['git', 'ls-files', '--', '*.test.ts', '*.test.tsx']).stdout.split('\n').filter(f => /^(src|test|scripts)\//.test(f));
+    const run = (list: readonly string[]) => {
+      const dir = mkdtempSync(join(tmpdir(), 'clear-suite-')), out = join(dir, 'junit.xml');
+      try {
+        const r = sh(['bun', 'run', 'test:deterministic', '--timeout=60000', '--reporter=junit', '--reporter-outfile=' + out, ...list]);
+        return readSuiteRun({ log: r.stdout + r.stderr, junit: existsSync(out) ? readFileSync(out, 'utf8') : null, files: list });
+      } finally { rmSync(dir, { recursive: true, force: true }); }
+    };
+    const first = run(share(files, index, of));
+    const again = [...new Set(first.failing.map(f => f.split(' > ')[0]!))].filter(f => files.includes(f));
+    if (first.cut || !again.length) return first;
+    // A test counts as failing only when it fails twice; a second run that is cut leaves the first list as it is.
+    const second = run(again);
+    return second.cut ? first : { ran: first.ran, failing: first.failing.filter(f => second.failing.includes(f)) };
+  }
   const { discoverSimWorldIds } = await import('../../ux-sim/sim-world/world-registry.js');
   const { runSimKit } = await import('../../ux-sim/simkit/run.js');
   const worlds = discoverSimWorldIds();
-  if (!worlds.length) throw Error('No registered worlds');
-  const red: string[] = [];
-  for (const ref of worlds) {
-    try {
-      const { receipt } = await runSimKit({ ref });
-      if (receipt.verdict === 'red') red.push(ref);
-    } catch (err) { red.push(ref); console.error(ref, String(err)); }
+  if (!worlds.length) return { ran: 0, failing: [], cut: 'No registered worlds' };
+  const mine = share(worlds, index, of); const failing: string[] = [];
+  for (const ref of mine) {
+    try { if ((await runSimKit({ ref })).receipt.verdict === 'red') failing.push(ref); } catch (err) { failing.push(ref); console.error(ref, String(err)); }
   }
-  return { worlds: worlds.length, red };
+  return { ran: mine.length, failing };
 }
 
 if (import.meta.main) {
-  const operation = process.argv[2]!;
-  if (operation === 'simkit') {
-    const result = await sweepWorlds();
-    console.log(JSON.stringify(result));
-    if (result.red.length) process.exitCode = 1;
-  } else {
-    const ctx = JSON.parse(readFileSync(process.env.ELANOUS_GRAPH_CONTEXT!, 'utf8'));
-    console.log(JSON.stringify(await clearNode(operation, ctx)));
+  const [operation, ...args] = process.argv.slice(2);
+  if (operation === 'piece') {
+    const rep = await runPiece(args[0] as Check, Number(args[1]), Number(args[2]));
+    console.log(`\n${REPORT}${JSON.stringify(rep)}`);
+    process.exit(0);
   }
+  const ctx = JSON.parse(readFileSync(process.env.ELANOUS_GRAPH_CONTEXT!, 'utf8'));
+  console.log(JSON.stringify(await clearNode(operation!, ctx)));
 }

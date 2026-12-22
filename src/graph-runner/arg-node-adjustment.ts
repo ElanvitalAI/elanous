@@ -76,7 +76,7 @@ export async function verifyArgAdjustment<T extends { outcome: string; evidence:
     const m = result.throughput;
     if (result.outcome !== 'ok' || !m || ![m.before, m.after, m.windowMs].every(Number.isFinite) ||
         m.before < 0 || m.after <= m.before || m.windowMs !== verifyWindowMs)
-      return { outcome: 'fail', evidence: 'ARG throughput gain not proven in the policy window' };
+      return { ...result, outcome: 'fail', evidence: 'ARG throughput gain not proven in the policy window' };
     return { ...result, evidence: `${result.evidence}; throughput ${m.before} -> ${m.after} / ${m.windowMs}ms` };
   } finally { if (timer !== undefined) clearTimeout(timer); }
 }

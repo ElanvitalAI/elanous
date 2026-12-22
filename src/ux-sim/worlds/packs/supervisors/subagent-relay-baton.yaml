@@ -1,0 +1,17 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-SUBAGENT-RELAY-BATON-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-SUBAGENT-RELAY-BATON-PROOF.ts
+  - id: SUBAGENT-RELAY-host
+    module: src/ux-sim/sim-world/supervisors/GOAL-SUBAGENT-RELAY-BATON-PROOF.ts
+  - id: SUBAGENT-RELAY-quota
+    module: src/ux-sim/sim-world/supervisors/GOAL-SUBAGENT-RELAY-BATON-PROOF.ts
+  - id: SUBAGENT-RELAY-storm
+    module: src/ux-sim/sim-world/supervisors/GOAL-SUBAGENT-RELAY-BATON-PROOF.ts
+  - id: SUBAGENT-RELAY-corrupt
+    module: src/ux-sim/sim-world/supervisors/GOAL-SUBAGENT-RELAY-BATON-PROOF.ts
+  - id: SUBAGENT-RELAY-park-failure
+    module: src/ux-sim/sim-world/supervisors/GOAL-SUBAGENT-RELAY-BATON-PROOF.ts
+  - id: SUBAGENT-RELAY-concurrent
+    module: src/ux-sim/sim-world/supervisors/GOAL-SUBAGENT-RELAY-BATON-PROOF.ts

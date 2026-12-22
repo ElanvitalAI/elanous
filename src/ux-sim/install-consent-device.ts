@@ -39,7 +39,13 @@ export async function runInstallConsentSimulation(): Promise<InstallConsentSimul
         verifyArgs = result.stdout.trim().split('\n');
         return result;
       }
-      if (args[0] === '--version') return { status: 0, stdout: '0.3.5 abcdef0123456789\n', stderr: '' };
+      const versionLine = `0.3.5 ${'a'.repeat(40)}`;
+      if (args[0] === '--version') return { status: 0, stdout: versionLine, stderr: '' };
+      if (command === 'bun' && args[0]?.endsWith('/nexus-first-run.ts') && args[1] === '--binary'
+        && args[3] === '--expected-version' && args[4] === '0.3.5') {
+        return { status: 0, stdout: JSON.stringify({ ok: true, versionLine, health: 200, healthOk: true, app: 200,
+          testUniverse: true, pid: 12345, ownPidStopped: true, forcedKill: false, exitCode: 0 }), stderr: '' };
+      }
       if (args[0] === 'memory' && args[1] === 'search') return { status: 0, stdout: `${args[2]}\n`, stderr: '' };
       if (args[0] === 'logs') return { status: 0, stdout: `${JSON.stringify({ ts_ms: Date.now() })}\n`, stderr: '' };
       if (args[0] === 'nexus' && args[1] === '--status') return { status: 0, stdout: 'status not running\n', stderr: '' };

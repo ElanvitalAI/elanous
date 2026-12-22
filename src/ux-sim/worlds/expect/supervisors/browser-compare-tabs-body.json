@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/BROWSER-COMPARE-TABS-BODY": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Body-only prices and table cells reach the chat. Mask before clipping and cancel on a failed tab."
+    }
+  }
+}

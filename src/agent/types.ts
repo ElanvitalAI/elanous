@@ -71,7 +71,10 @@ export interface AgentDefinition {
 /** Runtime state of one spawned agent. Registry owns the authoritative
  *  copy; callers may hold references but should not mutate fields
  *  other than by going through registry methods. */
+export interface AnsweredBrain { readonly provider: string; readonly model: string | null }
+
 export interface AgentTask {
+  checkpointReceipt?: import('./checkpoint.js').CheckpointReceipt;
   id: string;
   /** Optional identity links for managed non-LLM jobs hosted by the registry. */
   runId?: string;
@@ -101,6 +104,10 @@ export interface AgentTask {
   toolCallCount?: number;
   /** AGENT-STEER — corrections sent to this task (AgentSend · /agent). Shown as «✉ n corrections». */
   corrections?: number;
+  /** The brains that answered this task's completed steps, each once. The brain asked for is not evidence of who answered. */
+  answeredBy?: AnsweredBrain[];
+  /** A step of this task outlived its stop: the session cannot be resumed and its folder takes no more work. */
+  stillRunning?: boolean;
   /** Final assistant text once the run completes. */
   result?: string;
   /** Error message when state === 'error'. */
@@ -187,6 +194,17 @@ export type AgentStage = 'queued' | 'thinking' | 'tool' | 'aborted' | 'done' | '
 /** Options accepted by registry.spawn(). Everything optional so tests
  *  can pass just `{ definition, prompt }` and rely on defaults. */
 export interface AgentSpawnOpts {
+  /** The host checks what this subagent delivers: its body walks the code graph (SUBAGENT-CODE-BODY-ARG). */
+  delivery?: import('./graph-body.js').SubagentDelivery;
+  /** Durable recovery key for an exclusively leased Git-root cwd. Reuse after fencing
+   * the old run; transfer its checkpoint directory to resume on another host. */
+  checkpointId?: string;
+  /** Recovery host interfaces: L3 owns workspace transfer and terminal completion. */
+  recovery?: import('./recovery.js').RecoveryPorts;
+  /** Trusted host activity observer; never a model-controlled argument. */
+  onActivity?: () => void;
+  /** Full edit/test/repair loop; GREEN is required before harvest. */
+  heavyMake?: import('./heavy-make.js').HeavyMakeRequest;
   /** Reuse a pending queue ticket when admission starts its worker. */
   queuedTaskId?: string;
   definition: AgentDefinition;
@@ -203,7 +221,11 @@ export interface AgentSpawnOpts {
    *  definition.tools before calling the provider; dispatch goes
    *  through the supplied `dispatchTool` handler. */
   tools?: LLMToolSpec[];
-  dispatchTool?: (name: string, args: Record<string, unknown>) => Promise<unknown>;
+  dispatchTool?: (name: string, args: Record<string, unknown>, signal?: AbortSignal) => Promise<unknown>;
+  /** A host-owned capability catalog must not gain implicit tools. */
+  exactToolCatalog?: boolean;
+  /** Refuse before tool-name repair, without failing the agent turn. */
+  refuseToolCall?: (name: string) => string | undefined;
   /** When set, prepended (with a blank line) to definition.systemPrompt
    *  so multiple agents sharing a parent context hit the same cache
    *  prefix. Typical use: the dashboard/plugin's pre-rendered system

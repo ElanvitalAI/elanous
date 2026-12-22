@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-BROWSER-RECIPE-SHARE-BUCKET-PROOF": {
+      "expect": "green",
+      "reason": "Same recipe snapshot in three independently authorized buckets.",
+      "greenSince": "2026-12-21 BROWSER-RECIPE-SHARE-BUCKET"
+    },
+    "supervisors/BROWSER-RECIPE-BUCKET-DENIED": {
+      "expect": "green",
+      "reason": "Reader and outsider actions are rejected at the authenticated HTTP entry.",
+      "greenSince": "2026-12-21 BROWSER-RECIPE-SHARE-BUCKET"
+    },
+    "supervisors/BROWSER-RECIPE-BUCKET-REVOKED": {
+      "expect": "green",
+      "reason": "Revocation removes access immediately; a stale share cannot overwrite a copy.",
+      "greenSince": "2026-12-21 BROWSER-RECIPE-SHARE-BUCKET"
+    }
+  }
+}

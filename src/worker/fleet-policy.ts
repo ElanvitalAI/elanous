@@ -1,3 +1,4 @@
+import { bodyManifest, lightestBody } from './body-picker.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
@@ -164,12 +165,7 @@ export function refusalLine(policy: WorkerFleetPolicy, key: string, vars: Readon
 export function pickByCost(policy: WorkerFleetPolicy, candidates: readonly string[]): { target: string; reason: string } | null {
   const onLadder = policy.ladder.filter((id) => candidates.includes(id));
   if (onLadder.length === 0) return null;
-  let best = onLadder[0]!;
-  for (const id of onLadder.slice(1)) {
-    const a = policy.drivers[best]!.cost.rssMb;
-    const b = policy.drivers[id]!.cost.rssMb;
-    if (a !== null && b !== null && b < a) best = id;
-  }
+  const best = lightestBody(bodyManifest(policy, []).filter(row => candidates.includes(row.body)))!.body;
   const rss = policy.drivers[best]!.cost.rssMb;
   return { target: best, reason: `ladder pick ${best} of [${onLadder.join(' · ')}] (rss ${rss === null ? 'unmeasured' : `${rss}MB`})` };
 }

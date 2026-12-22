@@ -1,0 +1,17 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: BODY-END-HARVEST-ONCE
+    module: src/ux-sim/sim-world/fleet/body-end-harvest.ts
+  - id: BODY-END-HARVEST-SILENT-HOST
+    module: src/ux-sim/sim-world/fleet/body-end-harvest.ts
+  - id: BODY-END-BUDGET-FAIRNESS
+    module: src/ux-sim/sim-world/fleet/body-end-harvest.ts
+  - id: BODY-END-ALL-PLACED
+    module: src/ux-sim/sim-world/fleet/body-end-harvest.ts
+  - id: BODY-END-RECEIPT-LATE
+    module: src/ux-sim/sim-world/fleet/body-end-harvest.ts
+  - id: BODY-END-ONCE-INTERRUPTED
+    module: src/ux-sim/sim-world/fleet/body-end-harvest.ts
+  - id: BODY-END-CHECKPOINT-TO-HARVEST
+    module: src/ux-sim/sim-world/fleet/body-end-harvest.ts

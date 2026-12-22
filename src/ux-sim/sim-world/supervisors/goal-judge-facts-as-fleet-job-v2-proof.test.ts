@@ -65,7 +65,7 @@ test('GOAL-JUDGE-FACTS-AS-FLEET-JOB-V2-PROOF: 100 cached PRs, 10 changes, 3 bodi
           if (++arrived === dispatch.launched.length) release();
           await barrier; active--;
           return new Map([[input.pr, { head: input.head, files: ['src/example.ts'], body: '', title: 'Measured on body' }]]);
-        }, { paths: () => [], ownChange: () => '', delta: () => null });
+        }, { head: () => null, paths: () => [], ownChange: () => '', delta: () => null });
         const outcome = runPrFactsJob(job, () => ({ kind: 'ran', commit: input.build, host: job.host!, ms: 0, rc: 0, stderr: Buffer.from(''),
           stdout: Buffer.from([PR_FACTS_BEGIN, JSON.stringify({ inputFp: makeInputFp(input), reasons: ['Body measured facts'],
             result: { ownChangeOk: true, ownScenes: [], diffScenes: [], signing } }), PR_FACTS_END, ''].join('\n')) }));

@@ -115,7 +115,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       await pane.agentAction('open', { spaceMember: 'buyer', url: 'https://login.example/' });
       // OP decision 12-19 (contract stop line: real OS input only behind RTCU-NATIVE-SCREEN-LEDGER): a desktop whose host
       // gave no OS hand replays DOM steps to the end, stops at the first screen step for a person and writes no screen row.
-      const domOnly = await invoke({ ...recipe, steps: [{ layer: 'dom', target: { 'data-el': 'attach' } }] });
+      const domOnly = await invoke({ ...recipe, name: 'dom-only', steps: [{ layer: 'dom', target: { 'data-el': 'attach' } }] });
       assert.equal(domOnly.outcome, 'done');
       assert.equal(domOnly.evidence?.card, 'dom 1 · screen 0');
       dialog = false;
@@ -174,12 +174,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       assert.deepEqual(ledger.rows().slice(before).map(r => [r.line, r.result]), [['choose-file', 'pending'], ['choose-file', 'done']]);
       ctx.recorder.event('recipe.dom-replay', { runId, calls: [...calls], captures });
 
-      const fallback = await invoke({ ...recipe, steps: [{ layer: 'dom', target: { 'data-el': 'absent' } }] });
+      const fallback = await invoke({ ...recipe, name: 'missing-control', steps: [{ layer: 'dom', target: { 'data-el': 'absent' } }] });
       assert.equal(fallback.evidence?.card, 'dom 0 · screen 1');
       assert.deepEqual(fallback.evidence?.events, [{ runId: 'upload', type: 'dom-missing', index: 0 }]);
       assert.equal(ledger.rows().at(-1)?.reason, 'dom-missing');
       credential = true;
-      const refused = await invoke({ ...recipe, steps: [{ layer: 'screen', target: 'login' }] });
+      const refused = await invoke({ ...recipe, name: 'credential-refusal', steps: [{ layer: 'screen', target: 'login' }] });
       assert.equal(refused.outcome, 'needs-human');
       assert.equal(refused.evidence?.stopReason, 'vault');
       assert.deepEqual(calls, ['[data-el="attach"]', 'choose-file', '[data-el="send"]', 'absent']);
@@ -191,7 +191,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       device = undefined;
       const rowsBefore = ledger.rows();
       const capturesBefore = captures;
-      const withdrawn = await invoke({ ...recipe, steps: [{ layer: 'screen', target: 'choose-file' }] });
+      const withdrawn = await invoke({ ...recipe, name: 'withdrawn-hand', steps: [{ layer: 'screen', target: 'choose-file' }] });
       assert.equal(withdrawn.outcome, 'needs-human');
       assert.equal(withdrawn.evidence?.stopReason, 'blocked');
       assert.equal(captures, capturesBefore);

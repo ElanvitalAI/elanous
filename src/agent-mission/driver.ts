@@ -1,3 +1,6 @@
+import { bodyCostPolicy } from '../resource-ledger/body-cost.js';
+import { bodyCostRecorder } from '../resource-ledger/body-cost-recorder.js';
+import { scratchBodyGib, treeBodyUsage } from '../resource-ledger/body-usage.js';
 // ── elanous → codex PTY RFC mission driver ──
 //
 // ROADMAP-elanous-is-all-pty-unified-autonomy §1 3차(역전): 엘라누스가 codex 를 PTY 로 인보크해
@@ -41,6 +44,7 @@ import { handoffMission, waitForHumanLogin, type HandoffOperations } from './han
 import { dispatchOpenPullRequest } from '../tool-runtime/git-pr-runtime.js';
 import { runClaudeHeadless } from './claude-headless.js';
 import { runCodexExec } from './codex-exec.js';
+import { codexEffortArgs, codexMissionEffort, codexMissionModel } from './mission-model.js';
 import type { WorkerEvent, WorkerState } from '../worker/contract.js';
 import {
   classifyMissionPtyScreenState,
@@ -164,6 +168,7 @@ import { resolveMissionCommand, type MissionCommandDeps, codexBackend, claudeBac
 
 /** Test seams for the mission boundary; production defaults remain the registry and worktree implementations. */
 export interface AgentMissionDeps extends MissionCommandDeps {
+  observeBodyCost?: (pid: number | undefined) => void;
   /** Host filesystem root for a foreign PTY workdir in a simulated universe. */
   filesystemRoot?: (workdir: string) => string;
   startPty?: (opts: StartOpts) => PtyHandle;
@@ -183,6 +188,8 @@ export interface AgentMissionDeps extends MissionCommandDeps {
   runClaudeStatus?: Parameters<typeof checkClaudeSubscription>[0]['runCli'];
   runClaudeHeadless?: typeof runClaudeHeadless;
   runCodexExec?: typeof runCodexExec;
+  /** The model a codex child must run (default: the policy's, `codexMissionModel`). */
+  codexModel?: typeof codexMissionModel;
   checkEvidence?: typeof checkEvidence;
   commitWorktree?: typeof commitWorktree;
   pushWorktree?: (worktree: string, branch: string) => void;
@@ -1050,6 +1057,11 @@ async function runMissionWithRegistry(spec: AgentMissionSpec, deps: AgentMission
   };
   emitContext('task-claimed', 'claimed');
   const missionWorkerId = deps.workerId ?? resultRunId;
+  const bodyKind = (spec.agent ?? (spec.chain?.[0] && spec.chain[0] !== 'elanous' ? resolveBackend(spec.chain[0]) : resolveDefaultBackend())).name;
+  const meter = bodyCostPolicy().fallback[bodyKind] ? bodyCostRecorder({ id: `${missionWorkerId}-${startedAt}`, kind: bodyKind,
+    verb: 'mission', platform: process.platform, brain: bodyKind, hostClass: process.arch, coverage: 'process-tree' }) : undefined;
+  deps = { ...deps, observeBodyCost: pid => { if (pid) { const usage = treeBodyUsage(pid); if (usage) meter?.observe(usage); } } };
+
   const registryBridge = contextOwner && deps.workerRegistry
     ? createMissionWorkerRegistrySink(deps.workerRegistry, {
       workerId: missionWorkerId,
@@ -1201,6 +1213,8 @@ async function runMissionWithRegistry(spec: AgentMissionSpec, deps: AgentMission
   }
   return result;
   } finally {
+    try { meter?.observe({ gib: null, cpuSeconds: null, scratchGib: scratchBodyGib(result?.worktree ?? workdir) }); meter?.end(result?.ok ? 'completed' : 'failed'); }
+    catch (error) { debug.log('body-cost', 'append-failed', { kind: bodyKind, error: String(error) }); }
     if (result?.reason === 'aborted') {
       try { debug.log('agent-mission', 'result', { runId: resultRunId, ok: false, reason: 'aborted', rounds: result.rounds, committed: false }); }
       catch { /* a result receipt must not mask the cancellation result */ }
@@ -1315,7 +1329,13 @@ async function runAgentMissionBody(spec: AgentMissionSpec, deps: AgentMissionDep
   else {
     if (!deps.handoffWorktree) recordMissionWorktreeProvenance(wt.path, buildMissionWorktreeProvenance(spec.branch!), recordWorktreeProvenance);
     debug.log('agent-mission', 'worktree', { path: wt.path, branch: wt.branch, base: wt.base });
+    // The GC ledger is bookkeeping: a registration failure is logged and never fails the mission itself.
+    if (!deps.createWorktree) {
+      try { (await import('../worker/capsule-workspace-store.js')).registerWorkspace(wt.path, repoRoot, 'mission-pad'); }
+      catch (error) { debug.log('agent-mission', 'workspace-register-failed', { path: wt.path, error: String(error) }); }
+    }
   }
+  const ownFolder = spec.workdir ? undefined : wt.path;            // a named workdir is the caller's folder
   const spawnParams = { ...resolveBackendSpawn(backend, process.env, wt.path), cmd: command };
   const env = spawnParams.env;
   const baselineTsc = spec.evidence.kind === 'tsc' ? (deps.initialTsc ?? collectTscDiagnostics(wt.path)) : null;
@@ -1353,7 +1373,8 @@ async function runAgentMissionBody(spec: AgentMissionSpec, deps: AgentMissionDep
     if (deps.isMissionAborted?.()) throw new Error('MISSION_ABORTED');
     type SessionRunResult = {
       ok: boolean; reason: string; exitCode: number | null; sessionId: string | null; numTurns: number | null;
-      toolEvents?: number; malformedLines?: number; durationMs?: number | null; subtype?: string | null;
+      toolEvents?: number; malformedLines?: number; durationMs?: number | null; subtype?: string | null; answeredModel?: string;
+      heldMs?: number; endReason?: string;
     };
     // CAPSULE-RUN-TO-COMPLETION (대표 12-03 22:5x) — the claude CLI's own turn cap is the policy's headless_max_turns, not the
     // controller's round count (16 cut a ~40-tool-call cell). A run that still ends on the cap (subtype error_max_turns)
@@ -1361,9 +1382,11 @@ async function runAgentMissionBody(spec: AgentMissionSpec, deps: AgentMissionDep
     const capability = loadWorkerCapabilityPolicy().mission;
     // an explicit caller maxRounds still reaches the CLI as its turn cap (the caller chose it); otherwise the policy value.
     const headlessMaxTurns = spec.maxRounds ?? capability.headlessMaxTurns;
+    // No model named = the CLI's own default, which may be a far dearer one (12-22): codex always gets the policy's.
+    const codexModel = backend.name === 'codex' ? (deps.codexModel ?? codexMissionModel)(env.ELANOUS_CODEX_ACCOUNT) : undefined;
     const firstRun: Promise<SessionRunResult> = backend.name === 'claude'
-      ? (deps.runClaudeHeadless ?? runClaudeHeadless)({ cwd: wt.path, prompt, env: envLiteral(env), maxTurns: headlessMaxTurns, onSpawn: deps.onHeadlessStarted })
-      : (deps.runCodexExec ?? runCodexExec)({ cwd: wt.path, prompt, env: envLiteral(env), onSpawn: deps.onHeadlessStarted });
+      ? (deps.runClaudeHeadless ?? runClaudeHeadless)({ cwd: wt.path, ownFolder, prompt, env: envLiteral(env), maxTurns: headlessMaxTurns, onSpawn: deps.onHeadlessStarted })
+      : (deps.runCodexExec ?? runCodexExec)({ cwd: wt.path, ownFolder, prompt, model: codexModel, effort: codexMissionEffort(codexModel), env: envLiteral(env), onSpawn: deps.onHeadlessStarted });
     let result: SessionRunResult = await (deps.awaitMission ? deps.awaitMission(firstRun) : firstRun);
     let headlessContinues = 0;
     while (backend.name === 'claude' && !result.ok && result.subtype === 'error_max_turns' && result.sessionId
@@ -1372,7 +1395,7 @@ async function runAgentMissionBody(spec: AgentMissionSpec, deps: AgentMissionDep
       const priorTurns = result.numTurns ?? 0;
       const resumeId = result.sessionId;
       debug.log('agent-mission', 'headless-continue', { backend: backend.name, attempt: headlessContinues, cap: capability.headlessContinueCap, sessionId: resumeId, numTurns: priorTurns });
-      const again: Promise<SessionRunResult> = (deps.runClaudeHeadless ?? runClaudeHeadless)({ cwd: wt.path, prompt: HEADLESS_CONTINUE_PROMPT, resumeSessionId: resumeId, env: envLiteral(env), maxTurns: headlessMaxTurns, onSpawn: deps.onHeadlessStarted });
+      const again: Promise<SessionRunResult> = (deps.runClaudeHeadless ?? runClaudeHeadless)({ cwd: wt.path, ownFolder, prompt: HEADLESS_CONTINUE_PROMPT, resumeSessionId: resumeId, env: envLiteral(env), maxTurns: headlessMaxTurns, onSpawn: deps.onHeadlessStarted });
       const next = await (deps.awaitMission ? deps.awaitMission(again) : again);
       result = { ...next, sessionId: next.sessionId ?? resumeId, numTurns: priorTurns + (next.numTurns ?? 0) };
     }
@@ -1392,8 +1415,8 @@ async function runAgentMissionBody(spec: AgentMissionSpec, deps: AgentMissionDep
       } else {
         debug.log('agent-mission', 'session-resume-start', { backend: backend.name, resumeSessionId: sessionId });
         const followRun: Promise<SessionRunResult> = backend.name === 'claude'
-          ? (deps.runClaudeHeadless ?? runClaudeHeadless)({ cwd: wt.path, prompt: spec.followUp, resumeSessionId: sessionId, env: envLiteral(env), maxTurns: headlessMaxTurns, onSpawn: deps.onHeadlessStarted })
-          : (deps.runCodexExec ?? runCodexExec)({ cwd: wt.path, prompt: spec.followUp, resumeSessionId: sessionId, env: envLiteral(env), onSpawn: deps.onHeadlessStarted });
+          ? (deps.runClaudeHeadless ?? runClaudeHeadless)({ cwd: wt.path, ownFolder, prompt: spec.followUp, resumeSessionId: sessionId, env: envLiteral(env), maxTurns: headlessMaxTurns, onSpawn: deps.onHeadlessStarted })
+          : (deps.runCodexExec ?? runCodexExec)({ cwd: wt.path, ownFolder, prompt: spec.followUp, model: codexModel, effort: codexMissionEffort(codexModel), resumeSessionId: sessionId, env: envLiteral(env), onSpawn: deps.onHeadlessStarted });
         const resumed: SessionRunResult = await (deps.awaitMission ? deps.awaitMission(followRun) : followRun);
         debug.log('agent-mission', 'session-resume-result', {
           backend: backend.name, ok: resumed.ok, reason: resumed.reason, expectedSessionId: sessionId,
@@ -1411,6 +1434,8 @@ async function runAgentMissionBody(spec: AgentMissionSpec, deps: AgentMissionDep
     debug.log('agent-mission', 'headless-result', {
       ok: result.ok, reason: result.reason, exitCode: result.exitCode,
       sessionId: result.sessionId, numTurns: result.numTurns, malformedLines: result.malformedLines,
+      heldMs: result.heldMs, endReason: result.endReason,
+      ...(backend.name === 'codex' ? { asked: codexModel ?? null, answered: result.answeredModel ?? null } : {}),
       ...(backend.name === 'claude' ? { toolEvents: result.toolEvents, durationMs: result.durationMs } : {}),
     });
     if (!result.ok) return {
@@ -1457,12 +1482,15 @@ async function runAgentMissionBody(spec: AgentMissionSpec, deps: AgentMissionDep
   const claudeChild = backend.name === 'claude'
     ? prepareClaudeChildSpawn(spawnParams, { backendName: backend.name, depth: readNestedElanousDepth(process.env), allowNestedElanous: spec.nestedElanousAllow === true || getUserConfig().harness?.nestedElanous === 'allow' })
     : undefined;
+  // The interactive codex body names the policy's model too (its session is not measured here).
+  const ptyModel = backend.name === 'codex' ? (deps.codexModel ?? codexMissionModel)(env.ELANOUS_CODEX_ACCOUNT) : undefined;
+  const childArgs = claudeChild?.args ?? (ptyModel ? ['-m', ptyModel, ...codexEffortArgs(codexMissionEffort(ptyModel)), ...spawnParams.args] : spawnParams.args);
   // ⭐run-identity — runId was resolved before either headless or PTY spawn.
-  debug.log('agent-mission', 'spawn', { agent: backend.name, cmd: `${spawnParams.cmd} ${(claudeChild?.args ?? spawnParams.args).join(' ')}`, scrubbed: backend.scrubEnv ?? [], nestedEnvRemovedCount: spawnParams.nestedEnvRemovedCount, runId });
+  debug.log('agent-mission', 'spawn', { agent: backend.name, cmd: `${spawnParams.cmd} ${childArgs.join(' ')}`, scrubbed: backend.scrubEnv ?? [], nestedEnvRemovedCount: spawnParams.nestedEnvRemovedCount, runId });
   // PTY 정체성 — kind(=backend)·nickname(goto 로 나중 접근)·accessMode='auto'(헤드리스 자율·brain 이 write 소유).
   const ptyOpts = buildAgentMissionPtySpawnOptions({
     backend,
-    spawn: { cmd: spawnParams.cmd, args: claudeChild?.args ?? spawnParams.args, env, unsetEnv: spawnParams.unsetEnv },
+    spawn: { cmd: spawnParams.cmd, args: childArgs, env, unsetEnv: spawnParams.unsetEnv },
     workdir: wt.path,
     nickname: spec.nickname ?? spec.branch ?? backend.name,
   });
@@ -1903,7 +1931,7 @@ async function runAgentMissionBody(spec: AgentMissionSpec, deps: AgentMissionDep
   //   봐야 프레임이 흐른다. getChannelBus() 를 두 번 부르지 말고 지역 캐시로 구조적 보장.
   const bus = getChannelBus();
   const observeStep = makeMissionObserveStep({
-    capture,
+    capture: label => { deps.observeBodyCost?.(h.pid); return capture(label); },
     renderPng: () => h.renderScreenPng(),
     bus,
     ident: { ptyId: h.id, instance: resolveInstanceName(), runId },

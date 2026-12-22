@@ -11,7 +11,7 @@ export interface LiveRepairOwnerInput {
   /** The land repo checkout the fleet batch runs from. */
   readonly repoCwd: string;
   readonly slug: string | null;
-  /** The PR-own diff identity of a head (the identity door) · null = unmeasured. */
+  /** The patch id of a head's own change (the `odi` of its receipt rows) · null = unmeasured. */
   readonly ownDiffId: (head: string) => string | null;
   readonly post?: (to: string, text: string, correlationId: string) => void;
   /** TRAIN-MANAGER-REVIEW-FAIL-REPAIR-LEVER ④: the PR's reviews (the review index) — the re-review verdict of a pushed repair head. */
@@ -112,9 +112,8 @@ export function liveRepairOwnerPorts(i: LiveRepairOwnerInput): RepairOwnerPorts 
       const { putReceiptRow } = require('../kit/receipt/index.js') as typeof import('../kit/receipt/index.js');
       const { loadReceiptLedgerShape, receiptLedgerPath } = require('../kit/receipt/ledger-policy.js') as typeof import('../kit/receipt/ledger-policy.js');
       const mine = rowsOf(row.pr);
-      // the PR-own diff identity of the head (the identity door) · else the one its own receipt rows already carry
-      // REVIEW-REJECT-OWNER-IDEMPOTENT (12-15: 0 repair rows in 6 h — the identity door's key is not a 40-hex odi under the lines-equal
-      // policy, and `??` never fell back): a key that is no odi is skipped for the PR's own receipt rows' odi of this head
+      // The head's own patch id, else the one its receipt rows carry. Neither = no card and no launch. A head checked outside the product
+      // has no receipt row, so the measured id is what lets it be repaired (REPAIR-CARD-WITHOUT-RECEIPT).
       const door = (() => { try { return i.ownDiffId(row.head); } catch { return null; } })();
       const odi = (door && /^[a-f0-9]{40}$/u.test(door) ? door : null)
         ?? mine.filter(r => sameHead(r.head, row.head) && typeof r.odi === 'string' && /^[a-f0-9]{40}$/u.test(r.odi)).map(r => String(r.odi)).at(-1) ?? null;

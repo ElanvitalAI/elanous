@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "enterprise/SUBAGENT-FLEET-SPOT-HOST": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Spot hosts advertise subagent capacity, execute subagent fleet goals, drain and requeue on preemption without attempt burn, and refuse when deps are missing."
+    }
+  }
+}

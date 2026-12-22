@@ -14,12 +14,17 @@ export const claudeProbePath = (stateRoot: string): string => join(stateRoot, 'r
 export interface ClaudeIdentity { readonly email: string; readonly orgId: string }
 type IdentifiedFuel = FuelSample & { readonly identity: ClaudeIdentity };
 
+function claudeCommand(): string {
+  const { bodyCommand, loadBodyLoginPolicy } = require('../body-login/index.js') as typeof import('../body-login/index.js');
+  return bodyCommand(loadBodyLoginPolicy().bodies.claude);
+}
+
 /** Ask the CLI, not the directory name. Never expose its raw output. */
 export function claudeIdentity(home: string, isDefault: boolean): ClaudeIdentity | null {
   try {
     const env = { ...process.env };
     if (isDefault) delete env.CLAUDE_CONFIG_DIR; else env.CLAUDE_CONFIG_DIR = home;
-    const r = spawnSync('claude', ['auth', 'status', '--json'], { encoding: 'utf8', timeout: 10_000, env });
+    const r = spawnSync(claudeCommand(), ['auth', 'status', '--json'], { encoding: 'utf8', timeout: 10_000, env });
     if (r.status !== 0) return null;
     const d = JSON.parse(r.stdout);
     if (d.loggedIn !== true || typeof d.email !== 'string' || !d.email.trim() || typeof d.orgId !== 'string' || !d.orgId.trim()) return null;
@@ -72,14 +77,45 @@ function writeFuel(path: string, d: Record<string, FuelSample>): void {
   try { mkdirSync(dirname(path), { recursive: true }); const tmp = `${path}.${process.pid}.tmp`; writeFileSync(tmp, `${JSON.stringify(d)}\n`); renameSync(tmp, path); } catch { /* fail-open: the next decision re-probes */ }
 }
 
+/** Write this reading's accounts into the shared file, under a lock and onto what is there now (a probe takes seconds; others measure
+ *  meanwhile). null = drop the sample this reading found to be another login's — only while it is still that sample. */
+export function saveFuel(path: string, before: Readonly<Record<string, FuelSample>>, own: ReadonlyMap<string, FuelSample | null>): void {
+  try {
+    const { acquireLockSync } = require('../../storage/file-lock.js') as typeof import('../../storage/file-lock.js');
+    mkdirSync(dirname(path), { recursive: true });
+    const release = acquireLockSync(`${path}.lock`);
+    try {
+      const now: Record<string, FuelSample> = readFuel(path);
+      for (const [account, sample] of own) {
+        if (sample) { if (!now[account] || now[account].at <= sample.at) now[account] = sample; }
+        else if (JSON.stringify(now[account]) === JSON.stringify(before[account])) delete now[account];
+      }
+      writeFuel(path, now);
+    } finally { release(); }
+  } catch { /* not saved: the sample still serves this decision, the next probe writes again */ }
+}
+
+function loginFull(home: string, isDefault: boolean, now: number): boolean {
+  try {
+    /* eslint-disable @typescript-eslint/no-require-imports */
+    const { claudeLoginId } = require('../brain-door/claude-logins.js') as typeof import('../brain-door/claude-logins.js');
+    const { readLlmUsageSnapshot } = require('../../statusline/sources/llm-usage.js') as typeof import('../../statusline/sources/llm-usage.js');
+    /* eslint-enable @typescript-eslint/no-require-imports */
+    const login = claudeLoginId({ home, isDefault });
+    const l = readLlmUsageSnapshot()?.logins?.find(x => x.login === login);
+    return l?.fullSinceMs !== undefined && !l.windows.some(w => w.usedPercent >= 100 && w.resetsAt !== null && w.resetsAt <= now);
+  } catch { return false; }
+}
 /** One cheap subscription call on the account's home; its stream-json `rate_limit_event` line → a sample (null = none seen). */
 export function probeClaudeFuel(account: string, home: string, isDefault: boolean, model: string, now = Date.now()): FuelSample | null {
   // A test run never spends a subscription call: no sample (the account reads as unmeasured).
   if (process.env.NODE_ENV === 'test') return null;
+  // An account measured full may answer on paid extra credits: no turn until its window resets (BRAIN-HOLD-REAL-ACCOUNT).
+  if (loginFull(home, isDefault, now)) return null;
   const { resolveBackendSpawn, claudeBackend } = require('../../agent-mission/backends.js') as typeof import('../../agent-mission/backends.js');
   const { env } = resolveBackendSpawn(claudeBackend, process.env);
   if (isDefault) delete env.CLAUDE_CONFIG_DIR;
-  const r = spawnSync('claude', ['-p', '--model', model, '--output-format', 'stream-json', '--verbose', 'reply with: ok'], {
+  const r = spawnSync(claudeCommand(), ['-p', '--model', model, '--output-format', 'stream-json', '--verbose', 'reply with: ok'], {
     encoding: 'utf8', timeout: 90_000, env: { ...env, NODE_ENV: process.env.NODE_ENV, ...(isDefault ? {} : { CLAUDE_CONFIG_DIR: home }) },
   });
   for (const line of (r.stdout ?? '').split('\n')) {
@@ -147,8 +183,9 @@ export function reviewLogins(deps: ClaudeSignalDeps, hands: ClaudeHandsPolicy) {
 /** The Claude pool states, probing a stale logged-in account once (sample cache under the state root). */
 export function liveClaudeAccounts(deps: ClaudeSignalDeps, policy: ReviewMixPolicy, hands: ClaudeHandsPolicy, now: number, logins = reviewLogins(deps, hands)): ClaudeAccountState[] {
   const path = claudeFuelPath(deps.stateRoot);
-  const cache = readFuel(path);
-  let dirty = false;
+  const before = readFuel(path);
+  const cache = { ...before };
+  const changed = new Set<string>();
   const probePath = claudeProbePath(deps.stateRoot);
   const probes = readProbes(probePath);
   const seen = new Map<string, string>();
@@ -158,7 +195,9 @@ export function liveClaudeAccounts(deps: ClaudeSignalDeps, policy: ReviewMixPoli
     if (key && !duplicateOf) seen.set(key, account);
     let sample: IdentifiedFuel | null = cache[account] ?? null;
     if (sample && !matchesLogin(sample, account, identity)) {
-      delete cache[account]; dirty = true; sample = null;
+      // Only another login makes the sample wrong. A login that could not be read leaves the shared file to the readers that can.
+      if (key) { delete cache[account]; changed.add(account); }
+      sample = null;
     }
     const probeKey = key ? `${account}:${createHash('sha256').update(key).digest('hex')}` : account;
     const maxAgeMs = policy.claudePool.probeMaxAgeMin * 60_000;
@@ -171,8 +210,8 @@ export function liveClaudeAccounts(deps: ClaudeSignalDeps, policy: ReviewMixPoli
       const fresh = (deps.probe ?? probeClaudeFuel)(account, home, isDefault, policy.claudePool.probeModel, now);
       const after = (deps.identity ?? claudeIdentity)(home, isDefault);
       const verified = validIdentity(after) && identityKey(after) === key;
-      if (!verified) { identityLost = true; sample = null; delete cache[account]; dirty = true; }
-      if (fresh && verified && fresh.account === account) { sample = { ...fresh, identity }; cache[account] = sample; dirty = true; }
+      if (!verified) { identityLost = true; sample = null; if (validIdentity(after)) { delete cache[account]; changed.add(account); } }
+      if (fresh && verified && fresh.account === account) { sample = { ...fresh, identity }; cache[account] = sample; changed.add(account); }
       // REVIEW-ROUTE-HONORS-MIX ②: the brain door's quota hold on THIS account stays until a success on it — no Claude review runs
       // while held, so none comes (12-14 → 12-18 self-perpetuating). A fresh sample of this account with room is that success.
       if (fresh && verified && !claudeParticipation(hands, fresh, now).stopped && fuelReleasesHold(fresh, account, hands.fuel.stopAt, now, hands.fuel.fiveHourHold)) {
@@ -193,6 +232,6 @@ export function liveClaudeAccounts(deps: ClaudeSignalDeps, policy: ReviewMixPoli
     const curveHold = stopped ? `seven_day curve ×${Number(factor.toFixed(3))} — skipped` : undefined;
     return { account, home, loggedIn, sample: duplicateOf ? null : sample, unavailableReason: duplicateOf ? `same account as ${duplicateOf}` : identityLost ? 'account identity unavailable — unmeasured' : curveHold, resetHint: hands.accounts[account]?.resetHint ?? null };
   });
-  if (dirty) writeFuel(path, cache);
+  if (changed.size) saveFuel(path, before, new Map([...changed].map(a => [a, cache[a] ?? null])));
   return out;
 }

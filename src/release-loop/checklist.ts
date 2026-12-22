@@ -1387,7 +1387,20 @@ function recordCellFacts(v: string, ids: readonly string[], patch: { status?: Ch
   }
 }
 
-function setItemsGuarded(v: string, ids: string[], originalPatch: Parameters<typeof setItem>[2], by: string, expected?: Pick<ChecklistItem, 'title' | 'status' | 'evidence'> & Partial<Pick<ChecklistItem, 'doneCriterion' | 'contract' | 'doneProof' | 'body'>>, signature = false): Checklist {
+/** Only the inbox merge observer may complete its generated repair. Keep general contract writes judge-only. */
+export function completeRecoveryRepair(version: string, failureId: string, pr: number, contract: GoalContract): void {
+  if (!Number.isSafeInteger(pr) || pr <= 0) throw Error('Invalid recovery PR');
+  const id = 'FU-RECOVERY-' + failureId;
+  const item = listChecklist(version).items.find(i => i.id === id);
+  if (!item || !isDeepStrictEqual(item.contract, contract)) throw Error('Missing recovery contract for ' + id);
+  if (item.status === 'done') return;
+  const receipt = 'PR merged #' + pr;
+  const evidence = item.evidence?.split('\n').includes(receipt) ? item.evidence
+    : item.evidence ? item.evidence + '\n' + receipt : receipt;
+  setItemsGuarded(version, [id], { status: 'done', evidence }, 'RECOVERY', item, 'recovery-land');
+}
+
+function setItemsGuarded(v: string, ids: string[], originalPatch: Parameters<typeof setItem>[2], by: string, expected?: Pick<ChecklistItem, 'title' | 'status' | 'evidence'> & Partial<Pick<ChecklistItem, 'doneCriterion' | 'contract' | 'doneProof' | 'body'>>, signature: boolean | 'recovery-land' = false): Checklist {
   // CHECKLIST-PROOF-AMEND: a proof or contract amendment names who and why on its history rows.
   const amendReason = originalPatch.reason?.trim() || undefined;
   if (!ids.length || new Set(ids).size !== ids.length) throw new CliUserError('칸 id 는 하나 이상, 중복 없이 지정한다');
@@ -1432,7 +1445,8 @@ function setItemsGuarded(v: string, ids: string[], originalPatch: Parameters<typ
       const amendsSignedProof = patch.status === undefined && (item.status === 'green' || item.status === 'done') &&
         (patch.contract ? !!amendReason : patch.doneProof !== undefined);
       if (((patch.status === 'green' || patch.status === 'done') || (patch.status === undefined && patch.contract && (item.status === 'green' || item.status === 'done') && !amendsSignedProof)) && (item.contract || patch.contract) && !id.startsWith('LAND-REPAIR-') &&
-          !(signature && patch.status === 'green' && patch.contract === undefined && by === 'JUDGE-BUTLER' && expected && Object.hasOwn(expected, 'contract') && Object.hasOwn(expected, 'doneProof') && Object.hasOwn(expected, 'doneCriterion')))
+          signature !== 'recovery-land' &&
+          !(signature === true && patch.status === 'green' && patch.contract === undefined && by === 'JUDGE-BUTLER' && expected && Object.hasOwn(expected, 'contract') && Object.hasOwn(expected, 'doneProof') && Object.hasOwn(expected, 'doneCriterion')))
         throw new CliUserError('Contract cell green = judge-butler signature; use the judge door');
       if (patch.status !== undefined && !['green', 'yellow', 'red', 'done'].includes(patch.status)) throw new CliUserError(`잘못된 상태: ${patch.status}`);
       if (patch.disposition !== undefined && !['move', 'known-issue', 'block'].includes(patch.disposition)) throw new CliUserError(`잘못된 처분: ${patch.disposition}`);

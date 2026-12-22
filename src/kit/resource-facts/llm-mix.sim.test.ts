@@ -319,7 +319,7 @@ describe('subscription participation curve', () => {
     expect(usageCurveFactor(shipped, 'unlisted', 95)).toBe(1);
   });
 
-  test('multiplies state, preserves cap, best account, unknown and prepaid behavior', () => {
+  test('multiplies state, preserves cap, tightest window, unknown and prepaid behavior', () => {
     const even = row(payer, 72);
     expect(even).toMatchObject({ state: 'even', factor: 0.16 });
     expect(even.why).toContain('curve ×0.16 @72%');
@@ -331,7 +331,7 @@ describe('subscription participation curve', () => {
     expect(row(grok.payer, 75).factor).toBe(0.1);
     expect(row(grok.payer, 80)).toMatchObject({ state: 'at_cap', factor: 0 });
     expect(row(codex.payer, 80)).toMatchObject({ state: 'at_cap', curveFactor: 0.5, factor: 0 });
-    expect(payerFactors([even, { ...row(payer, 65), id: payer + ':other' }], shipped, null)[payer]).toBe(0.6);
+    expect(payerFactors([even, { ...row(payer, 65), id: payer + ':other' }], shipped, null)[payer]).toBe(0.16);   // Claude rows are windows of one login (plan_windows): the tightest decides
     const id = payer + ':sample';
     const daily = paceRowsWithBudgets([{ provider: payer, account: 'sample', usedPercent: 85, spentTodayUsd: 85, status: 'ok' }],
       { [id]: null }, shipped, T0, T0, { [id]: { dailyCreditBudget: 100 } })[0]!;

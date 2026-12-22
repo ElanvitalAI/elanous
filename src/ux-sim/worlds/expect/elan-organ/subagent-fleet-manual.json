@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/GOAL-SUBAGENT-FLEET-MANUAL-PROOF": {
+      "expect": "green",
+      "reason": "The linked ladder manual passes actual CLI help and host argument lint.",
+      "greenSince": "2026-12-21"
+    },
+    "elan-organ/SUBAGENT-FLEET-MANUAL-CLI-DRIFT": {
+      "expect": "green",
+      "reason": "L2: synthetic removed flag makes the documentation check RED with unknown-flag.",
+      "greenSince": "2026-12-21"
+    },
+    "elan-organ/SUBAGENT-FLEET-MANUAL-LITERAL-HOST": {
+      "expect": "green",
+      "reason": "L2: synthetic literal endpoint makes host lint RED.",
+      "greenSince": "2026-12-21"
+    },
+    "elan-organ/SUBAGENT-FLEET-MANUAL-MISSING-HOSTS": {
+      "expect": "green",
+      "reason": "A dispatch without the required worker list must fail the doc check.",
+      "greenSince": "2026-12-22"
+    },
+    "elan-organ/SUBAGENT-FLEET-MANUAL-MIXED-HOSTS": {
+      "expect": "green",
+      "reason": "A quoted variable cannot hide a literal endpoint in the same argument.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

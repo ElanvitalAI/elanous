@@ -92,9 +92,9 @@ test('a healthy observation resets the outage deadline', async () => {
 }, 60000);
 
 test('C3 regular install rc 78 survives unlock-fail on the fire row', async () => {
-  const s = scene();
+  const s = scene(0, false);
   s.land(0);
   await s.tick(119, { regular: true });
   expect(s.results).toEqual([78]);
-  expect(s.fires()[0]?.error).toContain('install: rail run: LandingDecisionRefusal: missing landing decision');
+  expect(s.fires()[0]?.error).toContain('install: rail run: LandingDecisionRefusal: no GREEN main check');
 }, 60000);

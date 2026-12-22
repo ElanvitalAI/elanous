@@ -9,6 +9,7 @@ import { holds, parsePredicate, type KpiRead } from './verify.js';
 
 // ── knob rows ───────────────────────────────────────────────────────────────────────────────────────────────────────────
 export interface StageReading {
+  readonly work?: { finished: number; running: number; outsideCause?: string };
   readonly demand: number;
   readonly hostRoom: number | null;
   readonly capRoom: number | null;
@@ -107,15 +108,25 @@ export function sweepKnobs(ledger: readonly KnobRow[], now: Date, read: KpiRead,
     const reading = verifyStage?.(r);
     if (reading === null) continue; // unavailable: leave applied for retry and preserve the reverted tail
     const measured = reading ? { ...r, reading } : r;
+    if (reading?.work?.outsideCause) {
+      out.push({ ...measured, status: 'kept', at, why: `outside cause: ${reading.work.outsideCause}` }); continue;
+    }
     if (reading) {
       const why = !(reading.demand > 0) || (p.knob.stageMinValidDemand !== undefined && reading.demand < p.knob.stageMinValidDemand)
         ? 'unmeasured-no-demand'
-        : reading.hostRoom !== null && reading.capRoom !== null && reading.hostRoom > reading.capRoom ? 'cap-bound' : null;
+        : !reading.work && reading.hostRoom !== null && reading.capRoom !== null && reading.hostRoom > reading.capRoom ? 'cap-bound' : null;
       // A kept closure also breaks the reverted tail, including on a TTL re-test.
       if (why) { out.push({ ...measured, status: 'kept', at, why }); continue; }
     }
     const pred = parsePredicate(r.revert_if)!;
-    const noEffect = holds(pred, kpi => reading && kpi.endsWith('.queue') ? reading.demand : read(kpi));
+    const work = reading?.work;
+    // Stage queue depth is not a throughput metric without measured net inflow. Legacy queue rows wait for a baseline.
+    if (verifyStage && !work && pred.kpi.endsWith('.queue')) continue;
+    if (work && r.reading?.work === undefined) {
+      out.push({ ...measured, status: 'kept', at, why: 'unmeasured baseline: retry with throughput' }); continue;
+    }
+    const noEffect = work ? work.finished + work.running - r.reading!.work!.running <= 0
+      : holds(pred, kpi => read(kpi));
     if (noEffect === false) { out.push({ ...measured, status: 'kept', at, why: `revert_if false at verify_at: ${r.revert_if}` }); continue; }
     out.push({ ...measured, status: 'reverted', at, why: noEffect === null ? `${pred.kpi} unmeasured at verify_at (unknown is no effect)` : `no effect: ${r.revert_if}` });
     reverts.push({ elan: r.elan, knob: r.knob, to: r.from });

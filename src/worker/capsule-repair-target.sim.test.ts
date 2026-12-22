@@ -119,6 +119,7 @@ test('R6 real driver (graph engine): uses the merged checkout · --base <merged 
         if (args[0] === 'worktree' && args[1] === 'remove') { rmSync(args.at(-1)!, { recursive: true, force: true }); return ''; }
         // the live layout (12-04 gcp4): self implement parents its checkout under the harness worktree root, not next to the capsule
         if (args[0] === 'worktree' && args[1] === 'list') return `worktree ${repo}\nHEAD ${HEAD0}\n\nworktree /home/u/.elanous/worktrees/capsule-1a2b/${basename(cwd)}.worktrees/self-impl-repair-r6\nHEAD ${HEAD1}\n`;
+        if (args[0] === 'rev-parse' && args[1] === '--git-common-dir') return repo;
         if (args[0] === 'rev-parse') return `${cwd.includes('.worktrees') ? HEAD1 : HEAD0}\n`;
         if (args[0] === 'merge-base') return '';
         if (args[0] === 'push') { pushes.push(`${basename(cwd)} ${args.slice(1).join(' ')}`); remote = args[3]!.split(':')[0]!; return ''; }
@@ -139,14 +140,14 @@ test('R6 real driver (graph engine): uses the merged checkout · --base <merged 
       rssBytes: () => null,
       prExists: () => true,
       openDraftPr: () => { throw new Error('a repair never opens a PR'); },
-      prHead: (pr) => (pr === 40568 ? { branch: T.branch, head: HEAD0, state: 'OPEN', crossRepository: false } : null),
+      prHead: (pr) => (pr === 40568 ? { base: HEAD0, branch: T.branch, head: HEAD0, state: 'OPEN', crossRepository: false } : null),
     };
     const d = createChildHarnessFleetDriver(host, { afterDone: null });
     const policy = loadWorkerFleetPolicy().drivers['child-harness']!;
     const s = await d.spawn({ goal: 'LAND-REPAIR-40568 — repair the PR named by this cell', owner: 'sim', params: { repo, repairPr: 40568, goalId: 'LAND-REPAIR-40568' } }, policy, () => {});
     const clean = await d.cleanup!(s.ref, policy);
     const e = d.end(s.ref)!;
-    expect(fetched).toEqual([`+refs/heads/${T.branch}:refs/remotes/origin/${T.branch}`]);
+    expect(fetched).toEqual([]); // Warm pinned commits need no moving-ref fetch.
     expect(added).toBe(HEAD0);
     const i = argvSeen.indexOf('self');
     expect(argvSeen.slice(i, i + 6)).toEqual(['self', 'implement', '--no-open-pr', '--json', '--base', HEAD1]);

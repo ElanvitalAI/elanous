@@ -1,0 +1,60 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CHILD-HARNESS-7VERBS-WATCH": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Live capsule entry validates the verb receipt contract; malformed child ledgers block handoff."
+    },
+    "supervisors/CHILD-HARNESS-7VERBS-RESEARCH": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Live capsule entry validates the verb receipt contract; malformed child ledgers block handoff."
+    },
+    "supervisors/CHILD-HARNESS-7VERBS-DECIDE": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Live capsule entry validates the verb receipt contract; malformed child ledgers block handoff."
+    },
+    "supervisors/CHILD-HARNESS-7VERBS-REMEMBER": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Live capsule entry validates the verb receipt contract; malformed child ledgers block handoff."
+    },
+    "supervisors/CHILD-HARNESS-7VERBS-MAKE": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Live capsule entry validates the verb receipt contract; malformed child ledgers block handoff."
+    },
+    "supervisors/CHILD-HARNESS-7VERBS-VERIFY": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Live capsule entry validates the verb receipt contract; malformed child ledgers block handoff."
+    },
+    "supervisors/CHILD-HARNESS-7VERBS-EXECUTE": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Live capsule entry validates the verb receipt contract; malformed child ledgers block handoff."
+    },
+    "supervisors/CHILD-HARNESS-7VERBS-MISSING-EVIDENCE": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Live capsule entry validates the verb receipt contract; malformed child ledgers block handoff."
+    },
+    "supervisors/CHILD-HARNESS-7VERBS-MISSING-UNDO": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Live capsule entry validates the verb receipt contract; malformed child ledgers block handoff."
+    },
+    "supervisors/CHILD-HARNESS-7VERBS-STALE-RUN": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Live capsule entry validates the verb receipt contract; malformed child ledgers block handoff."
+    },
+    "supervisors/GOAL-CHILD-HARNESS-7VERBS-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Live capsule entry validates the verb receipt contract; malformed child ledgers block handoff."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-RTCU-SKYDIVE-UMBRELLA-0424-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21 RTCU-SKYDIVE-UMBRELLA-0424",
+      "reason": "C1/U1: shipped umbrella navigation resolves; E1: synthetic map removal, broken cell link and removed entry are rejected. E2-E7: process lifecycle n/a for documentation. This is not native-device proof."
+    }
+  }
+}

@@ -49,11 +49,13 @@ describe('subscription windows from the vendor CLI', () => {
       weekLeft: r.subscription.status === 'available' ? r.subscription.remainingPercent : null,
     }));
     expect(view).toEqual([
-      { provider: 'claude', account: 'all models', used: 12, weekLeft: 62 },
+      // the Claude row means its week (its caps and curve are weekly) · the session stays in the observations
+      { provider: 'claude', account: 'all models', used: 38, weekLeft: 62 },
       { provider: 'agy', account: 'Gemini Models', used: 5, weekLeft: 60 },
       { provider: 'agy', account: 'Claude and GPT models', used: 0, weekLeft: null },
     ]);
     expect(report.accountCounts.agy).toBe(2);
+    expect(JSON.stringify(report.rows.find((r) => r.provider === 'claude')!.quotaObservations)).toContain('five_hour');
   });
 
   test('no CLI → no rows (0 rows ≠ 0% used); a failing CLI → one error row', async () => {

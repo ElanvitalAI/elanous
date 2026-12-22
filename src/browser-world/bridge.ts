@@ -202,13 +202,13 @@ export class WorldBridge {
   }
 
   /** A plain browser action (open · click · type · snapshot · screenshot · navigate · …) → one receipt. */
-  recordAction(a: { action: string; url: string; title: string; input?: string; ok: boolean; code?: string; result: string; ms: number; shotPng?: string; cursor?: CursorStatus; card?: string; run?: string; actorId?: string }): StepReceipt {
+  recordAction(a: { action: string; url: string; title: string; input?: string; ok: boolean; code?: string; result: string; ms: number; shotPng?: string; cursorPoint?: { x: number; y: number }; cursor?: CursorStatus; card?: string; run?: string; actorId?: string }): StepReceipt {
     const kind = a.action === 'snapshot' || a.action === 'screenshot' || a.action === 'tabs' || a.action === 'state' ? 'read' : 'act';
     return this.ledger.record({
       surface: this.o.surface, kind, action: a.action, url: a.url, title: a.title, input: a.input ?? '',
       ...(a.actorId && a.run ? { actorId: a.actorId, run: a.run } : {}),
       status: a.card ? 'waiting' : a.ok ? 'ok' : a.code === 'refused' || a.code === 'not-shared' || a.code === 'human-space' ? 'refused' : 'failed',
-      result: a.result, ...(a.cursor ? { cursor: a.cursor } : {}), ...(a.card ? { card: a.card } : {}), ...(a.code ? { code: a.code } : {}), ms: a.ms, ...(a.shotPng ? { shotPng: a.shotPng } : {}),
+      result: a.result, cursorPoint: a.cursorPoint, ...(a.cursor ? { cursor: a.cursor } : {}), ...(a.card ? { card: a.card } : {}), ...(a.code ? { code: a.code } : {}), ms: a.ms, ...(a.shotPng ? { shotPng: a.shotPng } : {}),
     });
   }
 

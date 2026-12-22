@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-COEVO-DAILY-PROMO-VIDEO-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A verified publication retains a private MP4 pending AV review."
+    },
+    "supervisors/GOAL-COEVO-DAILY-PROMO-VIDEO-PROOF-RETRY": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A repeated publication leaves exactly one private video."
+    },
+    "supervisors/GOAL-COEVO-DAILY-PROMO-VIDEO-PROOF-BAD-RENDER": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A truncated rerender cannot destroy the previous film."
+    }
+  }
+}

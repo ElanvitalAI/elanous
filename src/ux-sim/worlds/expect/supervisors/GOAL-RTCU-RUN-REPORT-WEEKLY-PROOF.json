@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-RTCU-RUN-REPORT-WEEKLY-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22 RTCU-RUN-REPORT-WEEKLY",
+      "reason": "Include the cost of unsuccessful attempts and count only explicit help requests."
+    },
+    "supervisors/RTCU-RUN-REPORT-WEEKLY-EMPTY": {
+      "expect": "green",
+      "greenSince": "2026-12-22 RTCU-RUN-REPORT-WEEKLY",
+      "reason": "Keep a zero row when both adjacent weeks have runs but the requested week is empty."
+    },
+    "supervisors/RTCU-RUN-REPORT-WEEKLY-PARTIAL": {
+      "expect": "green",
+      "greenSince": "2026-12-22 RTCU-RUN-REPORT-WEEKLY",
+      "reason": "Count missing usage separately and exclude legacy undated attempts."
+    }
+  }
+}

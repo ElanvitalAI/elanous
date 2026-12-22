@@ -19,13 +19,17 @@ const fakeHome = join(root, 'home');
 mkdirSync(fakeHome, { recursive: true });
 // Bun caches HOME at startup: the fake home is the os.homedir spy (#38331 · src/cli/fleet-screen-cli.test.ts idiom).
 const homeSpy = spyOn(os, 'homedir').mockReturnValue(fakeHome);
-const SAVED_ENV_NAMES = ['ELANOUS_STATE_DIR', 'ELANOUS_SESSION_ROOT', 'CODEX_HOME', 'COORD_ID', 'ELANOUS_HARNESS_SPACE',
+// An inherited seat or delegated worker skips research even when the test runs from a neutral cwd.
+// An inherited ELS socket also adds ElsControl and SideShell only to Next TUI.
+const SEAT_ENV = ['COORD_ID', 'ELANOUS_TRACK', 'ELANOUS_SEAT', 'ELANOUS_ELS_PANE', 'ELANOUS_ELS_PARENT_PANE',
+  'ELANOUS_ELS_SOCKET'] as const;
+const SAVED_ENV_NAMES = ['ELANOUS_STATE_DIR', 'ELANOUS_SESSION_ROOT', 'CODEX_HOME', ...SEAT_ENV, 'ELANOUS_HARNESS_SPACE',
   'ELANOUS_HARNESS_SPACE_ID', 'ELANOUS_NEXT_TUI_BG_STATUS', 'ELANOUS_NEXT_TUI_STREAM', 'ELANOUS_NEXT_TUI_SELF_HEALTH'] as const;
 const savedEnv = new Map<string, string | undefined>(SAVED_ENV_NAMES.map(name => [name, process.env[name]]));
 process.env.ELANOUS_STATE_DIR = join(root, 'state');
 process.env.ELANOUS_SESSION_ROOT = join(root, 'sessions');
 process.env.CODEX_HOME = join(root, 'codex-home');
-for (const name of ['COORD_ID', 'ELANOUS_HARNESS_SPACE', 'ELANOUS_HARNESS_SPACE_ID', 'ELANOUS_NEXT_TUI_BG_STATUS',
+for (const name of [...SEAT_ENV, 'ELANOUS_HARNESS_SPACE', 'ELANOUS_HARNESS_SPACE_ID', 'ELANOUS_NEXT_TUI_BG_STATUS',
   'ELANOUS_NEXT_TUI_STREAM', 'ELANOUS_NEXT_TUI_SELF_HEALTH'] as const) delete process.env[name];
 // runTurn arms the goal loop on a cwd seat (`…/seats/<X>/…`); run from a neutral directory so the host checkout path
 // cannot turn the demo question into a seat goal-loop turn.
@@ -320,8 +324,10 @@ describe('Next TUI exclusions keep the old path (no coreTurn flag, no added WebS
     expect(plain.coreTurn).toBeUndefined();
     expect(plain.onResearchPlanSettled).toBeUndefined();
     expect(plain.utteranceSurface).toBe('tui');
-    // The plain pool is the Next TUI pool without the added WebSearch — nothing added, nothing dropped.
-    expect(toolNames(plain)).toEqual(toolNames(nextTuiTurn).filter(name => name !== 'WebSearch'));
+    // Only Next TUI registers Orchestrate and adds configured WebSearch.
+    expect(toolNames(nextTuiTurn)).toContain('Orchestrate');
+    expect(toolNames(plain)).not.toContain('Orchestrate');
+    expect(toolNames(plain)).toEqual(toolNames(nextTuiTurn).filter(name => name !== 'WebSearch' && name !== 'Orchestrate'));
     expect(toolNames(plain)).not.toContain('WebSearch');
     expect(routeRecords).toEqual([]);
     expect(omitted).toEqual([]);

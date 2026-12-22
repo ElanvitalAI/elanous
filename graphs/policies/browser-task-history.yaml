@@ -1,0 +1,2 @@
+# Device-local task recall result cap; clamped to 1..100 on read.
+recall_limit: 20

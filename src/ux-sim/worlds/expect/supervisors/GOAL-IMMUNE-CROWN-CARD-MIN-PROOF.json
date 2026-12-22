@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-IMMUNE-CROWN-CARD-MIN-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22 IMMUNE-CROWN-CARD-MIN",
+      "cell": "IMMUNE-CROWN-CARD-MIN",
+      "reason": "Two recovered incidents, one closure per sweep, zero cards."
+    },
+    "supervisors/IMMUNE-CROWN-CARD-MIN-RETRY": {
+      "expect": "green",
+      "greenSince": "2026-12-22 IMMUNE-CROWN-CARD-MIN",
+      "cell": "IMMUNE-CROWN-CARD-MIN",
+      "reason": "Refused cards are not retried after verified recovery."
+    },
+    "supervisors/IMMUNE-CROWN-CARD-MIN-RELAPSE": {
+      "expect": "green",
+      "greenSince": "2026-12-22 IMMUNE-CROWN-CARD-MIN",
+      "cell": "IMMUNE-CROWN-CARD-MIN",
+      "reason": "A deferred breach escalates once if recovery lapses."
+    }
+  }
+}

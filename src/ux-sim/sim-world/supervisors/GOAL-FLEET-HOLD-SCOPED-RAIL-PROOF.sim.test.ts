@@ -18,7 +18,7 @@ function world() {
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root,{ recursive: true, force: true }); });
 const sha = 'f'.repeat(40);
 
-test('two installs leave a third host dispatchable, even under the final writer lock', async () => {
+test('dispatch remains open on both installing hosts under the final writer lock', async () => {
   const root = world(), id = 'SIM-READY';
   const r = rig(join(root,'loops','fleet'),id,() => false);
   r.hosts = ['sim-a','sim-b','sim-c'];
@@ -27,8 +27,8 @@ test('two installs leave a third host dispatchable, even under the final writer 
   writeFileSync(join(d.dir,'ledger.json'), JSON.stringify(l));
   fenceRailInstall(root,'rail',sha,1);
   await installingHost(root,'rail','sim-a.local',() => installingHost(root,'rail','sim-b',async () => {
-    expect(launchIfOpen(root,() => { throw Error('escaped'); },'sim-a',true)).toBe(false);
-    expect(nodePlace(d).host).toBe('sim-c');
+    expect(launchIfOpen(root,() => {},'sim-a',true)).toBe(true);
+    expect(nodePlace(d).host).toBe('sim-a');
     expect(JSON.parse(readFileSync(join(d.dir,'events.jsonl'),'utf8').trim().split('\n').at(-1)!)).toMatchObject({placed:1});
   }));
   expect(launchIfOpen(root,() => {},'sim-b')).toBe(true);
@@ -46,7 +46,7 @@ test('HQ probe PR infrastructure failure reaches RECOVERY and retries elsewhere,
   expect(failures(root).map(r => r.line)).toEqual([expect.stringContaining('pr/open-failed')]);
 },60000);
 
-test('every idle tick explains the hold, WATCH fires once past 20m, only regression prevents timeout', () => {
+test('regression gates landing while the fleet places work and reports room', () => {
   const root = world(), sent: string[] = [], db = canaryLedger(root);
   const r = rig(join(root,'loops','fleet'),'SIM-WAIT',() => false,{ mail: key => !!sent.push(key) });
   r.hosts = ['sim-free'];
@@ -57,10 +57,11 @@ test('every idle tick explains the hold, WATCH fires once past 20m, only regress
     db.query("INSERT INTO results VALUES (?,'probe',?)").run(sha,JSON.stringify({reason:'verify/focused-red'}));
     for (const min of [0,20,21,22]) nodePlace(r.d(new Date(now+min*60000)));
     const events = readFileSync(join(r.dir,'events.jsonl'),'utf8').trim().split('\n').map(line => JSON.parse(line));
-    expect(events.filter(e => e.kind === 'place-tick').map(e => [e.placed,e.reason])).toEqual(Array(4).fill([0,'bulk-held']));
-    expect(sent).toEqual(['fleet-place-stall:' + now]);
+    expect(events.filter(e => e.kind === 'place-tick').map(e => [e.placed,e.reason])).toEqual([[1,'placed'], ...Array(3).fill([0,'room 0'])]);
+    expect(sent).toEqual([]);
+    expect(bulkHeld(root, true)).toBe(true);
     db.query('UPDATE results SET row=?').run(JSON.stringify({reason:'pr/open-failed'}));
-    expect(bulkHeld(root)).toBe(false);
+    expect(bulkHeld(root, true)).toBe(false);
     expect(db.query('SELECT installSha, reason FROM decisions').values()).toEqual([[sha,'Canary hold expired']]);
   } finally { db.close(); }
 });

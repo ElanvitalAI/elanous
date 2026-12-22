@@ -7,6 +7,7 @@ import raw from '../../graphs/policies/auth-device.yaml';
 export interface Recipe { command?: string[]; status: string[]; signed_in: string; unset: string[]; allowed_origins: string[]; code_pattern: string; code_selector: string; buttons: string[]; continue_buttons: string[] }
 export const devicePolicy = raw as { daily_attempt_cap: number; timeout_ms: number; poll_ms: number; output_limit: number; local_hosts: string[]; ssh_args: string[]; remote_path: string; challenge: string; providers: Record<string, Recipe> };
 const clamp = (n: number, lo: number, hi: number) => Number.isFinite(n) ? Math.min(hi, Math.max(lo, Math.floor(n))) : lo;
+export const deviceAttemptCap = () => clamp(devicePolicy.daily_attempt_cap, 1, 20);
 export const deviceTimeout = () => clamp(devicePolicy.timeout_ms, 1000, 600000);
 export const devicePoll = () => clamp(devicePolicy.poll_ms, 20, 5000);
 export type Result = 'signed-in' | 'refused' | 'handoff' | 'failed' | 'daily-cap' | 'busy' | 'unsupported';
@@ -48,7 +49,7 @@ export async function runDeviceAuth(provider: string, host: string, root: string
     let history = '';
     try { history = readFileSync(file, 'utf8'); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
     const attempts = history.split('\n').filter(Boolean).map(line => JSON.parse(line)).filter(r => r.day === day && r.provider === provider && r.result === 'started').length;
-    if (attempts >= clamp(devicePolicy.daily_attempt_cap, 1, 20)) return { result: result = 'daily-cap' };
+    if (attempts >= deviceAttemptCap()) return { result: result = 'daily-cap' };
     row('started'); // Durable reservation before spawning, including across browser instances.
     if (!recipe.command) return { result: result = 'unsupported' };
     cli = start(host, recipe.command, recipe.unset);

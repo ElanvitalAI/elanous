@@ -46,7 +46,7 @@ policies:
   brain_picks_max: 1                 # one prescription door per turn (the organ node runs it on the next walk)
   brain_outcomes_kept: 10            # pick outcomes shown to the next turn (done · no-effect · not-run)
   brain_no_effect_exclude_after: 2   # the same pick with no effect this many times leaves the table
-  # v2 perception ages (ELAN-V2 V5) — the organ tick wakes ≤ 10 min (wake.max_wait_min)
+  # v2 perception ages (ELAN-V2 V5) — the organ tick wakes ≤ 15 min (wake.max_wait_min)
   front_red_stage_dwell_min_max: 60
   orders_closed_ratio_min: 0.7
   manual_op_interventions_min: 0  # informational count
@@ -160,8 +160,9 @@ wake:
         parts:
           - { file: '{stateRoot}/release/features.sqlite' }
           - { file: '{stateRoot}/land-graph/ledger.jsonl' }
-      cooldown_min: 2
-      max_wait_min: 10
+      # TRIGGER-CADENCE-FITS (12-22): one run takes 6.5 min · 2/10 really ran every 51 min
+      cooldown_min: 15
+      max_wait_min: 15
       on_max_wait: fire
   failure: { goal_deadline_min: 30, max_attempts: 2, backoff_sec: [60] }
 body:
@@ -213,3 +214,7 @@ levels:
 # ACTOR-RESOLVE (src/kit/actor-resolve · graphs/policies/actor-resolve.yaml): what this elan can be recruited for.
 capabilities:
   - { verbs: [prescribe, dispatch, decompose], domains: [cells, organs, capsules], doors: [prescribe-front-red], kpis: [organ_contract_breaches, capsule_reassignments] }   # scale-dispatch out (TC-SCALE-DISPATCH-ORGAN)
+
+# Daily mission canary: own the failed/unmeasured sample and its repair handoff.
+supervises:
+  - { graph: elan-canary-mission }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/M5-CAPTAIN-HANDOFF-MIDRUN": {
+      "expect": "green",
+      "greenSince": "2026-12-22 SCENES-M5-A",
+      "reason": "Real organTick: one host-loss handoff; unknown/repeated observations and all-host loss."
+    }
+  }
+}

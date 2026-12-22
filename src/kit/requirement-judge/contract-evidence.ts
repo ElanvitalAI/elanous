@@ -1,8 +1,9 @@
 import { posix } from 'node:path';
 import { sceneImportsTarget } from '../principles-lint/core-edge-proof.js';
-import type { GoalContract } from '../goal-contract/index.js';
+import type { GoalContract, GoalProof } from '../goal-contract/index.js';
 import { proofKey, proofRows, sceneRef, type SettlementEvidence } from '../goal-contract/settled.js';
 import { assessSimEvidence, DEVICE_SCENE, deviceWorldRegistered, simWorldScenes, type SimEvidenceResult } from './sim-evidence.js';
+import { simWorldNames } from './sim-evidence-scenes.js';
 
 /** One E4 evidence-run line → its universe and command. `eln …` lines carry the label «증거 명령:»
  *  (JUDGE-EVIDENCE-ACCEPT-SIM-RUN); every older line says «명령:» — both read the same. */
@@ -21,6 +22,30 @@ function registeredSceneIn(ref: string, byWorld: SceneWorlds): boolean {
 /** Unary on purpose — it is passed to Array#filter (a second parameter would receive the index). */
 function registeredScene(ref: string): boolean {
   return registeredSceneIn(ref, simWorldScenes);
+}
+
+/** CONTRACT-SCENE-PLANNED-NAME (12-22: 311 landed cells waited for a scene that was on main under another name): the drafter writes a
+ *  planned scene as `supervisors/<cell>`, the PR ships it as `GOAL-<cell>-PROOF` or in the world it belongs to. A planned name
+ *  (`status: new` · not registered · named after this cell) is read as the ONE registered scene named after this cell; two or none
+ *  leave the row as written. Only the name is read differently: the scene still has to pass at the PR's head and exercise what the
+ *  PR changed. The device and the stored contract are not touched. */
+export function bindPlannedScenes(contract: GoalContract, cell: string, byWorld: SceneWorlds = simWorldScenes, worlds: readonly string[] = simWorldNames()): GoalContract {
+  const stem = (name: string) => name.replace(/^GOAL-/u, '').replace(/-PROOF$/u, ''), own = stem(cell);
+  const names = [own, `GOAL-${own}`, `${own}-PROOF`, `GOAL-${own}-PROOF`];
+  const shipped = (world: string) => [...new Set([world, ...worlds])].flatMap(w => names.filter(n => byWorld(w)?.has(n)).map(n => `${w}/${n}`));
+  const planned = new Map<string, string>();
+  for (const { proof } of proofRows(contract)) {
+    const [world, scene, extra] = proof.ref.split('/');
+    if (proof.kind !== 'sim' || proof.status !== 'new' || !world || !scene || extra !== undefined || stem(scene) !== own || registeredSceneIn(proof.ref, byWorld)) continue;
+    const hits = shipped(world);
+    if (hits.length === 1) planned.set(proof.ref, hits[0]!);
+  }
+  if (!planned.size) return contract;
+  const row = <T extends { proof: GoalProof }>(r: T): T => {
+    const ref = sceneRef(r.proof), to = ref && planned.get(ref);
+    return to ? { ...r, proof: { ...r.proof, ref: r.proof.ref.replace(ref!, to), planned: ref } } : r;
+  };
+  return { ...contract, core: contract.core.map(row), edges: contract.edges.map(row), ...(contract.universe ? { universe: contract.universe.map(row) } : {}) };
 }
 
 /** The parser-reserved row records device availability. Feature proofs still require their own receipts.
@@ -90,23 +115,27 @@ export function contractEvidence(
     }
   }
   return {
-    passedProofs, passedUniverseRows, ...(deviceRow ? { passedCoreRows: new Set([deviceRow.id]) } : {}), reviewCoreClear: input.reviewCoreClear, securityClear: input.securityClear,
+    passedProofs, passedUniverseRows, deviceRegistered: !!contract.sim && deviceWorldRegistered(contract.sim.device), ...(deviceRow ? { passedCoreRows: new Set([deviceRow.id]) } : {}), reviewCoreClear: input.reviewCoreClear, securityClear: input.securityClear,
     docsOnly: !!input.paths?.length && input.paths.every(path => posix.normalize(path).startsWith('docs/')),
   };
 }
 
 /** JUDGE-GREEN-ZERO-1209: the contract's sim proofs whose scene is not registered (planned «status: new» and never written) —
  *  no receipt can ever pass them, so the refusal names them as supply instead of a bare «Complete core». */
-export function contractUnregisteredScenes(contract: GoalContract, worlds: SceneWorlds = simWorldScenes): string[] {
-  return requiredSceneRefs(contract).filter(ref => !registeredSceneIn(ref, worlds));
+export function contractUnregisteredScenes(contract: GoalContract, worlds: SceneWorlds = simWorldScenes, cell?: string): string[] {
+  return requiredSceneRefs(cell ? bindPlannedScenes(contract, cell, worlds) : contract).filter(ref => !registeredSceneIn(ref, worlds));
 }
 
 /** JUDGE-REFUSAL-KEY-SCENE-REGISTRY: the judge-time registration state of the contract's scene proofs — the set of required refs
  *  not yet registered in the running build's sim world packs. A rail update that registers a scene changes this value for THAT
  *  cell only (the install commit is not keyed — JUDGE-DOOR-BLOCK-REPEAT), so a carried «계약 장면 미등록» refusal and its door
  *  re-open on the next tick instead of riding the 180-min ceiling. '' = no contract or every scene registered. */
-export function contractSceneRegistrationKey(contract: GoalContract | null | undefined, byWorld: SceneWorlds = simWorldScenes): string {
-  return contract ? requiredSceneRefs(contract).filter(ref => !registeredSceneIn(ref, byWorld)).sort().join(',') : '';
+export function contractSceneRegistrationKey(contract: GoalContract | null | undefined, byWorld: SceneWorlds = simWorldScenes, cell?: string): string {
+  if (!contract) return '';
+  const read = cell ? bindPlannedScenes(contract, cell, byWorld) : contract;
+  // what a planned name is read as is part of the key: `fleet/A` replaced by `ops/A` is another question for the judge
+  const bound = proofRows(read).flatMap(({ proof }) => proof.planned ? [`${proof.planned}=${sceneRef(proof)}`] : []);
+  return [...new Set([...contractUnregisteredScenes(read, byWorld), ...bound])].sort().join(',');
 }
 
 /** JUDGE-GREEN-ZERO-1209 ⊕ SECURITY-REVIEW-POST-LAND-ALIGN (대표 12-09 14:5x · #44674): the contract's security slot under the

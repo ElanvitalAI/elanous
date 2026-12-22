@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SPOT-RETIRE-KEEPS-WORK": {
+      "expect": "green",
+      "reason": "An overloaded HQ removes no spot, running or unsaved work is kept, and the registry changes with the termination.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

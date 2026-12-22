@@ -3,8 +3,9 @@ import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { parse } from 'yaml';
 import { join } from 'node:path';
+import { catalogRoute, routePayerKey } from '../../kit/resource-facts/llm-catalog';
 import { RelayAdmission } from './admission';
-import { loadRelayPolicy, parseHqRelayRef, parseRelayPolicy, relayBrainFor, relayRefOf, RELAY_OFF, type RelayPolicy } from './policy';
+import { liveRelayRef, loadRelayPolicy, parseHqRelayRef, parseRelayPolicy, relayBrainFor, relayRefOf, RELAY_OFF, type RelayPolicy } from './policy';
 import { readRelayUrl, relayPinFacts } from './serve-facts';
 import { startBrainRelay } from './serve';
 import { accountPinFor, relayPin } from '../../kit/fleet-conductor/graph-nodes';
@@ -34,6 +35,14 @@ describe('policy', () => {
     expect(r.errors.join(' | ')).toContain('m.yaml hq_relay.backends.claude.max_sessions');
     expect(r.errors.join(' | ')).toContain('«ghost» is not a declared backend');
     expect(r.errors.join(' | ')).toContain('hq_relay.queue_wait_sec');
+  });
+  test('RELAY-AGY-HYDROGEN: the agy relay backend thinks on the agy Gemini pool (hydrogen), not the Claude/GPT pool', () => {
+    const r = loadRelayPolicy(join(ROOT, 'graphs/policies/llm/mix.yaml'));
+    const agy = r.policy.backends.agy;
+    expect(agy?.payer).toBe(routePayerKey(catalogRoute(agy!.route))); // The backend burns its model's pool.
+    const ref = liveRelayRef(agy!);
+    expect(ref.provider).toBe('agy');
+    expect(ref.ref).toMatch(/^agy:gemini-4-hydrogen-/);
   });
   test('route → ref: an ACP route is <cli>:<model> · any other is the model id', () => {
     expect(relayRefOf({ provider: 'claude', channel: 'acp', modelId: 'opus' })).toBe('claude:opus');
@@ -97,7 +106,7 @@ describe('fleet pin (SPOT · acp-hq-relay)', () => {
   });
   test('relay up = hq:<backend> ⊕ URL ⊕ fallback model — no credential name in the env', () => {
     const acc = loadFleetConductorPolicy().placement.account;
-    const pin = accountPinFor(true, acc, pick, undefined, { url: 'http://100.64.0.9:7841', backend: 'claude', why: 'up' });
+    const pin = accountPinFor(true, acc, pick, { url: 'http://100.64.0.9:7841', backend: 'claude', why: 'up' });
     expect(pin.env).toEqual({ ELANOUS_LLM_PROVIDER: 'openrouter', ELANOUS_LLM_MODEL: 'hq:claude', ELANOUS_BRAIN_RELAY_URL: 'http://100.64.0.9:7841', ELANOUS_BRAIN_RELAY_FALLBACK_MODEL: 'vendor/sim-or-model' });
     expect(Object.keys(pin.env!).some(k => /TOKEN|KEY|AUTH|CODEX_HOME|CLAUDE_CONFIG/.test(k))).toBe(false);
     expect(pin.account).toBeNull();

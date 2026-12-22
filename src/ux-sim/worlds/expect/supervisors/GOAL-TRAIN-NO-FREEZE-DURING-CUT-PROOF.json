@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-TRAIN-NO-FREEZE-DURING-CUT-PROOF": {
+      "expect": "green",
+      "greenSince": "TRAIN-NO-FREEZE-DURING-CUT",
+      "reason": "Ordinary cars board and land during a pinned cut; policy-listed release cars await review, including cuts opening after boarding."
+    }
+  }
+}

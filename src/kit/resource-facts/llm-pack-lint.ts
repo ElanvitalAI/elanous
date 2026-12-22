@@ -6,6 +6,8 @@
 //                agy quota groups well formed · the four views parse · the runtime route agrees with dispatch.yaml
 //   useSteps / walkUse   the expanded chain of a use and the first step not out (sims · show)
 //   llmPolicyShowLines   the one table `eln llm policy show` prints (대표 report)
+import { agyGroupOf } from './llm-agy-group.js';
+export { agyGroupOf } from './llm-agy-group.js';
 import { createHash } from 'node:crypto';
 import { DEFAULT_LLM } from './defaults.js';
 import { planSubscriptionFallback, subscriptionFallbackOrderOf } from '../../llm/acp-llm/subscription-fallback.js';
@@ -59,14 +61,6 @@ const useRow = (p: LlmPackRaw, use: string, phase?: SubscriptionPhase): Obj => {
   return u;
 };
 const routeProviderToPayer: Readonly<Record<string, string>> = { codex: 'openai-codex' };
-
-/** The agy quota group a model bills (accounts.yaml agy.groups.<g>.models prefixes) — null = none. */
-export function agyGroupOf(p: LlmPackRaw, model: string): string | null {
-  const groups = isObj(p.accounts.agy) && isObj((p.accounts.agy as Obj).groups) ? (p.accounts.agy as Obj).groups as Obj : {};
-  const m = model.toLowerCase();
-  for (const [g, row] of Object.entries(groups)) if (isObj(row) && strs(row.models).some(pre => m.startsWith(pre.toLowerCase()))) return g;
-  return null;
-}
 
 /** An agy group is out when a window's used share (0–1) is at or over its stop_at. null = usable. */
 export function agyGroupBlocked(p: LlmPackRaw, group: string, used: Partial<Record<typeof AGY_WINDOWS[number], number>>): string | null {

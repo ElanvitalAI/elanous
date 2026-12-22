@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/FLEET-SUBAGENT-CAPSULE-DIRTY-SALVAGE": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "The real batch runs an AgentRegistry body and salvages uncommitted work to a draft PR."
+    },
+    "fleet/FLEET-SUBAGENT-CAPSULE-CONCURRENT-WRITERS": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "The real batch serializes overlapping writers while agents keep separate worktrees and artifacts."
+    },
+    "fleet/FLEET-SUBAGENT-CAPSULE-PARENT-LOSS": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "The conductor records subagent parent death as lost, measures zero output, and re-places each goal once."
+    },
+    "fleet/GOAL-FLEET-SUBAGENT-CAPSULE-PATH-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Worker isolation, dirty salvage, serialized writers, conductor dispatch, parent loss, leases, and yield are checked at their real entry points."
+    }
+  }
+}

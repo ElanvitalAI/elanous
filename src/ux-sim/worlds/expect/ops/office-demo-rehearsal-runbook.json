@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/OFFICE-DEMO-REHEARSAL-RUNBOOK": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Three-run virtual office scene 5 rehearsal receipts, failure reason table, busy carrier reschedule, and needs-human stop."
+    }
+  }
+}

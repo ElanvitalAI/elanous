@@ -392,7 +392,7 @@ test('synthetic remote delay reports countdown and always clears its timer on fa
     remoteUpdate: async () => { time = 30_000; tick(); time = 60_000; tick(); throw new Error('offline'); },
     progress: message => progress.push(message), sleep: async () => {}, now: () => time,
   });
-  expect(progress).toEqual(['Remote update requested: mbp · 1 seats awaiting confirmation', 'Remote mbp · 1 seats awaiting confirmation · 450s remaining', 'Remote mbp · 1 seats awaiting confirmation · 420s remaining'] /* RAIL-UPDATE-ALL-TIMEOUT: 480 s budget (was 31 min) */);
+  expect(progress).toEqual(['Remote update requested: mbp · 1 seats awaiting confirmation', 'Remote mbp · 1 seats awaiting confirmation · 120s remaining', 'Remote mbp · 1 seats awaiting confirmation · 90s remaining'] /* update-all.yaml remote_seat_timeout_ms: 150 s per seat */);
   expect(stopped).toBe(true);
   expect(result.ok).toBe(false);
 });

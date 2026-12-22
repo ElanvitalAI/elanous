@@ -76,7 +76,6 @@ for (const scenario of ['early-hint', 'early-stop', 'sheet', 'atelier', 'no-wind
         },
       } as never);
       hooks.onReady();
-      if (!capabilities.updateStartup) hooks.onFullPageLoad();
       let calls = 0;
       if (scenario === 'no-window' || scenario.startsWith('summary-')) {
         capabilities.updateSummary = async v => {

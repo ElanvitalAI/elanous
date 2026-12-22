@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-BUSY-CORES-NOT-LOAD-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22 BUSY-CORES-NOT-LOAD",
+      "reason": "With cpu_by_use on, a host is judged by the cores in use, disk waits included; the RAM line and every host without the switch or a fresh reading stay as before."
+    }
+  }
+}

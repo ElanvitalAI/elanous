@@ -13,7 +13,7 @@ import { REVIEW_BRAIN_ENV, placedReviewArgv, reviewBrainRequest, type PlacedRevi
 import { EX_TEMPFAIL, REVIEW_PLACED_ENV, livePlacementDeps, loadReviewPlacementPolicy, placementUnavailableResult,
   placeSelfReview, reviewResultsFromStdout, selfReviewOptionsOf, type PlacementRunDeps } from './review-placement.js';
 
-type Ports = PlacementRunDeps & { localHost: string };
+type Ports = PlacementRunDeps & { localHost: string; unavailable?: (reason: string) => void };
 type Timing = Parameters<typeof remoteSupervisorScript>[1];
 
 export function publishReview(root: string, host: string, pr: number, head: string, raw: Buffer) {
@@ -120,14 +120,22 @@ export async function dispatchReview(argv: string[], env: NodeJS.ProcessEnv, roo
     await ssh(host, `rm -rf "${job}"`, {});
     return result;
   };
+  let roomReason: string | undefined, failure: string | undefined;
+  const attempts = new Set<string>();
   const fleetHost = env.ELANOUS_REVIEW_FLEET_HOST;
   if (fleetHost) {
     const { fleetRoom } = await import('../kit/review-loop/fleet.js');
     const { liveRoom } = await import('../kit/gate-desk/live.js');
     const hosts = ports.hosts;
     policy = { ...policy, localSlots: {} };
-    ports = { ...ports, hosts: () => ({ localCap: 0, hosts: hosts().hosts.filter(h => h.host === fleetHost &&
-      fleetRoom(ports.now(), liveRoom('review', ports.now(), root)).includes(h.host)) }) };
+    ports = { ...ports, hosts: () => {
+      const candidate = hosts().hosts.find(h => h.host === fleetHost);
+      const now = ports.now();
+      const ready = candidate && fleetRoom(now, liveRoom('review', now, root)).includes(fleetHost);
+      roomReason = !candidate ? 'absent from placement candidates' : !ready ? 'no remaining fleet room' : undefined;
+      if (roomReason) ports.log('fleet-host-refused', { pr, host: fleetHost, why: roomReason });
+      return { localCap: 0, hosts: candidate && ready ? [candidate] : [] };
+    } };
   }
   const code = await placeSelfReview({ localHost: ports.localHost, env, policy, brain: selection.brain, loopBody,
     prArgs: [arg], reviewArgv: [arg, ...options], remoteArgv: argsFor,
@@ -136,11 +144,22 @@ export async function dispatchReview(argv: string[], env: NodeJS.ProcessEnv, roo
     runLocal: brain => local(['self', 'review', ...argsFor(brain)], { ...env, [REVIEW_PLACED_ENV]: '1',
       [REVIEW_BRAIN_ENV]: JSON.stringify(brain), ELANOUS_REVIEW_HOST: brain.pull?.host ?? ports.localHost,
       ELANOUS_REVIEW_OVERCAP_ALLOW: ports.overCapAllow()?.includes(pr) ? arg : '' }),
-  }, { ...ports, ssh, sleep: async ms => {
-    const left = remaining();
-    return left > 0 && await ports.sleep(Math.min(ms, left)) !== false && remaining() > 0;
-  } }) ?? EX_TEMPFAIL;
-  if (code === EX_TEMPFAIL) ports.out?.(Buffer.from(JSON.stringify(placementUnavailableResult(pr, undefined)) + '\n'));
+  }, { ...ports, ssh, fail: why => { failure = why; ports.fail?.(why); },
+    log(event, data) {
+      if (event === 'decision') attempts.add(String(data.reviewer) + '=' + String(data.kind));
+      if (event === 'body-infra') failure = String(data.why ?? data.outcome);
+      if (event === 'relay-retry-wait' || event === 'body-infra' || event === 'wait-expired') attempts.add(event);
+      ports.log(event, data);
+    }, sleep: async ms => {
+      const left = remaining();
+      return left > 0 && await ports.sleep(Math.min(ms, left)) !== false && remaining() > 0;
+    } }) ?? EX_TEMPFAIL;
+  if (code === EX_TEMPFAIL) {
+    const reason = [fleetHost, roomReason, failure].filter(Boolean).join(' · ');
+    // The inbox gets placement stages only. Detailed provider diagnostics stay in the run log.
+    ports.unavailable?.([fleetHost, roomReason, ...attempts].filter(Boolean).join(' · '));
+    ports.out?.(Buffer.from(JSON.stringify(placementUnavailableResult(pr, reason)) + '\n'));
+  }
   return code;
 }
 
@@ -148,8 +167,11 @@ if (import.meta.main) {
   const root = effectiveInstanceRoot();
   const args = process.argv.slice(2);
   let code = EX_TEMPFAIL;
+  let refusal = 'review body setup failed';
   try {
-    code = await dispatchReview(args, process.env, root, livePlacementDeps(root, { loopRoute: 'review' }), (argv, env) => new Promise((resolve, reject) => {
+    code = await dispatchReview(args, process.env, root, {
+      ...livePlacementDeps(root, { loopRoute: 'review' }), unavailable: reason => { refusal = reason; },
+    }, (argv, env) => new Promise((resolve, reject) => {
       const child = spawnElanous(argv, { env, stdio: 'inherit' });
       const stop = () => child.kill('SIGTERM');
       process.once('SIGTERM', stop);
@@ -162,7 +184,7 @@ if (import.meta.main) {
   }
   if (code === EX_TEMPFAIL && process.env.ELANOUS_REVIEW_FLEET_HOST) {
     const { recoverFleet } = await import('../kit/review-loop/fleet.js');
-    await recoverFleet(root, Date.now(), 'review', 'PR ' + args[2] + ' exhausted remote placement and mix fallback');
+    await recoverFleet(root, Date.now(), 'review', 'PR ' + args[2] + ' placement unavailable: ' + refusal);
   }
   process.exitCode = code;
 }

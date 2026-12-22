@@ -1,0 +1,9 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-CRED-RENEW-FAIL-HUMAN-CARD-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-CRED-RENEW-FAIL-HUMAN-CARD-PROOF.ts
+  - id: GOAL-CRED-RENEW-FAIL-HUMAN-CARD-PROOF-timeout
+    module: src/ux-sim/sim-world/supervisors/GOAL-CRED-RENEW-FAIL-HUMAN-CARD-PROOF.ts
+  - id: GOAL-CRED-RENEW-FAIL-HUMAN-CARD-PROOF-delivery-retry
+    module: src/ux-sim/sim-world/supervisors/GOAL-CRED-RENEW-FAIL-HUMAN-CARD-PROOF.ts

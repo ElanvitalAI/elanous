@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-RTCU-LOGIN-WINDOW-VAULT-HANDOFF-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22 RTCU-LOGIN-WINDOW-VAULT-HANDOFF",
+      "reason": "A titled login window routes typing to the bound vault exactly once."
+    },
+    "supervisors/GOAL-RTCU-LOGIN-WINDOW-VAULT-HANDOFF-PROOF-UNBOUND": {
+      "expect": "green",
+      "greenSince": "2026-12-22 RTCU-LOGIN-WINDOW-VAULT-HANDOFF",
+      "reason": "Missing vault binding stops input."
+    },
+    "supervisors/GOAL-RTCU-LOGIN-WINDOW-VAULT-HANDOFF-PROOF-STALE": {
+      "expect": "green",
+      "greenSince": "2026-12-22 RTCU-LOGIN-WINDOW-VAULT-HANDOFF",
+      "reason": "A stale login window cannot authorize injection."
+    },
+    "supervisors/GOAL-RTCU-LOGIN-WINDOW-VAULT-HANDOFF-PROOF-REPEAT": {
+      "expect": "green",
+      "greenSince": "2026-12-22 RTCU-LOGIN-WINDOW-VAULT-HANDOFF",
+      "reason": "Repeated login commands never replay the vault handoff."
+    }
+  }
+}

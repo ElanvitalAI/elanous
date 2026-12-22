@@ -1,0 +1,3 @@
+# RTCU-AZURE-X64-REHEARSAL-LANE: three serial rounds on one dedicated target.
+rounds: 3
+required_tags: [cloud:azure, arch:x86_64, lane:rtcu-rehearsal]

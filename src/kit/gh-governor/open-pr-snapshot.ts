@@ -10,13 +10,15 @@
 // During a cooldown / budget refusal no refresh is tried: stale snapshot or a GhGovernorRefusal (the land graph skips its tick).
 import { spawnSync } from 'node:child_process';
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { debug } from '../../debug/log.js';
+import { readRemoteUrl } from '../../git-fs/origin-url.js';
 import { GhGovernorRefusal, activeCooldown, governorHome, type GhGovernorPolicy } from './index.js';
 import { memoizeGit } from '../hq-git-offload/index.js';
 
 export interface OpenPrRecord {
   readonly number: number; readonly headRefOid: string; readonly headRefName?: string; readonly baseRefName?: string;
+  readonly mergeable?: string; readonly mergeStateStatus?: string;
   readonly changedFiles?: number; readonly title?: string; readonly body?: string; readonly isDraft?: boolean; readonly state?: string;
   readonly createdAt?: string; readonly updatedAt?: string; readonly author?: { login?: string };
   readonly isCrossRepository?: boolean; readonly labels?: ReadonlyArray<{ name: string }>;
@@ -30,6 +32,8 @@ export interface SnapshotRun {
   readonly refused?: 'cooldown' | 'budget';
 }
 export interface SnapshotDeps {
+  /** Landing readers only: also read one bounded batch of merge state (an extra GraphQL call per refresh). */
+  readonly mergeHints?: boolean;
   readonly stateRoot: string;
   readonly now: () => number;
   readonly policy: GhGovernorPolicy;
@@ -56,12 +60,46 @@ export interface SnapshotRead {
   readonly skipped?: readonly SkippedPr[];
 }
 
-/** The fields the list asks for — no `files` (heavy: files(first:100) per PR) — every reader's needs, nothing else. */
+/**
+ * The fields the list asks for — no `files` (heavy: files(first:100) per PR) — every reader's needs, nothing else.
+ * No merge state here (LAND-TICK-COMPLETES): GitHub computes it per PR, so a 100-PR page ran past its 10 s wall (HTTP 502) and one
+ * lost page failed the whole list; with no snapshot every landing reader stopped (12-22 04:17–11:1x KST, 655 open PRs).
+ */
 export const LIST_FIELDS = 'number,changedFiles,headRefOid,headRefName,baseRefName,isDraft,state,title,author,isCrossRepository,createdAt,updatedAt,body,labels';
 
-const repoKey = (t: SnapshotTarget): string => (t.slug ?? 'cwd').replace(/[^A-Za-z0-9._-]/g, '_');
+const slugIn = (url: string | null | undefined): string | null => /github\.com[:/]([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/.exec((url ?? '').trim())?.[1] ?? null;
+const slugOfCwd = new Map<string, string | null>();
+/**
+ * OPEN-PR-ONE-COPY: the repository a target means, so every reader of one repository shares one file. A target without a slug used the
+ * key «cwd», a second copy that nobody else refreshed: the nexus daemon runs in `/` and graph recipes in the installed package, where
+ * `gh pr list` can only fail (12-22: that copy was 10 h old while the repository's own was 1 min old). Order: the slug · GH_REPO (gh's
+ * own rule) · the checkout's origin · outside any checkout, the repository of this code. null = a checkout that is not on GitHub.
+ */
+export function snapshotSlug(t: SnapshotTarget): string | null {
+  const given = t.slug || process.env.GH_REPO?.trim();
+  if (given) return given;
+  const cwd = t.cwd ?? process.cwd();
+  const known = slugOfCwd.get(cwd);
+  if (known !== undefined) return known;
+  let slug = existsSync(cwd) ? slugIn(readRemoteUrl(cwd)) : null;
+  if (!slug) {
+    let dir = cwd;
+    while (!existsSync(join(dir, '.git')) && dirname(dir) !== dir) dir = dirname(dir);
+    if (!existsSync(join(dir, '.git'))) try {
+      const { repository } = JSON.parse(readFileSync(new URL('../../../package.json', import.meta.url), 'utf8')) as { repository?: string | { url?: string } };
+      slug = slugIn(typeof repository === 'string' ? repository : repository?.url);
+    } catch { /* no package file: gh's own resolution */ }
+  }
+  slugOfCwd.set(cwd, slug);
+  return slug;
+}
+const repoKey = (t: SnapshotTarget): string => (snapshotSlug(t) ?? 'cwd').replace(/[^A-Za-z0-9._-]/g, '_');
 export const snapshotPath = (stateRoot: string, t: SnapshotTarget): string => join(governorHome(stateRoot), `open-prs-${repoKey(t)}.json`);
 const lockPath = (stateRoot: string, t: SnapshotTarget): string => `${snapshotPath(stateRoot, t)}.lock`;
+const failedPath = (stateRoot: string, t: SnapshotTarget): string => `${snapshotPath(stateRoot, t)}.failed`;
+function lastFailure(stateRoot: string, t: SnapshotTarget): { readonly at: number; readonly why: string } | null {
+  try { return JSON.parse(readFileSync(failedPath(stateRoot, t), 'utf8')) as { at: number; why: string }; } catch { return null; }
+}
 const filesCachePath = (stateRoot: string, t: SnapshotTarget): string => join(governorHome(stateRoot), `pr-files-${repoKey(t)}.json`);
 
 interface SnapshotFile { readonly v: 1; readonly slug: string | null; readonly fetchedAt: number; readonly prs: OpenPrRecord[]; readonly by?: number; readonly skipped?: SkippedPr[] }
@@ -71,6 +109,11 @@ function readSnapshotFile(stateRoot: string, t: SnapshotTarget): SnapshotFile | 
     const f = JSON.parse(readFileSync(snapshotPath(stateRoot, t), 'utf8')) as SnapshotFile;
     return f && f.v === 1 && typeof f.fetchedAt === 'number' && Array.isArray(f.prs) ? f : null;
   } catch { return null; }
+}
+
+/** Which file is there now: a refresh renames a new one into place. */
+function snapshotMark(stateRoot: string, t: SnapshotTarget): string {
+  try { const s = statSync(snapshotPath(stateRoot, t)); return `${s.ino}:${s.mtimeMs}:${s.size}`; } catch { return 'absent'; }
 }
 
 function writeAtomic(path: string, text: string): void {
@@ -142,7 +185,7 @@ function refresh(d: SnapshotDeps, t: SnapshotTarget): { prs: OpenPrRecord[]; ski
   const listArgs = ['pr', 'list', '--state', 'open', '--limit', String(d.policy.snapshot.listLimit), '--json', LIST_FIELDS, ...(t.slug ? ['--repo', t.slug] : [])];
   const list = d.run(listArgs, opts);
   if (!list.ok) throw refusalOf(list, 'pr list');
-  const raw = JSON.parse(text(list.stdout)) as Array<Record<string, unknown>>;
+  let raw = JSON.parse(text(list.stdout)) as Array<Record<string, unknown>>;
   if (!Array.isArray(raw)) throw new Error('gh pr list: not an array');
 
   let cache: Record<string, string[]> = {};
@@ -162,11 +205,11 @@ function refresh(d: SnapshotDeps, t: SnapshotTarget): { prs: OpenPrRecord[]; ski
   }
   for (let i = 0; i < missing.length; i += d.policy.snapshot.filesBatch) {
     const batch = missing.slice(i, i + d.policy.snapshot.filesBatch);
-    const fields = batch.map(m => `p${m.number}: pullRequest(number: ${m.number}) { headRefOid files(first: 100) { nodes { path } pageInfo { hasNextPage } } }`).join(' ');
+    const fields = batch.map(m => `p${m.number}: pullRequest(number: ${m.number}) { headRefOid changedFiles files(first: 100) { nodes { path } pageInfo { hasNextPage } } }`).join(' ');
     const q = `query($owner: String!, $repo: String!) { repository(owner: $owner, name: $repo) { ${fields} } }`;
     const r = d.run(['api', 'graphql', '-F', 'owner={owner}', '-F', 'repo={repo}', '-f', `query=${q}`], opts);
     if (r.refused) throw refusalOf(r, 'api graphql files');
-    type Node = { headRefOid?: string; files?: { nodes?: Array<{ path?: string }>; pageInfo?: { hasNextPage?: boolean } } } | null;
+    type Node = { headRefOid?: string; changedFiles?: number; files?: { nodes?: Array<{ path?: string }>; pageInfo?: { hasNextPage?: boolean } } } | null;
     let answer: { data?: { repository?: Record<string, Node> }; errors?: Array<{ path?: unknown }> };
     try { answer = JSON.parse(text(r.stdout)); } catch { throw refusalOf(r, 'api graphql files'); }
     const repo = answer?.data?.repository;
@@ -191,8 +234,15 @@ function refresh(d: SnapshotDeps, t: SnapshotTarget): { prs: OpenPrRecord[]; ski
       if (sameHead && node!.files?.pageInfo?.hasNextPage === false && Array.isArray(nodes)) {
         files.set(keyOf(m.number, m.head), nodes.map(f => String(f?.path ?? '')).filter(Boolean)); continue;
       }
+      // OPEN-PR-MOVED-HEAD: pushed between the list and this read. The answer holds the new head and that head's files, so the row moves
+      // to it. Leaving it out made the whole snapshot «incomplete», and every `eln work next` found nothing until the next one.
+      const moved = String(node?.headRefOid ?? '');
+      if (!sameHead && /^[0-9a-f]{40}$/i.test(moved) && node!.files?.pageInfo?.hasNextPage === false && Array.isArray(nodes)) {
+        raw = raw.map(p => Number(p.number) === m.number ? { ...p, headRefOid: moved, changedFiles: node!.changedFiles ?? nodes.length } : p);
+        files.set(keyOf(m.number, moved), nodes.map(f => String(f?.path ?? '')).filter(Boolean)); continue;
+      }
       // > 100 files: the synced local ref answers first (OPEN-PR-SNAPSHOT-LOCAL-FILES-DIFF · API 0); REST pages only when the
-      // local diff is unavailable. Pushed between the list and this read / unreadable: that PR is left out of this snapshot
+      // local diff is unavailable. Unreadable, or pushed with > 100 files: that PR is left out of this snapshot
       // (no partial file set) and its files are read again on the next refresh (not cached).
       const paged = sameHead && node!.files?.pageInfo?.hasNextPage === true
         ? (localPrFiles(d, m.number, 'origin/main', d.policy.localGitLatest.prRefPrefix, opts) ?? restFiles(d, m.number, opts))
@@ -203,13 +253,64 @@ function refresh(d: SnapshotDeps, t: SnapshotTarget): { prs: OpenPrRecord[]; ski
   }
   // Keep only the open heads' entries (the cache never grows past the open set).
   writeAtomic(filesCachePath(d.stateRoot, t), JSON.stringify(Object.fromEntries(files)));
-  const prs = raw.filter(p => files.has(keyOf(Number(p.number), String(p.headRefOid)))).map(p => {
+  const listed = raw.filter(p => files.has(keyOf(Number(p.number), String(p.headRefOid)))).map(p => {
     const n = Number(p.number); const head = String(p.headRefOid);
     const rest: Record<string, unknown> = { ...p };
     delete rest.files;
     return { ...(rest as Omit<OpenPrRecord, 'files'>), number: n, headRefOid: head, files: files.get(keyOf(n, head))!.map(path => ({ path })) };
   });
+  const hints = d.mergeHints ? mergeHints(d, listed, opts) : new Map<number, Pick<OpenPrRecord, 'mergeable'>>();
+  const prs = hints.size ? listed.map(p => ({ ...p, ...hints.get(p.number) })) : listed;
   return { prs, skipped };
+}
+
+/**
+ * Merge state is an optional hint (SMART-MERGE-AUTO-ON-HEAD-MOVE): one bounded batch per refresh, rotating over the open set by the
+ * refresh clock. Only values read at the listed head in this refresh are attached; a failed read never fails the snapshot.
+ */
+function mergeHints(d: SnapshotDeps, prs: readonly OpenPrRecord[], opts: { cwd?: string; env?: NodeJS.ProcessEnv; timeoutMs: number }): Map<number, Pick<OpenPrRecord, 'mergeable' | 'mergeStateStatus'>> {
+  const { mergeBatch, mergeTimeoutSec, ttlSec } = d.policy.snapshot;
+  const hints = new Map<number, Pick<OpenPrRecord, 'mergeable' | 'mergeStateStatus'>>();
+  if (!prs.length) return hints;
+  const turn = Math.floor(d.now() / (ttlSec * 1000)) % Math.ceil(prs.length / mergeBatch);
+  const batch = prs.slice(turn * mergeBatch, (turn + 1) * mergeBatch);
+  try {
+    const q = `query($owner: String!, $repo: String!) { repository(owner: $owner, name: $repo) { ${batch.map(p => `p${p.number}: pullRequest(number: ${p.number}) { headRefOid mergeable mergeStateStatus }`).join(' ')} } }`;
+    const r = d.run(['api', 'graphql', '-F', 'owner={owner}', '-F', 'repo={repo}', '-f', `query=${q}`], { ...opts, timeoutMs: Math.min(opts.timeoutMs, mergeTimeoutSec * 1000) });
+    if (!r.ok) throw refusalOf(r, 'api graphql merge state');
+    const repo = (JSON.parse(text(r.stdout)) as { data?: { repository?: Record<string, { headRefOid?: string; mergeable?: string; mergeStateStatus?: string } | null> } }).data?.repository;
+    for (const p of batch) {
+      const got = repo?.[`p${p.number}`];
+      if (got?.headRefOid === p.headRefOid) hints.set(p.number, { ...(got.mergeable ? { mergeable: got.mergeable } : {}), ...(got.mergeStateStatus ? { mergeStateStatus: got.mergeStateStatus } : {}) });
+    }
+  } catch (e) {
+    debug.log('gh-governor', 'merge-hints-unread', { batch: batch.length, why: e instanceof Error ? e.message : String(e) }, { level: 'warn' });
+    // HEAD-MOVE-LOCAL-MERGE-HINTS (12-22): with GraphQL over budget every refresh lost its merge state, so no PR carried headMove and
+    // the head-move queue (smart merge) got 0 candidates from 12:39 on. The same batch is answered from the synced local refs: a
+    // merge-tree conflict against main = CONFLICTING · a clean tree = MERGEABLE. Only a local head equal to the listed head counts.
+    for (const [n, hint] of localMergeHints(d, batch, 'origin/main', d.policy.localGitLatest.prRefPrefix, opts)) hints.set(n, hint);
+  }
+  return hints;
+}
+
+/** Merge state from the synced local refs (API 0) · a PR whose local head is not the listed head, or an unreadable tree, gets no hint. */
+export function localMergeHints(d: Pick<SnapshotDeps, 'localRepo' | 'git'>, batch: readonly Pick<OpenPrRecord, 'number' | 'headRefOid'>[],
+  mainRef: string, prRefPrefix: string, opts: { timeoutMs: number }): Map<number, Pick<OpenPrRecord, 'mergeable'>> {
+  const out = new Map<number, Pick<OpenPrRecord, 'mergeable'>>();
+  const repo = d.localRepo;
+  if (!repo) return out;
+  const git = d.git ?? defaultLocalGitRunner;
+  for (const p of batch) {
+    const ref = `${prRefPrefix.replace(/\/+$/, '')}/${p.number}`;
+    const head = git(repo, ['rev-parse', '--verify', '--quiet', ref], opts.timeoutMs);
+    if (head.status !== 0 || head.stdout.trim() !== p.headRefOid) continue;
+    const tree = git(repo, ['merge-tree', '--write-tree', '--name-only', '--no-messages', mainRef, ref], opts.timeoutMs);
+    if (tree.status === 0) out.set(p.number, { mergeable: 'MERGEABLE' });
+    else if (tree.status === 1) out.set(p.number, { mergeable: 'CONFLICTING' });
+  }
+  if (out.size) debug.log('gh-governor', 'merge-hints-local', { batch: batch.length, hinted: out.size,
+    conflicting: [...out.values()].filter(h => h.mergeable === 'CONFLICTING').length });
+  return out;
 }
 
 /** > 100 files: REST pages for that one PR. null = unreadable. */
@@ -235,6 +336,8 @@ function localPrFiles(d: SnapshotDeps, n: number, mainRef: string, prRefPrefix: 
 const fromFile = (f: SnapshotFile, source: 'cache' | 'stale'): SnapshotRead =>
   ({ prs: f.prs, fetchedAt: f.fetchedAt, source, ...(f.skipped?.length ? { skipped: f.skipped } : {}) });
 
+class SnapshotDeadline extends Error {}
+
 /** The open PRs of the target repo: fresh file → it · else one refresher (lock) · else wait for the refresher · else stale. */
 export function readOpenPrSnapshot(t: SnapshotTarget, d: SnapshotDeps): SnapshotRead {
   const deadline = d.totalTimeoutMs === undefined ? undefined : d.now() + Math.max(0, d.totalTimeoutMs);
@@ -242,13 +345,13 @@ export function readOpenPrSnapshot(t: SnapshotTarget, d: SnapshotDeps): Snapshot
     ...d,
     run: (args, opts) => {
       const remaining = deadline - d.now();
-      if (remaining <= 0) throw new Error('open PR snapshot: total timeout');
+      if (remaining <= 0) throw new SnapshotDeadline('open PR snapshot: total timeout');
       const result = d.run(args, { ...opts, timeoutMs: Math.min(opts.timeoutMs, remaining) });
-      if (d.now() >= deadline) throw new Error('open PR snapshot: total timeout');
+      if (d.now() >= deadline) throw new SnapshotDeadline('open PR snapshot: total timeout');
       return result;
     },
   };
-  return readSnapshotWithinDeadline(t, bounded, deadline);
+  return readSnapshotWithinDeadline({ ...t, slug: snapshotSlug(t) }, bounded, deadline);
 }
 
 function readSnapshotWithinDeadline(t: SnapshotTarget, d: SnapshotDeps, totalDeadline?: number): SnapshotRead {
@@ -262,13 +365,20 @@ function readSnapshotWithinDeadline(t: SnapshotTarget, d: SnapshotDeps, totalDea
     if (staleOk(first)) return fromFile(first!, 'stale');
     throw new GhGovernorRefusal('cooldown', `[gh-governor] open PR snapshot: GitHub cooldown until ${new Date(cool.until).toISOString()} and no snapshot younger than ${s.staleMaxSec}s`);
   }
+  const failed = lastFailure(d.stateRoot, t);
+  if (failed && d.now() >= failed.at && d.now() - failed.at < s.failedRetrySec * 1000) {
+    if (staleOk(first)) return fromFile(first!, 'stale');
+    throw new Error(`open PR snapshot: last refresh failed ${Math.round((d.now() - failed.at) / 1000)}s ago (next try after ${s.failedRetrySec}s) · ${failed.why}`);
+  }
   const release = tryLock(d, t);
   if (release) {
     try {
       const again = readSnapshotFile(d.stateRoot, t); // another refresher may have finished between the read and the lock
       if (fresh(again)) return fromFile(again!, 'cache');
       let got: { prs: OpenPrRecord[]; skipped: SkippedPr[] };
-      try { got = refresh(d, t); } catch (e) {
+      try { got = refresh(d, t); rmSync(failedPath(d.stateRoot, t), { force: true }); } catch (e) {
+        // One reader's own short time budget or seat budget says nothing about the next reader's.
+        if (!(e instanceof GhGovernorRefusal) && !(e instanceof SnapshotDeadline)) writeAtomic(failedPath(d.stateRoot, t), JSON.stringify({ at: d.now(), why: e instanceof Error ? e.message : String(e) }));
         if (staleOk(again ?? first)) return fromFile((again ?? first)!, 'stale');
         throw e;
       }
@@ -280,8 +390,12 @@ function readSnapshotWithinDeadline(t: SnapshotTarget, d: SnapshotDeps, totalDea
   }
   // Lost the lock: wait for the refresher's file (never a second GitHub read).
   const deadline = Math.min(d.now() + s.waitForRefresherSec * 1000, totalDeadline ?? Infinity);
+  // WORK-NEXT-LIGHT: the file is several MB — it is parsed again only when the refresher replaced it, not at every 250 ms look
+  let f: SnapshotFile | null = null;
+  let seen: string | null = null;
   for (;;) {
-    const f = readSnapshotFile(d.stateRoot, t);
+    const mark = snapshotMark(d.stateRoot, t);
+    if (seen === null || mark !== seen) { f = readSnapshotFile(d.stateRoot, t); seen = mark; }
     if (fresh(f)) return fromFile(f!, 'cache');
     if (d.now() >= deadline || !existsSync(lockPath(d.stateRoot, t))) {
       if (staleOk(f)) return fromFile(f!, 'stale');
@@ -350,6 +464,8 @@ export const localGitLatestPath = (stateRoot: string, t: SnapshotTarget): string
 
 export const localPrRef = (pr: number, prefix = 'refs/remotes/origin/pr'): string =>
   `${prefix.replace(/\/+$/, '')}/${pr}`;
+
+export type OpenPrSnapshotCopy = { readonly fetchedAt: number; readonly prs: readonly OpenPrRecord[] };
 
 export function readOpenPrSnapshotFile(stateRoot: string, t: SnapshotTarget): { readonly fetchedAt: number; readonly prs: readonly OpenPrRecord[]; readonly skipped?: readonly SkippedPr[] } | null {
   const f = readSnapshotFile(stateRoot, t);

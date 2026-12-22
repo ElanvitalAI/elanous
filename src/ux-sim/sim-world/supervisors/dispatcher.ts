@@ -81,17 +81,18 @@ async function oneAssigner(ctx: SimWorldScenarioContext): Promise<SimWorldScenar
     if ('kind' in p) { idle = idle.filter(w => w.seat !== p.seat); lines.push(`${c.id}→${p.seat}(${p.kind}·${p.tier})`); }
     else lines.push(`${c.id}→${p.to}(${p.tier})`);
   }
+  // db6a3acf7d: OpenRouter-backed local/remote hands precede agy for easy/medium work.
   const want = [
     'SIM-ELS-SERVER-HANG→SIM-HAND-03(claude-hand·hard)',
     'SIM-PICK-LAYOUT→BRD(easy)',
-    'SIM-DOCS-GUIDE→SIM-HAND-04(agy-hand·easy)',
-    'SIM-ROUTER-RED-FIX→SIM-HAND-01(hand-tab·medium)',
-    'SIM-ATTACH-APP-SPLIT→SIM-HAND-02(remote-hand·hard)',
+    'SIM-DOCS-GUIDE→SIM-HAND-01(hand-tab·easy)',
+    'SIM-ROUTER-RED-FIX→SIM-HAND-02(remote-hand·medium)',
+    'SIM-ATTACH-APP-SPLIT→SIM-HAND-04(agy-hand·hard)',
   ];
   if (JSON.stringify(lines) !== JSON.stringify(want)) return fail('A-pairs', { got: lines, want });
   if (idle.map(w => w.seat).join(',') !== 'SIM-TA-RUN-1,SIM-HAND-05') return fail('A-ta-run-left', idle);
 
-  // T — TC assigns 0 · DSP is the one assigner, OP's direct loop agent in the OP space · TC's tab in the OP space.
+  // T — TC assigns 0 · DSP is the one assigner, TC's supply loop agent in the OP space · TC's tab in the OP space.
   const roles = loadSeatRoles();
   if (!isAssigner('DSP', policy) || isAssigner('TC', policy) || policy.assigners.length !== 1) return fail('T-assigners', policy.assigners);
   if (isPoolSeat('TC', roles)) return fail('T-tc-pool', 'TC is a pool seat');
@@ -101,7 +102,9 @@ async function oneAssigner(ctx: SimWorldScenarioContext): Promise<SimWorldScenar
   const lint = lintDispatch(policy, { llmTiers: pack?.handModels?.tiers ?? null, claudeTiers: claude.route.tiers });
   if (lint.length) return fail('T-one-table', lint);
   const dsp = readAgents(repo).find(a => a.id === 'dsp');
-  if (dsp?.address !== 'DSP' || dsp.space !== 'OP') return fail('T-agent', dsp);
+  // bcab9f8593 / 1cfe3b9181: TC owns supply; membership comes from the liaison-map up edge.
+  if (dsp?.address !== 'DSP' || dsp.up !== 'TC') return fail('T-agent', dsp);
+  // DEFAULT_ORG is the fallback fixture; the shipped DSP supervisor above comes from the live roster.
   const org = [orgParentOf(DEFAULT_ORG, 'DSP'), orgSpaceOfSeat(DEFAULT_ORG, 'DSP'), orgSpaceOfSeat(DEFAULT_ORG, 'TC')].join(',');
   if (org !== 'OP,OP,OP') return fail('T-org', org);
 

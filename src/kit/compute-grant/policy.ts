@@ -9,6 +9,7 @@ import { parse as parseYaml } from 'yaml';
 import { loadHiggsfieldPolicy } from '../higgsfield/auth.js';
 import { catalogRouteModelId } from '../resource-facts/llm-catalog.js';
 import { normalizeRelayPeerFailLimit, parseRelayFailLimit, parseTrustedProxies, readRelayOverlay, withRelayOverlay } from './relay-peer.js';
+import { surfaceImagePath } from './surface-image-path.js';
 
 export interface ServerlessJobPolicy {
   maxPhotoBytes: number;
@@ -376,11 +377,6 @@ function parseLlmKeys(raw: unknown): Record<string, LlmKeyProviderSpec> {
     };
   }
   return out;
-}
-
-export function surfaceImagePath(value: unknown): string | null {
-  const path = str(value);
-  return path && /^v1\/[a-z][a-z0-9/_-]{0,60}$/.test(path) ? path : null;
 }
 
 function parseSurfaceImage(raw: unknown): LlmSurfaceSpec['image'] {

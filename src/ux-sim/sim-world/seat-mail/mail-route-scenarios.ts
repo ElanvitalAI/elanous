@@ -24,6 +24,9 @@ function cliUniverse(ctx: SimWorldScenarioContext, wakeDeps?: unknown, classifyH
   const stderr: string[] = [];
   const stdout: string[] = [];
   const exits: number[] = [];
+  // MSG-POST-FROM-MUST-MATCH-SEAT (#41528): `msg post` refuses a `--from` that is not the caller seat, so each simulated post
+  // runs from the seat folder of its own sender (or from an explicit cwd for the «no seat» case).
+  let callerCwd = cwd;
   const program = new Command();
   registerMsgCommands(program, {
     openStore: () => new MsgStore(msgPath),
@@ -35,7 +38,7 @@ function cliUniverse(ctx: SimWorldScenarioContext, wakeDeps?: unknown, classifyH
     postOfficeStateRoot: ctx.universeRoot,
     divertedRoot: join(ctx.universeRoot, 'diverted'),
     callerSeat: () => null,
-    cwd: () => cwd,
+    cwd: () => callerCwd,
     ...(wakeDeps === undefined ? {} : { wakeDeps: wakeDeps as never }),
     classifyHand: classifyHand ?? null,
     handCells: handCells ?? null,
@@ -44,7 +47,13 @@ function cliUniverse(ctx: SimWorldScenarioContext, wakeDeps?: unknown, classifyH
     const store = new MsgStore(msgPath);
     try { return store.db.query('SELECT sender, recipient, body, refs_json FROM msg_messages ORDER BY id').all() as never; } finally { store.close(); }
   };
-  const post = (argv: string[]) => program.parseAsync(argv, { from: 'user' });
+  const post = (argv: string[], as?: { cwd: string }) => {
+    const from = argv[argv.indexOf('--from') + 1];
+    if (as) callerCwd = as.cwd;
+    else if (from && argv.includes('--from')) { callerCwd = join(ctx.universeRoot, 'elanous-hq', 'seats', from); mkdirSync(callerCwd, { recursive: true }); }
+    else callerCwd = cwd;
+    return program.parseAsync(argv, { from: 'user' });
+  };
   return { msgPath, cwd, stderr, exits, post, rows, logs: stdout };
 }
 
@@ -132,7 +141,7 @@ const mr4: SimWorldScenario = {
   async run(ctx) {
     const u = cliUniverse(ctx);
     await u.post(msgPostArgsAsCaller({ to: 'MK', body: 'conflict on #40010 (seat)', fallback: 'LAND-GRAPH', env: {} as NodeJS.ProcessEnv, cwd: u.cwd }));
-    await u.post(msgPostArgsAsCaller({ to: 'MK', body: 'conflict on #40011 (no seat)', fallback: 'LAND-GRAPH', env: {} as NodeJS.ProcessEnv, cwd: ctx.universeRoot }));
+    await u.post(msgPostArgsAsCaller({ to: 'MK', body: 'conflict on #40011 (no seat)', fallback: 'LAND-GRAPH', env: {} as NodeJS.ProcessEnv, cwd: ctx.universeRoot }), { cwd: ctx.universeRoot });
     const senders = u.rows().filter((r) => r.recipient === 'MK').map((r) => r.sender);
     ctx.recorder.event('mr4-sender', { senders, exits: u.exits });
     if (senders.length === 2 && senders[0] === 'SIMSEAT' && senders[1] === 'LAND-GRAPH') return { ok: true };

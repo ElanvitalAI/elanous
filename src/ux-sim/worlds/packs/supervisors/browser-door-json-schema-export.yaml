@@ -1,0 +1,9 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-BROWSER-DOOR-JSON-SCHEMA-EXPORT-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-BROWSER-DOOR-JSON-SCHEMA-EXPORT-PROOF.ts
+  - id: GOAL-BROWSER-DOOR-JSON-SCHEMA-EXPORT-PROOF-UNKNOWN
+    module: src/ux-sim/sim-world/supervisors/GOAL-BROWSER-DOOR-JSON-SCHEMA-EXPORT-PROOF.ts
+  - id: GOAL-BROWSER-DOOR-JSON-SCHEMA-EXPORT-PROOF-MUTATION
+    module: src/ux-sim/sim-world/supervisors/GOAL-BROWSER-DOOR-JSON-SCHEMA-EXPORT-PROOF.ts

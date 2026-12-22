@@ -65,7 +65,7 @@ export async function replayRelayPin(root: string) {
     mkdirSync(dirname(usage), { recursive: true });
     writeFileSync(usage, JSON.stringify({
       ts: now,
-      accounts: [{ provider: first.payer, account: 'fixture', status: 'ok', usedPercent: fixture.usage_percent }],
+      accounts: [{ provider: first.payer.split(':')[0], account: first.payer.split(':')[1] ?? 'fixture', status: 'ok', usedPercent: fixture.usage_percent }],
     }));
 
     const pin = liveRelayPinFacts(body);
@@ -100,6 +100,8 @@ export async function replayRelayPin(root: string) {
       },
       provider: (ref, backend) => provider(backend, ref),
       endSession: () => 0, record: row => audit.push(row),
+      // the brain door's answer stands in: the relay moves a turn only where it says
+      next: tried => { const id = policy.order.find(x => !tried.some(y => y.id === x)); return id ? { id, why: 'door order' } : null; },
     });
     // The substitute fallback has no catalog model of its own.
     const fallback = provider(policy.fallbackProvider, policy.fallbackProvider, true);

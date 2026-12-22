@@ -3,7 +3,7 @@
 //                         one bus line naming TC · AUD · 0 mail to OP) · the same cause on later ticks folds into it (merge
 //                         count) · reading again closes it with the closing bus line. The exception text rides the incident.
 //   SUP-COORD-Q-FIRST   — a coordinator question + 3 machine notices (scheduled wake · promise digest · urgent machine mail)
-//                         through the REAL notice producer → the next turn is the question.
+//                         through the REAL notice producer → the incident, then the question, before ordinary notices.
 //   SUP-COORD-Q-SLA     — the question unanswered 10 min → ONE «OP 가 아직 못 봄» reply to the asker · 0 mail to COS · 0 incident.
 // Seeds ctx.seed … vary the tick counts and the minutes. Expectations are literals (rule 11).
 import { existsSync, mkdirSync } from 'node:fs';
@@ -64,7 +64,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
   },
   {
     id: 'SUP-COORD-Q-FIRST',
-    title: 'coordinator question + 3 machine notices → the next turn is the question (person input still first)',
+    title: 'coordinator question + 3 machine notices → the incident precedes the question, then ordinary machine notices',
     async run(ctx) {
       for (const seed of [ctx.seed, ctx.seed + 1, ctx.seed + 2, ctx.seed + 3, ctx.seed + 4]) {
         let t = T0 + seed * 1_000;
@@ -82,6 +82,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         const q = producers.seatMessageArrived({ id: 1_000 + seed, sender: asker, fromSeat: asker, recipient: 'OP', kind: 'request', intent: 'request', createdAt: at(), body: `${asker} 질문 seed ${seed}: 어느 칸 먼저?` });
         if (!q) return fail('question-not-queued', `seed ${seed}`);
         if (q.mailRank !== 2 || q.passive === true) return fail('question-not-in-lane', `seed ${seed}: rank ${q.mailRank} passive ${q.passive}`);
+        // OP-TURN-KPI-FIRST (#42107): an incident is first-class, ahead of coordinator questions.
+        const incident = queue.dequeueActionable();
+        if (incident.kind !== 'submit' || !incident.text.includes(`machine clock seed ${seed}`))
+          return fail('incident-not-first', `seed ${seed}: ${incident.kind}`);
         const next = queue.dequeueActionable();
         if (next.kind !== 'submit' || next.id !== q.id) return fail('question-not-first', `seed ${seed}: next ${next.kind === 'submit' ? next.text.slice(0, 60) : next.kind}`);
         ctx.recorder.event('sup:coord-q-first', { seed, asker });

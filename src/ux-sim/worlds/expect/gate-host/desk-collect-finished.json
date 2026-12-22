@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "gate-host/DESK-COLLECT-FINISHED": {
+      "expect": "green",
+      "reason": "Ended rows whose pids other processes now have are not live runners; the finished check is collected.",
+      "greenSince": "DESK-COLLECT-FINISHED"
+    },
+    "gate-host/DESK-COLLECT-FINISHED-CAP": {
+      "expect": "green",
+      "reason": "A cap full of live collectors still holds one more.",
+      "greenSince": "DESK-COLLECT-FINISHED"
+    },
+    "gate-host/DESK-COLLECT-FINISHED-REUSED-PID": {
+      "expect": "green",
+      "reason": "A runner is alive only while its pid still belongs to the process that was started; an unreadable start time changes nothing.",
+      "greenSince": "DESK-COLLECT-FINISHED"
+    },
+    "gate-host/DESK-COLLECT-FINISHED-CLAIMED": {
+      "expect": "green",
+      "reason": "The claim keeps the start time of its own process, so a reused pid is seen after a real claim.",
+      "greenSince": "DESK-COLLECT-FINISHED"
+    }
+  }
+}

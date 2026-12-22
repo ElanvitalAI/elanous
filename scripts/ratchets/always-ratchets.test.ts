@@ -50,6 +50,14 @@ function resolveWithPregatePython(repoRoot: string): string[] {
   return JSON.parse(res.stdout.trim()) as string[];
 }
 
+test('test preload removes an inherited production capsule dispatch marker', () => {
+  const root = makeFixture({ 'marker.test.ts': "import { expect, test } from 'bun:test'; test('marker', () => expect(process.env.ELANOUS_CAPSULE_PROD_DISPATCH).toBeUndefined());\n" });
+  const result = spawnSync('bun', ['test', '--preload', join(REPO, 'test/preload-isolation.ts'), join(root, 'marker.test.ts')], {
+    cwd: root, env: { ...process.env, ELANOUS_CAPSULE_PROD_DISPATCH: '1' }, encoding: 'utf8', timeout: 30_000,
+  });
+  expect(result.status, result.stderr).toBe(0);
+});
+
 describe('PREGATE-LIGHT-RATCHET-PARITY — single always-ratchets definition', () => {
   test('canonical policy resolves every required ratchet and matches pregate.py 1:1', () => {
     const patterns = loadAlwaysRatchetPatterns(REPO);
@@ -63,6 +71,7 @@ describe('PREGATE-LIGHT-RATCHET-PARITY — single always-ratchets definition', (
       'src/self-implement/elanous-tui-spawn-identity.test.ts',
       'apps/pwa/src/components/shell/sidebar-nav-items.test.ts',
       'apps/desktop/test/electron-builder-studio-mcp.test.ts',
+      'src/kit/union-spec/union-spec-ratchet.test.ts',
     ]);
 
     const tsResolved = resolveAlwaysRatchetTests(REPO);

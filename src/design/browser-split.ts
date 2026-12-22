@@ -126,6 +126,7 @@ export function browserElementToLayer(board: DesignBoard, element: BrowserElemen
  * The desktop gives the real one (apps/pwa/src/lib/design/desktop-browser-bridge.ts); tests give fakes.
  */
 export interface DesignBrowserBridge {
+  preview?(selector: string | null, properties: Record<string, string>, url?: string): Promise<boolean>;
   /** Outline this page element in the browser (null = clear). A bridge that is not connected ignores it. */
   highlight(selector: string | null, url?: string): void;
   /** The person picked / clicked an element in the browser. Returns the unsubscribe. */

@@ -23,8 +23,8 @@
     },
     "chaos/trigger_cap-starvation": {
       "expect": "green",
-      "reason": "GUARDIAN-SUPER-ELAN world rows (chaos door guardian-world) — detected GUARDIAN · healed GUARDIAN · MTTR 4 min · reinjection 2 min",
-      "greenSince": "2026-12-09"
+      "reason": "Real registry cap deferral triggers one Treg-guarded immune treatment and admits the supervisor; IMMUNE MTTR 2 min.",
+      "greenSince": "2026-12-21"
     },
     "chaos/trigger_retry-wait-storm": {
       "expect": "green",
@@ -47,9 +47,9 @@
       "redReason": "detected-not-healed"
     },
     "chaos/org_ownerless-cards": {
-      "expect": "red",
-      "reason": "to [] 카드 감지·주인 부착 문 없음 — OP-ELAN-ORG-SENSOR(함대 골 진행 중)",
-      "redReason": "no-healer-door"
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Live landing audit delivers one orphan card and persists one COS assignment."
     },
     "chaos/org_kpi-ownerless": {
       "expect": "red",
@@ -73,7 +73,7 @@
     },
     "chaos/doctor_host-overloaded": {
       "expect": "green",
-      "reason": "손 호스트 하나가 load 3.0/cpu 로 가득 찬다 → 수호자가 우회 → 입력 차단 → VM 증설로 회복시킨다 — detected GUARDIAN · healed GUARDIAN · MTTR 32 min",
+      "reason": "손 호스트 하나가 load 3.0/cpu 로 가득 찬다 → 수호자가 우회 → 입력 차단 → VM 증설로 회복시킨다 — detected GUARDIAN · healed GUARDIAN · MTTR 22 min",
       "greenSince": "2026-12-09"
     },
     "chaos/doctor_disk-full": {
@@ -93,7 +93,7 @@
     },
     "chaos/doctor_batch-brain-unleased": {
       "expect": "green",
-      "reason": "GUARDIAN-SUPER-ELAN world rows (chaos door guardian-world) — detected GUARDIAN · healed GUARDIAN · MTTR 4 min · reinjection 2 min",
+      "reason": "Real fleet brain supply: missing first lease falls through the policy ladder to one tool-verified receipt; MTTR 2 min, reinjection 2 min.",
       "greenSince": "2026-12-09"
     },
     "chaos/janitor_orphan-test-universe": {

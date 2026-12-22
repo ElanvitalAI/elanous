@@ -1,0 +1,11 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-BROWSER-AGENT-PLAYTEST-NEXT-PROOF
+    module: src/ux-sim/sim-world/supervisors/browser-agent-playtest-next.ts
+  - id: BROWSER-PLAYTEST-NEXT-REDELIVERY
+    module: src/ux-sim/sim-world/supervisors/browser-agent-playtest-next.ts
+  - id: BROWSER-PLAYTEST-NEXT-NONBUG
+    module: src/ux-sim/sim-world/supervisors/browser-agent-playtest-next.ts
+  - id: BROWSER-PLAYTEST-NEXT-STORE-FAILURE
+    module: src/ux-sim/sim-world/supervisors/browser-agent-playtest-next.ts

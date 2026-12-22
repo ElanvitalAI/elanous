@@ -29,10 +29,12 @@ runner:
     guest_share: '\\Mac\eln-prl-share'   # the same folder as the guest sees it (a named host share)
     # Guest paths that must NOT exist: a visible home/all-disks share = host-not-prepared:home_share (refused · exposure).
     deny_guest_paths: ['\\Mac\Home', '\\psf\Home']
-    pwsh: pwsh
+    pwsh: C:/land-shared/runtime/pwsh.exe
+    prepare: { root: C:/land-shared, snapshot_prefix: eln-ready, share_mode: ro }
     # C2 · one run per VM: an atomic mkdir lock ON THE CARRIER ($HOME/<lock_dir>/<vm uuid>) shared by every runner/scenario/fanout/
-    # vm-probe on any HQ · fail-closed: a lock older than lock_ttl_sec (longer than any run) is never reclaimed automatically — the
-    # run reports prl-lock-stale (journaled → OP hand-off after max_attempts) and OP removes it by hand.
+    # vm-probe on any HQ · a lock older than lock_ttl_sec (longer than any run) is reclaimed only when its recorded owner (<host>:<pid>)
+    # is a dead pid on the same host (PRL-CLONE-ADMIT-LOCK-SELF-HEAL · #47932); any other stale lock stays fail-closed — the run reports
+    # prl-lock-stale (journaled → OP hand-off after max_attempts) and OP removes it by hand.
     lock_dir: .eln-prl-locks
     lock_ttl_sec: 7200
     # PRL-TRANSPORT-DEPLOY-RETRY (감독14 12-18): right after resume `prlctl exec` answers «PrlJob_GetResult: Invalid argument» now and

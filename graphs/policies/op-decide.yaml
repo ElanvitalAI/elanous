@@ -103,6 +103,9 @@ worktree_sweep:
 tick:
   budget_sec: 150
   min_call_sec: 2
+  # CEO-ORDER-CARRY: fact reads stop this long before the deadline, so the orders and the sweep always get a turn (12-22 13:31 the reads
+  # took all 150 s: two orders were never posted and the sweep could not look). source: act_budget_sec 60 is the longest act step.
+  act_reserve_sec: 60
 # «선 수습 · 후 보고»: one digest mail per every_min with the decisions since the last one (none since → no mail)
 digest:
   every_min: 60

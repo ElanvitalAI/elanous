@@ -1,14 +1,14 @@
 import { expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { loadFleetConductorPolicy, nodeHarvest, readLedger, type ConductorPorts } from './graph-nodes.js';
+import { conductorTestDir } from './conductor-test-dir.js';
 import { loadMissionHarvestPolicy, readMissionInbox, registerSupervisorMission } from './mission-harvest.js';
 
 const sample = { missionId: '22222222-aaaa-4bbb-8ccc-000000000002', host: 'worker-a', cell: 'SIM-FAIL', version: '0.4.17', priority: 'P0', title: 'failure', branch: 'OP/sim-fail', checkout: '~/fleet-work/wt/sim-fail', base: 'main', seat: 'OP', claim: false };
 
 test('actual inbox write and read errors surface, then retry succeeds', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'mission-io-failure-'));
+  const dir = conductorTestDir('mission-io-failure-');
   try {
     const policy = loadMissionHarvestPolicy();
     const inbox = join(dir, policy.inbox);
@@ -24,7 +24,7 @@ test('actual inbox write and read errors surface, then retry succeeds', () => {
 });
 
 test('concurrent duplicate registration processes are adopted once and ship once', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'mission-concurrent-'));
+  const dir = conductorTestDir('mission-concurrent-');
   try {
     const policy = loadMissionHarvestPolicy();
     const modulePath = join(import.meta.dir, 'mission-harvest.ts');
@@ -51,7 +51,7 @@ test('concurrent duplicate registration processes are adopted once and ship once
 });
 
 test('duplicate mission registrations survive a conductor restart and yield one ship', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'mission-restart-'));
+  const dir = conductorTestDir('mission-restart-');
   try {
     const policy = loadFleetConductorPolicy();
     const missionHarvest = loadMissionHarvestPolicy();

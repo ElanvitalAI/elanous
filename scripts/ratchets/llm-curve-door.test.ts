@@ -1,9 +1,27 @@
 // LLM-CURVE-BYPASS-PATHS — the static check bites: the shipped registry has 0 bypass · 0 missing, and a site whose body lost its
 // door (or whose door sits only in a comment) is a bypass, a renamed function is missing.
 import { describe, expect, test } from 'bun:test';
-import { checkSites, codeOnly, functionBody, readRegistry } from './llm-curve-door.js';
+import { ROOT, checkSites, codeOnly, functionBody, readRegistry } from './llm-curve-door.js';
 
 describe('llm-curve-door', () => {
+  test('CLI checks hand-spawn supply liveFacts after the model choice moved out of converge-tick', async () => {
+    const child = Bun.spawn([process.execPath, 'scripts/ratchets/llm-curve-door.ts'], {
+      cwd: ROOT,
+      stdout: 'pipe',
+      stderr: 'pipe',
+    });
+    const [stdout, stderr, exitCode] = await Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+      child.exited,
+    ]);
+    expect(exitCode).toBe(0);
+    expect(stderr).toBe('');
+    expect(stdout).toContain('ok     src/kit/hand-spawn/supply.ts liveFacts');
+    expect(stdout).not.toContain('src/kit/hand-spawn/converge-tick.ts runHandConvergeTick');
+    expect(stdout).toContain('bypass 0 · missing 0');
+  });
+
   test('every registered selection site calls the usage-curve door (bypass 0 · missing 0)', () => {
     const verdicts = checkSites(readRegistry());
     expect(verdicts.filter((v) => v.state !== 'door').map((v) => `${v.state} ${v.site.file} ${v.site.fn}`)).toEqual([]);

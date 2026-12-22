@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "enterprise/SUBAGENT-VERB-VERIFY-L1": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Two L1 reviews read the committed marker, share one snapshot and refuse writes."
+    }
+  }
+}

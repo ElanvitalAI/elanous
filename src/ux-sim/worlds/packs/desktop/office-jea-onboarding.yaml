@@ -1,0 +1,9 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: GOAL-OFFICE-JEA-ENDPOINT-ONBOARD-CARD-PROOF
+    module: src/ux-sim/sim-world/desktop/GOAL-OFFICE-JEA-ENDPOINT-ONBOARD-CARD-PROOF.ts
+  - id: OFFICE-JEA-EXTRA-COMMAND
+    module: src/ux-sim/sim-world/desktop/GOAL-OFFICE-JEA-ENDPOINT-ONBOARD-CARD-PROOF.ts
+  - id: OFFICE-JEA-INSECURE-HTTP
+    module: src/ux-sim/sim-world/desktop/GOAL-OFFICE-JEA-ENDPOINT-ONBOARD-CARD-PROOF.ts

@@ -12,6 +12,7 @@ export interface VoicePlaybackOpts {
 
 export interface VoicePlaybackHandle {
   enqueue(pcm: Uint8Array): void;
+  isPlaying(): boolean;
   /** Stop any in-flight buffer + clear the queue. */
   cancel(): void;
   /** Tear down the AudioContext entirely. */
@@ -69,5 +70,5 @@ export function createVoicePlayback(opts: VoicePlaybackOpts = {}): VoicePlayback
     try { await ctx.close(); } catch { /* ignore */ }
   }
 
-  return { enqueue, cancel, close };
+  return { enqueue, cancel, close, isPlaying: () => liveSources.length > 0 };
 }

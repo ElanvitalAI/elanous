@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-TEST-UNIVERSE-LLM-RECORD-CHILD-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Replay a persisted answer without dispatch and distinguish fake evidence."
+    },
+    "supervisors/GOAL-TEST-UNIVERSE-LLM-RECORD-CHILD-PROOF-SIBLINGS": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Siblings race for the last call in the inherited universe."
+    },
+    "supervisors/GOAL-TEST-UNIVERSE-LLM-RECORD-CHILD-PROOF-SECRET": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Scrub a split credential and nested tool secret before persistence."
+    },
+    "supervisors/GOAL-TEST-UNIVERSE-LLM-RECORD-CHILD-PROOF-MISSING-REF": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "One missing PR request leaves the next replay readable."
+    },
+    "supervisors/GOAL-TEST-UNIVERSE-LLM-RECORD-CHILD-PROOF-DEADLINE": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A child inherits an already expired wall budget."
+    }
+  }
+}

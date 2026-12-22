@@ -132,13 +132,13 @@ bodies:
   sweep_max_age_min: 60
 # WORKTREE-CHURN-FSEVENTS (P0 · 대표 12-09 09:3x «몸 종류별 worktree 회수(병합·clean·24h·프로세스 없음)»): 09:3x HQ repo.git 260 trees ·
 # 125 under seats/OP/.claude/wt · each checkout ≈ 30k files · fseventsd 118–186 %. A tree goes back only when it is not a seat root,
-# unlocked, no process cwd inside, no tracked change, HEAD in origin/main, older than min_age_h — `git worktree remove` (never --force).
+# unlocked, no process standing in it or running a file of it, no tracked change, HEAD in origin/main, older than min_age_h — `git worktree remove` (never --force).
 worktrees:
   repo_git: '{hq}/repo.git'          # {hq} = the headquarters root (the parent of the seat-state root)
   origin_main: refs/remotes/origin/main
   count_max: 120
-  min_age_h: 3                    # merged ⊕ clean ⊕ no process = the work is over · 12-09 dry run: 160 of 259 trees were < 24 h old (24 h reclaimed 2)
-  max_per_run: 40
+  min_age_h: 6                    # DIRECTOR 12-22: 3 → 6 (first runs that really remove) · merged ⊕ clean ⊕ no process = the work is over · 12-09 dry run: 160 of 259 trees were < 24 h old (24 h reclaimed 2)
+  max_per_run: 20                 # DIRECTOR 12-22: 40 → 20
   keep_prefixes: ['{hq}/seats/OP', '{hq}/seats/OPC', '{hq}/seats/MK', '{hq}/seats/TC', '{hq}/seats/UX']
 # LAUNCH-ON-LIVE-SUPPLY (P0 · 주인 수호자 · body half — the brain half is CAPSULE-CHILD-BRAIN-LEASE): `eln loop guardian body-receipt --host
 # <h> --purpose <p>` → receipt (live · lane health · lease not stopped · load · spot fully onboarded · a worktree slot) or refusal

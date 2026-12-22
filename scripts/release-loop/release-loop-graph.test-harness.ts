@@ -71,12 +71,12 @@ export const runGraph: typeof runGraphActual = (path, options = {}) => {
           return { ...result, stdout: JSON.stringify(output) };
         } catch { /* Preserve malformed fixture output so the graph still fails closed. */ }
       }
-      // DESKTOP-WIN-SIGN-RAIL: historical fixtures have no Windows signing host; default desktop-win-sign to its unsigned_fallback (partial) route unless the fixture explicitly returns signed: true.
+      // DESKTOP-WIN-SIGN-RAIL: historical fixtures have no Windows signing host; default desktop-win-sign to its skip_windows (partial) route unless the fixture explicitly returns signed: true.
       if (context?.graphId === 'release-loop' && context.nodeId === 'desktop-win-sign' && result.exitCode === 0) {
         try {
           const output = JSON.parse(result.stdout) as Record<string, unknown>;
           if (output.outcome === 'ok' && output.signed !== true) {
-            return { ...result, stdout: JSON.stringify({ ...output, outcome: 'partial', signed: false, fallback: 'unsigned_fallback' }) + '\n' };
+            return { ...result, stdout: JSON.stringify({ ...output, outcome: 'partial', signed: false, fallback: 'skip_windows' }) + '\n' };
           }
         } catch { /* Preserve malformed fixture output so the graph still fails closed. */ }
       }

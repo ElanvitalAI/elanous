@@ -68,7 +68,9 @@ export interface ReleasePhaseSilence {
 }
 
 export interface MainRedState {
-  readonly status: 'green' | 'red';
+  /** `verify` = a repair merged and nobody has measured main since. */
+  readonly status: 'green' | 'red' | 'verify';
+  readonly mergedAt?: string;
   readonly head: string;
   readonly redSince?: string;
   readonly failingChecks?: readonly string[];
@@ -86,6 +88,8 @@ export interface MainRedSilence {
   readonly failingChecks: readonly string[];
   readonly ownerSeat: string;
   readonly summary: string;
+  /** Set when a person must hear it: one letter per key. */
+  readonly alert?: { readonly key: string; readonly to: string };
 }
 
 export interface SilenceSourceAlert {
@@ -247,7 +251,7 @@ export function evaluateMainRedSilence(
   now: Date,
   policy: SilenceSourcesPolicy = defaultSilenceSourcesPolicy(),
 ): MainRedSilence | null {
-  if (!state || (state.status !== 'green' && state.status !== 'red') || !state.head?.trim()) return null;
+  if (!state || !['green', 'red', 'verify'].includes(state.status) || !state.head?.trim()) return null;
   const head = state.head.trim();
   const shortHead = head.slice(0, 12);
   const ownerSeat = state.claimedBy?.trim() || policy.sources.mainRed.escalateTo;
@@ -264,6 +268,12 @@ export function evaluateMainRedSilence(
       ownerSeat,
       summary: `main ${shortHead} 초록`,
     };
+  }
+  if (state.status === 'verify') {
+    const ageMin = Math.max(0, (now.getTime() - Date.parse(state.mergedAt ?? '')) / msPerMinute);
+    if (!Number.isFinite(ageMin)) return null;
+    return { source: 'main-red', status: 'stale', head, ageMin, silent: ageMin >= policy.sources.mainRed.silenceMin, claimed: false, failingChecks, ownerSeat,
+      summary: `main ${shortHead} 수리 #${state.fixPr} 합쳐짐 · 재확인 필요 · ${Math.round(ageMin)}분` };
   }
   const redMs = state.redSince ? Date.parse(state.redSince) : NaN;
   if (!Number.isFinite(redMs)) return null;

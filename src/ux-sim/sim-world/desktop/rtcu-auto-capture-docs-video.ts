@@ -93,7 +93,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const { input, dir } = captureReplay(ctx.universeRoot, stale);
       const outcome = await runScenario(input);
       const files = readdirSync(dir()).sort();
-      assert.deepEqual(files, ['doctor.png','first-window.png','frames','install.png','no-wsl.png','steps.json','timeline.json']);
+      assert.deepEqual(files, [...(stale ? [] : ['capture.md']), 'doctor.png','first-window.png','frames','install.png','no-wsl.png','steps.json','timeline.json']);
       const timeline = JSON.parse(readFileSync(join(dir(), 'timeline.json'), 'utf8'));
       assert.deepEqual(timeline.steps[1].masks, [{ kind: 'password', rect: [10, 20, 110, 120] }]);
       const receipts = input.store.show(input.pr);

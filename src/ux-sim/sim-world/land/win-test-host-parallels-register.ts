@@ -10,7 +10,7 @@ import { gitAt } from '../../../git-fs/smart-run.js';
 import { loadReceiptIdentityPolicy, ownIdentity } from '../../../kit/receipt-identity/index.js';
 import { appendLedger, type PrInfo } from '../../../land-graph/land-graph.js';
 import { winStore } from '../../../land-graph/win-real-machine.js';
-import { matchesRunnerBaseline, runOnce, runnerJournal, runnerPolicy } from '../../../land-graph/win-receipt-runner.js';
+import { matchesRunnerBaseline, runMerged, runOnce, runnerJournal, runnerPolicy } from '../../../land-graph/win-receipt-runner.js';
 import { prlVmLock, prlVmLockScript, type CarrierSh } from '../../../land-graph/win-scenario-prlctl-transport.js';
 import type { SimWorldScenario } from '../types.js';
 
@@ -22,7 +22,7 @@ const BASE_ID = '{11111111-1111-1111-1111-111111111111}';
 const USER_SNAPSHOTS = ['{22222222-2222-2222-2222-222222222222}', '{33333333-3333-3333-3333-333333333333}',
   '{44444444-4444-4444-4444-444444444444}', '{55555555-5555-5555-5555-555555555555}'];
 
-export async function exerciseParallels(root: string) {
+export async function exerciseParallels(root: string, carrierReady = false) {
   const repo = join(root, 'repository');
   mkdirSync(repo, { recursive: true });
   const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=sim', '-c', 'user.email=sim@example.invalid',
@@ -59,6 +59,7 @@ export async function exerciseParallels(root: string) {
   const ops: string[] = [];
   const sshLog: string[] = [];
   let state = 'suspended';
+  let stoppedBase = false, readiness = 0;
   let baseListed = true;
   let suspendBreaks = false;
   let busyDuringRun: boolean | null = null;
@@ -100,12 +101,15 @@ export async function exerciseParallels(root: string) {
     if (verb === 'status') return { status: 0, stdout: `VM ${VM} exist ${state}` };
     if (verb === 'snapshot-switch') {
       assert.equal(args[3], BASE_ID, 'only the base snapshot is ever switched to');
-      ops.push('switch'); state = 'running'; return { status: 0, stdout: '' };
+      ops.push('switch'); state = stoppedBase ? 'stopped' : 'running'; return { status: 0, stdout: '' };
     }
     if (verb === 'suspend') { ops.push('suspend'); if (!suspendBreaks) state = 'suspended'; return { status: 0, stdout: '' }; }
+    if (verb === 'start') { ops.push('start'); state = 'running'; return { status: 0, stdout: '' }; }
+    if (verb === 'resume' && state === 'stopped') return { status: 1, stdout: 'Cannot resume stopped VM' };
     if (verb === 'resume') { ops.push('resume'); state = 'running'; return { status: 0, stdout: '' }; }
     if (verb === 'exec') {
       assert.equal(state, 'running', 'guest commands only run between resume and the closing revert');
+      if (args.at(-1) === 'exit 0' && stoppedBase && readiness++ === 0) return { status: 1, stdout: 'Unable to open new session' };
       if (args.includes('-Command')) return { status: 0, stdout: '' };   // guest ready
       assert(args.includes(p.prl.pwsh) && args.at(-2) === '-File');
       const path = args.at(-1)!;
@@ -251,6 +255,20 @@ export async function exerciseParallels(root: string) {
   assert.equal(store.show(204).length, 0);
   assert(existsSync(runnerJournal(root)));
   suspendBreaks = false;
+  if (carrierReady) {
+    stoppedBase = true; hosts[0]!.hq = true; reset();
+    const merged = { ...pass, number: 209, state: 'MERGED' as const };
+    const measured = await runMerged(args, [merged]);
+    assert.equal(measured[0]!.reason, 'pass');
+    assert.equal(readiness, 1 + p.prl.ready_settle, 'readiness settles before scripts');
+    assert.deepEqual(ops, ['switch', 'start', 'exec:probe', 'exec:copy', 'exec:test', 'switch']);
+    assert.equal(state, 'stopped');
+    assert.equal(store.decide(merged), 'receipt-pass');
+    testFails = true;
+    assert.equal((await runMerged(args, [merged]))[0]!.reason, 'fail');
+    assert.equal(store.decide(merged), 'receipt-fail', 'post-land recheck replaces old PASS');
+    await assert.rejects(() => runMerged(args, [pass]), /merged/);
+  }
   return { x64: x64.reason, missing: missing.reason, busy: busy.reason, pass: ok.reason, exposed: exposed.reason, stale: stale.reason,
     unreadable: unreadable.reason, red: red.reason, restore: broken.reason };
 }

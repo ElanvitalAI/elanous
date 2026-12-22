@@ -2,7 +2,7 @@
 // 19:4x «KPI 정렬 · 조직 문제 진단»). The REAL graphs/policies/liaison-map.yaml drives every scene (no fixture map except where a
 // scene breaks it on purpose).
 //   LIAISON-LAND-STALL-FANOUT — the land-stall incident (real kit/incident) → owner TRAIN-MANAGER mail 1 ⊕ ONE bus line to each of
-//                               GUARDIAN · JUDGE-BUTLER · RELEASE-ROCKET (R&R 착지 C·I · R = the A since 12-01) ⊕ DSP · BRD · OP (also) (7 parties) · a second detection folds (0 new) · DSP's report
+//                               GUARDIAN · REVIEW-LOOP · RELEASE-ROCKET (R&R 착지 C·I · R = the A since 12-01) ⊕ DSP · BRD · OP (also) (7 parties) · a second detection folds (0 new) · DSP's report
 //                               budget spent → a BRD question about incident:land-stall still gets a turn (a plain one folds) ·
 //                               resolve → the 5 closing lines with the same refs.
 //   LIAISON-WAIT-REROUTE      — a wait on an answerable=false party (CLAUDE-OP coach) goes up the map (OP) · a wait on an old
@@ -23,7 +23,8 @@ import { join } from 'node:path';
 import { Command } from 'commander';
 import { loadIncidentPolicy, raise, readIncidents, resolve, type IncidentIo, type IncidentNotice } from '../../../kit/incident/index.js';
 import { liaisonBusFanout } from '../../../kit/incident/live.js';
-import { gapLine, LIAISON_MAP_PATH, lintLiaisonMap, parseLiaisonMap, readLoopAgentFacts, situationBlock, situationFrom, SITUATION_FILE } from '../../../kit/liaison/index.js';
+import { parse as parseYaml } from 'yaml';
+import { gapLine, LIAISON_MAP_PATH, lintLiaisonMap, parseLiaisonMap, readLoopAgentFacts, REPO_ROOT, situationBlock, situationFrom, SITUATION_FILE } from '../../../kit/liaison/index.js';
 import { writeSituation } from '../../../kit/liaison/live.js';
 import { writeHostFacts } from '../../../guardian-agent/hosts.js';
 import { saveMaintState } from '../../../guardian-agent/maintenance.js';
@@ -53,11 +54,12 @@ const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.str
 const seeds = (ctx: SimWorldScenarioContext): number[] => [0, 1, 2, 3, 4].map(i => ctx.seed + i);
 const done = (ctx: SimWorldScenarioContext, tag: string): SimWorldScenarioOutcome => { ctx.recorder.event(`sup:liaison:${tag}`, { engine: ctx.engine, seeds: 5 }); return { ok: true }; };
 const mapText = (): string => readFileSync(LIAISON_MAP_PATH, 'utf8');
+const targetKeys = (): string[] => Object.keys((parseYaml(readFileSync(join(REPO_ROOT, 'graphs', 'policies', 'throughput-targets.yaml'), 'utf8')) as { targets?: Record<string, unknown> }).targets ?? {});
 const lintOf = (text: string) => {
   const { map, errors } = parseLiaisonMap(text);
   if (!map) throw new Error(`liaison map refused: ${errors.join(' · ')}`);
   const book = readMailAddressBook();
-  return lintLiaisonMap({ map, targetKeys: ['lands_per_hour', 'greens_per_hour'], orgSeats: Object.keys(DEFAULT_ORG.seats),
+  return lintLiaisonMap({ map, targetKeys: targetKeys(), orgSeats: Object.keys(DEFAULT_ORG.seats),
     deadOrForwarded: new Map([...book.rows.values()].map(r => [r.address, r.forward ?? r.automation ?? ''])),
     loopAgents: readLoopAgentFacts(undefined, d => DEFAULT_ORG.duties[d] ?? null) });
 };
@@ -72,7 +74,7 @@ const stubBody: AgentBody = { observe: () => ({ kpi: 0, subjects: [], facts: [] 
 export const simWorldScenarios: readonly SimWorldScenario[] = [
   {
     id: 'LIAISON-LAND-STALL-FANOUT',
-    title: 'land-stall incident → owner mail 1 ⊕ one bus line each to the R&R 착지 C·I (GUARDIAN · JUDGE-BUTLER · RELEASE-ROCKET · R = the A TRAIN-MANAGER since the land steward was absorbed 12-01) ⊕ also (DSP · BRD · OP) · merge 0 new · subscriber budget does not fold the incident answer · resolve → 6 closing lines',
+    title: 'land-stall incident → owner mail 1 ⊕ one bus line each to the R&R 착지 C·I (GUARDIAN · REVIEW-LOOP · RELEASE-ROCKET · R = the A TRAIN-MANAGER since the land steward was absorbed 12-01) ⊕ also (DSP · BRD · OP) · merge 0 new · subscriber budget does not fold the incident answer · resolve → 6 closing lines',
     async run(ctx) {
       for (const seed of seeds(ctx)) {
         const root = join(ctx.universeRoot, `stall-${ctx.engine}-${seed}`); mkdirSync(root, { recursive: true });
@@ -83,7 +85,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         const r1 = raise(io, { key: 'land-stall', owner: 'TRAIN-MANAGER', by: 'THROUGHPUT', severity: 'P0', detail }, at(seed));
         if (r1.outcome !== 'opened') return fail('not-opened', `seed ${seed}: ${r1.outcome} ${r1.error ?? ''}`);
         const parties = [...mails.map(m => m.to), ...lines.map(l => l.to)];
-        if (!same(parties, ['TRAIN-MANAGER', 'GUARDIAN', 'JUDGE-BUTLER', 'RELEASE-ROCKET', 'DSP', 'BRD', 'OP'])) return fail('fanout-parties', `seed ${seed}: ${JSON.stringify(parties)}`);
+        if (!same(parties, ['TRAIN-MANAGER', 'GUARDIAN', 'REVIEW-LOOP', 'RELEASE-ROCKET', 'DSP', 'BRD', 'OP'])) return fail('fanout-parties', `seed ${seed}: ${JSON.stringify(parties)}`);
         if (!lines.every(l => l.refs[0] === 'incident:land-stall' && l.refs.includes('liaison:land-stall') && l.body.includes('주인 TRAIN-MANAGER'))) return fail('fanout-shape', `seed ${seed}: ${JSON.stringify(lines[0])}`);
         const r2 = raise(io, { key: 'land-stall', owner: 'TRAIN-MANAGER', by: 'GUARDIAN', detail: `seed ${seed} same stall seen by the guardian` }, at(seed + 5));
         if (r2.outcome !== 'merged' || lines.length !== 6 || mails.length !== 1) return fail('merge-not-folded', `seed ${seed}: ${r2.outcome} lines ${lines.length} mails ${mails.length}`);

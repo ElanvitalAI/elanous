@@ -1,0 +1,9 @@
+# Long implementation bodies retain the same task/history and retry before changing isolation.
+# L3 is a host-owned workspace/permission handoff, never an automatic remote copy.
+attempts: 3
+backoff_ms: 1000
+max_backoff_ms: 10000
+timeout_ms: 1800000
+settle_ms: 5000
+max_turns: 64
+receipt_chars: 51200

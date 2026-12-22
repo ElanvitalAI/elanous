@@ -1,3 +1,4 @@
+import { creditBurnDue, watchCodexCreditBurn, type CreditBurnPorts } from '../kit/resource-facts/codex-credit-burn.js';
 // LLM-PHASE-BY-GUARDIAN — the 연료관's I/O around planFuelPhase (fuel-phase.ts): read pack ⊕ ledger ⊕ usage ⊕ credit balances,
 // write the ONE `llm-state` fact, hold/clear its own floor overrides, raise a CEO money card for a phase no YAML budget
 // bounds (and carry the CEO's «yes» out as a CEO `mode:` override with the decision id as crown evidence), journal
@@ -27,6 +28,7 @@ export interface PhaseCard {
   readonly raisedBy: { readonly agent: string }; readonly refs: readonly string[];
 }
 export interface FuelPhasePorts {
+  readonly creditBurn?: CreditBurnPorts;
   readonly now: Date;
   /** The operator's day of `now` (credit budgets are per day). */
   readonly day: string;
@@ -163,6 +165,11 @@ export function runFuelPhase(p: FuelPhasePorts): FuelPhaseResult {
   const plan = planFuelPhase({ pack: loaded.pack, revision: loaded.revision, prev, usage, credits, maintenance, ceoApproved, now, day: p.day, resets, ...(priorStates.length ? { history: priorStates } : {}) });
   const r = require('../resource-ledger/resource-ledger.js') as typeof import('../resource-ledger/resource-ledger.js');
   const ledger = p.ledgerPath ?? (process.env.RESOURCE_FACTS_LEDGER?.trim() || r.resourceLedgerPath());
+  if (p.creditBurn) plan.state.creditSources = p.creditBurn.sources;
+  if (p.creditBurn) {
+    watchCodexCreditBurn({ now, previous: prev, current: plan.state, pack: loaded.pack, sent: p.sent, mark: p.mark, active, resets, ledger, ports: p.creditBurn });
+    p.mark('codex-credit-burn-sampled', now.toISOString());   // only a pass that had burn ports sampled the burn
+  }
   if (plan.changed) { r.recordLlmPolicyEvent(plan.state, ledger); resetLlmDecisionCache(); acts.push('state'); }
   for (const t of plan.transitions) {
     rows.push(row(p, 'acted', t.kind, t.target, `${t.target} ${t.from} → ${t.to}`, t.why, t.from, t.to));
@@ -236,7 +243,8 @@ export function runFuelPhase(p: FuelPhasePorts): FuelPhaseResult {
 }
 
 /** Cheap probe for the pulse body (no writes): would a 연료관 pass change anything a consumer reads? */
-export function fuelPhaseDue(p: Pick<FuelPhasePorts, 'now' | 'day' | 'usage' | 'credits' | 'maintenance' | 'sent' | 'decided'>): boolean {
+export function fuelPhaseDue(p: Pick<FuelPhasePorts, 'now' | 'day' | 'usage' | 'credits' | 'maintenance' | 'sent' | 'decided'> & Partial<Pick<FuelPhasePorts, 'creditBurn'>>,
+  opts: { readonly creditBurn?: boolean } = {}): boolean {
   if (remoteHandHqEln()) return false;
   try {
     const loaded = loadLlmAccountPack();
@@ -255,7 +263,7 @@ export function fuelPhaseDue(p: Pick<FuelPhasePorts, 'now' | 'day' | 'usage' | '
     const cardDue = Object.entries(p.sent).some(([k, id]) => /^llm-phase-card:[a-z0-9-]+:\d{4}-\d{2}-\d{2}$/u.test(k) && !p.sent[`${k}:done`] && !!p.decided(id))
       // a pending phase whose card is not raised yet (a raise failed) is due until it is
       || (!!plan.state.pendingPhase && !p.sent[`llm-phase-card:${plan.state.pendingPhase}:${p.day}`]);
-    return plan.changed || overrideDue || cardDue;
+    return plan.changed || overrideDue || cardDue || (opts.creditBurn !== false && creditBurnDue(p));
   } catch (e) {
     // GUARDIAN-STATE-STALE-CREDITS: a probe that throws is DUE, not «nothing to do» — the pass runs (throttled by
     // event_respawn_min), fails where the KPI and the stall watch see it, and the error is a log row (12-02: a swallowed

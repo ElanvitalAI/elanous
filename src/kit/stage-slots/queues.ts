@@ -1,3 +1,4 @@
+import { judgeEvidenceDemand } from './judge-evidence.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileDeskStore } from '../gate-desk/index.js';
@@ -14,12 +15,15 @@ export function queueSignals(root: string, now: number, policy: StageSlotsPolicy
   const sources = new Map<string, Item[]>();
   const agents = join(root, 'loop-agents');
   const read = (name: string) => JSON.parse(readFileSync(join(agents, name), 'utf8'));
-  const tick = (() => { try { return read('judge-butler/last-tick.json'); } catch { return null; } })();
-  if (Array.isArray(tick?.queue) && Date.parse(tick.at) <= now)
-    sources.set('butler', tick.queue.filter((r: Item) => r?.lane === 'evidence' || r?.lane === 'butler'));
+  const judge = judgeEvidenceDemand(root, now);
+  let fleetRunning = 0;
   try {
-    const goals = Object.values<Item>(read('fleet-conductor/ledger.json').goals);
+    const ledger = read('fleet-conductor/ledger.json');
+    const goals = Object.values<Item>(ledger.goals ?? {});
     sources.set('fleet', goals.filter(g => g.status === 'verified'));
+    for (const b of Object.values<Item>(ledger.batches ?? {})) {
+      if (b.state === 'placed' && !b.adopted && Array.isArray(b.goals)) fleetRunning += b.goals.length;
+    }
   } catch { /* no fleet sample */ }
   try {
     const desk = fileDeskStore(deskRoot(root));
@@ -35,16 +39,19 @@ export function queueSignals(root: string, now: number, policy: StageSlotsPolicy
   return QUEUE_STAGES.flatMap(stage => {
     const p = policy.stages[stage], d = p?.demand;
     if (!p || !d) return [];
+    if (d.queue === 'butler') return judge ? [{ stage, at: new Date(now).toISOString(), source: d.queue,
+      waiting: judge.queueDepth, waitMinutes: judge.waitMinutes, cap: judge.cap, done: 0 }] : [];
     const queue = sources.get(d.queue);
     if (!queue) return [];
-    const at = d.queue === 'butler' ? Date.parse(tick.at) : now;
+    const at = now;
     if (now - at > p.signalMaxAgeMin * 60_000) return [];
     const waitMinutes = queue.flatMap(item => {
-      if ((d.queue === 'fleet' || d.queue === 'desk') && item.kind !== d.jobKind) return [];
+      if ((d.queue === 'fleet' || d.queue === 'desk') && d.jobKind !== '*' && item.kind !== d.jobKind) return [];
       const since = item[d.waitP50];
       return typeof since === 'string' ? queueAgeMinutes(now, since) : [];
     });
     return [{ stage, at: new Date(at).toISOString(), source: d.queue, waiting: waitMinutes.length,
+      ...(stage === 'fleet-impl' ? { running: fleetRunning } : {}),
       waitMinutes, cap: previousStage(prev, stage).cap ?? p.start, done: 0 }];
   });
 }

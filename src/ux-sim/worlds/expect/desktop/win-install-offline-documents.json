@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-INSTALL-OFFLINE-DOCUMENTS": {
+      "expect": "green",
+      "reason": "An unreachable Documents folder skips the optional PowerShell profile; the installer never rolls back for it.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

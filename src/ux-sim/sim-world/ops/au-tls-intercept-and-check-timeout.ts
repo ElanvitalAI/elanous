@@ -24,7 +24,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       },
       quitAndInstall() { installs++; },
     });
-    let ready!: () => void, loaded!: () => void, quit!: () => void, tick!: () => void;
+    let ready!: () => void, quit!: () => void, tick!: () => void;
     let handle!: DesktopAutoUpdaterHandle;
     let slot!: MenuSlot;
     let intervalMs = 0;
@@ -52,7 +52,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       },
       hooks: {
         onReady(fn: () => void) { ready = fn; },
-        onFullPageLoad(fn: () => void) { loaded = fn; },
+        menuAction() {},
         onBeforeQuit(fn: () => void) { quit = fn; },
         menuSlot(name: string, fn: MenuSlot) { if (name === 'update-status') slot = fn; },
       },
@@ -75,7 +75,6 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
 
     ready();
     try {
-      loaded();
       await settle();
       verify(1, 'tls-intercepted', 'Update blocked by a company proxy certificate · Ask IT');
       assert.equal(intervalMs, 14_400_000);

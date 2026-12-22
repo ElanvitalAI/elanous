@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-CRED-RENEW-GUARDIAN-CALLER-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-CRED-RENEW-GUARDIAN-CALLER-PROOF.ts }

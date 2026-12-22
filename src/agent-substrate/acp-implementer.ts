@@ -11,6 +11,7 @@ import { debug } from '../debug/log.js';
 import { subscriptionReviewerSpawn } from '../self-dev/review-provider-fallback.js';
 import type { SubscriptionReviewerSpec } from '../user-config/types.js';
 import { isReadOnlyReviewTool } from './acp-reviewer.js';
+import { noteAcpUpdate, startHandTurnClock, type HandTurnClock, type HandTurnClockHandle, type HandTurnEndReason } from '../acp/hand-turn-clock.js';
 
 const WRITE_TOOL_KINDS = new Set(['edit', 'delete', 'move']);
 const PATH_INPUT_KEYS = ['file_path', 'filePath', 'path', 'notebook_path', 'destination', 'source'] as const;
@@ -68,10 +69,14 @@ export interface AcpImplementerOpts {
   model?: string;
   /** 이어갈 ACP 세션 id — 주면 newSession 대신 loadSession 으로 이어간다. */
   resumeSessionId?: string;
-  /** 구현 1턴 최대 대기(ms). 초과 시 cancel → throw. 기본 1_800_000. */
+  /** 구현 1턴 최대 대기(ms). 초과 시 cancel → throw. 기본 = hand-mission-control.yaml turn_limit. */
   timeoutMs?: number;
   /** spawn → initialize → session 준비까지의 단일 기한(ms). 기본 60_000. */
   handshakeTimeoutMs?: number;
+  /** `worktree` 가 이 런을 위해 만든 폴더다: 잘린 턴의 변경을 커밋한다. 없으면 파일 변경은 일하는 표시로만 보고 커밋하지 않는다. */
+  ownFolder?: boolean;
+  /** 테스트용 시계. */
+  clock?: HandTurnClock;
   /** 테스트용 ACP 에이전트 생성기. */
   createAgent?: (opts: AcpAgentOpts) => AcpAgent;
 }
@@ -81,6 +86,9 @@ export interface AcpImplementerResult {
   sessionId: string;
   allowed: number;
   denied: number;
+  /** how long the turn held its seat, and why it ended */
+  heldMs: number;
+  endReason: HandTurnEndReason;
 }
 
 const OBS = 'agent-substrate.acp-implementer';
@@ -100,7 +108,6 @@ export const CLAUDE_IMPLEMENTER_META = {
 export function makeAcpImplementer(opts: AcpImplementerOpts): (prompt: string) => Promise<AcpImplementerResult> {
   return async (prompt) => {
     const spawn = subscriptionReviewerSpawn(opts.spec ?? { provider: 'claude-acp' }, opts.env ?? process.env, opts.proxyBaseUrl);
-    const timeoutMs = opts.timeoutMs ?? 1_800_000;
     const handshakeTimeoutMs = opts.handshakeTimeoutMs ?? 60_000;
     let allowed = 0;
     let denied = 0;
@@ -124,8 +131,7 @@ export function makeAcpImplementer(opts: AcpImplementerOpts): (prompt: string) =
     const withinHandshake = <T>(step: Promise<T>): Promise<T> => Promise.race([step, new Promise<never>((_, reject) => {
       handshakeTimer = setTimeout(() => reject(new Error(`ACP handshake timeout (${handshakeTimeoutMs}ms)`)), handshakeTimeoutMs);
     })]).finally(() => { if (handshakeTimer) clearTimeout(handshakeTimer); });
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let timedOut = false;
+    let turnClock: HandTurnClockHandle | undefined;
     let text = '';
     try {
       await withinHandshake(agent.start());
@@ -138,21 +144,31 @@ export function makeAcpImplementer(opts: AcpImplementerOpts): (prompt: string) =
       }
       if (opts.model) await withinHandshake(agent.selectSessionModel(sid, opts.model));
       debug.log(OBS, 'start', { cwd: opts.worktree, model: opts.model ?? '(default)', resumed: Boolean(opts.resumeSessionId) });
-      timer = setTimeout(() => { timedOut = true; agent.cancel(sid).catch(() => { /* noop */ }); }, timeoutMs);
-      await agent.prompt(sid, [{ type: 'text', text: prompt }], (u) => {
+      let rejectCut: (e: Error) => void = () => {};
+      const cut = new Promise<never>((_, reject) => { rejectCut = reject; });
+      cut.catch(() => { /* observed through the race */ });
+      turnClock = startHandTurnClock({ cwd: opts.worktree, timeoutMs: opts.timeoutMs, ownFolder: opts.ownFolder ? opts.worktree : undefined, watchFiles: true, clock: opts.clock,
+        onTimeout: (reason, held) => {
+          rejectCut(Object.assign(new Error(`ACP 구현 타임아웃(${reason} · ${held.heldMs}ms)`), held));
+          agent.cancel(sid).catch(() => { /* noop */ });
+        } });
+      // Raced: a peer that does not answer the cancel must not hold the caller.
+      await Promise.race([cut, agent.prompt(sid, [{ type: 'text', text: prompt }], (u) => {
+        noteAcpUpdate(turnClock, u);
         if (u.sessionUpdate === 'agent_message_chunk' && u.content.type === 'text' && u.content.text) text += u.content.text;
-      });
-      if (timedOut) throw new Error(`ACP 구현 타임아웃(${timeoutMs}ms)`);
-      debug.log(OBS, 'done', { chars: text.length, allowed, denied });
-      return { text, sessionId: sid, allowed, denied };
+      })]);
+      const held = turnClock.complete();
+      debug.log(OBS, 'done', { chars: text.length, allowed, denied, ...held });
+      return { text, sessionId: sid, allowed, denied, ...held };
     } catch (e) {
-      debug.log(OBS, 'error', { message: (e as Error).message, allowed, denied }, { level: 'error' });
+      debug.log(OBS, 'error', { message: (e as Error).message, allowed, denied, ...turnClock?.summary() }, { level: 'error' });
       throw e;
     } finally {
-      if (timer) clearTimeout(timer);
-      try { await agent.stop(); } catch (e) {
+      turnClock?.cancel();
+      try { await (turnClock ? turnClock.stopped(agent.stop()) : agent.stop()); } catch (e) {
         debug.log(OBS, 'stop-fail', { message: (e as Error).message }, { level: 'error' });
       }
+      await turnClock?.keepWorkOf(agent);
     }
   };
 }

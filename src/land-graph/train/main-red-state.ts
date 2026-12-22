@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { dirname, join } from 'node:path';
 import { mainRedStatePath, type MainRedState } from '../../kit/silence-sources/index.js';
 
-export type Incident = MainRedState & { checkedAt?: string; ratchetNames?: string[]; incidentHead?: string; files?: string[]; repairAt?: string; waiver?: boolean; slowdown?: number; goalId?: string; suspect?: string };
+export type Incident = MainRedState & { ratchetComplete?: boolean; ratchetScope?: string; checkedAt?: string; ratchetNames?: string[]; incidentHead?: string; mergedAt?: string; /** the same test name was RED on two measured commits in a row */ repeated?: boolean; files?: string[]; repairAt?: string; waiver?: boolean; slowdown?: number; goalId?: string; suspect?: string };
 
 export function ratchetIncident(root: string): Incident | undefined {
   const file = mainRedStatePath(root);
@@ -28,14 +28,20 @@ export function saveIncident(root: string, row: Incident) {
 export function closeRatchetIncident(root: string, pr: number, sha: string, now = new Date()): boolean {
   const red = ratchetIncident(root);
   if (!/^[a-f0-9]{40}$/i.test(sha) || red?.fixPr !== pr) return false;
-  // A merge closes the linked repair, but cannot certify the new head. Leave checkedAt absent until verified.
-  recordGreen(root, sha, now, red, false);
+  // MAIN-GREEN-MEASURED: a merge closes the repair but measures nothing. `verify` reads stale, so the 30 s poll checks main next.
+  closeInterval(root, red, now);
+  saveIncident(root, { status: 'verify', head: sha, mergedAt: now.toISOString(), failingChecks: red.failingChecks, fixPr: pr });
   return true;
 }
 
-export function recordGreen(root: string, sha: string, now: Date, red = ratchetIncident(root), verified = true) {
+// The RED interval ends when its repair lands. The KPI counts repair time, not the wait for the next measurement.
+function closeInterval(root: string, red: Incident | undefined, now: Date) {
   if (red?.redSince) appendJsonl(historyPath(root, now), { ...red, greenAt: now.toISOString() });
-  saveIncident(root, { status: 'green', head: sha, checkedAt: verified ? now.toISOString() : undefined, failingChecks: [], fixPr: red?.fixPr });
+}
+
+export function recordGreen(root: string, sha: string, now: Date, red = ratchetIncident(root)) {
+  closeInterval(root, red, now);
+  saveIncident(root, { status: 'green', head: sha, checkedAt: now.toISOString(), failingChecks: [], fixPr: red?.fixPr });
 }
 
 export const historyPath = (root: string, now: Date) =>

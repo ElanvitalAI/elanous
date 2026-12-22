@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: VAULT-BACKUP-RECOVER-RETRY
+    module: src/ux-sim/sim-world/desktop/VAULT-BACKUP-RECOVER-RETRY.ts

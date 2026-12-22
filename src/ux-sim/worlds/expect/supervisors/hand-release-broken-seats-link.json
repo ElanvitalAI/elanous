@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HAND-RELEASE-BROKEN-SEATS-LINK": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "seatDir throws when ops-state seats is a dangling symlink instead of falling back to the HQ seats root, leaving the HQ hand tree untouched."
+    }
+  }
+}

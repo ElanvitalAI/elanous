@@ -631,6 +631,12 @@ export function createElsCore(deps: ElsCoreDeps) {
     }
   };
 
+  // Explicit removal ends the worker like journal reconciliation. An earlier PTY exit owns its outcome.
+  const reportWorkerClose = (pane: Pane): void => {
+    // A closed pod tab is a cancellation of that worker, not a finish (DIRECTOR 12-22 17:53 · #50186).
+    if (pane.state !== 'exited') reportWorkerStateSafe(pane.id, null, pane.place?.runtime === 'pod' ? 'failed' : 'done');
+  };
+
   const recordExit = (paneId: string, ptyId: string, pty: ElsPty): boolean => {
     if (ptys.get(paneId) !== pty) return false;
     cwdSubscriptions.get(paneId)?.end();
@@ -1374,7 +1380,7 @@ export function createElsCore(deps: ElsCoreDeps) {
           virtualOutputListeners.delete(pane.id);
           deps.onVirtualClosed?.(pane.id);
         } else {
-          reportWorkerStateSafe(pane.id, null, 'failed');
+          reportWorkerClose(pane);
         }
       }
       const saveError = persist({ ...journal, tabs: journal.tabs.filter((row) => row.id !== tab.id),
@@ -2168,7 +2174,7 @@ export function createElsCore(deps: ElsCoreDeps) {
         virtualOutputListeners.delete(paneId);
         deps.onVirtualClosed?.(paneId);
       } else {
-        reportWorkerStateSafe(paneId, null, 'failed');
+        reportWorkerClose(hit.pane);
       }
       const panes = journal.panes.filter((row) => row.id !== paneId);
       const tabs = panes.some((row) => row.tabId === hit.tab.id) ? journal.tabs : journal.tabs.filter((row) => row.id !== hit.tab.id);
@@ -2201,7 +2207,7 @@ export function createElsCore(deps: ElsCoreDeps) {
           virtualOutputListeners.delete(pane.id);
           deps.onVirtualClosed?.(pane.id);
         } else {
-          reportWorkerStateSafe(pane.id, null, 'failed');
+          reportWorkerClose(pane);
         }
       }
       const saveError = persist({ ...journal, workspaces: journal.workspaces.filter((row) => row.id !== ws.id),

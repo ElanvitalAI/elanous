@@ -136,7 +136,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       { ok: r.unreadable.outcome === 'error' && eq(r.unreadable.event?.errors, { '0.4.5': 'spawnSync eln ENOBUFS' }), reason: 'an unreadable board did not log the reader error' },
       { ok: eq(r.unreadable.thrownEvent?.errors, { '0.4.5': 'checklist store locked' }), reason: 'a reader that throws did not log its message' },
       { ok: r.place.outcome === 'placed' && r.place.host === 'hand-b' && eq(r.place.tried, ['hand-a', 'hand-b']), reason: 'a launch failure on the first host did not move the batch to the next host in the same tick' },
-      { ok: eq(r.place.events, [['launch-failed', 'hand-a', 'hand-b'], ['placed', 'hand-b', null]]), reason: 'the launch failure event did not name the next host' },
+      { ok: eq(r.place.events, [['launch-failed', 'hand-a', 'hand-b'], ['placed', 'hand-b', null], ['place-tick', null, null]]), reason: 'the launch failure event did not name the next host' },  // place-tick = the one per-tick summary (FLEET-HOLD-SCOPED-RAIL #49194)
       { ok: eq(r.place.triedHosts, ['hand-a']), reason: 'the failed host was not recorded on the goals' },
       { ok: r.allFail.outcome === 'refused' && r.allFail.why === `hand-a: ${NO_CHECKOUT} · hand-b: ssh: connect to host hand-b port 22: Connection timed out`, reason: 'every host failing did not end as refused with each reason' },
       { ok: r.died.batch === 'refused' && eq(r.died.goals, ['verified', 'verified']) && eq(r.died.triedHosts, ['hand-a']) && r.died.event === 'zsh:1: command not found: setsid', reason: 'a batch that died on launch kept its host instead of releasing it' },

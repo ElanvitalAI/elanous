@@ -70,7 +70,7 @@ export function liveCoordSenders(): CoordSenders {
   let subCoordinators: ReadonlySet<string> = new Set();
   let loopAgents: ReadonlySet<string> = new Set();
   try { subCoordinators = (require('../kit/mail-route/upward-mail.js') as typeof import('../kit/mail-route/upward-mail.js')).readUpwardMailPolicy()?.subCoordinators ?? new Set(); } catch { /* none */ }
-  try { loopAgents = (require('../kit/mail-route/system-senders.js') as typeof import('../kit/mail-route/system-senders.js')).deriveSystemSenders({ cards: ['graphs/loop-agents'], doors: [] }); } catch { /* none */ }
+  try { loopAgents = (require('../kit/mail-route/system-senders.js') as typeof import('../kit/mail-route/system-senders.js')).liveLoopCardSenders(); } catch { /* none */ }
   return { subCoordinators, loopAgents };
 }
 
@@ -87,7 +87,14 @@ export function isCoordQuestion(m: CoordQuestionInput, p: CoordQuestionPolicy | 
 
 /** The producer's call: the live policy ⊕ live senders (cached by their own readers). Never throws. */
 export function isLiveCoordQuestion(m: CoordQuestionInput): boolean {
-  try { return isCoordQuestion(m, readCoordQuestionPolicy(), liveCoordSenders()); } catch { return false; }
+  try {
+    const p = readCoordQuestionPolicy();
+    if (!p || up(m.to) !== p.hq || (!p.kinds.has(low(m.kind)) && !p.intents.has(low(m.intent)))) return false;
+    const from = up(m.from);
+    if (!from || from === p.hq || from === p.replySender) return false;
+    if (p.extraSenders.has(from)) return true;
+    return isCoordQuestion(m, p, liveCoordSenders());
+  } catch { return false; }
 }
 
 export const coordQuestionWaitBody = (p: CoordQuestionPolicy, id: number, waitedMin: number): string =>

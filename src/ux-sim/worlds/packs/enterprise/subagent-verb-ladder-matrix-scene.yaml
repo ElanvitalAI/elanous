@@ -1,0 +1,5 @@
+schema: 1
+world: enterprise
+scenarios:
+  - id: SUBAGENT-VERB-LADDER-MATRIX-SCENE
+    module: src/ux-sim/sim-world/enterprise/subagent-verb-ladder-matrix-scene.ts

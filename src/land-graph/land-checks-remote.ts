@@ -7,17 +7,19 @@
 //          script's result line · 수복과 인계 = the next host by capacity; every host unmeasured → rc 2 (the land graph retries next tick).
 // Implemented by an eln child harness (codex · fleet batch on gcp4) from Claude OP's goal; host choice wired by Claude OP.
 import { spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
+import { checkBox, overMemory } from './check-box.js';
 import { withOpsValues } from '../kit/ops-values/reader.js';
 import { formatRanking, liveCapacityRanking } from './land-check-hosts.js';
 import { radiusSkips } from '../kit/tsc-radius/index.js';
 import { loadTscRadiusPolicy } from '../kit/tsc-radius/live.js';
 import { memoizeGit } from '../kit/hq-git-offload/index.js';
 import { KNOB, knobOf, liveKnobLookup, type KnobCarrier } from '../kit/resource-facts/cap-knobs.js';
-import { readWorldActors, resolveFacts } from '../kit/resource-facts/facts.js';
+import { readWorldActors, resolveFacts, resourceFacts } from '../kit/resource-facts/facts.js';
 import { loadHostTagSchema, ratchetGateHosts } from '../kit/resource-facts/host-tags.js';
 import { liveReservations } from '../kit/resource-facts/availability.js';
 import { declaredHqHost } from '../hq/declaration.js';
@@ -33,7 +35,7 @@ export interface LandChecksPolicy {
   sshConnectTimeoutSec: number; copyTimeoutSec: number;
   timeoutSec: { tsc: number; isolation: number };
   /** Per-host heavy-check slots from RAM (graphs/policies/land-checks-remote.yaml `slots:`) · absent = no slot gate. */
-  slots?: { ratchetPerHost?: number; ratchetInstallSec?: number; memReserveGb: number; memReserveGateSpotGb?: number; memGb: { tsc: number; isolation: number; ratchet?: number }; waitSec?: number; pollSec?: number; probeCacheSec?: number };
+  slots?: { ratchetPerHost?: number; ratchetInstallSec?: number; memReserveGb: number; memReserveGateSpotGb?: number; boxGb?: number; memGb: { tsc: number; isolation: number; ratchet?: number }; waitSec?: number; pollSec?: number; probeCacheSec?: number };
 }
 export interface RemoteIo {
   createBundle(tree: string, pr: string, head: string, main: string): string | null;
@@ -102,9 +104,8 @@ export interface SlotVerdict { readonly ok: boolean; readonly why: string; reado
  * 12-04 00:3x: gcp4 (125 GB) ran 6 land tsc ⊕ a pregate tsc at once → load 107 · mem 104/125 GB · ssh timeouts.
  * Unparseable or invalid probe → fail closed: capacity is not established (including hosts without /proc/meminfo).
  */
-export function slotVerdict(kind: LandCheckKind | 'ratchet', probeOut: string, slots: NonNullable<LandChecksPolicy['slots']>, hostKind: ReserveKind = 'permanent'): SlotVerdict {
-  const p = parseSlotProbe(probeOut);
-  if (!p) return { ok: false, why: 'slots unmeasured', cap: null, running: null };
+export function slotVerdictFromParsed(kind: LandCheckKind | 'ratchet', p: { totalGb: number; availGb: number; tscN: number; isoN: number },
+  slots: NonNullable<LandChecksPolicy['slots']>, hostKind: ReserveKind = 'permanent'): SlotVerdict {
   const { totalGb, availGb, tscN, isoN } = p;
   const usedGb = tscN * slots.memGb.tsc + isoN * slots.memGb.isolation;
   const reserveGb = reserveGbFor(slots, hostKind);
@@ -115,6 +116,12 @@ export function slotVerdict(kind: LandCheckKind | 'ratchet', probeOut: string, s
   if (usedGb + cost > capGb) return { ok: false, why: `slots full: ${tscN} tsc ⊕ ${isoN} isolation ≈ ${Math.round(usedGb)} GB of ${Math.round(capGb)} GB`, cap, running };
   if (availGb < memFloorGb(kind, slots, hostKind)) return { ok: false, why: `mem available ${Math.round(availGb)} GB < ${cost} + ${reserveGb} reserve`, cap, running };
   return { ok: true, why: `slot ${running + 1}/${cap}`, cap, running };
+}
+
+export function slotVerdict(kind: LandCheckKind | 'ratchet', probeOut: string, slots: NonNullable<LandChecksPolicy['slots']>, hostKind: ReserveKind = 'permanent'): SlotVerdict {
+  const p = parseSlotProbe(probeOut);
+  if (!p) return { ok: false, why: 'slots unmeasured', cap: null, running: null };
+  return slotVerdictFromParsed(kind, p, slots, hostKind);
 }
 
 /** Pure. The SLOT_PROBE answer (MemTotal kB · MemAvailable kB · tsc count · isolation count) · null = unreadable (fail closed). */
@@ -164,17 +171,202 @@ export async function orderByTscMemory(hosts: readonly string[], probe: (host: s
   return { ordered, short, floorGb };
 }
 
-type SlotProbe = (host: string) => Promise<{ status: number | null; stdout: string }>;
+/** `countedIds` = reservations of ours whose compiler is already inside the probe's tsc count (never «only a marker was written»). */
+export type SlotProbeResult = { status: number | null; stdout: string; countedIds?: readonly string[]; markerAware?: boolean };
+type SlotProbe = (host: string) => Promise<SlotProbeResult>;
+let nextProbeSeq = 0;
+let nextReservationId = 0;
+// A marker left by another train process (or this one before a restart) must not read as ours.
+const RESERVE_RUN = randomUUID().slice(0, 8);
+const probeInvalidate = new WeakMap<SlotProbe, (host: string) => void>();
+const probeStartedSeq = new WeakMap<SlotProbe, (host: string) => number | undefined>();
 /** TSC-HOST-RANK-MEM: reuse one probe answer per host for `ttlSec` (slots.probe_cache_sec) · an in-flight read is shared too. */
 export function cachedSlotProbe(probe: SlotProbe, ttlSec: number, now: () => number = Date.now): SlotProbe {
-  const seen = new Map<string, { at: number; answer: ReturnType<SlotProbe> }>();
-  return (host) => {
+  const seen = new Map<string, { at: number; seq: number; answer: ReturnType<SlotProbe> }>();
+  const wrapped: SlotProbe = (host) => {
     const hit = seen.get(host);
     if (hit && now() - hit.at < ttlSec * 1000) return hit.answer;
+    const seq = ++nextProbeSeq;
     const answer = probe(host);
-    seen.set(host, { at: now(), answer });
+    seen.set(host, { at: now(), seq, answer });
     return answer;
   };
+  probeInvalidate.set(wrapped, (host) => seen.delete(host));
+  probeStartedSeq.set(wrapped, (host) => seen.get(host)?.seq);
+  return wrapped;
+}
+
+export interface TscSlotReserveOptions {
+  probe: SlotProbe;
+  slots: NonNullable<LandChecksPolicy['slots']>;
+  hostKind?: (host: string) => ReserveKind;
+  knobs?: (host: string) => KnobCarrier | undefined;
+  now?: () => number;
+}
+export type TscSlotAcquisition =
+  | { ok: true; host: string; id: string; release: () => void; confirmStarted: () => void }
+  | { ok: false; reason: 'aborted' | 'timeout' | 'no-free-slot' | 'unmeasured' };
+export interface TscSlotReserve {
+  acquire(hosts: readonly string[], opts?: { signal?: AbortSignal; timeoutMs?: number }): Promise<TscSlotAcquisition>;
+  inFlight(host: string): number;
+}
+
+/**
+ * TRAIN-INDIVIDUAL-HOST-SLOT-RESERVE: while a cached probe answer is reused, subtract tsc slots this process
+ * already dispatched to that host and that have not finished. Release on return, throw, or abort.
+ */
+export function createTscSlotReserve(opts: TscSlotReserveOptions): TscSlotReserve {
+  const now = opts.now ?? Date.now;
+  const pollMs = Math.max(1, (opts.slots.pollSec ?? 15) * 1000);
+  const inFlight = new Map<string, { id: string; confirmedAtSeq?: number }[]>();
+  const waiters = new Set<() => void>();
+  const notify = () => {
+    const list = [...waiters];
+    waiters.clear();
+    for (const wake of list) wake();
+  };
+  const reserve = (host: string): { id: string; release: () => void; confirmStarted: () => void } => {
+    const entry: { id: string; confirmedAtSeq?: number } = { id: `tsc-slot-${RESERVE_RUN}-${++nextReservationId}` };
+    let entries = inFlight.get(host);
+    if (!entries) { entries = []; inFlight.set(host, entries); }
+    entries.push(entry);
+    let released = false;
+    return {
+      id: entry.id,
+      confirmStarted: () => {
+        if (!released && entry.confirmedAtSeq === undefined) entry.confirmedAtSeq = ++nextProbeSeq;
+      },
+      release: () => {
+        if (released) return;
+        released = true;
+        const cur = inFlight.get(host);
+        if (cur) {
+          const idx = cur.indexOf(entry);
+          if (idx >= 0) cur.splice(idx, 1);
+          if (!cur.length) inFlight.delete(host);
+        }
+        notify();
+      },
+    };
+  };
+  // Our reservations on `host` that the probe's tsc count does not contain yet; they are added to it, so an outside tsc and a
+  // reservation still on its way stay two jobs. With markers the probe names the counted ones. Without, a start confirmed before the
+  // probe counts as contained, and `floor` keeps the total at least at the number of our confirmed jobs.
+  const countReserved = (host: string, probeSeq: number, p: SlotProbeResult): { floor: number; notCounted: number } => {
+    const entries = inFlight.get(host) ?? [];
+    if (p.markerAware || p.countedIds) return { floor: 0, notCounted: entries.filter(e => !p.countedIds?.includes(e.id)).length };
+    const confirmed = entries.filter(e => e.confirmedAtSeq !== undefined && e.confirmedAtSeq < probeSeq).length;
+    return { floor: confirmed, notCounted: entries.length - confirmed };
+  };
+  const raceProbe = async (
+    probePromise: ReturnType<SlotProbe>,
+    signal?: AbortSignal,
+    deadlineMs?: number,
+  ): Promise<{ kind: 'probe'; value: Awaited<ReturnType<SlotProbe>> } | { kind: 'aborted' | 'timeout' }> => {
+    if (signal?.aborted) return { kind: 'aborted' };
+    const left = deadlineMs !== undefined ? deadlineMs - now() : undefined;
+    if (left !== undefined && left <= 0) return { kind: 'timeout' };
+    if (!signal && left === undefined) return { kind: 'probe', value: await probePromise };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let onAbort: (() => void) | undefined;
+    const cancel = new Promise<{ kind: 'aborted' | 'timeout' }>((resolve) => {
+      if (signal) {
+        onAbort = () => resolve({ kind: 'aborted' });
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+      if (left !== undefined) timer = setTimeout(() => resolve({ kind: 'timeout' }), left);
+    });
+    try {
+      const winner = await Promise.race([
+        probePromise.then(value => ({ kind: 'probe' as const, value })),
+        cancel,
+      ]);
+      if (winner.kind !== 'probe') probePromise.catch(() => {});
+      return winner;
+    } finally {
+      if (timer) clearTimeout(timer);
+      if (signal && onAbort) signal.removeEventListener('abort', onAbort);
+    }
+  };
+  const waitForRelease = (signal?: AbortSignal, deadlineMs?: number): Promise<'released' | 'poll' | 'aborted' | 'timeout'> =>
+    new Promise((resolve) => {
+      if (signal?.aborted) { resolve('aborted'); return; }
+      const left = deadlineMs !== undefined ? deadlineMs - now() : undefined;
+      if (left !== undefined && left <= 0) { resolve('timeout'); return; }
+      let settled = false;
+      const finish = (why: 'released' | 'poll' | 'aborted' | 'timeout') => {
+        if (settled) return;
+        settled = true;
+        waiters.delete(onRelease);
+        signal?.removeEventListener('abort', onAbort);
+        if (timer) clearTimeout(timer);
+        resolve(why);
+      };
+      const onRelease = () => finish('released');
+      const onAbort = () => finish('aborted');
+      waiters.add(onRelease);
+      signal?.addEventListener('abort', onAbort, { once: true });
+      const delay = left !== undefined ? Math.min(pollMs, left) : pollMs;
+      const timer = setTimeout(() => {
+        if (left !== undefined && (left <= pollMs || now() >= deadlineMs!)) finish('timeout');
+        else finish('poll');
+      }, delay);
+    });
+
+  return {
+    inFlight: (host: string) => inFlight.get(host)?.length ?? 0,
+    async acquire(hosts, acquireOpts) {
+      if (!hosts.length) return { ok: false, reason: 'no-free-slot' };
+      if (acquireOpts?.signal?.aborted) return { ok: false, reason: 'aborted' };
+      const deadlineMs = acquireOpts?.timeoutMs !== undefined ? now() + acquireOpts.timeoutMs : undefined;
+      for (;;) {
+        let measured = 0;
+        for (const host of hosts) {
+          const fallbackSeq = ++nextProbeSeq;
+          const probePromise = opts.probe(host);
+          const probeSeq = probeStartedSeq.get(opts.probe)?.(host) ?? fallbackSeq;
+          const raced = await raceProbe(probePromise, acquireOpts?.signal, deadlineMs);
+          if (raced.kind !== 'probe') return { ok: false, reason: raced.kind };
+          if (deadlineMs !== undefined && now() >= deadlineMs) return { ok: false, reason: 'timeout' };
+          const p = raced.value;
+          if (p.status !== 0) continue;
+          const parsed = parseSlotProbe(p.stdout);
+          if (!parsed) continue;
+          measured++;
+          const s = hostSlots(opts.slots, opts.knobs?.(host));
+          const hk = opts.hostKind?.(host) ?? 'permanent';
+          const { floor, notCounted } = countReserved(host, probeSeq, p);
+          const effectiveTscN = Math.max(parsed.tscN, floor) + notCounted;
+          const extraReserved = effectiveTscN - parsed.tscN;
+          const verdict = slotVerdictFromParsed('tsc', {
+            ...parsed,
+            tscN: effectiveTscN,
+            availGb: Math.max(0, parsed.availGb - extraReserved * s.memGb.tsc),
+          }, s, hk);
+          if (verdict.ok) return { ok: true, host, ...reserve(host) };
+        }
+        if (measured === 0) return { ok: false, reason: 'unmeasured' };
+        if (deadlineMs === undefined && !hosts.some(h => (inFlight.get(h)?.length ?? 0) > 0)) return { ok: false, reason: 'no-free-slot' };
+        const woken = await waitForRelease(acquireOpts?.signal, deadlineMs);
+        if (woken === 'aborted' || woken === 'timeout') return { ok: false, reason: woken };
+        if (woken === 'poll') {
+          const invalidate = probeInvalidate.get(opts.probe);
+          if (invalidate) for (const h of hosts) invalidate(h);
+        }
+      }
+    },
+  };
+}
+
+/** The train caps the check's own wait for a slot on a reserved host while another host is left (seconds · unset = the policy's wait). */
+export const SLOT_WAIT_ENV = 'LAND_TSC_SLOT_WAIT_SEC';
+export function slotWaitSec(env: Readonly<Record<string, string | undefined>>): number | undefined {
+  const raw = env[SLOT_WAIT_ENV];
+  return raw && /^[0-9]{1,4}$/.test(raw) ? Number(raw) : undefined;
+}
+export function withSlotWait(policy: LandChecksPolicy, env: Readonly<Record<string, string | undefined>>): LandChecksPolicy {
+  const sec = slotWaitSec(env);
+  return sec === undefined || !policy.slots ? policy : { ...policy, slots: { ...policy.slots, waitSec: Math.min(sec, policy.slots.waitSec ?? sec) } };
 }
 
 export function parseLandChecksPolicy(text: string): LandChecksPolicy {
@@ -207,7 +399,7 @@ export function parseLandChecksPolicy(text: string): LandChecksPolicy {
   const remote = doc.land_remote as Record<string, unknown> | undefined;
   const sourceDirs = remote?.source_dirs;
   if (!Array.isArray(sourceDirs) || !sourceDirs.length || sourceDirs.some(d => typeof d !== 'string' || !/^[a-zA-Z0-9_.-]+(?:\/[a-zA-Z0-9_.-]+)*$/.test(d) || d.split('/').some((part: string) => part === '.' || part === '..'))) throw new Error('invalid land_remote.source_dirs');
-  return { sourceDirs, sshConnectTimeoutSec, copyTimeoutSec, timeoutSec, slots: { memReserveGb: positive(sr.mem_reserve_gb, 'slots.mem_reserve_gb'), ...(gateSpotReserve !== undefined ? { memReserveGateSpotGb: gateSpotReserve } : {}),
+  return { sourceDirs, sshConnectTimeoutSec, copyTimeoutSec, timeoutSec, slots: { memReserveGb: positive(sr.mem_reserve_gb, 'slots.mem_reserve_gb'), ...(sr.box_gb === undefined ? {} : { boxGb: Math.floor(positive(sr.box_gb, 'slots.box_gb')) }), ...(gateSpotReserve !== undefined ? { memReserveGateSpotGb: gateSpotReserve } : {}),
     ...(limit === undefined ? {} : { ratchetPerHost: Math.min(1, Math.ceil(limit)) }),
     ...(install === undefined ? {} : { ratchetInstallSec: Math.max(1, Math.min(Math.floor(install), timeoutSec.isolation)) }),
     memGb: { ...(m.ratchet === undefined ? {} : { ratchet: Math.max(1, positive(m.ratchet, 'slots.mem_gb.ratchet')) }),
@@ -268,7 +460,7 @@ with subprocess.Popen(sys.argv[2:], stdin=subprocess.PIPE, stdout=subprocess.PIP
 `;
 
 export function liveRemoteIo(policy: LandChecksPolicy, bundleNamespace = 'land-checks'): RemoteIo {
-  const connect = `ConnectTimeout=${policy.sshConnectTimeoutSec}`;
+  const connect = `ConnectTimeout=${policy.sshConnectTimeoutSec}`, box = checkBox(policy.slots);
   return {
     createBundle(tree, pr, head, main) {
       const refs = [`refs/${bundleNamespace}/head-${pr}-${process.pid}`, `refs/${bundleNamespace}/main-${pr}-${process.pid}`];
@@ -301,7 +493,11 @@ export function liveRemoteIo(policy: LandChecksPolicy, bundleNamespace = 'land-c
       try {
         // OpenSSH joins command arguments into a remote shell command; quote each value at that boundary.
         const quote = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`;
-        const command = ['env', quote(`ELN_LAND_SRC_DIRS=${args[4] ?? ''}`), 'bash', '-s', '--', ...args.slice(0, 4).map(quote), ...args.slice(5).map(quote)].join(' ');
+        const slotId = process.env.LAND_TSC_SLOT_ID;
+        const waitSec = slotWaitSec(process.env);
+        const slotEnv = [...(slotId && /^[a-z0-9-]+$/i.test(slotId) ? [quote(`LAND_TSC_SLOT_ID=${slotId}`)] : []),
+          ...(waitSec === undefined ? [] : [quote(`${SLOT_WAIT_ENV}=${waitSec}`)])];
+        const command = ['env', quote(`ELN_LAND_SRC_DIRS=${args[4] ?? ''}`), ...slotEnv, ...(box ? ['sh', '-c', quote(box.program), 'check-box', ...box.args] : []), 'bash', '-s', '--', ...args.slice(0, 4).map(quote), ...args.slice(5).map(quote)].join(' ');
         const sshArgs = ['-o', 'BatchMode=yes', '-o', connect, '-o', 'ServerAliveInterval=30', host, command];
         const input = readFileSync(stdinFile);
         const result = bundleNamespace === 'op-ratchet-preflight'
@@ -346,13 +542,14 @@ export function runRemoteCheck(kind: LandCheckKind, input: { pr: string; head: s
     const result = timeoutMs > 0 && !(kind === 'tsc' && copied === 'timeout')
       ? io.ssh(host, [input.pr, input.head, input.main, copied === true ? remote : '-', (policy.sourceDirs ?? []).join(':'), ...(input.fast ? ['fast'] : [])], scriptPath(kind), timeoutMs)
       : { status: 124, stdout: '', stderr: '' };
-    const parsed = parseCheckOutput(kind, result.stdout);
+    const parsed = parseCheckOutput(kind, result.stdout), over = overMemory(result.stderr);
+    if (over) parsed.status = 'unmeasured';
     if (input.fast && parsed.status === 'passed' && (result.status !== 0 || !parsed.line.includes(' fast=complete ')))
       parsed.status = 'unmeasured';
-    const fail = result.status === 255 ? 'ssh-255' : result.status === 124 ? 'timeout' : result.status === null ? 'process-terminated' : parsed.status === 'unmeasured' ? (parsed.line || 'no-result') : undefined;
+    const fail = over ? over : result.status === 255 ? 'ssh-255' : result.status === 124 ? 'timeout' : result.status === null ? 'process-terminated' : parsed.status === 'unmeasured' ? (parsed.line || 'no-result') : undefined;
     const status = result.status === 255 || result.status === 124 || result.status === null ? 'unmeasured' : parsed.status;
     tried.push(fail ? { host, status, why: fail } : { host, status });
-    last = finish(host, status, result.status === null || result.status === 124 || result.status === 255
+    last = finish(host, status, over || result.status === null || result.status === 124 || result.status === 255
       ? `${prefix}_PREFLIGHT result=unmeasured reason=${fail}` : parsed.line, parsed.errors);
     return status !== 'unmeasured';
   };
@@ -432,7 +629,12 @@ export function readRatchetRegistry() {
   const world = readWorldActors();
   if (!world.actors) return { error: `resource-facts-read-failed (${world.warning})` } as const;
   const schema = loadHostTagSchema();
-  const facts = resolveFacts({ actors: world.actors, ledger: null, policy: null, tagSchema: schema, hqHost: declaredHqHost(), reservations: liveReservations() });
+  const registry = resolveFacts({ actors: world.actors, ledger: null, policy: null, tagSchema: schema, hqHost: declaredHqHost(), reservations: liveReservations() });
+  // The guardian writes the paid approval of a machine it bought in its own ledger, not on the registry row. Without it a healthy gate
+  // machine was never offered while every other gate was overloaded (12-22 14:14-14:37 · 03350428 load 1.2 of 8). Approval only:
+  // membership, tags and health still come from the registry.
+  const approved = new Set(registry.hosts.some(h => h.paid && !h.paidApproved) ? resourceFacts().hosts.filter(h => h.paidApproved).map(h => h.host) : []);
+  const facts = { ...registry, hosts: registry.hosts.map(h => h.paid && !h.paidApproved && approved.has(h.host) ? { ...h, paidApproved: true } : h) };
   return { facts, schema } as const;
 }
 
@@ -539,7 +741,7 @@ if (import.meta.main) {
     }
   } else {
     try {
-      const policy = loadLandChecksPolicy();
+      const policy = withSlotWait(loadLandChecksPolicy(), process.env);
       // TSC-RADIUS: a change that can never alter the typecheck (docs · YAML · shell …) skips the host round trip entirely.
       const fast = kind === 'tsc' && process.env.LAND_TRAIN_FAST === '1';
       const skip = kind === 'tsc' && !fast ? radiusSkipForRange(repo, head, main) : null;

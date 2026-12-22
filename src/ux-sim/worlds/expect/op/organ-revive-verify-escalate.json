@@ -1,0 +1,64 @@
+{
+  "schema": 1,
+  "entries": {
+    "op/GOAL-ORGAN-REVIVE-VERIFY-ESCALATE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Real runCeoTick entry: PROOF verifies tick receipts and recovery routing."
+    },
+    "op/GOAL-ORGAN-REVIVE-VERIFY-ESCALATE-EDGE-STALE-HOLDER": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Real runCeoTick entry: HOLDER verifies tick receipts and recovery routing."
+    },
+    "op/GOAL-ORGAN-REVIVE-VERIFY-ESCALATE-EDGE-SLOW-OK": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Real runCeoTick entry: OK verifies tick receipts and recovery routing."
+    },
+    "op/GOAL-ORGAN-REVIVE-VERIFY-ESCALATE-EDGE-STARVED": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Real runCeoTick entry: STARVED verifies tick receipts and recovery routing."
+    }
+  },
+  "contracts": [
+    {
+      "scene": "op/GOAL-ORGAN-REVIVE-VERIFY-ESCALATE-PROOF",
+      "expect": {
+        "revive_rows": 1,
+        "verify": "failed",
+        "p0_to": [
+          "OP",
+          "CEO"
+        ],
+        "p0_count": 1,
+        "mutation_off_p0_count": 0
+      }
+    },
+    {
+      "scene": "op/GOAL-ORGAN-REVIVE-VERIFY-ESCALATE-EDGE-STALE-HOLDER",
+      "expect": {
+        "verify_reason": "stale-holder",
+        "handoff": "RUN-DOCTOR",
+        "holder_pid": "exact",
+        "extra_tick_spawned": 0
+      }
+    },
+    {
+      "scene": "op/GOAL-ORGAN-REVIVE-VERIFY-ESCALATE-EDGE-SLOW-OK",
+      "expect": {
+        "verify": "revived",
+        "p0_count": 0
+      }
+    },
+    {
+      "scene": "op/GOAL-ORGAN-REVIVE-VERIFY-ESCALATE-EDGE-STARVED",
+      "expect": {
+        "verify_reason": "trigger-starved",
+        "p0_count": 1,
+        "ceo_ticks": 3
+      }
+    }
+  ]
+}

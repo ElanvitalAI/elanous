@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SPOT-FIRST-WORK-PROOF": {
+      "expect": "green",
+      "reason": "12-20~22: 46 of 168 spots waited over 30 minutes for a first job, and waiting demand protected them from retirement 772 times. A ready spot names why at warn_min and is returned at ttl_min, and launches rest for the failure backoff. Restoring the demand hold for a spot that never worked makes this scene RED.",
+      "greenSince": "2026-12-22 SPOT-FIRST-WORK"
+    }
+  }
+}

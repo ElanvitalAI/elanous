@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-RELEASE-GRAPH-ARG-SELF-HEAL-PROOF": {
+      "expect": "green",
+      "reason": "Budget-failed dev-bump resumes through the real tick and reaches publish; unknown/security/exhausted failures stay stopped. CEO delivery and stall watch remain outside this slice.",
+      "greenSince": "2026-12-21 RELEASE-GRAPH-ARG-SELF-HEAL"
+    }
+  }
+}

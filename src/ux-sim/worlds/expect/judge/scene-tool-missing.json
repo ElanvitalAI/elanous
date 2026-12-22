@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/SCENE-TOOL-MISSING": {
+      "expect": "green",
+      "greenSince": "2026-12-22 SCENE-TOOL-MISSING",
+      "reason": "A host without a tool the scene runs measured nothing; a real red stays red."
+    }
+  }
+}

@@ -55,7 +55,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const cmd = new Command();
       let line = '';
       registerDesktopVerbs(cmd, s => { line = s; }, () => {}, deps);
-      await cmd.parseAsync([verb, '--json', '--args', JSON.stringify(args), ...flags], { from: 'user' });
+      await cmd.parseAsync([verb, '--json', '--args', JSON.stringify(args), ...(flags.includes('--host') ? [] : ['--local']), ...flags], { from: 'user' });
       return JSON.parse(line);
     };
     try {
@@ -86,7 +86,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       assert.equal(cards.length, 1);
       views[0]!.emit('will-navigate', { preventDefault() {} }, 'elanous-browser://done');
       await assert.rejects(pane.bridgeStep('takeover', { ...run, handoffId: original }), /no longer ready/);
-      assert.equal((await cli('state', {}, '--host', 'unknown-' + ctx.seed)).code, 'unknown-host');
+      assert.equal((await cli('state', {}, '--host', 'unknown-' + ctx.seed)).code, 'ineligible-host');
       const old = snapshot.spec.name;
       try {
         Object.assign(snapshot.spec, { name: 'wrong' });

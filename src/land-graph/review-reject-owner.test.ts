@@ -25,8 +25,10 @@ describe('REVIEW-REJECT-AUTO-REPAIR-OWNER · decideOwner', () => {
   });
   test('C1: an OP branch is assigned only after its grace', () => {
     expect(decideOwner(facts({}, { headRef: 'OP/x', title: '[OP] CELL-X — y' }, 10), policy, now)).toMatchObject({ kind: 'alive', cls: 'op' });
-    expect(decideOwner(facts({}, { headRef: 'OP/x', title: '[OP] CELL-X — y' }, 90), policy, now)).toMatchObject({ kind: 'assign', cls: 'op' });
-    expect(decideOwner(facts({}, { headRef: 'misc-branch', title: '[OP] CELL-X — y' }, 90), policy, now).kind).toBe('assign');
+    expect(decideOwner(facts({}, { headRef: 'OP/x', title: '[OP] CELL-X — y' }, 400), policy, now)).toMatchObject({ kind: 'assign', cls: 'op' });
+    // two hours after the FAIL a cleared head can still be waiting for its check (12-22)
+    expect(decideOwner(facts({}, { headRef: 'OP/x', title: '[OP] CELL-X — y' }, 120), policy, now).kind).toBe('alive');
+    expect(decideOwner(facts({}, { headRef: 'misc-branch', title: '[OP] CELL-X — y' }, 400), policy, now).kind).toBe('assign');
   });
   test('E1: a branch of no author-less class keeps its author · a live lease is never double-assigned', () => {
     expect(decideOwner(facts({}, { headRef: 'hand-09/x', title: '[HAND-09] CELL-X — y' }), policy, now).kind).toBe('alive');
@@ -97,7 +99,7 @@ describe('REVIEW-REJECT-AUTO-REPAIR-OWNER · PR card', () => {
 describe('REVIEW-REJECT-AUTO-REPAIR-OWNER · owner-act (#46593 r1 edge: the card before the spawn)', () => {
   const repair: CoreRepair = { pr: 46601, head: 'a'.repeat(40), failAt: '2026-12-15T00:00:00Z', reasons: ['Core defects (1: core 1) block the landing', 'core: the refusal path is not wired'], info: info() };
   /** In-memory card rows (the receipt ledger door) · `failWrites` = statuses whose write fails · `launchOk` = the spawn answer. */
-  async function run(o: { root?: string; gate: 'green' | 'yellow'; failWrites?: readonly string[]; launchOk?: boolean; rows?: RepairCardRow[] }) {
+  async function run(o: { at?: Date; root?: string; gate: 'green' | 'yellow'; failWrites?: readonly string[]; launchOk?: boolean; rows?: RepairCardRow[] }) {
     const dir = o.root ?? mkdtempSync(join(tmpdir(), 'rro-act-'));
     const rows: RepairCardRow[] = o.rows ?? []; const launches: string[] = []; const owners: OwnerOutcome[] = [];
     const ports: RepairOwnerPorts = {
@@ -117,7 +119,7 @@ describe('REVIEW-REJECT-AUTO-REPAIR-OWNER · owner-act (#46593 r1 edge: the card
       close: async () => true,
     };
     try {
-      const h = repairOwnerHandlers({ ports, stateRoot: dir, now: () => now, repairs: () => [repair], owners });
+      const h = repairOwnerHandlers({ ports, stateRoot: dir, now: () => o.at ?? now, repairs: () => [repair], owners });
       const ctx = {} as Parameters<typeof h[string]>[0];
       await h['review-reject-owner-plan']!(ctx);
       await h['review-reject-owner-act']!(ctx);
@@ -137,14 +139,16 @@ describe('REVIEW-REJECT-AUTO-REPAIR-OWNER · owner-act (#46593 r1 edge: the card
     const again = await run({ gate: 'green', rows: first.rowsRef });
     expect(again).toMatchObject({ rows: ['launching'], launches: 0 });
   });
-  test('a failed spawn writes launch-failed — not held, the next run decides the PR again', async () => {
+  test('a failed spawn waits under policy and retries as a separate durable attempt', async () => {
     const root = mkdtempSync(join(tmpdir(), 'rro-retry-'));
     const rows: RepairCardRow[] = [];
-    const tick = (launchOk: boolean) => run({ root, gate: 'green', rows, launchOk });
+    const tick = (launchOk: boolean, at = now) => run({ root, gate: 'green', rows, launchOk, at });
     try {
       expect(await tick(false)).toMatchObject({ rows: ['launching', 'launch-failed'], launches: 1, owners: ['launch-failed'] });
-      expect(await tick(true)).toMatchObject({ rows: ['launching', 'launch-failed', 'launching', 'launched'], launches: 1 });
-      expect(new Set(rows.map(row => row.batch)).size).toBe(1);
+      expect(await tick(true)).toMatchObject({ owners: ['waiting'], launches: 0 });
+      const afterWait = new Date(+now + policy.relaunch.refusedAfterMin * 60_000);
+      expect(await tick(true, afterWait)).toMatchObject({ owners: ['relaunched'], launches: 1 });
+      expect(new Set(rows.map(row => row.batch)).size).toBe(2);
       expect((await tick(true)).launches).toBe(0);
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
@@ -159,9 +163,9 @@ describe('REVIEW-REJECT-OWNER-IDEMPOTENT · one request per head · author at wo
   });
   test('C2: an OP head committed inside alive_push_min keeps its author · older (or unknown) falls back to the grace rule', () => {
     const op = { headRef: 'OP/x', title: '[OP] CELL-X — y' };
-    expect(decideOwner(facts({ pushedAt: new Date(now.getTime() - 10 * 60_000).toISOString() }, op, 120), policy, now).kind).toBe('alive');
-    expect(decideOwner(facts({ pushedAt: new Date(now.getTime() - 200 * 60_000).toISOString() }, op, 120), policy, now).kind).toBe('assign');
-    expect(decideOwner(facts({ pushedAt: null }, op, 120), policy, now).kind).toBe('assign');
+    expect(decideOwner(facts({ pushedAt: new Date(now.getTime() - 10 * 60_000).toISOString() }, op, 400), policy, now).kind).toBe('alive');
+    expect(decideOwner(facts({ pushedAt: new Date(now.getTime() - 400 * 60_000).toISOString() }, op, 400), policy, now).kind).toBe('assign');
+    expect(decideOwner(facts({ pushedAt: null }, op, 400), policy, now).kind).toBe('assign');
   });
   test('E1: existingRequest folds duplicates into the oldest dir of that head · another head has none', async () => {
     const { existingRequest } = await import('./review-reject-owner.js');
@@ -311,7 +315,7 @@ describe('TRAIN-MANAGER-REVIEW-FAIL-REPAIR-LEVER · wallclock ⊕ timeout ⊕ le
       expect(rows.filter(r => r.kind === 'attempt').map(r => [r.pr, (r as { result: string }).result, (r as { attempt: number }).attempt, (r as { wallclockMin: number }).wallclockMin]))
         .toEqual([[46601, 'pushed', 1, 70], [46602, 'timeout', 1, 70], [46602, 'lease-lost', 2, 70]]);
       expect(rows[0]).toMatchObject({ head: 'aaaaaaaa0000', host: 'msb1', newHead: 'bbbbbbbbbbbb' });
-      expect(repairKpi(rows).line).toBe('자동 수리 성공 1/3 · 재리뷰 PASS 0 · FAIL 1 · 대기 0 · timeout 1 · lease-lost 1');
+      expect(repairKpi(rows).line).toBe('Elan repaired PRs 0 (pushed head with PASS) · repair launches pushed 1/3 · re-review PASS 0 · FAIL 1 · pending 0 · timeout 1 · lease-lost 1');
       expect(repairKpi(rows, '2026-12-17T01:30:00Z')).toMatchObject({ attempts: 1, pushed: 0 });
     } finally { rmSync(root, { recursive: true, force: true }); }
   });

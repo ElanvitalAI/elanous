@@ -6,7 +6,8 @@
 //    with an `open` shim that hands the URL back → approve in the first available policy browser → replay the localhost callback on the host →
 //    wait for the CLI to finish → verify with a zero-cost probe → tag body:<b>=ok. Policy = graphs/policies/body-login.yaml.
 // 세 얼굴: 관측 = BodyLoginReceipt (steps · outcome · reason) / 판단 근거 = the policy file / 수복과 인계 = one CEO line per human step.
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
@@ -112,6 +113,11 @@ export function parseBodyLoginPolicy(source: string): BodyLoginPolicy {
     registry: { by: str(d.registry?.by) ?? 'GUARDIAN', states: strs(d.registry?.states) },
     remedies: Object.fromEntries(Object.entries(d.remedies ?? {}).filter(([, v]) => typeof v === 'string')) as Record<string, string>,
   };
+}
+
+/** Where a body's CLI is on this host: the first declared place that exists, else its bare name (PATH). */
+export function bodyCommand(spec: Pick<BodySpec, 'bin' | 'binCandidates'>, userHome = homedir()): string {
+  return (spec.binCandidates ?? []).map(p => p.replace(/^~(?=\/)/u, userHome)).find(p => existsSync(p)) ?? spec.bin;
 }
 
 export function loadBodyLoginPolicy(repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..')): BodyLoginPolicy {

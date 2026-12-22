@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { join } from 'node:path';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { parse } from 'yaml';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import {
   canonicalGraphJson, edgeMapOf, graphVersionHash, loadGraphTemplates, parseGraphTemplateYaml,
@@ -380,7 +381,15 @@ describe('RFC §5 0단계 — 로더 (⛔ 뿌리를 «인자»로)', () => {
     expect({ errors: result.errors, scanned: result.scannedFiles > 0 }).toEqual({ errors: [], scanned: true });
     // ⛔ 키는 «파일명»이 아니라 `graph_id` 다 — implement-loop.yaml 의 조인 키는 'self-implement' 다
     //   (원장에 그 이름으로 이미 쌓였다 · 바꾸면 옛 표본과 비교 불가).
-    expect(Object.keys(result.templates).sort()).toEqual(['ad-loop', 'default-loop', 'document-loop', 'natural-language-research', 'operate-loop', 'plan-loop', 'research-loop', 'self-implement']);
+    const declared = readdirSync(GRAPHS_DIR)
+      .filter(file => /\.ya?ml$/u.test(file) && !/(?:^recipes|\.layout)\.ya?ml$/u.test(file))
+      .map(file => (parse(readFileSync(join(GRAPHS_DIR, file), 'utf8')) as { graph_id: string }).graph_id);
+    expect(Object.keys(result.templates).sort()).toEqual(declared.sort());
+    expect(declared).toEqual(expect.arrayContaining([
+      'ad-loop', 'default-loop', 'document-loop', 'natural-language-research',
+      'operate-loop', 'plan-loop', 'research-loop', 'self-implement',
+      'browser-session-stall', 'credential-renewal',
+    ]));
   });
 
   test('four goal loops route the shared journey through real YAML and ARG-UNIT-LIB calls', () => {

@@ -1,0 +1,9 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-BROWSER-SESSION-IMPORT-WIN-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-BROWSER-SESSION-IMPORT-WIN-PROOF.ts
+  - id: BROWSER-SESSION-IMPORT-WIN-MOVED
+    module: src/ux-sim/sim-world/supervisors/GOAL-BROWSER-SESSION-IMPORT-WIN-PROOF.ts
+  - id: BROWSER-SESSION-IMPORT-WIN-MULTIPLE
+    module: src/ux-sim/sim-world/supervisors/GOAL-BROWSER-SESSION-IMPORT-WIN-PROOF.ts

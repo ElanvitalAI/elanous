@@ -1,0 +1,13 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-PRELAND-SPOT-CHECK-ORGAN-PROOF
+    module: src/ux-sim/sim-world/supervisors/preland-spot-check-organ.ts
+  - id: PRELAND-INCOMPLETE-BASELINE
+    module: src/ux-sim/sim-world/supervisors/preland-spot-check-organ.ts
+  - id: PRELAND-MODULE-LOAD
+    module: src/ux-sim/sim-world/supervisors/preland-spot-check-organ.ts
+  - id: PRELAND-STALE-MAIN
+    module: src/ux-sim/sim-world/supervisors/preland-spot-check-organ.ts
+  - id: PRELAND-SCOPE-MISMATCH
+    module: src/ux-sim/sim-world/supervisors/preland-spot-check-organ.ts

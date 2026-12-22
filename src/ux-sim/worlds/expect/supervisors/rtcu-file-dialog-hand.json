@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-RTCU-FILE-DIALOG-HAND-PROOF": {
+      "expect": "green",
+      "greenSince": "RTCU-FILE-DIALOG-HAND",
+      "reason": "Real native-hand session selects one file per OS using synthetic dialog events; ambiguous controls, wrong path readback, stop, failed input and missing files refuse completion."
+    }
+  }
+}

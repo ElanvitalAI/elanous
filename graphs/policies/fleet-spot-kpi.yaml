@@ -1,0 +1,8 @@
+# Joint work, stability, scale and cost windows; all numeric reads use ops-values bounds.
+short_hours: 1
+long_hours: 24
+max_age_min: 60
+tail_bytes: 8388608
+backlog_n: 5
+ready_m: 1
+idle_pct: 50

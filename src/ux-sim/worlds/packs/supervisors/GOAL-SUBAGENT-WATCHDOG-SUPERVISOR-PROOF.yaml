@@ -1,0 +1,11 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-SUBAGENT-WATCHDOG-SUPERVISOR-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-SUBAGENT-WATCHDOG-SUPERVISOR-PROOF.ts }
+  - { id: SUBAGENT-WATCHDOG-TIMEOUT, module: src/ux-sim/sim-world/supervisors/GOAL-SUBAGENT-WATCHDOG-SUPERVISOR-PROOF.ts }
+  - { id: SUBAGENT-WATCHDOG-OUTPUT, module: src/ux-sim/sim-world/supervisors/GOAL-SUBAGENT-WATCHDOG-SUPERVISOR-PROOF.ts }
+  - { id: SUBAGENT-WATCHDOG-MEMORY, module: src/ux-sim/sim-world/supervisors/GOAL-SUBAGENT-WATCHDOG-SUPERVISOR-PROOF.ts }
+  - { id: SUBAGENT-WATCHDOG-CANCEL, module: src/ux-sim/sim-world/supervisors/GOAL-SUBAGENT-WATCHDOG-SUPERVISOR-PROOF.ts }
+  - { id: SUBAGENT-WATCHDOG-UNQUIESCENT, module: src/ux-sim/sim-world/supervisors/GOAL-SUBAGENT-WATCHDOG-SUPERVISOR-PROOF.ts }
+  - { id: SUBAGENT-WATCHDOG-HEALTHY, module: src/ux-sim/sim-world/supervisors/GOAL-SUBAGENT-WATCHDOG-SUPERVISOR-PROOF.ts }
+  - { id: SUBAGENT-WATCHDOG-DOOR, module: src/ux-sim/sim-world/supervisors/GOAL-SUBAGENT-WATCHDOG-SUPERVISOR-PROOF.ts }

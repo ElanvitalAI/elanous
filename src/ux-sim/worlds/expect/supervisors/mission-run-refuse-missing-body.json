@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MISSION-RUN-REFUSE-MISSING-BODY": {
+      "expect": "green",
+      "greenSince": "2026-12-22 MISSION-RUN-REFUSE-MISSING-BODY",
+      "reason": "A missing or signed-out body is refused before an id, a dead worker ends as failed, and a replacement needs the caller's permission and never bills credits."
+    }
+  }
+}

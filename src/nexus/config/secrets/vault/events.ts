@@ -6,7 +6,7 @@
 // reason codes only. `eln logs --category secret` reads them back.
 
 export type VaultEventName =
-  | 'browser.fill' | 'browser.capture'
+  | 'browser.fill' | 'browser.capture' | 'browser.totp'
   | 'meta.upsert' | 'meta.remove' | 'meta.touch' | 'store'
   | 'kek.create' | 'kek.unavailable' | 'write.refused' | 'inventory';
 

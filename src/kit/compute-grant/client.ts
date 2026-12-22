@@ -7,7 +7,8 @@ import tour from '../../../graphs/policies/booth-studio-tour-video.yaml';
 import { join, parse } from 'node:path';
 import type { MissingBenefit } from './class-bundle.js';
 import { configureMeshySeat, clearEndedClassEnv, type CodexSetupDeps } from './codex-setup.js';
-import { parseGrantPolicy, parseShareInput, surfaceImagePath } from './policy.js';
+import { parseGrantPolicy, parseShareInput } from './policy.js';
+import { surfaceImagePath } from './surface-image-path.js';
 
 import { readSeats, updateState, type SeatEntry, type SeatState } from './seat-state.js';
 export { seatsFile, readSeats, deviceSeatsFile, deviceInstallIdFile, deviceInstallId, adoptSeatsInto } from './seat-state.js';

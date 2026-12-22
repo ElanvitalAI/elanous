@@ -52,7 +52,10 @@ export function ScreenCommandCard() {
             {view.failed.includes(key) && <p role="alert">{t.failed}</p>}
           </div>;
         })}
-        {card.some(key => rows[key] !== 'granted') && <p>{t.guide}</p>}
+        {card.some(key => rows[key] !== 'granted') && <div>
+          <p>{t.guide}</p>
+          <button type="button" className="mt-2 underline" onClick={() => request('retry')}>Retry setup</button>
+        </div>}
         <p className="text-xs text-muted-foreground">{t.privacy}</p>
       </div>}
     </section>

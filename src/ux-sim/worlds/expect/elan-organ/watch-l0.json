@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/GOAL-SUBAGENT-VERB-WATCH-L0-PROOF": {
+      "expect": "green",
+      "reason": "Real fleet pool and AgentRegistry; synthetic brain and observation port. Live verb CLI wiring awaits SUBAGENT-SEVEN-VERBS-LIVE.",
+      "greenSince": "2026-12-21"
+    },
+    "elan-organ/WATCH-L0-WRITE-REFUSED": {
+      "expect": "green",
+      "reason": "Real fleet pool and AgentRegistry; synthetic brain and observation port. Live verb CLI wiring awaits SUBAGENT-SEVEN-VERBS-LIVE.",
+      "greenSince": "2026-12-21"
+    },
+    "elan-organ/WATCH-L0-QUOTA-ROTATION": {
+      "expect": "green",
+      "reason": "Real fleet pool and AgentRegistry; synthetic brain and observation port. Live verb CLI wiring awaits SUBAGENT-SEVEN-VERBS-LIVE.",
+      "greenSince": "2026-12-21"
+    },
+    "elan-organ/WATCH-L0-MISSING-OBSERVATION": {
+      "expect": "green",
+      "reason": "Real fleet pool and AgentRegistry; synthetic brain and observation port. Live verb CLI wiring awaits SUBAGENT-SEVEN-VERBS-LIVE.",
+      "greenSince": "2026-12-21"
+    },
+    "elan-organ/WATCH-L0-LEDGER-UNREADABLE": {
+      "expect": "green",
+      "reason": "Real fleet pool and AgentRegistry; synthetic brain and observation port. Live verb CLI wiring awaits SUBAGENT-SEVEN-VERBS-LIVE.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

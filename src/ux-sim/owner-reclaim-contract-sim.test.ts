@@ -33,11 +33,12 @@ function reclaimer(owner: string, idleMin: number, ownerScope: FederationLadder)
 test('owner reclaim: the subject follows the contract, the 45 min timing does not change', () => {
   const rows = ['TC-H-09', 'HAND-TUI-Q', 'TC-H-01', 'HAND-Q1'].flatMap((owner) => [10, 50].map((idle) =>
     `${owner} idle ${idle}m · before ${reclaimer(owner, idle, pane)} · after ${reclaimer(owner, idle, contract)}`));
+  // DSP-DISPATCHER (#40970): TC-H-* and HAND-TUI-* moved from scope:TC to the shared HND pool (OP), so HAND-Q1 reclaims them.
   expect(rows).toEqual([
     'TC-H-09 idle 10m · before - · after -',
-    'TC-H-09 idle 50m · before HAND-Q1 · after TC-H-01',
+    'TC-H-09 idle 50m · before HAND-Q1 · after HAND-Q1',
     'HAND-TUI-Q idle 10m · before - · after -',
-    'HAND-TUI-Q idle 50m · before HAND-Q1 · after TC-H-01',
+    'HAND-TUI-Q idle 50m · before HAND-Q1 · after HAND-Q1',
     'TC-H-01 idle 10m · before - · after -',
     'TC-H-01 idle 50m · before - · after -',
     'HAND-Q1 idle 10m · before - · after -',

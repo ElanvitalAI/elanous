@@ -1,5 +1,11 @@
+import { implementAbortClass } from '../../self-implement/implement-budget.js';
+import { atLeast } from '../../worker/work-limits.js';
+import { readResidence, type ResidenceReceipt } from '../../worker/residence.js';
+import type { SchedulerInput } from './subagent-scheduler.js';
+import { capsuleBaseSyncPolicy } from '../../worker/fleet-child-harness-worktree.js';
 import { readShare, stageOrder, type StageShare } from './stage-share.js';
 import { classifyCapsuleStage, type CapsuleCode } from '../../worker/capsule-stage.js';
+import { failureHead } from '../../worker/last-answer.js';
 // FLEET-CONDUCTOR-AS-ELAN (0.4.5 P0 · 대표 12-04) — the fleet conductor's pure verbs (no I/O). The graph
 // graphs/triggers/fleet-conductor.yaml runs them through its code nodes (./graph-nodes.ts); every number and every word they
 // match on is graphs/policies/fleet-conductor.yaml.
@@ -22,6 +28,7 @@ import { parse as parseYaml } from 'yaml';
 import { resolveBoardTokensLive } from '../../release-loop/release-line.js';
 import { contractDocumentBlock, contractFromDocument, parseGoalContract, type GoalContract } from '../goal-contract/index.js';
 import { repairCellContract } from '../../land-graph/repair-cell.js';
+import type { PrereqPolicy } from './goal-prereq.js';
 import { parseForeignPrPolicy, type ForeignPrPolicy } from './foreign-pr.js';
 
 export type GoalKind = string;
@@ -30,7 +37,7 @@ export type Route = 'goal' | 'decompose' | 'human';
  *  work to a repair goal on that PR (the repair kind's id) instead of a person's card · no number in the summary = a person's card. */
 export type FailureAction = 'retry' | 'organ' | 'human' | 'next' | 'repair';
 
-export interface BoardItem {
+export interface BoardItem extends SchedulerInput {
   readonly source?: string | null;
   readonly body?: string | null;
   readonly id: string;
@@ -56,7 +63,7 @@ export interface BoardItem {
   readonly predecessors?: readonly string[] | null;
 }
 
-export interface Candidate {
+export interface Candidate extends SchedulerInput {
   readonly repairKey?: string;
   readonly split?: { parent: string; files: string[]; text: string };
   /** ROSTER-SUPPLY-FOLLOW-RANK: the cell's place on OP's roster (lifted · 0 = first) — the goal row keeps it so write ⊕ place keep the
@@ -74,7 +81,8 @@ export interface Candidate {
 }
 
 export interface RouteRule { readonly route: Route; readonly id?: RegExp; readonly text?: RegExp; readonly why: string }
-export interface FailureClassRule { readonly cls: string; readonly match: RegExp; readonly action: FailureAction; readonly organ: string | null;
+export type FailureOutcome = 'preflight' | 'brain' | 'worktree' | 'agent-fail' | 'timeout';
+export interface FailureClassRule { readonly outcome?: FailureOutcome; readonly cls: string; readonly match: RegExp; readonly action: FailureAction; readonly organ: string | null;
   /** CARDED-NO-PR-RECARD: `judge` = before the retry, a main commit naming the cell hands it to the judge butler's path (that PR as
    *  the cell's evidence · the goal ends · never done) — only a cell main does not name is re-authored */
   readonly onMain?: 'judge';
@@ -107,6 +115,8 @@ export interface FleetConductorPolicy {
     readonly timeoutSec: number;
     readonly priorities: readonly string[];
     readonly statuses: readonly string[];
+    /** id prefixes of follow-up work, placed after the release line's own cells */ readonly followUpPrefixes: readonly string[];
+    /** id prefixes held until their cause is known · empty while the switch is off */ readonly causeFirst: readonly string[];
     readonly evidenceMarker: string;
     readonly skip: readonly string[];
     /** `repairsPr` = the id ends with the number of the open PR this kind repairs (the capsule works on that PR's branch). */
@@ -129,7 +139,7 @@ export interface FleetConductorPolicy {
   };
   readonly route: { readonly rules: readonly RouteRule[]; readonly default: Route };
   readonly cards: { readonly from: string; readonly to: string };
-  readonly write: { readonly role: string; readonly briefLinesMax: number; readonly instruction: string; readonly perTick: number; readonly concurrency: number; readonly brainTimeoutSec: number };
+  readonly write: { readonly role: string; readonly briefLinesMax: number; readonly instruction: string; readonly perTick: number; readonly concurrency: number; readonly brainTimeoutSec: number; readonly factsMaxChars: number };
   readonly verify: { readonly mustContain: readonly string[] };
   readonly placement: {
     readonly purpose: string;
@@ -140,10 +150,6 @@ export interface FleetConductorPolicy {
       /** SPOT-IMPLEMENT-ROLE: a preemptible host (resource fact `preemptible`) never gets the codex pin — the same llm-accounts route
        *  is asked for `provider` there and the capsule's brain rides `providerEnv` ⊕ `modelEnv` (the key arrives by `eln secret lease`). */
       readonly preemptible: { readonly provider: string; readonly providerEnv: string; readonly modelEnv: string; readonly fallbackProvider?: string };
-      /** FLEET-CAPSULE-MIX (대표 12-06 «GLM 으로도 구현 많이» ⊕ «비율은 루브릭 하나»): a permanent host's capsule brain is drawn from this
-       *  mix.yaml row (base × pace rubric) per batch, among `payers` — `provider` (codex) pins an account, any other payer rides
-       *  `providerEnv` ⊕ `modelEnv` once the host's brain door says it can think there. Absent = the codex pin only. */
-      readonly mix?: { readonly use: string; readonly payers: readonly string[]; readonly providerEnv: string; readonly modelEnv: string; readonly brainRole: string };
     };
     /** the host's fleet checkout (`~/…` = under the remote $HOME) — made on first launch when missing */
     readonly remoteRepo: string;
@@ -151,6 +157,8 @@ export interface FleetConductorPolicy {
     readonly repoUrl: string;
     /** a launch that failed moves to the next host; no new host is started past this many seconds of the place node */
     readonly placeBudgetSec: number;
+    /** one goal per failure cause: how long an open PR of the first one holds the others */
+    readonly sameFailureWaitHours: number;
     /** SPOT-HAND-FLEET-BODY: on a spot, batch room may follow RAM (÷ spotGibPerBatch) when that exceeds the CPU room. */
     readonly spotGibPerBatch: number;
     /** FLEET-HOST-MULTI-BATCH: placed batches one host runs at once — min(hostBatchesMax, ⌊ncpu ÷ hostCoresPerBatch⌋), ≥ 1 */
@@ -165,17 +173,28 @@ export interface FleetConductorPolicy {
     /** FLEET-SPOT-IDLE-LOST-BATCH: a placed batch whose host left the route purpose (a reclaimed spot) and is older than this is lost —
      *  its goals are placed again without an attempt and its host is never read again */
     readonly lostAfterMin: number;
+    /** BODY-LEASE: a body stops itself after stopMin without a renewal; its goal moves after moveMin, or oldBuildMin for a build that does not obey the mark */
+    readonly bodyLease: { readonly stopMin: number; readonly moveMin: number; readonly oldBuildMin: number };
     /** FLEET-BATCH-LIVENESS: harvest ticks in a row a host may not answer before its batch is lost */
     readonly unreachableTicks: number;
     /** FLEET-ROOM-EXCLUDE-STUCK: a place-stuck list older than this (a few place ticks) no longer counts — the goals take room again */
     readonly stuckTtlMin: number;
+    /** BODY-WRAP-SHIP: seconds for one host's «which bodies ended» read (the minute node) */
+    readonly endedReadSec: number;
+    /** FLEET-CANDIDATES-TRUTH: hold code → the owner who clears it and that owner's door */
+    readonly holdOwners: Readonly<Record<string, { readonly owner: string; readonly door: string }>>;
   };
   /** SPOT-SHIP-VIA-HQ: a preemptible host's capsule never pushes or opens a PR — HQ fetches its branch, pushes it, opens the draft PR */
   readonly ship: {
     readonly env: Readonly<Record<string, string>>;
     /** group 1 = the branch to ship (first match on the envelope summary) */
     readonly branchLines: readonly RegExp[];
+    /** a refused mission shipment: 1 = branch, 2 = checkout on its host */
+    readonly refusedLine: RegExp;
     readonly goalRewrite: readonly { readonly match: RegExp; readonly replace: string }[];
+    /** Extra goal lines rewritten on a host whose readiness probe got no type-check slot (CAPSULE-REMOTE-TYPECHECK). */
+    readonly noTypecheckEnv: Readonly<Record<string, string>>;
+    readonly noTypecheckRewrite: readonly { readonly match: RegExp; readonly replace: string }[];
     readonly cwd: string;
     readonly gitSsh: string;
     readonly fetchRefPrefix: string;
@@ -183,13 +202,15 @@ export interface FleetConductorPolicy {
     readonly base: string;
     readonly labels: readonly string[];
     readonly titlePrefix: string;
+    /** A ship failure of HQ itself (no `gh`, login lost, disk): never a try of the goal · the owner is told */
+    readonly hqFault: { readonly owner: string; readonly patterns: readonly RegExp[]; readonly prAbsent: RegExp; readonly readWaitMin: number };
     readonly retryMax: number;
     readonly timeoutSec: number;
     /** FLEET-SPOT-IDLE-LOST-BATCH: no new ship starts past this many seconds of the harvest node (the rest ship next tick) */
     readonly budgetSec: number;
   };
   /** recardPerTick: carded goals the current classes re-route per tick (FLEET-UNCLASSIFIED-RECLASSIFY) */
-  readonly autopsy: { readonly classes: readonly FailureClassRule[]; readonly defaultAction: FailureAction; readonly recardPerTick: number; /** CARDED-NO-PR-RECARD: main subjects an on_main class reads */ readonly onMainScan: number; readonly splitWhenSpent: readonly string[]; readonly splitNow: readonly string[];
+  readonly autopsy: { readonly classes: readonly FailureClassRule[]; readonly defaultAction: FailureAction; readonly recardPerTick: number; /** CARDED-NO-PR-RECARD: main subjects an on_main class reads */ readonly onMainScan: number; readonly splitWhenSpent: readonly string[]; readonly splitNow: readonly string[]; /** FLEET-GOAL-PREREQ-GATE · absent = off */ readonly prerequisite?: PrereqPolicy;
     /** REAUTHOR-INHERITS-GOAL-CONTRACT: autopsy.reauthor_max — re-authorings (recard · rewrite_on_retry) one goal row (one cell · one
      *  LAND-REPAIR PR) gets in total. Cumulative: a revive or a new head never resets it · spent = a card. Absent = unbounded. */
     readonly reauthorMax?: number };
@@ -197,6 +218,8 @@ export interface FleetConductorPolicy {
    *  failure — it never spends `placement.retry_max`, the host leaves placement for `hostCooldownMin`, the goal is placed again
    *  (at most `requeueMax` such re-places, then one card). */
   readonly infraFailure: { readonly patterns: readonly RegExp[]; readonly noHoldPatterns: readonly RegExp[]; readonly legacyTrySegment: RegExp; readonly hostCooldownMin: number; readonly requeueMax: number };
+  /** BODY-ENVIRONMENT-ERROR: what counts as a body without a working environment, and how long that body then rests */
+  readonly environment: { readonly patterns: readonly RegExp[]; readonly burstGoals: number; readonly burstMinutes: number; readonly holdMin: number };
   /** LAUNCH-REFUSED-REWRITE: autopsy.rewrite_on_retry — retry classes whose goal text itself was refused → retried from `routed`
    *  (rewritten), not `verified` */
   readonly autopsyRewriteOnRetry: readonly string[];
@@ -224,8 +247,8 @@ export interface FleetConductorPolicy {
   readonly notify: { readonly from: string; readonly to: string };
   readonly lock: { readonly staleMin: number };
   /** FLEET-YIELD-KPI: the implement funnel the report node writes for the owner's KPI (agent home `home` · file `file`) */
-  readonly missionDoor: { readonly probeTimeoutSec: number; readonly leaseArgv: readonly string[] };
-  readonly yield: { readonly windowMin: number; readonly shortWindowMin: number; readonly explorationShare: number; readonly flipMargin: number; readonly noReplyMin: number; readonly maxSilentMissions: number; readonly missionDeadlineMin: number; readonly missionRelay: boolean; readonly relayMissionsMax: number; readonly forcedCapsule: boolean; readonly home: string; readonly file: string };
+  readonly missionDoor: { readonly probeTimeoutSec: number; readonly depsTimeoutSec: number; readonly historyDays: number; readonly leaseArgv: readonly string[] };
+  readonly yield: { readonly windowMin: number; readonly shortWindowMin: number; readonly explorationShare: number; readonly subagentShare: number; readonly subagentCodeMax: number; readonly subagentBatchMax: number; readonly subagentHostMax: number; readonly subagentBrainMax: number; readonly subagentKinds: readonly string[]; readonly flipMargin: number; readonly noReplyMin: number; readonly maxSilentMissions: number; readonly missionDeadlineMin: number; readonly missionRelay: boolean; readonly relayMissionsMax: number; readonly forcedCapsule: boolean; readonly home: string; readonly file: string };
   readonly templates: Readonly<Record<string, string>>;
   /** FLEET-NO-PUSH-FOREIGN-PR: who may push to a repaired PR's branch (src/kit/fleet-conductor/foreign-pr.ts) */
   readonly foreignPr: ForeignPrPolicy;
@@ -244,6 +267,10 @@ function rosterOf(raw: unknown): FleetConductorPolicy['board']['roster'] {
   const flag = (k: string): boolean => { if (typeof r[k] !== 'boolean') throw new Error(`fleet-conductor policy: board.roster.${k} must be true or false`); return r[k] as boolean; };
   return { follow: flag('follow'), predecessorGate: flag('predecessor_gate'), blockedTop: num(r, 'blocked_top', 'board.roster', false),
     reviveTop: num(r, 'revive_top', 'board.roster', false), reviveAfterH: num(r, 'revive_after_h', 'board.roster', false), reviveMax: num(r, 'revive_max', 'board.roster', false) };
+}
+function prereqPolicyOf(p: Rec): PrereqPolicy {
+  const at = 'autopsy.prerequisite';
+  return { patterns: strs(p, 'patterns', at).map((x) => re(`(?i)${x}`, `${at}.patterns`)), newIdSegmentsMin: num(p, 'new_id_segments_min', at), to: str(p, 'to', at) };
 }
 function num(d: Rec, k: string, at: string, positive = true): number {
   const v = d[k];
@@ -306,16 +333,25 @@ export function parseFleetConductorPolicy(doc: unknown, layout?: HostLayout): Fl
   const v = rec(d.verify, 'verify');
   const p = rec(d.placement, 'placement');
   const acc = rec(p.account, 'placement.account');
-  const sh = rec(d.ship, 'ship');
-  const shipEnv = rec(sh.env, 'ship.env');
-  for (const [k, x] of Object.entries(shipEnv)) if (typeof x !== 'string' || !/^[A-Za-z0-9_]+$/.test(k) || !/^[A-Za-z0-9._:/-]+$/.test(x)) throw new Error(`fleet-conductor policy: ship.env.${k} must be a plain value`);
+  const sh = rec(d.ship, 'ship'), hq = rec(sh.hq_fault, 'ship.hq_fault');
+  const plainEnv = (key: string) => {
+    const env = rec(sh[key], `ship.${key}`);
+    for (const [k, x] of Object.entries(env)) if (typeof x !== 'string' || !/^[A-Za-z0-9_]+$/.test(k) || !/^[A-Za-z0-9._:/-]+$/.test(x)) throw new Error(`fleet-conductor policy: ship.${key}.${k} must be a plain value`);
+    return env as Record<string, string>;
+  };
+  const rewrites = (key: string) => (Array.isArray(sh[key]) ? sh[key] as unknown[] : []).map((x, i) => {
+    const at = `ship.${key}[${i}]`, o = rec(x, at); return { match: re(o.match, `${at}.match`), replace: str(o, 'replace', at) };
+  });
   const ship: FleetConductorPolicy['ship'] = {
-    env: shipEnv as Record<string, string>,
+    env: plainEnv('env'), noTypecheckEnv: plainEnv('no_typecheck_env'),
     branchLines: strs(sh, 'branch_lines', 'ship').map((x, i) => re(x, `ship.branch_lines[${i}]`)),
-    goalRewrite: (Array.isArray(sh.goal_rewrite) ? sh.goal_rewrite : []).map((x, i) => { const o = rec(x, `ship.goal_rewrite[${i}]`); return { match: re(o.match, `ship.goal_rewrite[${i}].match`), replace: str(o, 'replace', `ship.goal_rewrite[${i}]`) }; }),
+    refusedLine: re(str(sh, 'refused_line', 'ship'), 'ship.refused_line'),
+    goalRewrite: rewrites('goal_rewrite'), noTypecheckRewrite: rewrites('no_typecheck_rewrite'),
     cwd: str(sh, 'cwd', 'ship'), gitSsh: str(sh, 'git_ssh', 'ship'), fetchRefPrefix: str(sh, 'fetch_ref_prefix', 'ship'), remote: str(sh, 'remote', 'ship'),
     base: str(sh, 'base', 'ship'), labels: strs(sh, 'labels', 'ship', true), titlePrefix: str(sh, 'title_prefix', 'ship'),
     retryMax: num(sh, 'retry_max', 'ship'), timeoutSec: num(sh, 'timeout_sec', 'ship'), budgetSec: num(sh, 'budget_sec', 'ship'),
+    hqFault: { owner: str(hq, 'owner', 'ship.hq_fault'), patterns: strs(hq, 'patterns', 'ship.hq_fault').map((x, i) => re(x, `ship.hq_fault.patterns[${i}]`)),
+      prAbsent: re(str(hq, 'pr_absent', 'ship.hq_fault'), 'ship.hq_fault.pr_absent'), readWaitMin: num(hq, 'read_wait_min', 'ship.hq_fault') },
   };
   if (!/^refs\/[A-Za-z0-9._/-]+\/$/.test(ship.fetchRefPrefix)) throw new Error('fleet-conductor policy: ship.fetch_ref_prefix must be refs/…/');
   const a = rec(d.autopsy, 'autopsy');
@@ -326,7 +362,8 @@ export function parseFleetConductorPolicy(doc: unknown, layout?: HostLayout): Fl
     if (o.on_main !== undefined && o.on_main !== 'judge') throw new Error(`fleet-conductor policy: ${at}.on_main must be judge`);
     if (o.avoid_host !== undefined && typeof o.avoid_host !== 'boolean') throw new Error(`fleet-conductor policy: ${at}.avoid_host must be a boolean`);
     if ((o.on_main !== undefined || o.avoid_host !== undefined) && action !== 'retry') throw new Error(`fleet-conductor policy: ${at}.on_main / avoid_host need action retry`);
-    return { cls: str(o, 'class', at), match: re(o.match, `${at}.match`), action, organ: typeof o.organ === 'string' && o.organ ? o.organ : null,
+    if (o.outcome !== undefined && !['preflight', 'brain', 'worktree', 'agent-fail', 'timeout'].includes(String(o.outcome))) throw new Error(`${at}.outcome invalid`);
+    return { outcome: o.outcome as FailureOutcome | undefined, cls: str(o, 'class', at), match: re(o.match, `${at}.match`), action, organ: typeof o.organ === 'string' && o.organ ? o.organ : null,
       ...(o.on_main === 'judge' ? { onMain: 'judge' as const } : {}), ...(o.avoid_host === true ? { avoidHost: true } : {}) };
   });
   const defaultAction = a.default_action as FailureAction;
@@ -343,45 +380,50 @@ export function parseFleetConductorPolicy(doc: unknown, layout?: HostLayout): Fl
   const t = rec(d.templates, 'templates');
   const templates: Record<string, string> = {};
   for (const [k, x] of Object.entries(t)) { if (typeof x !== 'string' || !x) throw new Error(`fleet-conductor policy: templates.${k} must be text`); templates[k] = x; }
+  const lease = rec(p.body_lease, 'placement.body_lease');
+  const bodyLease = { stopMin: num(lease, 'stop_min', 'placement.body_lease'), moveMin: num(lease, 'move_min', 'placement.body_lease'), oldBuildMin: num(lease, 'old_build_min', 'placement.body_lease') };
+  // The old body must have stopped before the new one starts, whatever the ledger says.
+  if (bodyLease.moveMin <= bodyLease.stopMin) bodyLease.moveMin = bodyLease.stopMin + 5;
   const defaultKind = str(b, 'default_kind', 'board');
   for (const k of [defaultKind, ...kinds.map(x => x.kind)]) if (!templates[k]) throw new Error(`fleet-conductor policy: templates.${k} missing`);
   return {
     board: {
       lookahead: num(b, 'lookahead', 'board', false), goalsPerTickMax: num(b, 'goals_per_tick_max', 'board'), confirmClosedPerTick: num(b, 'confirm_closed_per_tick', 'board'), retakenHistoryMax: num(b, 'retaken_history_max', 'board'), throughputFreshMin: num(b, 'throughput_fresh_min', 'board'), eligible: eligibleOf(rec(b.eligible, 'board.eligible')),
       setArgv: strs(b, 'set_argv', 'board'), env,
-      timeoutSec: num(b, 'timeout_sec', 'board'), priorities: strs(b, 'priorities', 'board'), statuses: strs(b, 'statuses', 'board'),
-      evidenceMarker: str(b, 'evidence_marker', 'board'), skip: strs(b, 'skip', 'board', true),
+      timeoutSec: num(b, 'timeout_sec', 'board'), priorities: strs(b, 'priorities', 'board'), statuses: strs(b, 'statuses', 'board'), followUpPrefixes: strs(b, 'follow_up_prefixes', 'board', true),
+      evidenceMarker: str(b, 'evidence_marker', 'board'), skip: strs(b, 'skip', 'board', true), causeFirst: rec(b.cause_first, 'board.cause_first').on === true ? strs(rec(b.cause_first, 'board.cause_first'), 'prefixes', 'board.cause_first') : [],
       kinds, defaultKind, worlds, defaultWorld: str(b, 'default_world', 'board'),
       roster: rosterOf(b.roster),
     },
     route: { rules, default: routeDefault },
     cards: { from: str(c, 'from', 'cards'), to: str(c, 'to', 'cards') },
-    write: { role: str(w, 'role', 'write'), briefLinesMax: num(w, 'brief_lines_max', 'write'), instruction: str(w, 'instruction', 'write'), perTick: num(w, 'per_tick', 'write'), concurrency: num(w, 'concurrency', 'write'), brainTimeoutSec: num(w, 'brain_timeout_sec', 'write') },
+    write: { role: str(w, 'role', 'write'), briefLinesMax: num(w, 'brief_lines_max', 'write'), instruction: str(w, 'instruction', 'write'), perTick: num(w, 'per_tick', 'write'), concurrency: num(w, 'concurrency', 'write'), brainTimeoutSec: num(w, 'brain_timeout_sec', 'write'), factsMaxChars: num(w, 'facts_max_chars', 'write') },
     verify: { mustContain: strs(v, 'must_contain', 'verify') },
     placement: {
       purpose: str(p, 'purpose', 'placement'), batchGoalsUnmeasured: num(p, 'batch_goals_unmeasured', 'placement'), retryMax: num(p, 'retry_max', 'placement', false),
       account: { env: str(acc, 'env', 'placement.account'), use: str(acc, 'use', 'placement.account'), provider: str(acc, 'provider', 'placement.account'),
         preemptible: ((pe) => ({ provider: str(pe, 'provider', 'placement.account.preemptible'), providerEnv: str(pe, 'provider_env', 'placement.account.preemptible'),
           modelEnv: str(pe, 'model_env', 'placement.account.preemptible'),
-          ...(pe.fallback_provider !== undefined ? { fallbackProvider: str(pe, 'fallback_provider', 'placement.account.preemptible') } : {}) }))(rec(acc.preemptible, 'placement.account.preemptible')),
-        ...(acc.mix === undefined ? {} : ((m) => ({ mix: { use: str(m, 'use', 'placement.account.mix'), payers: strs(m, 'payers', 'placement.account.mix'),
-          providerEnv: str(m, 'provider_env', 'placement.account.mix'), modelEnv: str(m, 'model_env', 'placement.account.mix'),
-          brainRole: str(m, 'brain_role', 'placement.account.mix') } }))(rec(acc.mix, 'placement.account.mix'))) },
+          ...(pe.fallback_provider !== undefined ? { fallbackProvider: str(pe, 'fallback_provider', 'placement.account.preemptible') } : {}) }))(rec(acc.preemptible, 'placement.account.preemptible')), },
       remoteRepo: resolveHostRef(p.remote_repo, 'fleet-conductor policy: placement.remote_repo', layout), repoUrl: str(p, 'repo_url', 'placement'),
-      placeBudgetSec: num(p, 'place_budget_sec', 'placement'),
+      placeBudgetSec: num(p, 'place_budget_sec', 'placement'), sameFailureWaitHours: num(p, 'same_failure_wait_hours', 'placement'),
       hostBatchesMax: fleet.batches_max, spotGibPerBatch: fleet.spot_gib_per_batch, hostCoresPerBatch: fleet.cores_per_batch, remoteWork: resolveHostRef(p.remote_work, 'fleet-conductor policy: placement.remote_work', layout),
       sshArgv: strs(p, 'ssh_argv', 'placement'), scpArgv: strs(p, 'scp_argv', 'placement'),
       launchTimeoutSec: num(p, 'launch_timeout_sec', 'placement'), readTimeoutSec: num(p, 'read_timeout_sec', 'placement'),
-      spawnMaxBufferBytes: num(p, 'spawn_max_buffer_bytes', 'placement'), lostAfterMin: num(p, 'lost_after_min', 'placement'), unreachableTicks: num(p, 'unreachable_ticks', 'placement'), stuckTtlMin: num(p, 'stuck_ttl_min', 'placement'),
+      spawnMaxBufferBytes: num(p, 'spawn_max_buffer_bytes', 'placement'), lostAfterMin: num(p, 'lost_after_min', 'placement'), bodyLease, unreachableTicks: num(p, 'unreachable_ticks', 'placement'), stuckTtlMin: num(p, 'stuck_ttl_min', 'placement'), endedReadSec: num(p, 'ended_read_sec', 'placement'),
+      holdOwners: Object.fromEntries(Object.entries(rec(p.hold_owners, 'placement.hold_owners')).map(([code, v]) => { const at = `placement.hold_owners.${code}`; const o = rec(v, at); return [code, { owner: str(o, 'owner', at), door: str(o, 'door', at) }]; })),
     },
     ship,
     autopsy: { classes, defaultAction, recardPerTick: num(a, 'recard_per_tick', 'autopsy'), onMainScan: num(a, 'on_main_scan', 'autopsy'), splitWhenSpent: strs(a, 'split_when_spent', 'autopsy', true), splitNow: strs(a, 'split_now', 'autopsy', true),
+      ...(a.prerequisite === undefined ? {} : { prerequisite: prereqPolicyOf(a.prerequisite as Rec) }),
       ...(a.reauthor_max === undefined ? {} : { reauthorMax: num(a, 'reauthor_max', 'autopsy', false) }) },
     infraFailure: ((x) => ({ patterns: strs(x, 'patterns', 'infra_failure').map((v, i) => re(v, `infra_failure.patterns[${i}]`)),
       noHoldPatterns: (x.no_hold_patterns === undefined ? [] : strs(x, 'no_hold_patterns', 'infra_failure', true))
         .map((v, i) => re(v, `infra_failure.no_hold_patterns[${i}]`)),
       legacyTrySegment: re(x.legacy_try_segment, 'infra_failure.legacy_try_segment'),
       hostCooldownMin: num(x, 'host_cooldown_min', 'infra_failure'), requeueMax: num(x, 'requeue_max', 'infra_failure', false) }))(rec(d.infra_failure, 'infra_failure')),
+    environment: ((x) => ({ patterns: strs(x, 'patterns', 'environment').map((v, n) => re(v, `environment.patterns[${n}]`)), burstGoals: num(x, 'burst_goals', 'environment'),
+      burstMinutes: num(x, 'burst_minutes', 'environment'), holdMin: num(x, 'hold_min', 'environment') }))(rec(d.environment, 'environment')),
     autopsyRewriteOnRetry: strs(a, 'rewrite_on_retry', 'autopsy', true),
     pregate: {
       purpose: str(g, 'purpose', 'pregate'), script: str(g, 'script', 'pregate'), cwd: str(g, 'cwd', 'pregate'),
@@ -406,22 +448,28 @@ export function parseFleetConductorPolicy(doc: unknown, layout?: HostLayout): Fl
       const forcedCapsule = y.forced_capsule ?? true;
       if (typeof forcedCapsule !== 'boolean') throw new Error('fleet-conductor policy: yield.forced_capsule must be boolean');
       const explorationShare = num(y, 'exploration_share', 'yield', true);
+      const subagentShare = typeof y.subagent_share === 'number' && Number.isFinite(y.subagent_share) ? Math.max(0, Math.min(1, y.subagent_share)) : 0;
+      const subagentCodeMax = typeof y.subagent_code_max === 'number' && Number.isFinite(y.subagent_code_max) ? Math.max(0, Math.trunc(y.subagent_code_max)) : 0;
+      const subagentBatchMax = typeof y.subagent_batch_max === 'number' && Number.isFinite(y.subagent_batch_max) ? Math.max(1, Math.trunc(y.subagent_batch_max)) : 1;
+      const share = (v: unknown): number => typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.trunc(v)) : 0;
+      const subagentHostMax = share(y.subagent_host_max), subagentBrainMax = share(y.subagent_brain_max);
+      const subagentKinds = Array.isArray(y.subagent_kinds) ? y.subagent_kinds.filter((v): v is string => typeof v === 'string') : [];
       const flipMargin = num(y, 'flip_margin', 'yield');
       if (explorationShare >= 0.5 || flipMargin > 1) throw new Error('fleet-conductor policy: invalid exploration share or flip margin');
       const maxSilentMissions = num(y, 'max_silent_missions', 'yield', true);
       if (!Number.isSafeInteger(maxSilentMissions)) throw new Error('fleet-conductor policy: max_silent_missions must be an integer');
       const noReplyMin = num(y, 'no_reply_min', 'yield', true);
-      const missionDeadlineMin = num(y, 'mission_deadline_min', 'yield', true);
+      const missionDeadlineMin = atLeast(num(y, 'mission_deadline_min', 'yield', true), 'body_wall_min');
       if (missionDeadlineMin <= noReplyMin) throw new Error('fleet-conductor policy: mission deadline must exceed no-reply threshold');
       return { windowMin: num(y, 'window_min', 'yield', true), shortWindowMin: num(y, 'short_window_min', 'yield'),
-        explorationShare, flipMargin, noReplyMin, maxSilentMissions, missionDeadlineMin, missionRelay, relayMissionsMax, forcedCapsule, home, file };
+        explorationShare, subagentShare, subagentCodeMax, subagentBatchMax, subagentHostMax, subagentBrainMax, subagentKinds, flipMargin, noReplyMin, maxSilentMissions, missionDeadlineMin, missionRelay, relayMissionsMax, forcedCapsule, home, file };
     })(rec(d.yield, 'yield')),
     missionDoor: ((door) => {
       const leaseArgv = strs(door, 'lease_argv', 'mission_door');
       if (leaseArgv.filter(arg => arg === '{host}').length !== 1 || leaseArgv[0] === '{host}') {
         throw new Error('fleet-conductor policy: mission_door.lease_argv requires a {host} argument');
       }
-      return { leaseArgv, probeTimeoutSec: num(door, 'probe_timeout_sec', 'mission_door') };
+      return { leaseArgv, probeTimeoutSec: num(door, 'probe_timeout_sec', 'mission_door'), depsTimeoutSec: num(door, 'deps_timeout_sec', 'mission_door', true), historyDays: num(door, 'history_days', 'mission_door', true) };
     })(rec(d.mission_door, 'mission_door')),
     templates,
     foreignPr: parseForeignPrPolicy(d.foreign_pr),
@@ -464,10 +512,13 @@ export function ineligibleWhy(x: BoardItem, p: FleetConductorPolicy, nowMs: numb
   return null;
 }
 
+/** CAUSE-FIRST-HOLD: this id names a repeated failure whose cause is not known yet. */
+export const causeFirst = (id: string, p: FleetConductorPolicy): boolean => (p.board.causeFirst ?? []).some(s => id.startsWith(s));
+
 export function boardCandidateEligible(x: BoardItem, taken: ReadonlySet<string>, p: FleetConductorPolicy, nowMs: number): boolean {
   return p.board.priorities.includes(x.priority ?? '') && p.board.statuses.includes(x.status ?? '')
     && !(x.doneCriterion ?? '').includes(p.board.evidenceMarker)
-    && !taken.has(x.id) && !p.board.skip.some(s => x.id.includes(s)) && ineligibleWhy(x, p, nowMs) === null;
+    && !taken.has(x.id) && !causeFirst(x.id, p) && !p.board.skip.some(s => x.id.includes(s)) && ineligibleWhy(x, p, nowMs) === null;
 }
 
 export const CONTRACTLESS_CELL_REASON = 'Skipped (missing contract)';
@@ -484,7 +535,7 @@ export function boardCellWhy(x: BoardItem, goals: Readonly<Record<string, { read
   if ((x.doneCriterion ?? '').includes(p.board.evidenceMarker)) return 'evidence';
   const held = goals instanceof Set ? (goals.has(x.id) ? 'goal' : null) : (goals as Record<string, { status?: string }>)[x.id] ? ((goals as Record<string, { status?: string }>)[x.id]!.status ?? 'goal') : null;
   if (held) return `taken:${held}`;
-  if (p.board.skip.some(s => x.id.includes(s))) return 'skip-id';
+  if (causeFirst(x.id, p) || p.board.skip.some(s => x.id.includes(s))) return 'skip-id';
   const why = ineligibleWhy(x, p, nowMs);
   if (why !== null) return `ineligible:${why.split(' ')[0]}`;
   if (!cellContractOf(x) && !inheritedContract({ id: x.id, kind: kindOf(x.id, p) }, p)) return 'contract';
@@ -546,7 +597,8 @@ export function pickCandidates(version: string, items: readonly BoardItem[], tak
       const contract = cellContractOf(x);
       const split = splitOf(x);
       const rr = rank?.get(x.id);
-      return { ...(split ? { split } : {}), ...(rr !== undefined ? { rosterRank: rr } : {}), id: x.id, version, priority: x.priority ?? '', title: (x.title ?? '').trim(), done: (x.doneCriterion ?? '').trim(),
+      const minutes = /^Expected minutes:\s*(\d+(?:\.\d+)?)$/mi.exec(x.body ?? '')?.[1];
+      return { isolationTags: x.isolationTags ?? /^Isolation tags:\s*(.+)$/mi.exec(x.body ?? '')?.[1]?.split(',').map(t => t.trim()).filter(Boolean), verb: x.verb, expectedMinutes: x.expectedMinutes ?? (minutes ? Number(minutes) : undefined), ...(split ? { split } : {}), ...(rr !== undefined ? { rosterRank: rr } : {}), id: x.id, version, priority: x.priority ?? '', title: (x.title ?? '').trim(), done: (x.doneCriterion ?? '').trim(),
         kind: kindOf(x.id, p), world: worldOf(x.id, p), ...(contract ? { contract } : {}) };
     });
 }
@@ -687,13 +739,13 @@ function sceneRefFor(cell: string, world: string, contract?: GoalContract | null
     ? proof.ref : `${world}/${cell}`;
 }
 
-export function writeGoal(c: Candidate, brief: string, p: FleetConductorPolicy): string {
+export function writeGoal(c: Candidate, brief: string, p: FleetConductorPolicy, hint = ''): string {
   const vars: Record<string, string> = {
     id: c.id, version: c.version, priority: c.priority, title: c.title || '(none)', done: c.done || '(none written — derive 2–4 observable done-when lines from the title)',
     scene_ref: sceneRefFor(c.id, c.world, c.contract),
     world: c.world, branch: branchOf(c), repair_key: c.repairKey ?? '', brief, rules: p.templates.rules ?? '',
   };
-  const goal = fillTemplate(p.templates[c.kind] ?? p.templates[p.board.defaultKind]!, vars);
+  const goal = [fillTemplate(p.templates[c.kind] ?? p.templates[p.board.defaultKind]!, vars), hint].filter(Boolean).join('\n\n');
   // FLEET-CONDUCTOR-SPOT-GOAL-CONTRACT (12-11: 27 hand missions and every capsule LAND-REPAIR goal refused at launch by
   // principles-lint core-edge-proof «Add one ## CONTRACT section» — the cell had the contract, the goal text dropped it)
   return c.contract ? `${goal.trimEnd()}\n\n${contractDocumentBlock(c.contract)}\n` : goal;
@@ -718,7 +770,8 @@ export function verifyGoal(id: string, goal: string, p: FleetConductorPolicy): s
 }
 
 // ── harvest (parse.py · harvest.sh) ─────────────────────────────────────────────────────────────────────────────────
-export interface BatchEnvelopeLite extends Partial<CapsuleCode> { readonly id: string; readonly state: string; readonly summary: string }
+export interface BatchEnvelopeLite extends Partial<CapsuleCode> { readonly id: string; readonly state: string; readonly summary: string; readonly body?: string; readonly residence?: ResidenceReceipt; readonly rssPeakMb?: number; readonly measurement?: { driver?: string; rss_mb?: number | null; minutes?: number };
+  /** the brain-supply receipt's brain name: what the capsule really thought with */ readonly brainRan?: string }
 export interface BatchOut { readonly slots: number | null; readonly envelopes: readonly BatchEnvelopeLite[] }
 
 /** `eln fleet batch --json` output (noise before the first `{` allowed) → slots ⊕ envelopes · null = not a batch result. */
@@ -731,7 +784,7 @@ export function parseBatchOut(text: string): BatchOut | null {
   const plan = isRec(d.plan) ? d.plan : {};
   const slotsRec = isRec(plan.slots) ? plan.slots : {};
   const slots = typeof slotsRec.slots === 'number' ? slotsRec.slots : null;
-  const envelopes = d.envelopes.filter(isRec).map(e => ({ ...classifyCapsuleStage(e), id: String(e.id ?? ''), state: String(e.state ?? ''), summary: String(e.summary ?? '') }));
+  const envelopes = d.envelopes.filter(isRec).map(e => ({ ...classifyCapsuleStage(e), body: typeof e.body === 'string' ? e.body : undefined, ...(isRec(e.selectedBrain) && typeof e.selectedBrain.name === 'string' ? { brainRan: e.selectedBrain.name } : {}), rssPeakMb: typeof e.rssPeakMb === 'number' ? e.rssPeakMb : undefined, measurement: isRec(e.measurement) ? e.measurement : undefined, residence: readResidence(e.residence), id: String(e.id ?? ''), state: String(e.state ?? ''), summary: String(e.summary ?? '') }));
   return { slots, envelopes };
 }
 
@@ -756,31 +809,40 @@ export function graphOpenedPrOf(summary: string, goal: { readonly id: string; re
 }
 
 // ── ship (SPOT-SHIP-VIA-HQ) ─────────────────────────────────────────────────────────────────────────────────────────
+const safeBranch = (b: string): boolean => /^[A-Za-z0-9._/-]+$/.test(b) && !b.includes('..') && !b.startsWith('/') && !b.endsWith('/') && !b.endsWith('.lock');
+/** Finished work whose shipment HQ refused: the branch it kept, and the checkout when the mission named it. */
+export function refusedShipment(summary: string, p: FleetConductorPolicy): { branch: string; repo?: string } | null {
+  const m = p.ship.refusedLine.exec(summary);
+  return m?.[1] && safeBranch(m[1]) ? { branch: m[1], ...(m[2] ? { repo: m[2] } : {}) } : null;
+}
+
 /** The branch a preemptible capsule left for HQ to ship (first `ship.branch_lines` match) · null = nothing to ship. Ref-safe only. */
 export function shipBranchOf(summary: string, p: FleetConductorPolicy): string | null {
   for (const r of p.ship.branchLines) {
     const b = r.exec(summary)?.[1];
-    if (b && /^[A-Za-z0-9._/-]+$/.test(b) && !b.includes('..') && !b.startsWith('/') && !b.endsWith('/') && !b.endsWith('.lock')) return b;
+    if (b && safeBranch(b)) return b;
   }
   return null;
 }
 
 /** A goal placed on a preemptible host: the push / `gh pr create` step becomes «commit only — HQ ships it» (`ship.goal_rewrite`). */
-export function shipGoalText(goal: string, p: FleetConductorPolicy): string {
-  return p.ship.goalRewrite.reduce((g, r) => g.replace(r.match, r.replace), goal);
+export function shipGoalText(goal: string, p: FleetConductorPolicy, noTypecheck = false): string {
+  return [...(noTypecheck ? p.ship.noTypecheckRewrite : []), ...p.ship.goalRewrite].reduce((g, r) => g.replace(r.match, r.replace), goal);
 }
 
 // ── autopsy ─────────────────────────────────────────────────────────────────────────────────────────────────────────
 /** FLEET-INFRA-FAILURE-NO-ATTEMPT (pure): the infra pattern a failure text matches (the pattern's source) · null = a goal failure. */
 export function infraFailureOf(text: string, p: FleetConductorPolicy): string | null {
-  for (const r of p.infraFailure.patterns) if (r.test(text)) return r.source;
+  const head = failureHead(text);
+  for (const r of p.infraFailure.patterns) if (r.test(head)) return r.source;
   return null;
 }
 
 export function classifyEnvelope(summary: string, p: FleetConductorPolicy, row?: Partial<CapsuleCode>): { cls: string; action: FailureAction; organ: string | null; pr?: number; onMain?: 'judge'; avoidHost?: boolean } {
   if (row && (!row.reason || row.reason === 'ok')) Object.assign(row, classifyCapsuleStage(summary));
+  const head = failureHead(summary);   // the brain's quoted answer never picks a class (RELAY-LAST-ANSWER-IN-REASON)
   for (const c of p.autopsy.classes) {
-    const m = c.match.exec(summary);
+    const m = c.match.exec(head);
     if (!m) continue;
     if (c.action !== 'repair') return { cls: c.cls, action: c.action, organ: c.organ, ...(c.onMain ? { onMain: c.onMain } : {}), ...(c.avoidHost ? { avoidHost: true } : {}) };
     // FLEET-SALVAGE-TO-REPAIR: the PR the failure left (first group) — none readable → a person's card under the same class
@@ -790,11 +852,19 @@ export function classifyEnvelope(summary: string, p: FleetConductorPolicy, row?:
   return { cls: 'unclassified', action: p.autopsy.defaultAction, organ: null };
 }
 
+/** Snapshot at harvest; later retries must not rewrite an earlier body's failure. */
+export function fleetAbortRows(envelopes: readonly BatchEnvelopeLite[]) {
+  return envelopes.filter(e => e.state !== 'done' && !childResultOf(e.summary)?.pr).map(e => ({
+    id: e.id, body: e.body ?? (typeof e.measurement?.driver === 'string' ? e.measurement.driver : 'unknown'),
+    reason: /\bimplement-abort=([a-z-]+)/.exec(e.summary)?.[1] ?? implementAbortClass(e.summary),
+  }));
+}
+
 /** FLEET-YIELD-KPI (대표 12-06 23:4x «공급·구현 단계가 연방에 의해 돌아가게»): the implement funnel over the window — capsule runs
  *  harvested (envelopes) → PRs the conductor queued for pregate (local push ⊕ HQ ship) — and the top failure classes of the goals those
  *  batches ran. The owner (liaison-map 구현-공급 · DSP) reads `kpi.*` as its KPI; a breach names the top class (the prescription the
  *  autopsy classes already act on). null ratio = no run in the window (unmeasured, never a false zero). */
-export function fleetYield(input: { events: ReadonlyArray<{ ts?: string; kind?: string; batch?: string; envelopes?: number }>;
+export function fleetYield(input: { events: ReadonlyArray<{ ts?: string; kind?: string; batch?: string; envelopes?: number; aborts?: ReturnType<typeof fleetAbortRows> }>;
   batches: Readonly<Record<string, { goals: readonly string[] }>>; goals: Readonly<Record<string, { cls?: string; pr?: number | null }>>;
   pregates: ReadonlyArray<{ at?: string }> }, p: FleetConductorPolicy, now: Date) {
   const since = (min: number): string => new Date(now.getTime() - min * 60_000).toISOString();
@@ -803,13 +873,18 @@ export function fleetYield(input: { events: ReadonlyArray<{ ts?: string; kind?: 
   const runs = harvested.reduce((n, e) => n + (e.envelopes ?? 0), 0);
   const prs = input.pregates.filter(x => (x.at ?? '') >= w).length;
   const prs30 = input.pregates.filter(x => (x.at ?? '') >= s).length;
+  const abortsByBody: Record<string, Record<string, number>> = {};
+  for (const e of harvested) for (const row of e.aborts ?? []) {
+    const reasons = abortsByBody[row.body] ??= {};
+    reasons[row.reason] = (reasons[row.reason] ?? 0) + 1;
+  }
   const drops: Record<string, number> = {};
   for (const e of harvested) for (const id of input.batches[e.batch ?? '']?.goals ?? []) {
     const g = input.goals[id]; if (!g || g.pr) continue;
     const k = g.cls ?? 'unclassified'; drops[k] = (drops[k] ?? 0) + 1;
   }
   const top = Object.entries(drops).sort((a, b) => b[1] - a[1]).slice(0, 5).map(([cls, n]) => ({ cls, n }));
-  return { at: now.toISOString(), windowMin: p.yield.windowMin, kpi: { goals_to_pr_ratio: runs > 0 ? Math.round((prs / runs) * 1000) / 1000 : null, prs_short: prs30, runs, prs }, top_drops: top };
+  return { at: now.toISOString(), windowMin: p.yield.windowMin, kpi: { goals_to_pr_ratio: runs > 0 ? Math.round((prs / runs) * 1000) / 1000 : null, prs_short: prs30, runs, prs, abort_reasons_by_body: abortsByBody, abort_batches_measured: harvested.filter(e => e.aborts !== undefined).length }, top_drops: top };
 }
 
 /** FLEET-SALVAGE-TO-REPAIR (12-06 23:2x 대표 «공급도 무한하게»: 17 salvaged drafts sat carded to a person — the capsule had pushed its
@@ -910,10 +985,11 @@ export const sshArgvFor = (argv: readonly string[], hasInput: boolean): readonly
  *  FETCH_HEAD» · the judge butler's scene-author goals spent their retries on the same race). One host-wide lock (a mkdir — flock is
  *  missing on macOS) serialises the shared steps: create/move the fleet checkout, fetch, and (for a mission) add its own worktree.
  *  A lock older than 15 min is a dead holder's and is taken over. Every exit path releases it. */
-export function fleetCheckoutLockLines(p: FleetConductorPolicy): string[] {
+export const fleetCheckoutLockLines = (p: FleetConductorPolicy): string[] => fleetLockLines(p, 'checkout-lock');
+function fleetLockLines(p: FleetConductorPolicy, name: 'checkout-lock' | 'deps-lock'): string[] {
   // the lock sits beside the fleet checkout (placement.remote_repo) — no new home path
   return [
-  `fleet_lock=${remoteHomePath(p.placement.remoteRepo)}'.checkout-lock'`,
+  `fleet_lock=${remoteHomePath(p.placement.remoteRepo)}'.${name}'`,
   'fleet_unlock() { rmdir "$fleet_lock" 2>/dev/null || true; }',
   'fleet_lock_n=0',
   'until mkdir "$fleet_lock" 2>/dev/null; do',
@@ -925,8 +1001,31 @@ export function fleetCheckoutLockLines(p: FleetConductorPolicy): string[] {
   ];
 }
 
-export function fleetCheckoutScript(p: FleetConductorPolicy, hqRepo = `~/${DEFAULT_HQ_REPO_SEGMENTS.join('/')}`): string {
+export function fleetCheckoutScript(p: FleetConductorPolicy, hqRepo = `~/${DEFAULT_HQ_REPO_SEGMENTS.join('/')}`, headSha?: string): string {
+  if (headSha) return pinnedFleetCheckout(p, hqRepo, headSha);
   return [...fleetCheckoutLockLines(p), fleetCheckoutBody(p, hqRepo), 'fleet_unlock'].join('\n');
+}
+
+/** A dispatched capsule borrows the warm mirror without moving the shared checkout or remote refs. */
+function pinnedFleetCheckout(p: FleetConductorPolicy, hqRepo: string, sha: string): string {
+  if (!/^[a-f0-9]{40}$/.test(sha)) throw Error('Invalid dispatched head SHA');
+  const repo = remoteHomePath(p.placement.remoteRepo), mirror = remoteHomePath(hqRepo);
+  const policy = capsuleBaseSyncPolicy();
+  const fetch = `timeout ${policy.timeoutMs / 1000} git fetch -q --no-tags --no-write-fetch-head --refmap= ${shellQuote(policy.remote)} ${sha}`;
+  return [...fleetCheckoutLockLines(p),
+    `if [ ! -e ${repo}/.git ]; then`,
+    `  if [ -d ${mirror} ]; then`,
+    `    cd ${mirror} || { fleet_unlock; exit 81; }`,
+    `  else`,
+    `    git init -q ${repo} && cd ${repo} && git remote add ${shellQuote(policy.remote)} ${shellQuote(p.placement.repoUrl)} || { fleet_unlock; exit 81; }`,
+    `  fi`,
+    `  git cat-file -e ${sha}^{commit} 2>/dev/null || ${fetch} || ${fetch} || { echo 'git worktree base sync failed — pinned bootstrap fetch' >&2; fleet_unlock; exit 82; }`,
+    `  if [ -d ${mirror} ]; then git worktree add -q --detach ${repo} ${sha}; else git checkout -q --detach ${sha}; fi`,
+    `  [ "$?" = 0 ] || { echo 'git worktree base sync failed — pinned bootstrap worktree' >&2; fleet_unlock; exit 82; }`,
+    `fi`,
+    'fleet_unlock',
+    `cd ${repo} || exit 81`,
+  ].join('\n');
 }
 
 /** The checkout steps without the lock (callers hold fleetCheckoutLockLines · every failing exit releases it). */
@@ -937,8 +1036,10 @@ function fleetCheckoutBody(p: FleetConductorPolicy, hqRepo = `~/${DEFAULT_HQ_REP
   return [
     // An SSH agent can authenticate a headless checkout, including Git's own
     // lazy fetch subprocesses. Scope the rewrite to this repository and launch.
+    // Only when the host's own HTTPS login fails: a forwarded agent dies with the launching ssh, and on a partial clone the
+    // checkout then loses its missing blobs and holds index.lock for minutes (12-22 minim5, 11 launches in 3 h).
     ...(githubRepo ? [
-      'if [ -S "${SSH_AUTH_SOCK:-}" ] && [ -z "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ]; then',
+      `if [ -S "\${SSH_AUTH_SOCK:-}" ] && [ -z "\${GH_TOKEN:-}\${GITHUB_TOKEN:-}" ] && ! GIT_TERMINAL_PROMPT=0 git ls-remote -q ${shellQuote(p.placement.repoUrl)} HEAD >/dev/null 2>&1; then`,
       '  fleet_git_config=${GIT_CONFIG_COUNT:-0}',
       `  export "GIT_CONFIG_KEY_$fleet_git_config=url.ssh://git@github.com/${githubRepo}.insteadOf"`,
       `  export "GIT_CONFIG_VALUE_$fleet_git_config=https://github.com/${githubRepo}"`,
@@ -956,6 +1057,50 @@ function fleetCheckoutBody(p: FleetConductorPolicy, hqRepo = `~/${DEFAULT_HQ_REP
   ].join('\n');
 }
 
+/** MISSION-WORKSPACE-DEPS (12-22): this door never gave a folder its dependencies, so a body met «Cannot find package» on its first test.
+ *  Of the 29 missions of that day whose folder remained and whose answer was «needs decomposition», 28 had none. Before the agent starts the
+ *  folder now goes through the door a subagent folder uses (worker/capsule-dependencies.ts of the host's installed build): a link to the
+ *  host's sealed store for this lockfile, installed once when the store has not seen it. One mission at a time: eight installs at once took
+ *  90–153 s each on a 16-core spot. A host whose build lacks that door installs into the folder. A failure names itself and is a host
+ *  fault (infra_failure.patterns): the goal goes to another host and spends no attempt. */
+function missionDependencyLines(p: FleetConductorPolicy): string[] {
+  // The store is keyed by the lockfile alone, so a PR that changed only package.json would get a link that lacks its new package.
+  const attach = 'const door = process.env.FLEET_DEPS_DOOR, tree = process.env.FLEET_DEPS_TREE; (await import(door)).attachCapsuleDependencies(tree, tree); '
+    + 'const { missingManifestDependencies } = await import(door.replace("worker/capsule-dependencies", "git-fs/worktree")); '
+    + 'if (missingManifestDependencies(`${tree}/node_modules`, `${tree}/package.json`).length) throw Error("the store lacks a declared package");';
+  return [
+    'if [ -f bun.lock ]; then',
+    ...fleetLockLines(p, 'deps-lock'),
+    `  fleet_limit=$(command -v timeout || command -v gtimeout || true); fleet_limit=\${fleet_limit:+$fleet_limit -k 10 ${p.missionDoor.depsTimeoutSec}}`,
+    '  FLEET_DEPS_DOOR="$HOME/.local/share/elanous/current/node_modules/elanous/src/worker/capsule-dependencies.ts"; FLEET_DEPS_TREE=$PWD; export FLEET_DEPS_DOOR FLEET_DEPS_TREE',
+    // called from the home folder: called from the checkout, the build would take the checkout for its own universe and write its state there
+    `  fleet_said=$({ [ -f "$FLEET_DEPS_DOOR" ] && cd "$HOME" && $fleet_limit bun -e ${shellQuote(attach)}; } 2>&1 >/dev/null) || rm -rf node_modules apps/pwa/node_modules`, // never a half-filled folder
+    '  for fleet_tree in . apps/pwa; do',
+    '    [ -f "$fleet_tree/package.json" ] && [ -f "$fleet_tree/bun.lock" ] && [ ! -d "$fleet_tree/node_modules" ] || continue',
+    // the second form serves a repair whose PR changed package.json without its lockfile · it never writes the lockfile
+    '    fleet_said=$(cd "$fleet_tree" && { $fleet_limit bun install --frozen-lockfile || $fleet_limit bun install --no-save; } 2>&1 >/dev/null) && [ -d "$fleet_tree/node_modules" ] || {',
+    // a repair may be here to resolve these very files: nobody else can make them installable
+    `      ! { [ -s "$w/conflicts.txt" ] && grep -qE '(^|/)(bun\\.lock|package\\.json)$' "$w/conflicts.txt"; } || continue`,
+    `      printf 'mission workspace preparation failed: dependencies of %s: %s\\n' "$fleet_tree" "$(printf %s "$fleet_said" | tail -n 3 | tr '\\n' ' ')" >&2; fleet_unlock; exit 84; }`,
+    '  done',
+    '  fleet_unlock',
+    'fi',
+  ];
+}
+
+/** REPAIR-HISTORY-DEEPEN (12-22 minim5: «refusing to merge unrelated histories»). Three hosts keep a shallow store whose main began on
+ *  12-20 or later, so a repair of an older PR could not merge main. A missing branch point is fetched once, under the checkout lock.
+ *  Still missing = this host's fault (infra_failure.patterns): no agent starts, no attempt is spent, another host takes it. */
+function repairHistoryLines(p: FleetConductorPolicy, repairPr: number): string[] {
+  return [
+    `if ! git merge-base origin/main "$repair_head" >/dev/null; then`,
+    `  git fetch -q --no-tags --no-write-fetch-head --shallow-since=${shellQuote(`${p.missionDoor.historyDays} days ago`)} origin '+refs/heads/main:refs/remotes/origin/main' || true`, // main alone: asked together with the PR head, git kept the old boundary
+    `  git merge-base origin/main "$repair_head" >/dev/null || {`,
+    `    echo "mission workspace preparation failed: PR ${repairPr} left main before the history of this host begins" >&2; fleet_unlock; exit 85; }`,
+    'fi',
+  ];
+}
+
 /** The mission runs in its own worktree and inherits the bootstrap's Git transport. */
 export function fleetMissionCheckoutScript(policy: FleetConductorPolicy, repairPr: number | null, hqRepo?: string, resume?: string): string {
   if (resume && !/^park\/[A-Za-z0-9._-]+\/[a-f0-9]{12}$/.test(resume)) throw Error('Invalid resume branch');
@@ -964,12 +1109,42 @@ export function fleetMissionCheckoutScript(policy: FleetConductorPolicy, repairP
     fleetCheckoutBody(policy, hqRepo),
     ...(repairPr ? [`git fetch -q origin pull/${repairPr}/head || { fleet_unlock; exit 1; }`] : []),
     ...(repairPr ? ['repair_head=$(git rev-parse --verify FETCH_HEAD) || { fleet_unlock; exit 1; }'] : []),
+    ...(repairPr ? repairHistoryLines(policy, repairPr) : []),
     `git worktree add -q ${resume && !repairPr ? '' : '--detach '}"$w/tree" ${repairPr ? 'origin/main' : resume ?? 'origin/main'} || { fleet_unlock; exit 1; }`,
     'fleet_unlock',
     'cd "$w/tree" || exit 1',
     ...(repairPr ? [
-      'git -c user.name=elanous-capsule -c user.email=capsule@elanous.invalid merge -q --no-edit "$repair_head" >&2 || exit 1',
-      ...(resume ? [`git merge -q --no-edit ${resume} >&2 || exit 1`] : []),
+      // LAND-REPAIR-CONFLICT-HANDOFF: resolving a conflict with fresh main IS the repair goal's work. Keep the conflicted merge
+      // (markers in the tree, MERGE_HEAD set) and hand its file list to the brain as $w/conflicts.txt. Any other merge failure
+      // still stops before launch. Non-repair goals never reach this branch: they start on fresh main as before.
+      'if ! git -c user.name=elanous-capsule -c user.email=capsule@elanous.invalid merge -q --no-edit "$repair_head" >&2; then',
+      '  git diff --name-only --diff-filter=U > "$w/conflicts.txt" || exit 1',
+      '  [ -s "$w/conflicts.txt" ] || exit 1',
+      'fi',
+      ...(resume ? [`[ -s "$w/conflicts.txt" ] || git merge -q --no-edit ${resume} >&2 || exit 1`] : []),
     ] : []),
+    ...missionDependencyLines(policy),
   ].join('\n');
+}
+
+/** LAND-REPAIR-CONFLICT-HANDOFF: files changed by `head` against `base` that still carry merge conflict markers.
+ *  null = the check could not run (unknown refs or git failure) — the caller decides; [] = clean. */
+export function conflictMarkerFiles(cwd: string, base: string, head: string): string[] | null {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { spawnSync } = require('node:child_process') as typeof import('node:child_process');
+  if (!/^[0-9a-f]{7,40}$/i.test(head)) return null;
+  const git = (args: string[]) => spawnSync('git', args, { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  const changed = git(['diff', '--name-only', '--no-renames', '--diff-filter=AM', `${base}...${head}`]);
+  if (changed.status !== 0) return null;
+  const files = changed.stdout.split('\n').filter(Boolean);
+  if (!files.length) return [];
+  const grep = git(['grep', '-l', '-I', '-E', '^(<<<<<<<|>>>>>>>)( |$)|^=======$', head, '--', ...files]);
+  if (grep.status === 1) return [];
+  if (grep.status !== 0) return null;
+  // `git grep <rev>` prints «rev:path»; keep files that also carry an opening or closing marker (a bare ======= line is common in docs)
+  const hits = grep.stdout.split('\n').filter(Boolean).map(line => line.slice(line.indexOf(':') + 1));
+  const strong = git(['grep', '-l', '-I', '-E', '^(<<<<<<<|>>>>>>>)( |$)', head, '--', ...hits]);
+  if (strong.status === 1) return [];
+  if (strong.status !== 0) return null;
+  return strong.stdout.split('\n').filter(Boolean).map(line => line.slice(line.indexOf(':') + 1)).sort();
 }

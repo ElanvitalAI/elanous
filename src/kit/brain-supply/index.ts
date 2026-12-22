@@ -27,13 +27,13 @@ export interface Requisition {
   readonly shape: string;
   readonly how_many: number;
   readonly spot_ok?: boolean;
-  /** a preferred brain: a contract brain name or a model ref (`agy:claude-opus-5-5`) — tried first */
+  /** the asked brain: a contract brain name or a model ref (`agy:claude-opus-5-5`) — it runs or the launch is refused with the reason */
   readonly brain?: string;
   readonly tierLadder?: readonly string[];
 }
 
 /** One brain as a launch rides it: the catalog route (or an ad-hoc ACP ref), the model ref the body gets, its billing. */
-export interface BrainEntry { readonly name: string; readonly model: string; readonly provider?: string; readonly billing: string; readonly account?: string }
+export interface BrainEntry { readonly name: string; readonly model: string; readonly poolKey?: string; readonly provider?: string; readonly billing: string; readonly account?: string }
 export interface ShapePreset { readonly needs: readonly string[]; readonly ladder: readonly string[]; readonly receiptTtlMin: number }
 export interface SupplyContract {
   readonly fleet?: { tiers: Partial<Record<'hard' | 'medium' | 'easy', string[]>> };
@@ -50,6 +50,7 @@ export interface BrainSupplyPort {
   seed(brain: BrainEntry): Readonly<Record<string, string>>;
   /** Recheck named requests and fallback rungs, which can bypass the weighted tier draw. */
   payerCurve?: (provider: string) => number;
+  poolFactor?: (key: string) => number;
   /** ONE call that must reach a tool call on this brain, under the seeded env */
   ping(brain: BrainEntry, env: Readonly<Record<string, string>>, timeoutMs: number): Promise<PingResult>;
   now(): number;
@@ -114,11 +115,12 @@ export function requisitionId(req: Requisition): string {
   return `req-${createHash('sha256').update(key).digest('hex').slice(0, 12)}`;
 }
 
-/** The brain names to try, in order: the requisition's own brain, then the shape's ladder — each once. */
+/** The brain names to try, in order. A brain the requisition names is the only one, unless the brain door sent its own order along
+ *  (12-22: a batch asked for `hq:grok`, the spot could not reach the relay, and the ladder ran it on codex without a word). */
 export function brainLadder(req: Requisition, contract: SupplyContract): { shape: string; preset: ShapePreset; names: string[] } {
   const shape = contract.shapes[req.shape] ? req.shape : contract.defaultShape;
   const preset = contract.shapes[shape]!;
-  return { shape, preset, names: [...new Set([...(req.brain ? [req.brain] : []), ...(req.tierLadder ?? preset.ladder)])] };
+  return { shape, preset, names: [...new Set([...(req.brain ? [req.brain] : []), ...(req.tierLadder ?? (req.brain ? [] : preset.ladder))])] };
 }
 
 /** The one brain-receipt function. Pure over the port (seed · ping · clock). */
@@ -142,6 +144,10 @@ export async function issueBrainReceipt(req: Requisition, contract: SupplyContra
     tried.add(key);
     if (brain.billing !== 'subscription') {
       attempts.push({ brain: brain.name, model: brain.model, ok: false, toolCalls: 0, reason: `billing ${brain.billing} — only a subscription brain is supplied (the paid path is never a fallback)` });
+      continue;
+    }
+    if (brain.poolKey && (port.poolFactor?.(brain.poolKey) ?? 0) <= 0) {
+      attempts.push({ brain: brain.name, model: brain.model, ok: false, toolCalls: 0, reason: 'pool at cap' });
       continue;
     }
     if (brain.provider === 'grok' && (port.payerCurve?.(brain.provider) ?? 1) <= 0) {
@@ -178,9 +184,9 @@ export interface InheritedRelayPin { readonly env: Readonly<Record<string, strin
  *  names no brain of its own gets the pin as its receipt — the relayed brain is HQ's session (pinged by HQ's relay, not here) and a
  *  refused / failed relayed turn ends on the pin's fallback brain (client ladder) — so the ladder is not walked and no local codex
  *  brain replaces the pin (12-11 spot: terra → `ELANOUS_LLM_PROVIDER=openai-codex` · `relayed:false`). No pin, or a requisition
- *  naming its own brain = the ladder as before (issueBrainReceipt). */
+ *  naming another brain = the ladder as before (issueBrainReceipt). */
 export async function brainReceiptFor(req: Requisition, contract: SupplyContract, port: BrainSupplyPort, pin: InheritedRelayPin | null): Promise<BrainReceiptResult> {
-  if (!pin || req.brain) return issueBrainReceipt(req, contract, port);
+  if (!pin || req.brain && req.brain !== pin.env.ELANOUS_LLM_MODEL) return issueBrainReceipt(req, contract, port);
   const rid = requisitionId(req);
   const { shape, preset } = brainLadder(req, contract);
   const model = pin.env.ELANOUS_LLM_MODEL ?? `hq:${pin.backend}`;

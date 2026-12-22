@@ -32,7 +32,8 @@ function replay(ctx: SimWorldScenarioContext, name: string, hours: number, autoR
   const root = join(ctx.universeRoot, `auto-reply-${name}-${ctx.seed}`);
   mkdirSync(root, { recursive: true });
   const clock = { t: Date.parse(fixture.start) };
-  const store = new MsgStore(join(root, 'messages.db'), { now: () => new Date(clock.t), autoReply, readers: readReaderRegistry(), readerProbe: () => false, cosDoor: null, addressBook: null });
+  // TC-ORG-REPARENT (#47064): these readers actually run below; a silent-TC probe would route to its deputy.
+  const store = new MsgStore(join(root, 'messages.db'), { now: () => new Date(clock.t), autoReply, readers: readReaderRegistry(), readerProbe: address => address in fixture.organs || address === HAND || address === GATE, cosDoor: null, addressBook: null });
   const ticks = Math.round((hours * 60) / fixture.tick_min);
   let seq = 0;
   for (let k = 0; k < ticks; k++) {

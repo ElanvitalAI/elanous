@@ -2,11 +2,12 @@
 // Proc lifecycle setsid/double-fork/sync-busy/reaper/windows/inherited-fd: n/a;
 // this cell changes notice ordering, not process ownership or termination.
 import { expect, test } from 'bun:test';
-import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
 import { makePregatePullHandlers } from '../../../llm/brain-relay/pregate-pull.js';
 import { healSpot, spotDrain } from '../../../worker/spot-park.js';
+import { relayReadiness, type SpotRelayKit } from '../../../res-graphs/spot-workers.js';
 import { readGoingAwayFacts } from '../../../worker/fleet-pool-live.js';
 
 const host = 'sim-preempt-worker';
@@ -95,4 +96,42 @@ test('HQ rejects invalid time and mismatched peer; rebalance never becomes an in
     await s.handler.spotNotice('127.0.0.1', { host, signal: 'rebalance', time }, signal);
     expect(spotDrain(root, host)?.signal).toBe('interrupt');
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+// SPOT-NOTICE-PATH (12-21~22: 25 reclaims, none reached HQ as a notice): the watcher was given a bare repository, where the notifier does
+// not exist, and every send failed in silence. The spot's own test signal walks the same shell, notifier and HQ door and takes nothing back.
+test('the watcher finds the notifier beside a bare repository, and a test signal reaches HQ without a reclaim', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'spot-notifier-'));
+  const s = scene(root), bare = join(root, 'repo.git'), state = join(root, '.elanous/spot');
+  mkdirSync(bare);
+  const seen: unknown[] = [];
+  const server = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(request) {
+    const body = await request.json() as { signal: string };
+    seen.push(body.signal);
+    const result = await s.handler.spotNotice('127.0.0.1', body, request.signal);
+    return Response.json(result, { status: result.ok ? 200 : result.status });
+  } });
+  const watch = async (mode: string) => {
+    const child = Bun.spawn(['bash', 'scripts/res/spot-notice-watch.sh', host, 'aws', mode, '1', bare], {
+      env: { HOME: root, TMPDIR: root, PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, ELANOUS_STATE_DIR: root, ELANOUS_CONFIG_DIR: root,
+        ELANOUS_KEY_CACHE_DIR: join(root, 'keys'), ELANOUS_BRAIN_RELAY_URL: server.url.origin, ELANOUS_BRAIN_RELAY_TOKEN: 'synthetic-not-a-credential' },
+      stdout: 'ignore', stderr: 'ignore' });
+    return await child.exited;
+  };
+  try {
+    expect([await watch('locate'), await watch('test'), existsSync(join(state, 'notifier'))]).toEqual([1, 1, false]);
+    mkdirSync(join(root, '.local/share/elanous/current/node_modules'), { recursive: true });
+    symlinkSync(resolve('.'), join(root, '.local/share/elanous/current/node_modules/elanous'));
+    expect([await watch('locate'), await watch('test')]).toEqual([0, 0]);
+    expect(seen).toEqual(['test']);
+    expect([existsSync(join(state, 'notice.json')), existsSync(join(state, 'draining')), spotDrain(root, host), readGoingAwayFacts(s.facts, now).size]).toEqual([false, false, null, 0]);
+    expect(await s.handler.spotNotice('127.0.0.2', { host, signal: 'test' }, new AbortController().signal)).toMatchObject({ ok: false, status: 403 });
+  } finally { server.stop(true); rmSync(root, { recursive: true, force: true }); }
+}, 30_000);
+
+test('an implementation spot whose notice does not reach HQ is held with that reason', async () => {
+  const kit: SpotRelayKit = { hqUrl: () => ({ url: 'http://hq.invalid', why: '' }), writeUrl: async () => ({ ok: true, detail: '' }),
+    renew: async () => ({ ok: true, detail: '' }), status: async () => ({ ok: true, detail: '' }), notice: async () => ({ ok: false, detail: 'no spot-notify.ts on this host' }) };
+  expect(await relayReadiness(kit, host)).toEqual({ relay: 'no-notice', why: `a reclaim notice from ${host} does not reach HQ: no spot-notify.ts on this host` });
+  expect((await relayReadiness({ ...kit, notice: async () => ({ ok: true, detail: '' }) }, host)).relay).toBe('ok');
 });

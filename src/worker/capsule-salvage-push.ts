@@ -11,6 +11,7 @@
 //    pushed. Numbers / names: graphs/policies/worker-fleet.yaml drivers.child-harness.salvage_push.
 // 세 얼굴: 관측 = the end reason «salvaged to PR N» ⊕ the PR itself · 판단 근거 = commits after the base ⊕ `git status` ⊕ the end
 //          state · 수복과 인계 = a push/PR failure is named in the reason and the worktree stays for autopsy (nothing removed unsalvaged).
+import { leaseLostNow } from './body-lease.js';
 import { readCapsulePolicyBlock } from './capsule-policy-block.js';
 import type { ChildHarnessContinueResult } from './child-harness-continue.js';
 
@@ -82,10 +83,13 @@ export interface SalvagePushOps {
 
 // CHILD-HARNESS-SALVAGE-PUSH-2 — a remote ref survives a failed or interrupted draft request.
 export type SalvageReceipt =
+  | { stage: 'autopsy'; branch: string; pushed: boolean; reason: string }
   | { stage: 'push'; branch: string; pushed: boolean }
   | { stage: 'draft'; branch: string; prUrl: string | null };
 
 export interface SalvagePushResult {
+  /** Same measured no-change receipt as the HQ ship path. */
+  readonly noChange?: { readonly goal: string; readonly base: string };
   /** Git accepted the ref. Only a separate prUrl confirms a draft. */
   readonly pushed: boolean;
   readonly branch: string | null;
@@ -109,7 +113,9 @@ export function salvageDraftBody(id: string, goal: string, state: ChildHarnessCo
 export function salvagePush(input: {
   readonly id: string;
   readonly goal: string;
+  readonly goalId?: string;
   readonly baseSha: string;
+  readonly commit?: string;
   readonly end: ChildHarnessContinueResult;
   readonly policy: SalvagePushPolicy;
   readonly ops: SalvagePushOps;
@@ -120,14 +126,23 @@ export function salvagePush(input: {
   let pushed = false;
   const firstLine = input.goal.trim().split('\n')[0]!.slice(0, 80);
   try {
-    if (ops.git(['status', '--porcelain']).trim()) {
+    if (!input.commit && ops.git(['status', '--porcelain']).trim()) {
       ops.git(['add', '-A']);
       ops.git(['-c', 'user.name=elanous-capsule', '-c', 'user.email=capsule@elanous.invalid', 'commit', '-q', '--no-verify',
         '-m', `capsule ${input.id}: salvage of «${firstLine}»`, '-m', `The capsule ended ${input.end.state} (${input.end.reason.slice(0, 200)}) with this work uncommitted; the parent committed it (CHILD-HARNESS-SALVAGE-PUSH).`]);
     }
-    const ahead = ops.git(['rev-list', '--count', `${input.baseSha}..HEAD`]).trim();
-    if (!ahead || ahead === '0') return { pushed: false, branch: null, prUrl: null, line: 'nothing to salvage' };
-    ops.git(['push', '-q', policy.remote, `HEAD:refs/heads/${branch}`]);
+    const commit = input.commit ?? 'HEAD';
+    if (input.commit) { ops.git(['merge-base', '--is-ancestor', input.baseSha, commit]); ops.git(['update-ref', `refs/heads/${branch}`, commit]); }
+    const ahead = ops.git(['rev-list', '--count', `${input.baseSha}..${commit}`]).trim();
+    if (ahead === '0') return { pushed: false, branch: null, prUrl: null, line: 'nothing to salvage',
+      ...(input.goalId ? { noChange: { goal: input.goalId, base: input.baseSha } } : {}) };
+    if (!/^[1-9]\d*$/.test(ahead)) throw new Error('Invalid commit count from git');
+    const cell = input.goalId?.trim();
+    // Proof references come from the committed patch, never from the child's completion claim.
+    const proofs = cell ? ops.git(['diff', '--name-only', input.baseSha, commit, '--',
+      'src/ux-sim/sim-world', 'src/ux-sim/worlds/expect']).trim().split('\n').filter(Boolean) : [];
+    const lost = leaseLostNow(); if (lost) throw new Error(lost);
+    ops.git(['push', '-q', policy.remote, `${commit}:refs/heads/${branch}`]);
     pushed = true;
     input.record?.({ stage: 'push', branch, pushed });
     // SALVAGE-NO-REMOTE-HEAD (12-12): a fleet clone without refs/remotes/<remote>/HEAD made symbolic-ref exit 1 AFTER the push —
@@ -137,14 +152,16 @@ export function salvagePush(input: {
     try { head = ops.git(['symbolic-ref', '--quiet', '--short', `refs/remotes/${policy.remote}/HEAD`]).trim(); } catch { head = ''; }
     const base = head.startsWith(`${policy.remote}/`) ? head.slice(policy.remote.length + 1) : 'main';
     const prUrl = ops.openDraftPr({
-      head: branch, base, title: `${policy.titlePrefix} ${firstLine}`,
-      body: salvageDraftBody(input.id, firstLine, input.end.state, branch),
+      head: branch, base, title: `${policy.titlePrefix} ${firstLine}${cell ? ` (${cell})` : ''}`,
+      body: salvageDraftBody(input.id, firstLine, input.end.state, branch)
+        + (cell ? `\n\nCell: ${cell}\nProof scenes and expectations:\n${proofs.length ? proofs.map(p => `- ${p}`).join('\n') : 'Unmeasured: no proof scenes in this patch.'}` : ''),
     });
     if (!prUrl.trim()) throw new Error('Missing draft PR URL');
     input.record?.({ stage: 'draft', branch, prUrl });
     return { pushed: true, branch, prUrl, line: `salvaged to ${prUrl} (draft · ${branch})` };
   } catch (error) {
     const detail = (error instanceof Error ? error.message : String(error)).split('\n')[0]!.slice(0, 200);
+    input.record?.({ stage: 'autopsy', branch, pushed, reason: detail });
     if (pushed) {
       input.record?.({ stage: 'draft', branch, prUrl: null });
       return { pushed, branch, prUrl: null, line: `salvage pushed to ${policy.remote}/${branch} · draft PR failed: ${detail}` };
@@ -157,6 +174,7 @@ export function salvagePush(input: {
 /** One path with DONE-NEEDS-ARTIFACT: a done-without-artifact that was salvaged becomes done with that PR · any other end keeps
  *  its state and names the PR to continue on · a failed / empty salvage only adds its line. */
 export function endAfterSalvage(end: ChildHarnessContinueResult, s: SalvagePushResult): ChildHarnessContinueResult {
+  if (s.noChange) return { ...end, reply: `${end.reply}\nCAPSULE_NO_CHANGE ${s.noChange.goal} base=${s.noChange.base}` };
   if (!s.pushed || !s.prUrl) return s.line === 'nothing to salvage' ? end : { ...end, reason: `${end.reason} · ${s.line}` };
   if (end.reason.startsWith('done without artifact')) {
     return { ...end, state: 'done', reason: `${s.line} (was: ${end.reason})`, reply: `${end.reply}\n${s.prUrl}` };

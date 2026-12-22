@@ -32,7 +32,7 @@ function world(b: Break = {}) {
   ].join('\n') + '\n');
   const calls: string[][] = []; const sent: string[] = [];
   const peers = (b.tailnetPeers ?? [`${lp.promotion.cloudTarget}`, `${lp.promotion.cloudTarget}-w1`, 'office-hq'])
-    .reduce<Record<string, unknown>>((acc, n, i) => { acc[`k${i}`] = { HostName: n, DNSName: `${n}.tn.example.`, Online: false }; return acc; }, {});
+    .reduce<Record<string, unknown>>((acc, n, i) => { acc[`k${i}`] = { HostName: n, DNSName: `${n}.tn.example.`, Online: false, Created: new Date(Date.UTC(2026, 11, 1 + i)).toISOString() }; return acc; }, {});
   const ports: DoorPorts = {
     now: () => T, home, env: {},
     readText: (path) => readFileSync(path, 'utf8'),
@@ -120,6 +120,25 @@ describe('liveness — one scene per broken ring', () => {
     expect(w.sent).toEqual([]);
     expect(report(w).broken).toEqual(['golden']);
   });
+});
+
+describe('the standby name (12-22)', () => {
+  const t = lp.promotion.cloudTarget;
+  const [stage, older] = [`${t}-stage-1797381052-71863`, `${t}-stage-1797380455-10918`];
+  // listed oldest registration first
+  const names = async (tailnetPeers: string[]) => {
+    const w = world({ tailnetPeers }); await w.run();
+    return report(w).rings.find((x: { id: string }) => x.id === 'tailnet-name') as { state: string; text: string };
+  };
+  test('candidates older than the holder of the name are gone provisioning runs, not contention', async () => {
+    expect((await names([older, stage, t, `${t}-w1`, `${t}-old-1214`])).state).toBe('ok');
+  });
+  test('the current disk registered as a candidate is broken, with or without an older holder', async () => {
+    const held = await names([older, t, stage]);
+    expect(held.state).toBe('broken'); expect(held.text).toContain(stage); expect(held.text).not.toContain(older);
+    expect((await names([older, stage])).state).toBe('broken');
+  });
+  test('a numbered duplicate is still contention', async () => { expect((await names([t, `${t}-1`])).state).toBe('broken'); });
 });
 
 describe('liveness — unmeasured is never green', () => {

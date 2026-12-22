@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/RECEIPT-CARRY-READS-49906": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A GREEN is not carried when main changed a file the PR only imports; the one reached test is run and is red."
+    },
+    "land/RECEIPT-CARRY-READS-STEPS": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "An unread file and one two steps away carry; a policy read by name and a built name do not."
+    },
+    "land/RECEIPT-CARRY-READS-MERGED-HEAD": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A head that only merged main keeps the GREEN."
+    },
+    "land/RECEIPT-CARRY-READS-RESOLVED-HEAD": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A resolved conflict runs the tests of the resolved file; a policy or gate change runs everything."
+    },
+    "land/RECEIPT-CARRY-READS-EVERYTHING": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A gate PR whose import moved and an unrecorded decision run everything."
+    },
+    "land/RECEIPT-CARRY-READS-BACKTICK": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A backtick import from another folder is found."
+    }
+  }
+}

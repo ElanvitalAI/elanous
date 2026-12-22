@@ -41,7 +41,8 @@ test('live: revive acts start detached (every dead Elan in roll-call order) — 
       detach: (a) => { started.push(a.join(' ')); return { rc: 0, out: 'started' }; } });
     // no tick files under this root → every roll-call Elan is down → one revive per Elan, all detached
     expect(row.heal?.door).toBe('revive');
-    expect(waited).toEqual([]);
+    // the waited door carries only the other deviations' mails and the cells their missing acts open, never a revive
+    expect(waited.filter(a => !a.startsWith('msg post ') && !a.startsWith('release checklist add '))).toEqual([]);
     expect(started.slice(0, 3)).toEqual([
       'loop agent guardian tick', 'loop agent steward-mail tick', 'loop agent run-doctor tick',
     ]);

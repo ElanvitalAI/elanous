@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FU-MAIN-8C7111B1EE216B0F76B3": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "The identified RECOVERY test passes on main; reproduce its real repair scene with isolated fake git devices."
+    }
+  }
+}

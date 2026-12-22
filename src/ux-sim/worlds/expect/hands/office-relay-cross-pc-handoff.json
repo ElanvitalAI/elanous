@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "hands/OFFICE-RELAY-CROSS-PC-HANDOFF": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Only verified bytes start one receiving unit. Other users, corrupt transfers and offline expiry cannot dispatch."
+    }
+  }
+}

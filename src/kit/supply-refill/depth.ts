@@ -7,6 +7,24 @@ import { fresh, supplyPickablePolicy } from '../supply-pickable/live.js';
 
 export const home = (root:string) => join(root,'supply-refill');
 export const json = (path:string) => existsSync(path) ? JSON.parse(readFileSync(path,'utf8')) : null;
+type PlaceTickEvent = {
+  run?: string; kind?: string; idle?: boolean; reason?: string; queued?: number;
+  holds?: Array<{ code?: string }>;
+};
+function lastPlaceTick(dir: string, run: string): PlaceTickEvent | null {
+  const file = join(dir, 'events.jsonl');
+  if (!existsSync(file)) return null;
+  const lines = readFileSync(file, 'utf8').split('\n');
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i]?.trim();
+    if (!line) continue;
+    try {
+      const row = JSON.parse(line) as PlaceTickEvent;
+      if (row.run === run && row.kind === 'place-tick') return row;
+    } catch { /* ignore malformed lines */ }
+  }
+  return null;
+}
 export function policy(root:string) {
   const file = 'roster-depth.yaml';
   const p = withOpsValues(file,parse(readFileSync(join(policiesDir(),file),'utf8')),{stateRoot:root}) as Record<string,unknown>;
@@ -25,7 +43,21 @@ export async function observeFleet(root:string, dir:string, run:string, now:Date
   const p = policy(root), d = c.supply.depth, t = now.getTime(), prior = latest(root,t);
   const prev = prior?.version === c.boards[0] ? prior : null;
   const low = d.placeable < p.floor ? prev?.low ?? t : null;
-  const idle = placed === 0 && c.capacity.freeHosts > 0 ? prev?.idle ?? t : null;
+  const placeTick = lastPlaceTick(dir, run);
+  // Idle placement only belongs to SUPPLY when hosts are genuinely spare (not draining or held by stage-cap/wave-pause)
+  // and SUPPLY has not already met the depth floor with verified goals queued in the conductor.
+  const heldByPolicy = !!c.claimFreeze || (placeTick !== null && (
+    placeTick.idle === false ||
+    placeTick.reason === 'outcome_fail_ratio_1h' ||
+    placeTick.reason?.startsWith('claim freeze') === true ||
+    placeTick.reason?.startsWith('Fleet implementation stage has no free slots') === true ||
+    (placeTick.holds ?? []).some(h => h.code === 'stage-cap' || h.code === 'host-draining')
+  ));
+  const supplySupplied = d.placeable >= p.floor && (
+    (c.supply.why?.['taken:verified'] ?? 0) > 0 ||
+    (placeTick?.queued ?? 0) > 0
+  );
+  const idle = placed === 0 && c.capacity.freeHosts > 0 && !heldByPolicy && !supplySupplied ? prev?.idle ?? t : null;
   const minutes = (start:number|null) => start === null ? 0 : (t-start)/60000;
   const kpi = `SUPPLY placeable_roster_depth=${d.placeable}/${p.floor} roster_total=${d.main+d.reserve}/${p.total} MUST=${d.must}/${p.must} main=${d.main}/${p.main} reserve=${d.reserve}/${p.reserve} basics:features=${d.basics}:${d.features} target=${p.ratio}:1 time_below_floor_min=${Math.floor(minutes(low))}/${p.minutes}`;
   const tick = {at:now.toISOString(), run, version:c.boards[0], ...d, placed, low, idle, kpi};
@@ -45,7 +77,7 @@ export async function observeFleet(root:string, dir:string, run:string, now:Date
     try {
       const decl = readTriggerDecl('graphs/triggers/supply-refill.yaml',repoRoot());
       if (!listTriggers(db).some(row => row.graphId === decl.graphId)) registerTrigger(db,decl,{now});
-      if (!d.placeable) requestFire(db,decl.graphId,now,'No placeable cells');
+      if (d.placeable < p.floor) requestFire(db,decl.graphId,now,d.placeable ? 'Placeable roster below floor' : 'No placeable cells');
     } finally { db.close(); }
   } catch (error) { appendFileSync(join(home(root),'errors.jsonl'),JSON.stringify({run,error:String(error)})+'\n'); }
   if (minutes(low) > p.low || minutes(idle) > p.idle) {

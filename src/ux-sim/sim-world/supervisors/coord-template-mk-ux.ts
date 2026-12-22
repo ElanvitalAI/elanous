@@ -22,10 +22,14 @@ function loadCoordinator(seat: string) {
 
 export const simWorldScenarios: SimWorldScenario[] = [{
   id: 'COORD-TEMPLATE-MK-UX',
-  title: 'MK and UX share the TC coordinator graph (live organ body), lease only their cells, and read the organ KPI file',
+  title: 'MK and UX share the coordinator organ graph after the TC board prelude, lease only their cells, and read the organ KPI file',
   async run(ctx) {
     const tc = loadCoordinator('TC');
     if (!tc) return fail('tc-template-missing', 'TC');
+    // CORE4-COUNCIL-WHOLE-BOARD (#47072): TC alone reads the whole board before the common organ graph.
+    const commonBody = { ...tc.body, entry: 'organ',
+      nodes: tc.body.nodes.filter(n => n.node_id !== tc.body.entry),
+      edges: tc.body.edges.filter(e => e.from !== tc.body.entry) };
     const clock = new Date('2026-12-01T09:00:00Z');
     const registry = new WorkerRegistryStore(':memory:', () => clock);
     try {
@@ -34,7 +38,7 @@ export const simWorldScenarios: SimWorldScenario[] = [{
         if (!agent?.scale || agent.space !== seat || agent.address !== seat
           || agent.body.nodes.find(n => n.node_id === agent.body.entry)?.kind !== 'elan-organ.observe'
           || agent.wake.registeredAs !== agent.id || agent.voice.channel !== `loop:${agent.id}`
-          || agent.levels.start !== 'live' || JSON.stringify(agent.body) !== JSON.stringify(tc.body)) {
+          || agent.levels.start !== 'live' || JSON.stringify(agent.body) !== JSON.stringify(commonBody)) {
           return fail('coordinator-contract-drift', seat);
         }
         const nowMs = clock.getTime();

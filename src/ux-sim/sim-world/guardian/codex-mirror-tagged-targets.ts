@@ -57,6 +57,7 @@ export function runCodexMirrorTaggedTargetsScene(
         pushed.push(host);
         return { rc: 0, line: 'codex=3 · ok' };
       },
+      renewRelay: () => [],
     };
     const targetsRes = runNode('targets', deps);
     const pushRes = runNode('push', deps);

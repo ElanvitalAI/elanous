@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVIEW-TICK-MAIL-GAP-PROOF": {
+      "expect": "green",
+      "greenSince": "REVIEW-TICK-MAIL-GAP",
+      "reason": "The review loop acts on every tick and answers mail once per 15 minutes; an agent without the policy answers every tick. Answering on every review tick must fail."
+    }
+  }
+}

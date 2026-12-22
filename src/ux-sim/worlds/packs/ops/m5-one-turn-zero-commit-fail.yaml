@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: M5-ONE-TURN-ZERO-COMMIT-FAIL
+    module: src/ux-sim/sim-world/ops/m5-one-turn-zero-commit-fail.ts

@@ -2,6 +2,7 @@ import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from '
 import { basename, join } from 'node:path';
 import type { HandWtAgeDeps } from './hand-wt-age.js';
 import { matchesBusyEntry } from './hygiene.js';
+import { startsOf, type AskOrigin } from './origin-saved.js';
 
 type Status = { status: string; updated: number };
 
@@ -48,7 +49,7 @@ function touched(dir: string, cutoff: number): boolean {
 }
 
 /** A dead capsule launcher cannot vouch for mission state or for commits awaiting harvest. */
-export function missionProtection(tree: string, records: ReturnType<typeof missionIndex>, deps: HandWtAgeDeps,
+export function missionProtection(tree: string, records: ReturnType<typeof missionIndex>, deps: HandWtAgeDeps, ask: AskOrigin,
   idle?: { born: number; mtime: number; cutoff: number; capped: boolean }): string | null {
   if (!records) return 'mission-status-unreadable';
   const record = records.get(tree);
@@ -67,14 +68,13 @@ export function missionProtection(tree: string, records: ReturnType<typeof missi
   if (status.status) return 'fleet-tree-unreadable';
   if (status.stdout.trim()) return 'fleet-checkout-dirty';
   // Linked trees share their branches with the source repository. A clone loses its entire ref store.
-  const refs = entry.isFile() ? ['HEAD'] : ['HEAD', '--branches', '--tags', '--glob=refs/stash*'];
-  const local = deps.git(['rev-list', '--max-count=1', ...refs, '--not', '--remotes'], tree);
-  return local.status || local.stdout.trim() ? 'mission-unpublished' : null;
+  const origin = ask(tree, startsOf(tree, entry.isDirectory(), deps));
+  return origin === 'saved' ? null : origin === 'unasked' ? 'origin-unasked' : 'mission-unpublished';
 }
 
 export function reapMissionWorktrees(o: {
   fleet: string; records: ReturnType<typeof missionIndex>; cutoff: number; apply: boolean; cap: number;
-  busy: readonly string[]; deps: HandWtAgeDeps; removed: string[]; keep: (why: string) => void;
+  busy: readonly string[]; deps: HandWtAgeDeps; ask: AskOrigin; removed: string[]; keep: (why: string) => void;
 }): void {
   const { fleet, deps, keep } = o;
   if (!existsSync(fleet)) return;
@@ -98,7 +98,7 @@ export function reapMissionWorktrees(o: {
         const st = lstatSync(tree);
         if (!st.isDirectory() || realpathSync(tree) !== tree) continue;
         if (o.busy.some(b => matchesBusyEntry(tree, b))) { keep('busy'); continue; }
-        const why = missionProtection(tree, o.records, deps, {
+        const why = missionProtection(tree, o.records, deps, o.ask, {
           born: st.birthtimeMs, mtime: st.mtimeMs, cutoff: o.cutoff, capped: o.removed.length >= o.cap,
         });
         if (why) { keep(why); continue; }

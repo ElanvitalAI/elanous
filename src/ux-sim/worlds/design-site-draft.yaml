@@ -1,0 +1,2 @@
+# Synthetic browser world; no network requests are made.
+url: http://localhost:3000/

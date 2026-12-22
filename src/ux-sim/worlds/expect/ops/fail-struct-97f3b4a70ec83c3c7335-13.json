@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FAIL-STRUCT-97F3B4A70EC83C3C7335-13": {
+      "expect": "green",
+      "reason": "Director catch counts individual.landed as landing progress and ignores parked queue lines when checking Train stalled.",
+      "greenSince": "2026-12-22 FAIL-STRUCT-97F3B4A70EC83C3C7335-13"
+    }
+  }
+}

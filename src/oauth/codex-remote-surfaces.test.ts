@@ -1,4 +1,4 @@
-import { expect, test } from 'bun:test';
+import { expect, spyOn, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -8,11 +8,16 @@ import type { UserConfig } from '../user-config/types.js';
 import { withFakeFetchDevice } from '../ux-sim/fake-fetch.js';
 import { codexOwnerMirrorAuthPath } from './codex-owner-mirror.js';
 import { resolveCodexAccountForRun } from './codex-account-store.js';
+import * as instance from '../instance/resolve.js';
+import { getElanousConfigDirOverride, resetElanousConfigDir, setElanousConfigDir } from '../elanous-config-dir.js';
 
 test('Pod, remote tab, and remote API review consume the same owner Codex mirror', async () => {
   const root = mkdtempSync(join(tmpdir(), 'codex-remote-surfaces-'));
   const saved = { ...process.env };
   const state = join(root, 'state');
+  const priorConfigRoot = getElanousConfigDirOverride();
+  const hostRoot = spyOn(instance, 'prodInstanceRoot').mockReturnValue(state);
+  setElanousConfigDir(state);
   const derived = join(state, 'remote-parent-credentials', 'cli-mirror', 'auth.json');
   const podMirror = join(root, 'pod', 'remote-parent-credentials', 'cli-mirror', 'auth.json');
   const expiry = Date.now() + 3_600_000;
@@ -66,6 +71,9 @@ test('Pod, remote tab, and remote API review consume the same owner Codex mirror
     expect(observed).toEqual([`Bearer ${token('pod')}`, `Bearer ${token('remote')}`, `Bearer ${token('remote')}`]);
   } finally {
     setUserConfigOverlay(null);
+    hostRoot.mockRestore();
+    if (priorConfigRoot === undefined) resetElanousConfigDir();
+    else setElanousConfigDir(priorConfigRoot);
     for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key];
     for (const [key, value] of Object.entries(saved)) process.env[key] = value;
     rmSync(root, { recursive: true, force: true });

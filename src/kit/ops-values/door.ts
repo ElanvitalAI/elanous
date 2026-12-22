@@ -30,6 +30,10 @@ async function wholeFileCheck(file: string): Promise<WholeFileCheck> {
   }
   // CAPACITY-OPS-VALUES PR 2 — text parsers get the re-serialised document
   const text = async (): Promise<(d: unknown) => string> => { const { stringify } = await import('yaml'); return d => stringify(d); };
+  if (file === 'loop-tick-budget.yaml') {
+    const m = await import('../loop-tick-budget/index.js'); const t = await text();
+    return doc => { for (const agent of Object.keys((doc as { agents?: object } | null)?.agents ?? {})) m.parseTickBudgetPolicy(t(doc), agent); };
+  }
   if (file === 'review-host-caps.yaml') {
     const c = await import('../review-host-caps/index.js'); const r = await import('../../agent-substrate/review-placement.js');
     return doc => { c.parseReviewHostCapsPolicy(doc); r.parseReviewPlacementPolicy(doc); };
@@ -38,6 +42,7 @@ async function wholeFileCheck(file: string): Promise<WholeFileCheck> {
   if (file === 'gate-pool-elastic.yaml') { const m = await import('../../res-graphs/gate-pool-elastic.js'); const t = await text(); return doc => { m.parseGatePoolElasticPolicy(t(doc)); }; }
   if (file === 'fleet-conductor.yaml') { const m = await import('../fleet-conductor/index.js'); const t = await text(); return doc => { m.parseFleetConductorPolicyText(t(doc)); }; }
   // FLEET-CANARY-OBSERVE-ONLY: 12-21 a gate turned off under required 1 made canaryPolicy throw and killed the fleet read node for 2.4h
+  if (file === 'brain-door.yaml') { const m = await import('../brain-door/policy.js'); const t = await text(); return doc => { const r = m.parseBrainDoorPolicy(t(doc)); if (r.errors.length) throw new Error(r.errors.join(' · ')); }; }
   if (file === 'fleet-canary.yaml') { const m = await import('../pr-steward/fleet-canary.js'); const t = await text(); return doc => { m.canaryPolicy(t(doc)); }; }
   if (file === 'ready-pool.yaml') { const m = await import('../../res-graphs/ready-pool.js'); const t = await text(); return doc => { m.parseReadyPoolPolicy(t(doc)); }; }
   if (file === 'tick-spawn.yaml') return doc => {

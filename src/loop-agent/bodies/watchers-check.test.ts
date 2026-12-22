@@ -93,7 +93,10 @@ describe('watchers-check sim: a KPI roll-up — the registry refires, this agent
     const beats = h.deps.beats()!.filter(b => b.name !== 'trigger-tick');
     h.deps.beats = () => [...beats, { name: 'trigger-tick', at: new Date(T0.getTime() - 30 * M).toISOString(), saw: 1, everyMin: 2 }];
     const obs = h.body.observe({ now: T0 } as Parameters<typeof h.body.observe>[0]);
-    const by = Object.fromEntries((await obs).subjects.map(s => [s.id, s.summary.split(' · ').at(-1)]));
+    const subjects = (await obs).subjects;
+    expect(subjects.every(s => s.summary.includes('owner=OP') && s.summary.includes('action='))).toBe(true);
+    expect(subjects.some(s => s.kind === 'unacted-breach' && s.summary.includes('actions=0/0'))).toBe(true);
+    const by = Object.fromEntries(subjects.map(s => [s.id, s.summary.split(' · ').at(-1)]));
     expect(by['loop:sup-1-0']).toBe('레지스트리가 다시 쏘고 주인 카드');
     expect(by['loop:sup-1-1']).toBe('레지스트리 미등록 — 주인이 등록할 것');
     expect(by['trigger-tick']).toBe('바깥 시계(nexus trigger-clock)가 깨움');

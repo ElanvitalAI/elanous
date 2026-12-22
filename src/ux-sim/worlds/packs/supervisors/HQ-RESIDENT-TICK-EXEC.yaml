@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: HQ-RESIDENT-TICK-EXEC
+    module: src/ux-sim/sim-world/supervisors/HQ-RESIDENT-TICK-EXEC.ts

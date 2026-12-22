@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-BROWSER-EXT-UBLOCK-LITE-DNR-PROOF": {
+      "expect": "green",
+      "reason": "Real installer and menu expose the DNR polyfill candidate; supported APIs remain unaffected. This does not prove ad blocking.",
+      "greenSince": "2026-12-21"
+    },
+    "supervisors/GOAL-BROWSER-EXT-UBLOCK-LITE-DNR-V2-PROOF": {
+      "expect": "green",
+      "reason": "Real installer waits for explicit permission approval; cancellation/dialog failure leaves no load, persistence or copy; approved retry retains DNR install and menu warnings. No ad-blocking claim.",
+      "greenSince": "2026-12-21"
+    },
+    "supervisors/GOAL-BROWSER-EXT-UBLOCK-LITE-DNR-V2-CANCEL-RETRY": {
+      "expect": "green",
+      "reason": "Real installer waits for explicit permission approval; cancellation/dialog failure leaves no load, persistence or copy; approved retry retains DNR install and menu warnings. No ad-blocking claim.",
+      "greenSince": "2026-12-21"
+    },
+    "supervisors/GOAL-BROWSER-EXT-UBLOCK-LITE-DNR-V2-DIALOG-ERROR-RETRY": {
+      "expect": "green",
+      "reason": "Real installer waits for explicit permission approval; cancellation/dialog failure leaves no load, persistence or copy; approved retry retains DNR install and menu warnings. No ad-blocking claim.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

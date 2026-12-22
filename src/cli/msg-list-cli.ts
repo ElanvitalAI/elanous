@@ -5,6 +5,7 @@ import { elanousStateRoot } from '../autopilot/state-paths.js';
 import { canonicalMessageAddress, defaultMsgStorePath, openMsgStore, type Message, type MsgStore } from '../msg/msg-store.js';
 import { formatReceiptClockStatus, getReceipt } from '../hq/msg-receipt-clocks.js';
 import { recordReceiptClock } from '../hq/msg-receipt-clock-sink.js';
+import type { LedgerNotHere } from '../hq/ledger-read-view.js';
 import { readQueryCache } from '../storage/short-lived-read-cache.js';
 import { receiptConsumes } from '../kit/mail-importance/consume.js';
 
@@ -76,6 +77,8 @@ export function registerMsgListCommand(msg: Command, deps: {
   remote?: (host: string, id: number) => Message[];
   hosts?: () => readonly string[];
   cacheReads?: boolean;
+  /** HQ-VIEW-NOT-HERE: is the real mail ledger at HQ, not here? (default: asked only for this host's own store) */
+  notHere?: () => LedgerNotHere | null;
   out?: Pick<Console, 'log' | 'error'>;
   setExitCode?: (code: number) => void;
 } = {}): void {
@@ -144,6 +147,14 @@ export function registerMsgListCommand(msg: Command, deps: {
           root: join(elanousStateRoot(), 'cache', 'cli-read-query'), key,
           sourcePaths: [`${defaultMsgStorePath()}`, `${defaultMsgStorePath()}-wal`], ttlMs: 500, load,
         });
+        const elsewhere = messages.length ? null : deps.notHere ? deps.notHere() : deps.openStore ? null : (require('../hq/ledger-read-view.js') as typeof import('../hq/ledger-read-view.js')).ledgerNotHere('msg list');
+        if (elsewhere) {
+          store.close(); store = undefined;
+          if (opts.json) out.log(JSON.stringify(elsewhere));
+          out.error(elsewhere.say);
+          setExitCode(elsewhere.exit);
+          return;
+        }
         const nextAfter = messages.at(-1)?.id ?? after ?? cursor ?? 0;
         const remaining = to === undefined ? null : store.unreadCountAfter(to, nextAfter);
         // MAIL-INFO-AUTO-CONSUME ② — consumed information is out of the default view (its delivery receipt wrote the ack row) and

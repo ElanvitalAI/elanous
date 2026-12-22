@@ -1,3 +1,5 @@
+import { registerDeviceDaily, deviceAttemptPath } from './browser-device-daily.js';
+import { demoBackupStatus } from './browser-demo-backup.js';
 import type { Command } from 'commander';
 import { createHash } from 'node:crypto';
 import { appendFileSync, createReadStream, readFileSync, statSync } from 'node:fs';
@@ -6,6 +8,7 @@ import { bindRecipeBridge } from '../tool-runtime/desktop-browser-runtimes.js';
 
 const platforms = ['darwin', 'win32'];
 const scenes = ['A', 'B', 'C'];
+const dailyScenes = [...scenes, 'D'];
 type Row = Record<string, unknown>;
 const count = (n: unknown): n is number => Number.isSafeInteger(n) && Number(n) >= 0;
 const digest = (s: unknown) => typeof s === 'string' && /^[a-f0-9]{64}$/.test(s);
@@ -20,19 +23,20 @@ function bounds() {
     seconds: [p.A, p.B, p.C].map(s => limit(s.seconds, 1, 3600)) };
 }
 
-function validate(r: Row) {
+export function validateDeviceReceipt(r: Row) {
   if (r.packaged !== true || !platforms.includes(String(r.platform)) || typeof r.platform !== 'string'
     || !digest(r.device) || typeof r.launch !== 'string' || !/^[a-f0-9-]{36}$/.test(r.launch)
     || typeof r.version !== 'string' || !/^\d+\.\d+\.\d+([+-][\w.-]+)?$/.test(r.version)
-    || typeof r.scene !== 'string' || !scenes.includes(r.scene)
+    || typeof r.scene !== 'string' || !dailyScenes.includes(r.scene)
     || !count(r.at) || typeof r.signatureVerified !== 'boolean' || typeof r.completed !== 'boolean'
     || (r.recording !== undefined && !digest(r.recording))) throw new Error('Invalid receipt');
 }
 
-function failure(r: Row, b: ReturnType<typeof bounds>) {
+export function deviceReceiptFailure(r: Row, b = bounds()) {
   if (!r.signatureVerified) return 'Verify the installed signature';
   if (!r.completed) return 'Scene incomplete';
   if (r.canaries !== 0) return 'Canary check failed or missing';
+  if (r.scene === 'D') return r.previewVerified === true ? null : 'Check edited browser preview';
   const seconds = b.seconds[scenes.indexOf(String(r.scene))]!;
   if (!count(r.seconds) || r.seconds > seconds) return 'Timing missing or over budget';
   switch (r.scene) {
@@ -52,7 +56,7 @@ function gate(rows: Row[]) {
       const streak: Row[] = [];
       let reason: string | null = 'Missing attempt';
       for (const r of attempts) {
-        reason = failure(r, b);
+        reason = deviceReceiptFailure(r, b);
         if (reason) streak.length = 0;
         else streak.push(r);
       }
@@ -67,6 +71,23 @@ function gate(rows: Row[]) {
   const replay = scenes.filter(scene => matrix.some(l => l.scene === scene && l.reason));
   return { ok: !replay.length, required: b.runs, matrix, replay,
     next: replay.length ? 'Use SimKit replay for listed scenes and document the recovery plan.' : 'Ready for live demonstration.' };
+}
+
+function readReceipts(files: string[]) {
+  const rows: Row[] = [];
+  const last = new Map<unknown, Row>();
+  for (const file of files) {
+    for (const line of readFileSync(file, 'utf8').trim().split(/\r?\n/)) {
+      const row: Row = JSON.parse(line);
+      validateDeviceReceipt(row);
+      const prev = last.get(row.platform);
+      if ((rows.length && rows[0]!.version !== row.version) ||
+        (prev && (prev.device !== row.device || Number(prev.at) >= Number(row.at)))) throw new Error('Mixed evidence');
+      last.set(row.platform, row);
+      rows.push(row);
+    }
+  }
+  return rows;
 }
 
 function lastAt(ledger: string, platform: unknown): number {
@@ -94,8 +115,9 @@ export function registerDeviceLane(browser: Command, log: (s: string) => void, e
     log(JSON.stringify(result));
     if (!result.ok) exit(1);
   }
-  lane.command('record <ledger>').description('Append one observed attempt, including failures, to a local JSONL file')
-    .requiredOption('--scene <id>', 'A, B or C')
+  registerDeviceDaily(lane, report);
+  lane.command('record [ledger]').description('Append one observed attempt, including failures, to a local JSONL file')
+    .requiredOption('--scene <id>', 'A, B, C or D')
     .requiredOption('--metrics <file>', 'Operator observations as JSON, or - for stdin')
     .option('--signature-verified', 'Attest that the installed build signature was checked')
     .option('--instance <name>', 'Desktop discovery file name')
@@ -105,8 +127,11 @@ export function registerDeviceLane(browser: Command, log: (s: string) => void, e
       'A: login to key verification, taps and handleVerified (boolean).',
       'B: correction to r2, fourth-row modelCalls and regressionGenerated (boolean).',
       'C: render time, roundTrip (canvas signatures match) and secretFrames (count).',
+      'D: previewVerified (edited canvas rendered in the browser).',
+      'Default ledger: config-dir/browser-device-lane/attempts.jsonl.',
     ].join('\n'))
     .action(async (ledger, opts) => {
+      ledger ??= deviceAttemptPath();
       try {
         const m = JSON.parse(readFileSync(opts.metrics === '-' ? 0 : opts.metrics, 'utf8'));
         const state = await bindRecipeBridge(opts.instance)('desktop_browser_state', { rehearsal: true });
@@ -118,9 +143,9 @@ export function registerDeviceLane(browser: Command, log: (s: string) => void, e
         for (const key of ['canaries', 'seconds', 'taps', 'modelCalls', 'secretFrames']) {
           if (count(m[key])) row[key] = m[key];
         }
-        for (const key of ['handleVerified', 'regressionGenerated', 'roundTrip']) row[key] = m[key] === true;
-        validate(row);
-        const reason = failure(row, bounds());
+        for (const key of ['handleVerified', 'regressionGenerated', 'roundTrip', 'previewVerified']) row[key] = m[key] === true;
+        validateDeviceReceipt(row);
+        const reason = deviceReceiptFailure(row);
         if (!reason && opts.recording) row.recording = await recordingHash(opts.recording);
         // The gate demands strictly increasing times per platform; two attempts inside one millisecond must not read as mixed evidence.
         row.at = Math.max(Number(row.at), lastAt(ledger, platform) + 1);
@@ -130,23 +155,36 @@ export function registerDeviceLane(browser: Command, log: (s: string) => void, e
         report({ ok: false, reason: 'Attempt not recorded. Check packaged desktop, metrics, recording and ledger.' });
       }
     });
-  lane.command('gate <ledgers...>').description('Check chronological JSONL receipts for one release, one device per platform')
-    .action((files: string[]) => {
+  lane.command('check <ledger>').description('Check one scene against the connected packaged desktop')
+    .requiredOption('--scene <id>', 'A, B or C')
+    .requiredOption('--platform <platform>', 'win32 or darwin')
+    .option('--instance <name>', 'Desktop discovery file name')
+    .action(async (ledger, opts) => {
       try {
-        const rows: Row[] = [];
-        const last = new Map<unknown, Row>();
-        for (const file of files) {
-          for (const line of readFileSync(file, 'utf8').trim().split(/\r?\n/)) {
-            const row: Row = JSON.parse(line);
-            validate(row);
-            const prev = last.get(row.platform);
-            if ((rows.length && rows[0]!.version !== row.version) ||
-              (prev && (prev.device !== row.device || Number(prev.at) >= Number(row.at)))) throw new Error('Mixed evidence');
-            last.set(row.platform, row);
-            rows.push(row);
-          }
+        const rows = readReceipts([ledger]);
+        const state = await bindRecipeBridge(opts.instance)('desktop_browser_state', { rehearsal: true });
+        if (state.ok !== true || state.packaged !== true || state.platform !== opts.platform ||
+          !platforms.includes(opts.platform) || !scenes.includes(opts.scene)) throw new Error('Wrong desktop or scene');
+        const local = rows.filter(r => r.platform === opts.platform);
+        if (!local.length || local[0]!.device !== state.device || local[0]!.version !== state.version) {
+          return report({ ok: false, reason: 'Use receipts from this installed device and version.' });
         }
-        report(gate(rows));
+        const { matrix, required } = gate(local);
+        const lane = matrix.find(r => r.platform === opts.platform && r.scene === opts.scene)!;
+        report({ ok: !lane.reason, required, ...lane });
+      } catch {
+        report({ ok: false, reason: 'Check the ledger, scene and connected packaged desktop platform.' });
+      }
+    });
+  lane.command('gate <ledgers...>').description('Check chronological JSONL receipts for one release, one device per platform')
+    .option('--backup <directory>', 'Verify the A/B/C backup set and expose replay readiness')
+    .action(async (files: string[], opts) => {
+      try {
+        const rows = readReceipts(files);
+        const result = gate(rows);
+        const backup = opts.backup ? await demoBackupStatus(opts.backup) : undefined;
+        report({ ...result, ok: result.ok && (!backup || backup.ok), ...(backup ? { backup } : {}),
+          next: backup && !backup.ok ? 'Restore missing recordings or SimKit replays before the demonstration.' : result.next });
       } catch {
         report({ ok: false, reason: 'Check receipt format, version, device and chronological order.' });
       }

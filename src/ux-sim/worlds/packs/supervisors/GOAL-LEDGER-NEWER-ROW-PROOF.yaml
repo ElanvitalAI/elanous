@@ -1,0 +1,9 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-LEDGER-NEWER-ROW-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-LEDGER-NEWER-ROW-PROOF.ts
+  - id: GOAL-LEDGER-NEWER-ROW-PROOF-NEWER-ROW-BEFORE-START
+    module: src/ux-sim/sim-world/supervisors/GOAL-LEDGER-NEWER-ROW-PROOF.ts
+  - id: GOAL-LEDGER-NEWER-ROW-PROOF-BROKEN-WORLD-ROW
+    module: src/ux-sim/sim-world/supervisors/GOAL-LEDGER-NEWER-ROW-PROOF.ts

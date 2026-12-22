@@ -102,6 +102,17 @@ triage:
     idle_hours: 2
     abandoned_hours: 72
     proof_paths: ['\.test\.[cm]?[jt]sx?$', '\.sim\.test\.', '(^|/)scenes?/', '(^|/)sim-world/', '\.contract\.yaml$']
+  # PR-TRIAGE-COUNT-BUDGET (12-22: 655 open PRs → 4,374 git processes per count · 16 of 32 runs in a day cut at 900 s). What git says about
+  # one PR (an older head's review or RED receipt still stands) is kept until something it rests on changes. A count that passes
+  # budget_ms keeps what it has and the next one goes on. rules = the text those answers follow: any edit drops them all.
+  answers:
+    budget_ms: 70000
+    max_age_hours: 6
+    rules: [src/land-graph/review-hold.ts, src/land-graph/op-core-waiver.ts, src/kit/receipt-identity, src/kit/receipt-carry, src/kit/receipt,
+      src/kit/smart-merge/delta.ts, src/kit/land-overlap, graphs/policies/land-review-hold.yaml, graphs/policies/land-no-spin.yaml, graphs/policies/security-review.yaml,
+      # the carried receipt's verdict: what this function reaches in the CLI file (the file itself changes daily) and the modules it calls
+      'src/cli/land-graph-cli.ts#pickLandPregateReceipt', src/land-graph/focused-disagreement.ts, src/land-graph/red-receipt.ts,
+      src/land-graph/no-spin/verdict-carry.ts, src/land-graph/receipt-rules.ts, src/land-graph/receipt-evidence.ts]
   # KPI (kept by loop:train-manager · its agent.yaml supervises: pr-triage) — the count node fires the run node when one breaches
   kpi:
     green_draft_prs_max: 0

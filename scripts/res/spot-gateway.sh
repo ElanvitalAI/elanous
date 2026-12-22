@@ -21,6 +21,10 @@ gateway_boot() {
       .IpRanges == [] and .Ipv6Ranges == [] and .UserIdGroupPairs == []) and
     ([.IpPermissionsEgress[].PrefixListIds[].PrefixListId] | unique) == $allowed)' <<<"$rules" >/dev/null || die 2 "unsafe gateway security group"
   gateway_admin status preflight >/dev/null || die 1 "gateway admin unavailable"
+  if jq -e '.gateway.userData | type == "string"' <<<"$offer" >/dev/null; then
+    jq -r '.gateway.userData' <<<"$offer" > "$boot" || die 1 "turnkey user-data unavailable"
+    return
+  fi
   {
     printf '#!/bin/bash\nset -eu\nsystemctl mask --now ssh.socket ssh.service sshd.service\n'
     spot_egress

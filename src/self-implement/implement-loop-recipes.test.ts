@@ -148,7 +148,7 @@ describe('IMPLEMENT-LOOP-RECIPES-HANDLERS (W4 4e)', () => {
       const ledger = JSON.parse(readFileSync(ledgerPath, 'utf8')) as { graphId: string; status: string; path: string[] };
       expect(ledger.graphId).toBe('si-pipeline');
       expect(ledger.status).toBe('done');
-      expect(ledger.path).toEqual(['implement', 'gate', 'rework', 'implement', 'gate', 'review', 'main-sync', 'regate', 'open-pr', 'merge', 'merged']);
+      expect(ledger.path).toEqual(['implement', 'gate', 'decide-recovery', 'rework', 'implement', 'gate', 'review', 'main-sync', 'regate', 'open-pr', 'merge', 'merged']);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SUBAGENT-BRAIN-BY-DIFFICULTY-PROOF": {
+      "expect": "green",
+      "reason": "Real subagent runner with synthetic pace, quota and continuation outcomes.",
+      "greenSince": "2026-12-21 SUBAGENT-BRAIN-BY-DIFFICULTY"
+    },
+    "supervisors/SUBAGENT-BRAIN-HEAVY": {
+      "expect": "green",
+      "reason": "Real subagent runner with synthetic pace, quota and continuation outcomes.",
+      "greenSince": "2026-12-21 SUBAGENT-BRAIN-BY-DIFFICULTY"
+    },
+    "supervisors/SUBAGENT-BRAIN-QUOTA": {
+      "expect": "green",
+      "reason": "Real subagent runner with synthetic pace, quota and continuation outcomes.",
+      "greenSince": "2026-12-21 SUBAGENT-BRAIN-BY-DIFFICULTY"
+    },
+    "supervisors/SUBAGENT-BRAIN-REPEATED-FAILURE": {
+      "expect": "green",
+      "reason": "Real subagent runner with synthetic pace, quota and continuation outcomes.",
+      "greenSince": "2026-12-21 SUBAGENT-BRAIN-BY-DIFFICULTY"
+    },
+    "supervisors/SUBAGENT-BRAIN-ALL-OUT": {
+      "expect": "green",
+      "reason": "Real subagent runner with synthetic pace, quota and continuation outcomes.",
+      "greenSince": "2026-12-21 SUBAGENT-BRAIN-BY-DIFFICULTY"
+    },
+    "supervisors/SUBAGENT-BRAIN-EXPLICIT-ABORT": {
+      "expect": "green",
+      "reason": "L2: selected parent provider hangs; synthetic parent abort terminates the real runner without drawing another brain.",
+      "greenSince": "2026-12-21 SUBAGENT-BRAIN-BY-DIFFICULTY-FIX"
+    },
+    "supervisors/SUBAGENT-BRAIN-INHERITED-ABORT": {
+      "expect": "green",
+      "reason": "L2: selected parent provider hangs; synthetic parent abort terminates the real runner without drawing another brain.",
+      "greenSince": "2026-12-21 SUBAGENT-BRAIN-BY-DIFFICULTY-FIX"
+    }
+  }
+}

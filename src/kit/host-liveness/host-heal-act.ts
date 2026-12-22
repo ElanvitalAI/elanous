@@ -98,6 +98,13 @@ export function planHostHeal(i: HealInput, history: readonly HealHistoryRow[], p
   const cls = i.evidence!.class; const lan = healLan(i);
   const from = i.downSince ? Date.parse(i.downSince) : now.getTime() - p.episodeMaxMin * MIN_MS;
   const ep = history.filter(r => Date.parse(r.at) >= from);
+  // A newly discovered LAN path cannot bypass RES or the post-deadline super-cover levers.
+  const d = [...ep].reverse().find(r => r.step === 'delegate' && r.ok);
+  if (d) {
+    const due = d.due ? Date.parse(d.due) : Date.parse(d.at) + p.delegateDueMin * MIN_MS;
+    if (now.getTime() < due) return none(`${p.delegateTo} owns it until ${new Date(due).toISOString()} — the guardian keeps verifying`);
+    return none(`${p.delegateTo} due passed — the super-cover door (super-cover.yaml GUARDIAN.delegated.${p.delegateTo}) pulls ${HEAL_DOORS.reup} → ${HEAL_DOORS.routeAway} → card`);
+  }
   const has = (s: HealStep) => ep.some(r => r.step === s);
   if (e.heal && lan && !has('reup')) return { host: i.host, step: 'reup', why: `${cls} · second path ${lan} — reconnect the tailnet over it`, lan };
   const last = [...ep].reverse().find(r => r.step === 'reup' || r.step === 'route');
@@ -109,11 +116,7 @@ export function planHostHeal(i: HealInput, history: readonly HealHistoryRow[], p
     if (last.step === 'reup' && last.darwin && e.heal && lan)
       return { host: i.host, step: 'route', why: 'Darwin TCP still blocked after reconnect · check CGNAT over ' + lan, lan };
   }
-  const d = [...ep].reverse().find(r => r.step === 'delegate' && r.ok);
-  if (!d) return { host: i.host, step: 'delegate', why: `${cls}${e.heal && lan ? ' · the reconnect did not bring the alias TCP back' : lan ? '' : ' · no second path'} — ${p.delegateTo} with a due`, lan: null };
-  const due = d.due ? Date.parse(d.due) : Date.parse(d.at) + p.delegateDueMin * MIN_MS;
-  if (now.getTime() < due) return none(`${p.delegateTo} owns it until ${new Date(due).toISOString()} — the guardian keeps verifying`);
-  return none(`${p.delegateTo} due passed — the super-cover door (super-cover.yaml GUARDIAN.delegated.${p.delegateTo}) pulls ${HEAL_DOORS.reup} → ${HEAL_DOORS.routeAway} → card`);
+  return { host: i.host, step: 'delegate', why: `${cls}${e.heal && lan ? ' · the reconnect did not bring the alias TCP back' : lan ? '' : ' · no second path'} — ${p.delegateTo} with a due`, lan: null };
 }
 export interface HealPorts {
   reup(host: string, lan: string, route: boolean): { readonly ok: boolean; readonly detail: string };

@@ -5,7 +5,7 @@ import { resolveOpsValues } from '../ops-values/reader.js';
 import { rowLive } from '../ops-values/index.js';
 import { activePoolStatePath, writeActivePoolRecord } from '../resource-facts/active-pool-dynamic.js';
 import { llmAccountDecision, type LlmAccountDecision } from '../resource-facts/llm-decide.js';
-import { catalogRoute, loadLlmCatalog } from '../resource-facts/llm-catalog.js';
+import { catalogRoute, loadLlmCatalog, routePayerKey } from '../resource-facts/llm-catalog.js';
 import { agyGroupOf } from '../resource-facts/llm-pack-lint.js';
 import { livePacing, payerFactors, seedUnit, type LivePacing } from '../resource-facts/llm-mix.js';
 import { loadLlmPack, llmActivePool, resolveHandModelAlias } from '../resource-facts/llm-pack.js';
@@ -40,6 +40,7 @@ export function planHandSupply(root: string, words: readonly string[], desired: 
     const route = catalogRoute(word, catalog);
     if (!pool.modelSpecs[word]) throw new Error(`Missing hand route ${word}`);
     const payer = route.payer ?? route.provider;
+    const poolKey = routePayerKey(route);
     const paid = route.billing === 'credit';
     const ordered = (decision.route[payer] ?? []).map(name => decision.accounts.find(a => a.provider === payer && a.account === name)!)
       .filter(a => a.uses.implementation && (paid ? decision.creditRoute[payer]?.accounts.includes(a.account) : a.subscriptionRoutable));
@@ -51,8 +52,9 @@ export function planHandSupply(root: string, words: readonly string[], desired: 
     const windows = payer === CODEX_PROVIDER ? rows.filter(r => r.id === account?.id) : matching.length ? matching : rows;
     // All windows on one plan constrain it together.
     const limiting = windows.slice().sort((a, b) => a.factor - b.factor)[0];
-    let factor = pace && !pace.exhausted?.has(payer) && decision.revision
-      ? payerFactors(limiting ? [limiting] : [], pace.policy, pace.opPhase, now)[payer] ?? 0 : 0;
+    let factor = pace && !pace.exhausted?.has(payer) && !pace.exhausted?.has(poolKey) && decision.revision
+      ? route.pool ? pace.factors[poolKey] ?? pace.policy.pacing.unknownPoolFactor ?? 0
+        : payerFactors(limiting ? [limiting] : [], pace.policy, pace.opPhase, now)[payer] ?? 0 : 0;
     if (route.channel !== 'acp' && !account) { factor = 0; why.push(`${word} no eligible account`); }
     if (payer === CODEX_PROVIDER && account) accounts[word] = account.account;
     if (route.channel === 'acp' && (config.accounts[payer] as { accounts?: unknown })?.accounts) {
@@ -64,7 +66,7 @@ export function planHandSupply(root: string, words: readonly string[], desired: 
     const burn = windows.length ? Math.max(...windows.map(r => r.pace ?? Infinity)) : Infinity;
     const cap = Math.max(0, Math.min(target, Math.ceil(target * factor)));
     why.push(`${word} ×${factor} cap ${cap} ${accounts[word] ?? ''} ${windows.map(r => r.id + ' ' + r.why).join(', ') || 'pace unknown'}`);
-    return { word, payer, paid, factor, burn, cap, tie: seedUnit(`${now}:${word}`) };
+    return { word, payer: poolKey, paid, factor, burn, cap, tie: seedUnit(`${now}:${word}`) };
   });
   const subscriptions = candidates.some(c => !c.paid && c.factor > 0);
   const open = candidates.filter(c => c.factor > 0 && (subscriptions ? !c.paid : c.paid && pool.paid === 'allow'));

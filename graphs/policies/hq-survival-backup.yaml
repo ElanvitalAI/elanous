@@ -4,6 +4,7 @@
 version: 1
 prune_segments:
   - critpath-prepared
+  - land-graph/smart-merge/wt  # detached checkouts of PRs being merged · rebuilt by git worktree add
 entries:
   # Tier-1 critical SQLite databases (replicated first / 5-min sync + promote)
   - { host: standby, path: release/features.sqlite, tags: [backup, t1, sqlite] }

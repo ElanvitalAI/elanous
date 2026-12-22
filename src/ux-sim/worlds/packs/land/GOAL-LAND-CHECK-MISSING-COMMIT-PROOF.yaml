@@ -1,0 +1,11 @@
+schema: 1
+world: land
+scenarios:
+  - id: GOAL-LAND-CHECK-MISSING-COMMIT-PROOF
+    module: src/ux-sim/sim-world/land/GOAL-LAND-CHECK-MISSING-COMMIT-PROOF.ts
+  - id: GOAL-LAND-CHECK-MISSING-COMMIT-PROOF-ISOLATION-BRINGS-HEAD
+    module: src/ux-sim/sim-world/land/GOAL-LAND-CHECK-MISSING-COMMIT-PROOF.ts
+  - id: GOAL-LAND-CHECK-MISSING-COMMIT-PROOF-HEAD-NOWHERE
+    module: src/ux-sim/sim-world/land/GOAL-LAND-CHECK-MISSING-COMMIT-PROOF.ts
+  - id: GOAL-LAND-CHECK-MISSING-COMMIT-PROOF-ISOLATION-UPPER-CASE
+    module: src/ux-sim/sim-world/land/GOAL-LAND-CHECK-MISSING-COMMIT-PROOF.ts

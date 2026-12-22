@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SUBAGENT-BODY-TOOLS-PROOF": {
+      "expect": "green",
+      "reason": "Real body dispatch with synthetic brain exercises CLI tools, workdir binding and cancellation.",
+      "greenSince": "2026-12-21"
+    },
+    "supervisors/SUBAGENT-BODY-TOOLS-WORKDIR": {
+      "expect": "green",
+      "reason": "Real body dispatch with synthetic brain exercises CLI tools, workdir binding and cancellation.",
+      "greenSince": "2026-12-21"
+    },
+    "supervisors/SUBAGENT-BODY-TOOLS-ABORT": {
+      "expect": "green",
+      "reason": "Real body dispatch with synthetic brain exercises CLI tools, workdir binding and cancellation.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

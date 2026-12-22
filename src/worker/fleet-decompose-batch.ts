@@ -59,7 +59,7 @@ export function decomposeBatchGoals(goals: readonly BatchGoal[], walk: Walk, asI
   const done = Promise.all(walks).then((outcomes): DecomposedBatch => ({
     outcomes,
     handled: outcomes.flatMap((o, i) => o.terminal === 'launch' || o.terminal === 'indivisible' ? [] : [{
-      id: ids[i]!, goal: goals[i]!.goal, lane: `decompose:${o.terminal}`, workerId: null, state: STATE[o.terminal], summary: o.summary, left: [] as string[],
+      id: ids[i]!, goal: goals[i]!.goal, lane: `decompose:${o.terminal}`, workerId: null, state: STATE[o.terminal], summary: o.summary, left: [] as string[], ...(o.split ? { split: o.split } : {}),
     }]),
   }));
   return { launch, done };

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ELAN-CONTEXT-RECEPTOR-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21 ELAN-CONTEXT-RECEPTOR",
+      "reason": "An HQ handoff cited only by ref in DSP's bounded mail digest reaches the bus turn before acknowledgement. One L0 receipt covers both turns and the next tick is quiet."
+    }
+  }
+}

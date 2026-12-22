@@ -54,6 +54,7 @@ export function remoteUpdateCommand(
   desired: string,
   actor?: string,
   onInvalidActor?: (line: string) => void,
+  panes?: readonly UpdatePane[],
 ): { argv: string[]; script: string } {
   const update = host.update;
   if (!update) throw new Error(`${host.name}: remote SSH update transport not configured`);
@@ -85,7 +86,8 @@ export function remoteUpdateCommand(
   // mark was read as host-owned and every remote tab stayed old, «SSH/local catch-up failed (2)»).
   const before = `import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'; const dir = process.env.HOME + '/elanous-hq/seat-state/OP/rail'; const path = dir + '/DESIRED.json'; let prev = null; try { prev = JSON.parse(readFileSync(path, 'utf8')).sha ?? null; } catch { prev = null; } if (typeof prev !== 'string' || prev.toLowerCase() !== '${desired.toLowerCase()}') { mkdirSync(dir, { recursive: true }); writeFileSync(path + '.tmp', JSON.stringify({ sha: '${desired.toLowerCase()}', mirrorOf: 'HQ', by: 'els-update-all', at: new Date().toISOString(), prev }) + '\\n'); renameSync(path + '.tmp', path); } const desired = JSON.parse(readFileSync(path, 'utf8')).sha; if (typeof desired !== 'string' || desired.toLowerCase() !== '${desired.toLowerCase()}') { console.error('${refusedMarker}desired-mirror-not-written'); process.exit(2); } const record = JSON.parse(readFileSync(process.env.HOME + '/.local/share/elanous/install.json', 'utf8')); console.log('${beforeMarker}' + JSON.stringify({ commit: record.commit }))`;
   const after = `import { readFileSync } from 'node:fs'; const record = JSON.parse(readFileSync(process.env.HOME + '/.local/share/elanous/install.json', 'utf8')); if (typeof record.commit !== 'string' || record.commit.toLowerCase() !== '${desired.toLowerCase()}') { console.error('${refusedMarker}installed-differs'); process.exit(2); }`;
-  const script = `set -eu\n${update.cwd ? `cd ${quote(update.cwd)}\n` : ''}${env ? `env ${env} ` : ''}bun -e ${quote(before)}\n${command}${testArg} self-update --catch-up --seat ${update.catchUpSeat} --json --expected-desired ${quote(desired)}\n${env ? `env ${env} ` : ''}bun -e ${quote(after)}\n${command}${testArg} side update-all --local-only --json --expected-desired ${quote(desired)}`;
+  const selection = panes ? ` --only-tabs ${quote(JSON.stringify(panes.map(p => p.address.slice(p.address.indexOf(':') + 1))))}` : '';
+  const script = `set -eu\n${update.cwd ? `cd ${quote(update.cwd)}\n` : ''}${env ? `env ${env} ` : ''}bun -e ${quote(before)}\n${command}${testArg} self-update --catch-up --seat ${update.catchUpSeat} --json --expected-desired ${quote(desired)}\n${env ? `env ${env} ` : ''}bun -e ${quote(after)}\n${command}${testArg} side update-all --local-only --json --expected-desired ${quote(desired)}${selection}`;
   return { argv: ['-F', '/dev/null', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', `UserKnownHostsFile=${update.knownHostsFile}`,
     '-o', 'GlobalKnownHostsFile=/dev/null', '-o', `HostName=${targetHost}`, '-o', 'ConnectTimeout=10', update.sshTarget, 'sh', '-s'], script };
 }
@@ -138,7 +140,7 @@ export async function runRemoteUpdate(
   // A seatless remote pane is named by its folder on the remote side (SEAT-IDENTITY-WITHOUT-SEAT-STATE) — a seats/OP folder is OP.
   if (isOpFaceSeat(host.update?.catchUpSeat) || panes.some(pane => isOpFaceSeat(pane.seat) || (!pane.seat && isOpFaceSeat(seatOfFolder(pane.cwd)))))
     throw new Error(`${host.name}: remote OP seat requires its own approved HITL path`);
-  const { argv, script } = remoteUpdateCommand(host, desired, actor, progress);
+  const { argv, script } = remoteUpdateCommand(host, desired, actor, progress, panes);
   const lines = progress ? remoteProgressLines(host.name, progress) : undefined;
   const output = options?.transport
     ? await options.transport(argv, script, chunk => lines?.write(chunk)).finally(() => lines?.end())
@@ -148,10 +150,9 @@ export async function runRemoteUpdate(
       child.stdin.on('error', reject);
       child.stdin.end(script);
       let stdout = ''; let stderr = ''; let bytes = 0;
-      // RAIL-UPDATE-ALL-TIMEOUT (12-17 rail 912e7037): the old 31 min cap outlived the rail's 25 min update-all node — one silent host
-      // held the whole wave until SIGTERM, so the local migrate and rail.done never ran. A host now ends within its policy budget
-      // as a failed row and the wave goes on.
-      const timeoutMs = options?.timeoutMs ?? loadUpdateAllPolicy().remoteUpdateTimeoutMs;
+      // Bound this seat step only. Closing SSH does not signal the seat process: an unverified
+      // migration remains carried, and completed seats already have durable wave receipts.
+      const timeoutMs = options?.timeoutMs ?? loadUpdateAllPolicy().remoteSeatTimeoutMs;
       // settle at the deadline itself — a grandchild still holding the pipes must not keep the wave waiting for 'close'
       const timer = (options?.schedule ?? setTimeout)(() => {
         timedOut = true;
@@ -161,7 +162,7 @@ export async function runRemoteUpdate(
         child.stdout.destroy();
         child.stderr.destroy();
         lines?.end();
-        reject(new Error(`${host.name}: remote update timed out after ${Math.round(timeoutMs / 1000)}s (update-all.yaml remote_update_timeout_ms)`));
+        reject(new Error(`${host.name}: remote seat step timed out after ${Math.round(timeoutMs / 1000)}s (update-all.yaml remote_seat_timeout_ms)`));
       }, timeoutMs);
       const append = (chunk: Buffer, channel: 'stdout' | 'stderr') => {
         bytes += chunk.length;
@@ -184,11 +185,11 @@ export async function runRemoteUpdate(
   if (typeof old.commit !== 'string' || !SHA.test(old.commit)) throw new Error(`${host.name}: invalid remote installed-build before receipt`);
   const line = output.stdout.split(/\r?\n/).find(row => row.startsWith(marker));
   if (!line) throw new Error(`${host.name}: remote update receipt absent`);
-  const receipt = JSON.parse(line.slice(marker.length)) as { ok?: unknown; desired?: unknown; installed?: unknown; rows?: unknown; requested?: unknown };
+  const receipt = JSON.parse(line.slice(marker.length)) as { ok?: unknown; desired?: unknown; installed?: unknown; rows?: unknown; requested?: unknown; reason?: unknown };
   if (receipt.desired !== desired || receipt.installed !== desired || typeof receipt.ok !== 'boolean' || receipt.ok !== (output.code === 0) || !Array.isArray(receipt.rows))
     throw new Error(`${host.name}: remote desired/install/result mismatch`);
   const translated = translateRemoteRows(host.name, panes, receipt.rows as UpdateResultRow[]);
-  const result = translated.some(row => row.result === 'failed') ? 'failed' : translated.some(row => row.result === 'waiting') ? 'waiting' : receipt.ok ? 'updated' : 'failed';
+  const result = translated.some(row => row.result === 'failed') ? 'failed' : translated.some(row => row.result === 'waiting') ? 'waiting' : receipt.ok || (!panes.length && receipt.reason === 'no-tabs') ? 'updated' : 'failed';
   const requested = typeof receipt.requested === 'number' && Number.isSafeInteger(receipt.requested) && receipt.requested >= 0 && receipt.requested <= translated.length ? receipt.requested : undefined;
   return { result, detail: `${old.commit.slice(0, 12)}→${desired.slice(0, 12)}; SSH pinned`, panes: translated, ...(requested === undefined ? {} : { requested }) };
 }

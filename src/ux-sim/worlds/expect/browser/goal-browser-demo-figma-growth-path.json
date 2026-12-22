@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "browser/GOAL-BROWSER-DEMO-FIGMA-GROWTH-PATH": {
+      "expect": "green",
+      "reason": "Policy row resolves to exactly one Figma frame URL for the browser growth path.",
+      "greenSince": "2026-12-21"
+    },
+    "browser/BROWSER-GROWTH-PATH-EMPTY-ROW": {
+      "expect": "green",
+      "reason": "An empty browser row refuses to publish a frame link.",
+      "greenSince": "2026-12-21"
+    },
+    "browser/BROWSER-GROWTH-PATH-OVERSIZED-ROW": {
+      "expect": "green",
+      "reason": "A row past maxStages refuses to collapse into one frame.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

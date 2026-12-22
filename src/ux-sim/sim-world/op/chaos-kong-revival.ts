@@ -7,7 +7,8 @@ import { ceoTick, loadMandate, nexusWatch, type CeoTickRow } from '../../../kit/
 import type { SimWorldScenario } from '../types.js';
 import { factsOf, TARGET, type Fault } from './ceo-world.js';
 
-const ROLL = ['GUARDIAN', 'COS', 'RUN-DOCTOR', 'BOTTLENECK-DOCTOR', 'TRAIN-MANAGER', 'REVIEW-LOOP', 'JUDGE-BUTLER'];
+// The roll call follows op-mandate.yaml revival.roll_call (TC absorbed BOTTLENECK-DOCTOR, TC leads 12-21).
+const ROLL = ['GUARDIAN', 'COS', 'RUN-DOCTOR', 'TC', 'TRAIN-MANAGER', 'REVIEW-LOOP', 'JUDGE-BUTLER'];
 
 export function revive(down: readonly string[], opDown: boolean, unrevivable: readonly string[] = [], steps = 6) {
   const m = loadMandate();

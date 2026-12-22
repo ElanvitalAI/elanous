@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import { closingListRows } from '../../../kit/gate-desk/failure-compare.js';
 import { parseFailureAttempts } from '../../../../scripts/review-pregate-parser.js';
 import type { SimWorldScenario } from '../types.js';
 
@@ -22,7 +23,8 @@ export const portablePregateParser: SimWorldScenario = {
         expected: [],
       },
     ];
-    const source = `const parse = (${parseFailureAttempts.toString()});
+    const source = `const closingListRows = ${closingListRows.toString()};
+const parse = (${parseFailureAttempts.toString()});
       console.log(JSON.stringify(JSON.parse(await Bun.stdin.text()).map((output) => parse(output))));`;
     const run = spawnSync(process.execPath, ['-e', source], {
       cwd: ctx.universeRoot,

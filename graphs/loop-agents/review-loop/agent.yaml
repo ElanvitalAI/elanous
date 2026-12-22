@@ -68,6 +68,7 @@ goal: "review-required 로 기다리는 PR 마다 리뷰가 돌고 있거나 결
 policies:   # tier ① — the loop numbers (the kind reads them through pn())
   overload_streak_max: 2      # 같은 리뷰어 과부하 연속 2회 → 다른 반쪽 (대표 11-11 «Terra 가 같은 head 에서 과부하로 2회 실패하면»)
   overload_cool_min: 30       # 과부하로 뺀 리뷰어를 다시 쓰기까지
+  swap_no_start_min: 10       # 처방이 리뷰어를 뺀 뒤 이만큼 새 리뷰 시작이 0 이면 그 리뷰어를 되돌린다
   no_result_min: 15           # 결과 없는 리뷰 15분 → 그 실행 정지
   retry_max: 1                # PR 내용 리뷰 실패 재시도 1회 → 또 실패하면 사건(L0)
   retry_expire_min: 60        # 소진 뒤 재시도 예산을 회복하기까지 (같은 head를 열차가 다시 요청하면 즉시 회복)
@@ -76,6 +77,9 @@ policies:   # tier ① — the loop numbers (the kind reads them through pn())
   same_head_run_max: 3
   stall_max_per_head: 3      # Stop after three timeouts on this PR head, independently of reviewer failures.
   production_window_min: 30
+  # REVIEW-TICK-MAIL-GAP (12-22 measured: ticks with a mail turn took 16 min, without one 8 min · one tick at a time, so finished
+  # reviews kept their slots and none started meanwhile): at least this long between two mail passes · a person's talk never waits.
+  tick_inbox_min_gap_min: 15
   review_waiting_max: 0       # KPI: 리뷰가 돌지도 결과도 없는 review-required PR
   # TRAIN-REVIEW-SELF-DISPATCH (12-06 · «security-4 review gave no verdict» 14×/h · Claude OP ran `self review` by hand): the land
   # train asks for a held head's review in the ONE review ledger (via land-train) — served here inside the same slot cap · a request

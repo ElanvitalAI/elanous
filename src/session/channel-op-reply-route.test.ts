@@ -206,7 +206,7 @@ describe('channel OP reply route', () => {
     first.close();
 
     const resumed = new MsgStore(path);
-    const attempts: unknown[] = [];
+    const attempts: Parameters<typeof transport>[0] = [];
     try {
       expect(await deliverChannelOpReply(resumed, answer.id, transport(attempts), { instance: 'test-instance' }))
         .toMatchObject({ status: 'held' });

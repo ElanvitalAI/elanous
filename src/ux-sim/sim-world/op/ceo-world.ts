@@ -31,7 +31,7 @@ export function factsOf(faults: readonly Fault[]): CeoFacts {
     opThinkAgeMin: faults.some(f => f.kind === 'op-down') ? 90 : 3,
     guardian: { brainExhausted: g('brain-exhausted'), turns: 48, acts: g('no-acts') ? 2 : 20, harmful: g('harmful') ? { act: 'clamp stage cap to 1 from a stale snapshot', kpi: 'pregate_green_per_hour' } : null, ledgerSplit: g('ledger-split') ? 'host view 58 ghost hosts vs registry 9' : null },
     hq: { loadPerCpu: faults.some(f => f.kind === 'hq') ? 2.1 : 0.4, rebooting: false },
-    elans: ['GUARDIAN', 'COS', 'RUN-DOCTOR', 'BOTTLENECK-DOCTOR', 'TRAIN-MANAGER', 'REVIEW-LOOP', 'JUDGE-BUTLER', 'GATE-DESK'].map(address => ({
+    elans: ['GUARDIAN', 'COS', 'RUN-DOCTOR', 'TC', 'TRAIN-MANAGER', 'REVIEW-LOOP', 'JUDGE-BUTLER', 'GATE-DESK'].map(address => ({
       address, freshMin: 30,
       tickAgeMin: faults.some(f => (f.kind === 'elan-silent' || f.kind === 'elan-down') && f.address === address) ? 140 : 4,
     })),

@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { openTriggerRegistry, requestFire } from '../../loops/trigger-registry.js';
+import { openTriggerRegistry, listTriggers, requestFire } from '../../loops/trigger-registry.js';
 import { readJson, writeJsonAtomic } from '../homeostasis/ledger.js';
 import { opsNumber } from '../ops-values/reader.js';
 import { readTailRows } from '../pipeline-check/probes.js';
@@ -13,14 +13,15 @@ const home = (root: string) => join(root, 'loop-agents/fed-auditor/catch');
 const policy = (root: string, key: string) => opsNumber('director-catch.yaml#' + key, root);
 type Numbers = Record<string, number | null>;
 export type Inventory = readonly Pick<OpenPrRecord, 'number' | 'headRefOid' | 'updatedAt'>[];
-type Reading = { at: number; fleetSince?: number; numbers: Numbers; dispatch: string[]; fired: Record<string, number> };
+type Reading = { at: number; fleetSince?: number; numbers: Numbers; waited_long: string[]; fired: Record<string, number> };
 function latest(root: string, now: number) {
   const row = readJson<Reading>(join(home(root), 'numbers.json'));
   return row && now >= row.at && now - row.at <= policy(root,'period_min') * policy(root,'periods') * minute ? row : null;
 }
 export const watchNumbers = (root: string, now: number) => latest(root, now)?.numbers ?? null;
-export const dispatchOrder = (dir: string, now: number) =>
-  new Set(latest(join(dir,'../..'), now)?.dispatch);
+/** Goals the watch found waiting for over 2 h. No person sent them: an ask sent by hand carries askRunId. */
+export const waitedLong = (dir: string, now: number) =>
+  new Set(latest(join(dir,'../..'), now)?.waited_long);
 export function wavePaused(root: string, l: Ledger, now: number) {
   const ratio = throughput(l, now).fleet_fail_ratio;
   return ratio !== null && ratio > policy(root, 'outcome_fail_ratio_1h');
@@ -37,7 +38,12 @@ export function observeAxes(root: string, now: number, snapshot: {count:number; 
     if (now - (fired[graph] ?? -Infinity) < interval) return;
     const db = openTriggerRegistry(root);
     try {
-      if (requestFire(db, graph, new Date(now), reason)) fired[graph] = now;
+      // Someone stopped this loop: that is a fact to show, not a message that failed to arrive (12-22: pr-triage was stopped for a
+      // repair at 15:55 and every watch from 16:58 failed as «WATCH delivery pending»). A stopped loop is never started from here.
+      const stage = listTriggers(db).find(r => r.graphId === graph)?.stage;
+      if (stage === 'retired') missing.push(`${graph} (stopped)`);
+      // no new row for a loop that exists: this minute already holds one, so the wake is there
+      else if (requestFire(db, graph, new Date(now), reason) || stage) fired[graph] = now;
       else pending++;
     } finally { db.close(); }
   }
@@ -65,12 +71,14 @@ export function observeAxes(root: string, now: number, snapshot: {count:number; 
   const fresh = (at:number) => now >= at && now - at < hour / 2;
   const free = cap && fresh(Date.parse(cap.at)) ? cap.capacity?.freeHosts : undefined;
   if (free === undefined) missing.push('fleet-capacity');
-  const lead = readJson<{at:number; canary_pass_ratio:number|null}>(join(root,'loop-agents/fleet-lead/last-tick.json'));
+  const lead = readJson<{at:number; canary_pass_ratio:number|null; canary_decided_open?:boolean}>(join(root,'loop-agents/fleet-lead/last-tick.json'));
   if (lead && fresh(lead.at) && lead.canary_pass_ratio != null) {
     numbers.canary_pass_ratio = lead.canary_pass_ratio;
-    if (lead.canary_pass_ratio < p('canary_pass_ratio')) hit('Fleet canary below target','fleet-canary',JSON.stringify(lead));
+    if (lead.canary_decided_open === true) numbers.canary_decided_open = 1;
+    // An install opened by decision has had its alarm. The low ratio stays in the numbers and in the health file.
+    if (lead.canary_pass_ratio < p('canary_pass_ratio') && lead.canary_decided_open !== true) hit('Fleet canary below target','fleet-canary',JSON.stringify(lead));
   } else missing.push('canary');
-  const dispatch: string[] = [];
+  const waited_long: string[] = [];
   let fleetSince: number | undefined;
   if (ledger?.goals && ledger.batches) {
     fleetSince = prior?.fleetSince ?? now;
@@ -93,14 +101,14 @@ export function observeAxes(root: string, now: number, snapshot: {count:number; 
       if (!ledger.goals[id] && now - Date.parse(at) >= 2 * hour) stale.add(id);
     if ((cap?.supply?.read && free !== undefined) || stale.size) numbers.stale_owned_cells = stale.size;
     if (stale.size > p('stale_owned_cells')) {
-      dispatch.push(...stale);
+      waited_long.push(...stale);
       active.push('Stale cells awaiting dispatch:dispatch');
     }
   } else missing.push('fleet-ledger');
-  writeJsonAtomic(file, { at: now, fleetSince, numbers, dispatch, fired });
-  if (dispatch.length && free && !wavePaused(root,ledger!,now)) {
+  writeJsonAtomic(file, { at: now, fleetSince, numbers, waited_long, fired });
+  if (waited_long.length && free && !wavePaused(root,ledger!,now)) {
     wake('fleet-conductor','DISPATCH stale cells',p('period_min') * minute);
-    writeJsonAtomic(file, { at: now, fleetSince, numbers, dispatch, fired });
+    writeJsonAtomic(file, { at: now, fleetSince, numbers, waited_long, fired });
   }
   return { numbers, pending, active };
 }

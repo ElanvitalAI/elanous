@@ -47,6 +47,9 @@ export interface LandRepairFormDeps {
   laneTouched(sinceMs: number): ReadonlySet<number>;
   /** pr@head the organ already ran on (formed.jsonl). */
   tried(): ReadonlySet<string>;
+  /** Start rows per pr@head (formed.jsonl). With form.body_shift_max, a started unit whose head did not move for
+   *  form.repair_progress_min (zero output) forms again — generation n+1 — avoiding the hosts of the earlier bodies. */
+  attempts?(): ReadonlyMap<string, { readonly n: number; readonly lastAt: string; readonly hosts: readonly string[] }>;
   /** An existing board cell or conductor goal that owns this repair. */
   existingRepair?(pr: number, head: string, current: OpenPrFact): string | undefined;
   /** Canonical board cell to cite when an eligible repair has no active owner. */
@@ -93,7 +96,11 @@ export async function formLandRepairUnits(spec: OrganSpec, now: Date, deps: Land
     if (!r.head) { skip('the refusal names no head'); continue; }
     if (r.nextOwner === TRAIN_OWN_NEXT) { skip(`the train's own next step (${r.cls ?? 'refused'} → land-graph)`); continue; }
     if (lane.has(r.pr)) { skip('the repair lane holds it (TRAIN-MANAGER)'); continue; }
-    if (tried.has(key(r.pr, r.head))) { skip(`the organ already ran on ${r.head.slice(0, 12)}`); continue; }
+    const prior = deps.attempts?.().get(key(r.pr, r.head));
+    // Progress supervision ⊕ body shift: the head is still the refused head (checked below) = the earlier body produced nothing.
+    const shift = !!prior && prior.n <= (spec.form.bodyShiftMax ?? 0) &&
+      now.getTime() - Date.parse(prior.lastAt) >= (spec.form.repairProgressMin ?? 0) * 60_000; // not-policy: unit conversion (min → ms)
+    if (tried.has(key(r.pr, r.head)) && !shift) { skip(`the organ already ran on ${r.head.slice(0, 12)}`); continue; }
     const green = reviewFail ? null : deps.greenReceipt(r.pr, r.head);
     if (green) { skip(`the same head is already green (${green}) — never re-gated`); continue; }
     let cur: OpenPrFact;
@@ -108,7 +115,7 @@ export async function formLandRepairUnits(spec: OrganSpec, now: Date, deps: Land
     if (aged) agedFail = true;
     tried.add(key(r.pr, r.head));
     units.push({ id: String(r.pr), head: r.head, goal: landRepairUnitGoal(r.pr, r.head, r.cls ?? '?', r.why ?? ''),
-      items: [String(r.pr)], doneWhen: [LAND_REPAIR_DONE_WHEN] });
+      items: [String(r.pr)], doneWhen: [LAND_REPAIR_DONE_WHEN], ...(shift && prior.hosts.length ? { avoidHosts: prior.hosts } : {}) });
   }
   const belowFloor = units.length < spec.form.unitsAtLeast;
   const count = `${units.length} repairable unit(s) in ${spec.form.windowMin}m ${belowFloor ? '<' : '≥'} ${spec.form.unitsAtLeast}`;
@@ -117,10 +124,12 @@ export async function formLandRepairUnits(spec: OrganSpec, now: Date, deps: Land
   return { form: true, reason: `${count}${belowFloor ? ' · aged-fail override' : ''}${take.length < units.length ? ` · the budget takes ${take.length}` : ''}`, units: take, skipped, adopted };
 }
 
-/** The live drive's tick limit: an explicit positive limit, else the organ's wall budget (budget.wall_min) ÷ the tick period ⊕ 1 —
- *  a fixed tick count would end a long organ before its own budget does (200 × 15 s = 50 min < wall_min 180). */
+/** Each started Elan can wake the driver once without spending a full polling interval.
+ * Keep those ticks separate from formation and the first poll strictly past the wall. */
 export function organMaxTicks(spec: OrganSpec, tickEveryMs: number, explicit: number | null): number {
-  return explicit && Number.isFinite(explicit) && explicit > 0 ? explicit : Math.ceil(spec.budget.wallMin * 60_000 / tickEveryMs) + 1; // not-policy: unit conversion
+  if (explicit && Number.isFinite(explicit) && explicit > 0) return explicit;
+  const intervals = Math.floor(spec.budget.wallMin * 60_000 / tickEveryMs); // not-policy: unit conversion
+  return intervals + 2 + spec.budget.elanRunsMax; // not-policy: formation + strict expiry
 }
 
 // ── the organ's own run files ──
@@ -137,9 +146,27 @@ export function readTried(stateRoot: string, id: string): Set<string> {
   return out;
 }
 
-export function recordFormed(stateRoot: string, id: string, at: string, units: readonly { readonly id: string; readonly head: string }[]): void {
+/** pr@head → how many bodies started on it, when the last started, and on which hosts (the next generation avoids them). */
+export function readAttempts(stateRoot: string, id: string): Map<string, { n: number; lastAt: string; hosts: string[] }> {
+  const p = formedPath(stateRoot, id); const out = new Map<string, { n: number; lastAt: string; hosts: string[] }>();
+  if (!existsSync(p)) return out;
+  for (const l of readFileSync(p, 'utf8').split('\n')) {
+    if (!l) continue;
+    try {
+      const r = JSON.parse(l) as { pr?: unknown; head?: unknown; at?: unknown; host?: unknown };
+      if (typeof r.pr !== 'number' || typeof r.head !== 'string' || typeof r.at !== 'string') continue;
+      const row = out.get(key(r.pr, r.head)) ?? { n: 0, lastAt: r.at, hosts: [] };
+      row.n += 1; if (r.at > row.lastAt) row.lastAt = r.at;
+      if (typeof r.host === 'string' && r.host && !row.hosts.includes(r.host)) row.hosts.push(r.host);
+      out.set(key(r.pr, r.head), row);
+    } catch { /* a torn line is skipped */ }
+  }
+  return out;
+}
+
+export function recordFormed(stateRoot: string, id: string, at: string, units: readonly { readonly id: string; readonly head: string; readonly host?: string }[]): void {
   mkdirSync(organDir(stateRoot, id), { recursive: true });
-  appendFileSync(formedPath(stateRoot, id), units.map(u => `${JSON.stringify({ at, pr: Number(u.id), head: u.head })}\n`).join(''));
+  appendFileSync(formedPath(stateRoot, id), units.map(u => `${JSON.stringify({ at, pr: Number(u.id), head: u.head, ...(u.host ? { host: u.host } : {}) })}\n`).join(''));
 }
 
 /** Wrap an organ's event sink: a unit is «tried» on its head (formed.jsonl) when its Elan STARTED (node.started) — a door refusal or
@@ -151,7 +178,8 @@ export function recordStartedUnits<L extends { readonly type: string; readonly a
     emit(line);
     const unit = typeof line.node === 'string' ? line.node : null;
     const head = unit ? left.get(unit) : undefined;
-    if (line.type === 'node.started' && unit && head) { recordFormed(stateRoot, id, line.at, [{ id: unit, head }]); left.delete(unit); }
+    const host = (line.placement as { host?: unknown } | undefined)?.host;
+    if (line.type === 'node.started' && unit && head) { recordFormed(stateRoot, id, line.at, [{ id: unit, head, ...(typeof host === 'string' ? { host } : {}) }]); left.delete(unit); }
   };
 }
 

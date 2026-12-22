@@ -117,7 +117,7 @@ export async function liveBoardInputs(o: LiveBoardOpts): Promise<BoardInputs> {
 
   // lane rooms by the desk's own rule: measured room (hostRoom · capacity basis) vs the per-host gate slot cap
   const lanes = [...new Set((desk ?? []).map(d => d.lane).filter(l => (stageSlots ?? []).some(s => s.purpose === l)))];
-  const laneRooms = take(read<LaneHostRoom[]>('lane-rooms', 'stage-slots liveLaneHosts ⊕ gate-remote hostCaps', () => {
+  const laneRooms = take(read<LaneHostRoom[]>('lane-rooms', 'stage-slots liveLaneHosts ⊕ deskHostSlots', () => {
     const sl = require('../kit/stage-slots/live.js') as typeof import('../kit/stage-slots/live.js');
     const ss = require('../kit/stage-slots/index.js') as typeof import('../kit/stage-slots/index.js');
     const g = require('../guardian-agent/def.js') as typeof import('../guardian-agent/def.js');
@@ -125,10 +125,12 @@ export async function liveBoardInputs(o: LiveBoardOpts): Promise<BoardInputs> {
     const { getUserConfig } = require('../user-config/reader.js') as typeof import('../user-config/reader.js');
     const settings = (() => { try { return gr.resolveGateRemoteSettings(getUserConfig().gateRemote); } catch { return gr.resolveGateRemoteSettings(undefined); } })();
     const headroom = g.gp('scale_headroom'); const overloadLine = g.gp('host_load_per_cpu_max');
+    const { deskHostSlots } = require('../kit/gate-desk/host-slots.js') as typeof import('../kit/gate-desk/host-slots.js');
+    const { capOf } = deskHostSlots(settings, nowMs);
     const out: LaneHostRoom[] = [];
     for (const purpose of lanes) for (const h of sl.liveLaneHosts(purpose, nowMs)) {
       const measured = ss.hostRoom(h, { slotsPerHost: null, headroom, roomBasis: 'capacity', overloadLine });
-      const slotCap = gr.gateRemoteHostCap(settings, h.host);
+      const slotCap = capOf(h.host);
       out.push({ purpose, host: h.host, measured, slotCap, free: Math.min(measured, slotCap) });
     }
     return { value: out };

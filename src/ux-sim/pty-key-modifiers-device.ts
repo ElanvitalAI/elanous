@@ -66,11 +66,20 @@ export async function runPtyKeyModifiersDevice(spec: PtyKeyModifiersSpec): Promi
     : [];
   const userText = (request: (typeof requests)[number]): string => {
     const content = request.messages.filter((m) => m.role === 'user').at(-1)?.content;
-    return typeof content === 'string' ? content : JSON.stringify(content ?? '');
+    if (typeof content === 'string') return content;
+    if (Array.isArray(content)) {
+      return content
+        .map((block) => (block && typeof block === 'object' && 'text' in block ? String((block as { text?: unknown }).text ?? '') : ''))
+        .join('\n');
+    }
+    return JSON.stringify(content ?? '');
   };
   // The next TUI also makes a route-preparation call per turn that quotes the request inside its own prompt; a chat
-  // turn is a request whose last user message *is* the typed text, so it starts with one of the typed lines.
-  const turnRequests = requests.filter((request) => userText(request).startsWith(PTY_KEY_FIRST) || userText(request).startsWith(PTY_KEY_SECOND));
+  // turn is a request whose last user message *is* the typed text (wrapped in <human from="..."> since #48121).
+  const turnRequests = requests.filter((request) => {
+    const text = userText(request);
+    return !text.startsWith('Available ordinary-turn tools') && (text.includes(PTY_KEY_FIRST) || text.includes(PTY_KEY_SECOND));
+  });
   const lastUser = turnRequests.length > 0 ? userText(turnRequests.at(-1)!) : '';
   const beforeSubmit = run.frames.find((f) => f.label === 'second line')?.screen ?? '';
   return {

@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SUBAGENT-CONTEXT-COMPACTION-PROOF": {
+      "expect": "green",
+      "reason": "Five live subagent compactions retain checkpoint state and recoverable evidence.",
+      "greenSince": "2026-12-21"
+    },
+    "supervisors/SUBAGENT-CONTEXT-OVERSIZED-STATE": {
+      "expect": "green",
+      "reason": "Five live subagent compactions retain checkpoint state and recoverable evidence.",
+      "greenSince": "2026-12-21"
+    },
+    "supervisors/SUBAGENT-CONTEXT-OUTPUT-RECOVERY": {
+      "expect": "green",
+      "reason": "Five live subagent compactions retain checkpoint state and recoverable evidence.",
+      "greenSince": "2026-12-21"
+    },
+    "supervisors/SUBAGENT-CONTEXT-ABORT-AFTER-COMPACT": {
+      "expect": "green",
+      "reason": "Provider loss after fifth compaction leaves canonical checkpoint available for recovery.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

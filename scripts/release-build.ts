@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { packPwaOutput } from './lib/pack-pwa-output.js';
 
@@ -30,6 +30,16 @@ export class NonemptyReleaseDirectoryError extends Error {
   constructor(out: string) { super(`refusing to overwrite nonempty output directory: ${out}`); }
 }
 
+/** RELEASE-PACKS-OWN-SCREEN: a release never carries a web screen built from another commit (12-22: HQ installs had packed an 11-16 screen for a month). */
+export function assertOwnScreen(root: string): void {
+  const head = spawnSync('git', ['rev-parse', '--verify', 'HEAD'], { cwd: root, encoding: 'utf8' });
+  const top = spawnSync('git', ['rev-parse', '--show-toplevel'], { cwd: root, encoding: 'utf8' });
+  if (head.status !== 0 || realpathSync(top.stdout.trim()) !== realpathSync(root)) return; // not a checkout of its own: the pack step has no commit to compare
+  let built = '';
+  try { built = String((JSON.parse(readFileSync(join(root, 'apps/pwa/out/elanous-pwa-build.json'), 'utf8')) as { commit?: unknown }).commit ?? ''); } catch { /* no marker = unknown */ }
+  if (built !== head.stdout.trim()) throw new Error(`PWA build is not this commit's: screen=${built.slice(0, 12) || 'unknown'} release=${head.stdout.trim().slice(0, 12)} — run \`elanous nexus build\` first`);
+}
+
 /** Pack the supplied tree (normally the public-export output), never the script's own checkout. */
 export function buildRelease(opts: ReleaseOptions): ReleaseResult {
   const root = resolve(opts.root ?? join(import.meta.dir, '..'));
@@ -44,6 +54,7 @@ export function buildRelease(opts: ReleaseOptions): ReleaseResult {
     throw new NonemptyReleaseDirectoryError(out);
   }
   if (!existsSync(join(root, 'apps/pwa/out/index.html'))) throw new Error('PWA build missing: apps/pwa/out/index.html');
+  assertOwnScreen(root);
   mkdirSync(out, { recursive: true });
   const packed = spawnSync('bun', ['pm', 'pack', '--destination', out, '--quiet'], {
     cwd: root, encoding: 'utf8',

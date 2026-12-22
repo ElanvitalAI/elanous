@@ -52,7 +52,7 @@ export function registerPhaseCommands(program: Command): void {
         const { k, l, root } = await ctx(); const now = Date.now();
         const { policy, active, rows } = l.liveActive(root, now);
         const defs = l.liveAgentDefs(policy);
-        const rep = k.showReport(rows, defs.subs, defs.bases, active, l.measuredOf(l.liveVerdicts(root)), policy, now);
+        const rep = k.showReport(rows, defs.subs, defs.bases, active, l.measuredOf(l.verdictsNow(root, now, policy)), policy, now);
         console.log(o.json ? JSON.stringify({ ...rep, errors: defs.errors }) : `${k.renderShow(rep, now)}${defs.errors.length ? `\n⚠ phase 블록 오류: ${defs.errors.join(' · ')}` : ''}`);
       } catch (e) { fail(e); }
     });
@@ -127,7 +127,7 @@ export function registerPhaseCommands(program: Command): void {
         const { calibrate } = await import('../kit/op-phase/calibrate.js');
         const { policy, active, rows } = l.liveActive(root, now.getTime(), { write: !o.dryRun });
         const defs = l.liveAgentDefs(policy);
-        const out = calibrate({ policy, active, rows, subs: defs.subs, bases: defs.bases, verdicts: l.liveVerdicts(root), now, sources: { verdicts: '{stateRoot}/loops/throughput-controller.jsonl', ledger: '{stateRoot}/op-phase/ledger.jsonl' } });
+        const out = calibrate({ policy, active, rows, subs: defs.subs, bases: defs.bases, verdicts: l.verdictsNow(root, now.getTime(), policy), now, sources: { verdicts: 'throughput rows (kit/op-phase/current-verdicts)', ledger: '{stateRoot}/op-phase/ledger.jsonl' } });
         if (!o.dryRun) l.appendRow(root, out.row);
         console.log(o.json ? JSON.stringify(out.row) : `${out.table}${o.dryRun ? '\n(--dry-run: 원장에 안 씀 · 정식 경로는 COS 틱 → job → OP 카드)' : ''}`);
       } catch (e) { fail(e); }

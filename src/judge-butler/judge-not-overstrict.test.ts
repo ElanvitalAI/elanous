@@ -114,7 +114,7 @@ describe('sim / synthetic-event receipts — the kit (judging.yaml sim_evidence)
   const index = new Map([['JB-CRIT-EMPTY', 'supervisors'], ['JB-DECLARED', 'supervisors']]);
   test('the shipped policy', () => {
     expect(loadSimEvidencePolicy()).toEqual({ roots: ['~/.elanous-test', '~/elanous-hq/repo.git/.elanous-test', '~/elanous-hq/seat-state/RES/evidence/SIM-WORLD'], runIdBinding: '{pr}-{head12}', minSeeds: 5,
-      engines: ['legacy', 'graph'], passVerdicts: ['pass', 'promoted'], markers: ['시뮬', '시험 우주', '합성 사건', '합성 이벤트', '합성 주입', 'sim world', 'synthetic event'],
+      engines: ['legacy', 'graph'], passVerdicts: ['pass', 'promoted'], markers: ['시뮬', '시험 우주', '합성 사건', '합성 이벤트', '합성 주입', 'sim world', 'simkit', 'sim scene', 'synthetic event'],
       request: { scene: 'eln --test sim world run {world} --seed {seed} --engine both --only {scene} --run-id {pr}-{head12}-s{seed}-{scene}', e4: 'eln release checklist evidence run {cell}' },
       publish: { root: loadSimEvidencePolicy().roots.at(-1) ?? null, host: 'hq' },
       scenePaths: ['src/ux-sim/worlds/', 'src/ux-sim/sim-world/'], diffScenesMax: 6, simTests: { paths: ['src/ux-sim/'], suffixes: ['.sim.test.ts', '-sim.test.ts'] },

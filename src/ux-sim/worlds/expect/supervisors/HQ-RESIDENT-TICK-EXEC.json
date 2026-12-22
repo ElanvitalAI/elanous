@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HQ-RESIDENT-TICK-EXEC": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Two real trigger launches reuse one runner for empty and large inputs. A changed graph and a lost worker require a cold runner."
+    }
+  }
+}

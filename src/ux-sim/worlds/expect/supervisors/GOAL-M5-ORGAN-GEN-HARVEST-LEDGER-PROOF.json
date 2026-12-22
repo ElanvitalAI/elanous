@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/GOAL-M5-ORGAN-GEN-HARVEST-LEDGER-PROOF":{"expect":"green","greenSince":"2026-12-21","reason":"Live result events survive reopen: distinct PR counts per generation, head/commits, empty vs unrecorded; removing the CLI projection makes the scene fail."}}}

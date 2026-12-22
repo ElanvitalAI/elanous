@@ -1,0 +1,63 @@
+// SUBAGENT-RESULT-SECURITY: a subagent may start work whose security class is unknown, so its result is judged by the files it really
+// changed, right before anything leaves the capsule. Two callers: the capsule's pre-push hook (the body's own push) and the parent
+// (salvage push, HQ ship, overlay handoff).
+// Observation: the refusal is the end reason and the hook ledger row. Decision: the one security table through security4Hits.
+// Recovery: the reason carries the word the conductor's escalation reads, so the goal continues on a child harness.
+import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { resolve } from 'node:path';
+import { parseSecurity4Policy, security4Hits, security4PolicyPath } from '../judge-butler/done-when.js';
+
+const REFUSED = 'workspace-requires-child-harness: subagent result not exported';
+
+/** Every path that differs from `base`: committed (both names of a rename, deletions) and, unless `commitOnly`, uncommitted and untracked. */
+export function changedSince(cwd: string, base: string, head = 'HEAD', commitOnly = false): string[] {
+  const git = (...args: string[]) => execFileSync('git', ['--no-replace-objects', ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+    .split('\0').filter(Boolean);
+  const diff = ['diff', '--no-renames', '--no-ext-diff', '--ignore-submodules=none', '--name-only', '-z', base];
+  return [...new Set([...git(...diff, head, '--'),
+    ...(commitOnly ? [] : [...git(...diff, '--'), ...git('ls-files', '--others', '--exclude-standard', '-z', '--', ':/')])])];
+}
+
+/** Which of `paths` this result itself changed. A body may start again from a newer main, and files that main already holds in the same
+ *  content are not its change. Main is asked from its repository, outside the checkout: every ref and setting inside is the body's to edit. */
+function notOnMain(cwd: string, paths: readonly string[], mainUrl: string, head: string | undefined, commitOnly?: boolean): string[] {
+  const run = (at: string, ...args: string[]) => execFileSync('git', args, { cwd: at, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000,
+    env: { ...process.env, GIT_DIR: undefined, GIT_WORK_TREE: undefined, GIT_TERMINAL_PROMPT: '0' } });
+  const main = run(tmpdir(), 'ls-remote', mainUrl, 'refs/heads/main').split('\t')[0]!;
+  if (!/^[a-f0-9]{40}$/.test(main)) throw Error('main was not found in the repository');
+  try { run(cwd, 'cat-file', '-e', `${main}^{commit}`); }
+  catch { run(cwd, 'fetch', '-q', '--no-tags', '--no-write-fetch-head', mainUrl, main); }
+  const own = new Set(changedSince(cwd, main, head, commitOnly));
+  return paths.filter(path => own.has(path));
+}
+
+/** What a refused body had already sent past the hook, for the receipt: remote branches whose head this checkout once had. */
+export function exportedBranches(cwd: string, base: string, remote: string): string {
+  const git = (...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000 }).trim().split('\n');
+  try {
+    const own = new Set([...git('reflog', '--format=%H', 'HEAD'), ...git('rev-parse', 'HEAD')].filter(sha => sha !== base));
+    const names = git('ls-remote', '--heads', remote).map(line => line.split('\trefs/heads/')).filter(([sha, name]) => own.has(sha!) && name !== 'main').map(([, name]) => name!);
+    return names.length ? `branch already on the remote: ${names.slice(0, 5).join(', ')}` : 'no branch on the remote';
+  } catch { return 'branches on the remote not measured'; }
+}
+
+/** One line when this result must not leave the capsule, else null. The policy is read strictly here: the shared loader falls back to a
+ *  built-in table, and a result judged by a guess would leave. An unreadable policy or an unmeasured change is a refusal. */
+export function securityResultRefusal(cwd: string, base: string, head?: string,
+  options: { readonly commitOnly?: boolean; readonly policyPath?: string | undefined; readonly mainUrl?: string | undefined } = {}): string | null {
+  try {
+    const table = parseSecurity4Policy(readFileSync(options.policyPath ?? security4PolicyPath(), 'utf8'));
+    const changed = changedSince(cwd, base, head, options.commitOnly);
+    let hits = security4Hits(changed, table);
+    if (hits.length && options.mainUrl) hits = security4Hits(notOnMain(cwd, changed, options.mainUrl, head, options.commitOnly), table);
+    return hits.length ? `${REFUSED}, security files changed: ${hits.slice(0, 5).join(', ')}${hits.length > 5 ? ` and ${hits.length - 5} more` : ''}` : null;
+  } catch (error) {
+    return `${REFUSED}, changed files could not be judged: ${String(error).split('\n')[0]!.slice(0, 200)}`;
+  }
+}
+
+/** The address of a remote, usable from any folder: git reads a relative path from the checkout's top, a URL or `host:path` as it is. */
+export const remoteFrom = (top: string, url: string): string | undefined =>
+  !url ? undefined : /^[^/]*:/.test(url) ? url : resolve(top, url);

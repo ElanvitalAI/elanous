@@ -65,6 +65,7 @@
               "publish-command",
               "desktop-build",
               "desktop-win-sign",
+              "desktop-win-verdict",
               "desktop-win-feed-stage",
               "desktop-feed-publish",
               "win-signed-upload",

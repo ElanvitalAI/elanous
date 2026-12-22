@@ -1,0 +1,11 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-SUBAGENT-TIMEOUT-POLICY-LONGRUN-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-SUBAGENT-TIMEOUT-POLICY-LONGRUN-PROOF.ts
+  - id: GOAL-SUBAGENT-TIMEOUT-POLICY-LONGRUN-PROOF-SILENCE
+    module: src/ux-sim/sim-world/supervisors/GOAL-SUBAGENT-TIMEOUT-POLICY-LONGRUN-PROOF.ts
+  - id: GOAL-SUBAGENT-TIMEOUT-POLICY-LONGRUN-PROOF-WALL
+    module: src/ux-sim/sim-world/supervisors/GOAL-SUBAGENT-TIMEOUT-POLICY-LONGRUN-PROOF.ts
+  - id: GOAL-SUBAGENT-TIMEOUT-POLICY-LONGRUN-PROOF-PARENT-ABORT
+    module: src/ux-sim/sim-world/supervisors/GOAL-SUBAGENT-TIMEOUT-POLICY-LONGRUN-PROOF.ts

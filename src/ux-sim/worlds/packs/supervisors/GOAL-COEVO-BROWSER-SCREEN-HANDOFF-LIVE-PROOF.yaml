@@ -1,0 +1,6 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-COEVO-BROWSER-SCREEN-HANDOFF-LIVE-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-COEVO-BROWSER-SCREEN-HANDOFF-LIVE-PROOF.ts
+    packages: [apps/desktop]

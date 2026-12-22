@@ -19,8 +19,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const coverage = desktopDesignScenes(bound, registered);
     const actual = { desktopByWorld: desktop.byWorld, desktopTotal: desktop.total, otherByWorld: other.byWorld, otherTotal: other.total, coverage: coverage.status };
     const expected = {
-      desktopByWorld: { design: ['DESIGN-PICK-TO-LAYER'], desktop: ['DESKTOP-MAIN-BOOTS-UNDER-NODE'] },
-      desktopTotal: 2,
+      desktopByWorld: { design: ['DESIGN-PICK-TO-LAYER'], desktop: ['DESKTOP-MAIN-BOOT-NODE-SAFE', 'DESKTOP-MAIN-BOOTS-UNDER-NODE', 'DESKTOP-MAIN-BUNDLE-BUN-IMPORT'] },
+      desktopTotal: 4,
       otherByWorld: {},
       otherTotal: 0,
       coverage: 'covered',

@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-MISSION-WAVE-AUTO-LAUNCH-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-MISSION-WAVE-AUTO-LAUNCH-PROOF.ts }

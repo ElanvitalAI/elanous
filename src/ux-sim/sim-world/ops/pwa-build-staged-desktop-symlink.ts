@@ -43,22 +43,15 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const fixture = mkdtempSync(join(ctx.universeRoot, 'package-'));
       try {
         const root = await packageTree(fixture);
-        // SimKit is network-isolated. Feed Next's font loader the local Geist
-        // shipped with Next so the compiler and exporter still run end to end.
+        // PWA-FONT-LOCAL: SimKit is network-isolated and nothing stands in for a font server, so a build that asks for one fails here.
         const fromPwa = createRequire(join(root, pwaDir, 'package.json'));
         fromPwa.resolve('jsdom');
         if ((fromPwa.resolve.paths('@types/jsdom') ?? []).some((path) => existsSync(join(path, '@types/jsdom')))) {
           return { ok: false, diff: 'Production fixture unexpectedly exposes @types/jsdom' };
         }
-        const geist = fromPwa.resolve('next/dist/next-devtools/server/font/geist-latin.woff2');
-        const fontResponse = join(fixture, 'google-fonts.cjs');
-        writeFileSync(fontResponse, 'module.exports = ' + JSON.stringify({
-          'https://fonts.googleapis.com/css2?family=Geist:wght@100..900&display=swap':
-            '/* latin */\n@font-face {\n  font-family: Geist;\n  font-weight: 100 900;\n  src: url(' + geist + ') format("woff2");\n}',
-        }));
         const build = Bun.spawn([process.execPath, join(pwaDir, 'scripts/static-generation.ts'), 'build'], {
           cwd: root,
-          env: { ...process.env, NEXT_FONT_GOOGLE_MOCKED_RESPONSES: fontResponse, NEXT_TELEMETRY_DISABLED: '1' },
+          env: { ...process.env, NEXT_TELEMETRY_DISABLED: '1' },
           stdout: 'pipe',
           stderr: 'pipe',
         });

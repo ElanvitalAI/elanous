@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/RTCU-ACCESSIBILITY-API-MAC-AX": {
+      "expect": "green",
+      "greenSince": "2026-12-22 RTCU-ACCESSIBILITY-API-MAC-AX",
+      "reason": "Mac AX phase 1 validates snapshots (invalid_elements on malformed rows, no partial publication, secure field value stripped), restores admission on complete read, and plans dry-run only with 0 execution."
+    }
+  }
+}

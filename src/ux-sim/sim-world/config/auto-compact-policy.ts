@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ROOT, runPolicyConstantsGate } from '../../../../scripts/ratchets/policy-constants.js';
 import { shouldAutoCompact } from '../../../compact/auto.js';
@@ -19,7 +20,7 @@ function matchesPolicy(actual: ChatAutoCompactPolicy, expected: ChatAutoCompactP
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: cell,
-  title: 'Verify the version 1 auto-compact defaults and persisted preferences',
+  title: 'Verify auto-compact policy defaults, retired overrides and the persisted working budget',
   async run({ universeRoot, recorder }) {
     const configPath = join(universeRoot, 'synthetic-user-config.json');
     const policy = loadChatAutoCompactPolicy();
@@ -27,16 +28,19 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const defaults = config.chat.autoCompact;
     recorder.event('config.defaults', { cell, synthetic: true, policy, defaults });
 
-    const requested: ChatAutoCompactPolicy = { preserveFirstN: 0, preserveLastN: 7, triggerRatio: 0.7 };
+    const messages = [{ role: 'user' as const, content: 'Synthetic conversation turn' }];
+    const { maxTokens } = shouldAutoCompact(messages, undefined, defaults);
+    // At 80% of the default window, only the smaller working budget crosses the policy threshold.
+    const workingBudgetTokens = Math.floor(maxTokens * 0.9);
+    const retired: ChatAutoCompactPolicy = { preserveFirstN: 0, preserveLastN: 7, triggerRatio: 0.7 };
     saveUserConfig({
       ...config,
-      chat: { ...config.chat, autoCompact: { ...defaults, ...requested } },
+      chat: { ...config.chat, autoCompact: { ...defaults, ...retired, workingBudgetTokens } },
     }, configPath);
+    const saved = JSON.parse(readFileSync(configPath, 'utf8')).chat.autoCompact;
     const preferences = buildUserConfig(configPath).chat.autoCompact;
     recorder.event('config.preferences-reloaded', { cell, synthetic: true, preferences });
 
-    const messages = [{ role: 'user' as const, content: 'Synthetic conversation turn' }];
-    const { maxTokens } = shouldAutoCompact(messages, undefined, defaults);
     const observedTokens = Math.floor(maxTokens * 0.8);
     const defaultDecision = shouldAutoCompact(messages, undefined, defaults, observedTokens);
     const preferenceDecision = shouldAutoCompact(messages, undefined, preferences, observedTokens);
@@ -48,12 +52,15 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const pass = ratchetExitCode === 0
       && matchesPolicy(policy, exactDefaults)
       && matchesPolicy(defaults, exactDefaults)
-      && matchesPolicy(preferences, requested)
+      && Object.keys(retired).every(key => !Object.hasOwn(saved, key))
+      && saved.workingBudgetTokens === workingBudgetTokens && preferences.workingBudgetTokens === workingBudgetTokens
+      && matchesPolicy(preferences, exactDefaults)
       && !defaultDecision.fire && defaultDecision.reason === 'under-threshold'
       && defaultDecision.preserveLastN === exactDefaults.preserveLastN
+      && preferenceDecision.maxTokens === workingBudgetTokens
       && preferenceDecision.fire && preferenceDecision.reason === 'threshold-exceeded'
-      && preferenceDecision.preserveLastN === requested.preserveLastN;
-    const evidence = { cell, synthetic: true, pass, ratchetExitCode, policy, defaults, preferences, defaultDecision, preferenceDecision };
+      && preferenceDecision.preserveLastN === exactDefaults.preserveLastN;
+    const evidence = { cell, synthetic: true, pass, ratchetExitCode, policy, defaults, saved, preferences, defaultDecision, preferenceDecision };
     recorder.event('done-when', { ...evidence, ratchetMessages });
     return pass ? { ok: true } : { ok: false, diff: JSON.stringify({ ...evidence, ratchetMessages }) };
   },

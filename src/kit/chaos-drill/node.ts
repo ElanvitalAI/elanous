@@ -10,6 +10,10 @@ import { chaosReport, drillLedgerPath, readDrillLedger, runDrill, runIncident, t
 export async function runChaosKit(action: string, inputs: Readonly<Record<string, unknown>>, defaultRoot: string) {
   const root = typeof inputs.stateRoot === 'string' ? inputs.stateRoot : defaultRoot;
   const catalog = loadChaosCatalog();
+  if (action === 'daily') {
+    const { runDailyLadder } = await import('./daily.js');
+    return runDailyLadder(catalog, root);
+  }
   if (action === 'report') {
     const since = typeof inputs.sinceH === 'number' ? inputs.sinceH : 24;
     return { ok: true, outcome: 'ok', result: chaosReport(readDrillLedger(drillLedgerPath(root, catalog)), Date.now() - since * 3_600_000) };

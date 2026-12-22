@@ -1,0 +1,9 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-BROWSER-EXT-ALLOW-BLOCK-LIST-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-BROWSER-EXT-ALLOW-BLOCK-LIST-PROOF.ts
+  - id: BROWSER-EXT-BLOCK-OVERLAP-CONCURRENT
+    module: src/ux-sim/sim-world/supervisors/GOAL-BROWSER-EXT-ALLOW-BLOCK-LIST-PROOF.ts
+  - id: BROWSER-EXT-BLOCK-DIRECT-FOLDER
+    module: src/ux-sim/sim-world/supervisors/GOAL-BROWSER-EXT-ALLOW-BLOCK-LIST-PROOF.ts

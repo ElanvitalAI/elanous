@@ -1,0 +1,15 @@
+# AUDITOR-SCORE-BY-OUTCOME: independent read doors; no organ self-report earns a pass.
+version: 1
+failing_score: 49
+facts_max_age_min: 30
+self_breach_window_h: 24
+reply_deadline_min: 60
+repeat_min: 3
+load_spread_max: 1
+fleet_placed_min_per_hour: 1
+op: OP
+areas:
+  guardian: guardian
+  train-manager: land
+  review-loop: review
+  fleet-conductor: fleet

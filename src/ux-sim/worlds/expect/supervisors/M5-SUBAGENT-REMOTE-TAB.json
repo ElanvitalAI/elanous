@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-M5-SUBAGENT-REMOTE-TAB-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21 M5-SUBAGENT-REMOTE-TAB",
+      "reason": "Remote federation placement followed by the real CLI tool-catalog entry and synthetic AgentRegistry lifecycle creates exactly one child tab on the inherited owner socket and returns one terminal receipt. Removing ensureCliChildProducer from buildCliAgentTools makes the scene red. Process lifecycle setsid, double-fork, sync-busy, reaper, windows and inherited-fd: n/a; no process launch is changed."
+    }
+  }
+}

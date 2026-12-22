@@ -3,6 +3,7 @@
 import type { InProcessHandler, InProcessHandlerRegistry } from '../graph-runner/in-process-registry.js';
 import { GOAL_DECOMPOSE_GRAPH_PATH, type DecomposeGoal, type DecomposeLane, type DecomposePlan, type SizeVerdict } from './fleet-decompose.js';
 import { errText, goalOf, isObj, planOf, resultOf, type FleetDecomposePorts } from './fleet-decompose-context.js';
+import type { CarriedCell } from '../kit/fleet-conductor/split-harvest.js';
 import { createDecomposePlanningHandlers } from './fleet-decompose-planning.js';
 import { createDecomposeFanOutHandler } from './fleet-decompose-fanout.js';
 
@@ -21,12 +22,12 @@ export function createFleetDecomposeHandlers(ports: FleetDecomposePorts, onRoute
     onRouted?.('graph');
     const goal = goalOf(ctx);
     const plan = planOf(ctx)!;
-    const rows: { id: string; ok: boolean; detail: string }[] = [];
+    const rows: { id: string; ok: boolean; detail: string; cell?: CarriedCell }[] = [];
     // dependency order — a predecessor row exists before the sub-cell that names it
     const order = (resultOf(ctx.outputs['verify-plan'])?.order as string[] | undefined) ?? plan.subcells.map((x) => x.id);
     const byId = new Map(plan.subcells.map((x) => [x.id, x]));
     for (const sub of order.map((id) => byId.get(id)!).filter(Boolean)) {
-      let r: { ok: boolean; detail: string };
+      let r: { ok: boolean; detail: string; cell?: CarriedCell };
       try { r = await ports.register(sub, goal, plan); } catch (e) { r = { ok: false, detail: errText(e) }; }
       rows.push({ id: sub.id, ...r });
     }
@@ -83,6 +84,8 @@ export interface DecomposeOutcome {
   readonly prs: Readonly<Record<string, number | null>>;
   readonly card: string | null;
   readonly autopsy: string | null;
+  /** SPLIT-CARRIED-TO-HQ: the whole split, when this host could not write it on the board */
+  readonly split?: readonly CarriedCell[];
   /** One line for the batch envelope / the caller's log. */
   readonly summary: string;
 }
@@ -113,7 +116,10 @@ export async function runGoalDecompose(goal: DecomposeGoal, ports: FleetDecompos
   const autopsy = (resultOf(outputs.block)?.autopsy as string | undefined) ?? null;
   const retryCauses = ((fan?.tries as { summary: string }[] | undefined) ?? []).filter((t) => /(?:^|[ ·])graph error(?:[ ·]|$)/i.test(t.summary)).map((t) => t.summary);
   const id = goal.cellId ?? goal.id;
-  const unregistered = ((resultOf(outputs.register)?.rows as { id: string; ok: boolean; detail: string }[] | undefined) ?? [])
+  const rows = (resultOf(outputs.register)?.rows as { id: string; ok: boolean; detail: string; cell?: CarriedCell }[] | undefined) ?? [];
+  // carried only whole: one sub-cell without its row would leave a split nobody can finish
+  const split = terminal === 'needs-human' && rows.some((r) => !r.ok) && rows.every((r) => r.cell) ? rows.map((r) => r.cell!) : [];
+  const unregistered = rows
     .filter((r) => !r.ok).map((r) => `${r.id}: ${r.detail}`.slice(0, 200));
   const launchScope = size?.atomic_invariant
     ? `one atomic CORE (${size.atomic_invariant})`
@@ -124,5 +130,5 @@ export async function runGoalDecompose(goal: DecomposeGoal, ports: FleetDecompos
         : terminal === 'indivisible' ? `decompose ${id}: big but indivisible — no valid split after ${(resultOf(outputs['verify-plan'])?.replans as number | undefined) ?? '?'} replans (${((resultOf(outputs['verify-plan'])?.reasons as string[] | undefined) ?? []).slice(0, 2).join(' · ')}) → launchable as one capsule (the batch reports whether it ran)`
         : terminal === 'blocked' ? `decompose ${id}: blocked — ${autopsy ?? ''}`
           : `decompose ${id}: needs a person (${run.path.join(' → ')}${run.reason ? ` · ${run.reason}` : ''}${unregistered.length ? ` · board rows not written: ${unregistered.join(' · ')} — no sub-cell launched` : ''})`;
-  return { goal: goal.id, terminal, runId: run.runId, path: run.path, size, plan, lanes, prs, card, autopsy, summary: retryCauses.length ? `${summary} · previous errors: ${retryCauses.join(' | ')}` : summary };
+  return { goal: goal.id, terminal, runId: run.runId, path: run.path, size, plan, lanes, prs, card, autopsy, ...(split.length ? { split } : {}), summary: retryCauses.length ? `${summary} · previous errors: ${retryCauses.join(' | ')}` : summary };
 }

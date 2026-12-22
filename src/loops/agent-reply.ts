@@ -4,6 +4,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { existsSync, mkdirSync, realpathSync, statSync } from 'node:fs';
 import { buildCliAgentTools } from '../cli/agent-cli.js';
 import { debug, redactSecrets, redactSecretText } from '../debug/log.js';
+import { llmConfigFor } from '../llm/provider-credentials.js';
 import type { LLMProvider } from '../llm/types.js';
 import type { Message, MsgStore } from '../msg/msg-store.js';
 import { canonicalSeatId } from '../msg/msg-store.js';
@@ -206,7 +207,7 @@ async function runRestrictedAgent(input: AgentReplyInput): Promise<string | unde
   if (!model || !provider) throw new Error(`${input.address} role LLM needs resolved provider and model`);
   if (!input.pack.trim()) throw new Error(`${input.address} role pack is empty`);
   mkdirSync(join(homedir(), 'elanous-hq', 'seat-state', input.address), { recursive: true, mode: 0o700 });
-  const configured = { ...cfg, llm: { ...cfg.llm, provider, model } };
+  const configured = { ...cfg, llm: llmConfigFor(cfg.llm, provider, model) };
   const session = ensureCliSession(configured, undefined, { title: `${input.address} inbox #${input.request.id}` });
   const tools = buildL0AgentTools(input.address, process.cwd(), { store: input.store, root: input.observationRoot });
   const result = await runTurn({

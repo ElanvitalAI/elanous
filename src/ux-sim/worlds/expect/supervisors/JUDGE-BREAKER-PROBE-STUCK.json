@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/JUDGE-BREAKER-PROBE-STUCK": {
+      "expect": "green",
+      "reason": "An open breaker asks a cell whose scene is not known to be missing first, so its one probe is counted and can close it; a queue with only sceneless cells still asks them.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

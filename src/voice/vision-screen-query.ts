@@ -1,3 +1,4 @@
+import { readLocalScreenText, screenOcrPolicy, type ScreenOcrReader, type ScreenOcrRow } from '../rtcu/screen-ocr-local.js';
 // ── X7 (Phase 1 Bundle 3) — voice → screenshot → vision LLM → TTS ──
 //
 // HANDOFF §5 X7: "'이 화면 무슨 일이야?' 음성 명령 → focused pane 자동
@@ -78,6 +79,8 @@ export interface VisionScreenQueryDeps {
     transcript: string;
     screenshot: ScreenshotPayload;
   }) => Promise<string | null>;
+  /** Trusted local OCR adapter; production uses the optional Tesseract provider. */
+  localOcr?: ScreenOcrReader;
   /** TTS sink — typically `dashboardAutoTts.controller.{pushChunk,
    *  commit}` adapted into a single `speak(sentence)` callable. */
   speak: (sentence: string) => Promise<void>;
@@ -98,6 +101,7 @@ export interface VisionScreenQueryResult {
     | 'screenshot-failed'   // capture timed out / produced no bytes
     | 'vision-failed'       // provider returned null / threw / timed out
     | 'tts-failed';         // speak() threw
+  readonly ocr?: ScreenOcrRow;
   readonly utterance?: string;
   readonly screenshotLabel?: string;
 }
@@ -188,17 +192,25 @@ export async function runVisionScreenQuery(
   };
 
   const visionBudget = deps.visionBudgetMs ?? DEFAULT_VISION_BUDGET_MS;
-  const description = await withTimeout(
-    deps.visionProvider({ transcript: input.transcript, screenshot }),
-    visionBudget,
-  );
+  const local = await readLocalScreenText(screenOcrPolicy.requests.has(input.transcript.trim().toLowerCase()),
+    screenshot.bodyBase64, deps.localOcr);
+  let description = local.text;
+  if (!description) {
+    local.row.visionCalls = 1;
+    description = await withTimeout(
+      Promise.resolve().then(() => deps.visionProvider({ transcript: input.transcript, screenshot })),
+      visionBudget,
+    ) ?? undefined;
+  }
+  // Counts only: recognized screen content must not enter the debug ledger.
+  deps.logDebug?.('voice.vision-query.ocr', 'route', local.row);
   if (!description) {
     if (deps.logDebug) {
       deps.logDebug('voice.vision-query.vision-failed', target.surfaceLabel);
     }
     const utterance = '비전 분석이 실패했어요. 잠시 후 다시 시도해주세요.';
     try { await deps.speak(utterance); } catch { /* graceful */ }
-    return { outcome: 'vision-failed', utterance, screenshotLabel: target.surfaceLabel };
+    return { outcome: 'vision-failed', utterance, screenshotLabel: target.surfaceLabel, ocr: local.row };
   }
 
   const utterance = description.trim();
@@ -210,7 +222,7 @@ export async function runVisionScreenQuery(
         error: String(err),
       });
     }
-    return { outcome: 'tts-failed', utterance, screenshotLabel: target.surfaceLabel };
+    return { outcome: 'tts-failed', utterance, screenshotLabel: target.surfaceLabel, ocr: local.row };
   }
 
   if (deps.logDebug) {
@@ -218,5 +230,5 @@ export async function runVisionScreenQuery(
       utteranceChars: utterance.length,
     });
   }
-  return { outcome: 'spoken', utterance, screenshotLabel: target.surfaceLabel };
+  return { outcome: 'spoken', utterance, screenshotLabel: target.surfaceLabel, ocr: local.row };
 }

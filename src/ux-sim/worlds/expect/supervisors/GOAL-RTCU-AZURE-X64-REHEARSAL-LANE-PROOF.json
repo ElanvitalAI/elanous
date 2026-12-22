@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-RTCU-AZURE-X64-REHEARSAL-LANE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Three real scenario-runner rounds with synthetic UIA events, zero overlapping deployments, concurrent lane rejection and retained lock after failure."
+    }
+  }
+}

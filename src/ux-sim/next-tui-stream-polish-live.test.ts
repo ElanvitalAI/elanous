@@ -1,5 +1,4 @@
 import { expect, test } from 'bun:test';
-import { LLMock } from '@copilotkit/aimock';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -19,11 +18,8 @@ interface PaintReceipt {
 }
 
 test('next TUI echoes a sent question before the delayed model and paints streaming frames without full clears', async () => {
-  const mock = new LLMock({ port: 0, host: '127.0.0.1', strict: false });
-  // Source: seat-state/OP/evidence/20261110/STREAM-UX-DIAG.md uses a delayed, chunked local SSE reply.
-  mock.onMessage(/STREAM-POLISH-ECHO/, { content: 'STREAM-POLISH-ANSWER\n\n**STREAM-MARKDOWN-BOLD**\n\n' + '단어 하나 둘 셋 넷 다섯. '.repeat(24) },
-    { chunkSize: 5, streamingProfile: { ttft: 400, tps: 50, jitter: 0 } });
-  await mock.start();
+  // #43475: isolated CLI launches force fake; drive the shipped chunked provider instead of an unreachable SSE server.
+  const response = 'STREAM-POLISH-ANSWER\n\n**STREAM-MARKDOWN-BOLD**\n\n' + '단어 하나 둘 셋 넷 다섯. '.repeat(24);
   const currentEntry = resolve(import.meta.dir, '..', '..', 'bin', 'elanous.mjs');
   const baselineEntry = process.env.ELANOUS_STREAM_POLISH_BASE_ENTRY?.trim();
   const run = async (entry: string, label: 'baseline' | 'current'): Promise<PaintReceipt> => {
@@ -31,7 +27,6 @@ test('next TUI echoes a sent question before the delayed model and paints stream
     mkdirSync(root, { recursive: true });
     writeFileSync(join(root, 'config.json'), JSON.stringify({
       onboarding: { completed: true }, errorReports: { enabled: false },
-      llm: { provider: 'local', model: 'test-model', baseUrl: `${mock.url}/v1` },
     }));
     let submittedAt: number | null = null;
     let echoAt: number | null = null;
@@ -41,7 +36,13 @@ test('next TUI echoes a sent question before the delayed model and paints stream
         executable: process.execPath,
         args: [entry, '--test={root}', '--config-dir', '{root}', '--test-state-dir', '{root}', '--tui', 'next'],
         root, rows: 36, cols: 120,
-        env: { ELANOUS_CONFIG_DIR: root, ELANOUS_STATE_DIR: root },
+        env: { ELANOUS_CONFIG_DIR: root, ELANOUS_STATE_DIR: root,
+          ELANOUS_TEST_FAKE_LLM: '1', ELANOUS_TEST_FAKE_LLM_AS_PROVIDER: '1',
+          ELANOUS_TEST_FAKE_LLM_RESPONSE: response,
+          // Source: STREAM-UX-DIAG delayed stream: 400 ms TTFT, five-character chunks at 50 characters/s.
+          ELANOUS_TEST_FAKE_LLM_DELAY_MS: '400', ELANOUS_TEST_FAKE_LLM_DELAY_WHEN: 'STREAM-POLISH-ECHO',
+          ELANOUS_TEST_FAKE_LLM_CHUNK_SIZE: '5', ELANOUS_TEST_FAKE_LLM_CHUNK_DELAY_MS: '100',
+        },
         ready: { label: 'boot', until: 'Ctrl+Q quit' },
         steps: [{
           // Source: seat-state/OP/evidence/20261110/STREAM-UX-DIAG.md streaming PTY turn timeout.
@@ -80,7 +81,7 @@ test('next TUI echoes a sent question before the delayed model and paints stream
       rmSync(root, { recursive: true, force: true });
     }
   };
-  try {
+  {
     const baseline = baselineEntry ? await run(resolve(baselineEntry), 'baseline') : null;
     const current = await run(currentEntry, 'current');
     // Source: seat-state/OP/evidence/20261110/STREAM-UX-DIAG.md, OP's 100 ms echo target.
@@ -97,7 +98,5 @@ test('next TUI echoes a sent question before the delayed model and paints stream
     const out = process.env.ELANOUS_STREAM_POLISH_RECEIPT_OUT?.trim();
     if (out) writeFileSync(resolve(out), JSON.stringify({ baseline, current }, null, 2) + '\n');
     console.log('next TUI stream polish PTY:', JSON.stringify({ baseline, current }));
-  } finally {
-    await mock.stop();
   }
 }, 120_000);

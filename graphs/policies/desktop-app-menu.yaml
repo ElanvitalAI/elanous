@@ -30,6 +30,8 @@ menus:
       # BOOTH-STUDIO-M1 — Booth Studio (내부 문서 `BOOTH-STUDIO`): its own window, one at a time.
       - { action: booth-studio.open, label: "{atelier.display}" }
       - { action: credits.redeem, label: "Settings › Connections & codes…" }
+      # DESKTOP-UPDATE-CHECK-BEFORE-SETUP — always there, also while the setup screen is up; it always answers (features/updates).
+      - { action: updates.check, label: "Check for Updates…", label_ko: "업데이트 확인…", platforms: [win32, darwin] }
       # DESKTOP-WIN-UPDATE-404-FIRSTRUN-MODAL — «Update check failed · Try again» after a failed update check, else nothing (features/updates).
       - { slot: update-status }
       - { slot: whats-new }
@@ -46,7 +48,9 @@ menus:
       - { action: first-run.connect-subscription, label: "Connect AI Subscription…" }
       # DESKTOP-MEMBER-RESTORE — «Settings › Account» of the design: the only place a «Not now» person signs in later.
       - { action: first-run.sign-in, label: "Sign in to Elanous…" }
+      - { action: first-run.sign-in, label: "Vault" }
       # ONBOARD-WSL-PRECHECK-ADD-LATER — Settings › Environment › WSL: the precondition checklist · Add WSL · Windows Update guide.
+      - { action: office.jea.onboard, platforms: [win32] }
       - label: Development environment
         label_ko: 개발 환경
         items:

@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"elan-organ/GOAL-M5-UNION-REAL-IMPL-RUN-V3-PROOF":{"expect":"green","reason":"Remote CODE fields survive; missing fields, one host and failed review prevent publication; host loss and rejected push recover.","greenSince":"2026-12-21"}}}

@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-AGY-OBS-ACP-ROWS-PROOF": {
+      "expect": "green",
+      "greenSince": "AGY-OBS-ACP-ROWS",
+      "reason": "Real ACP prompt outcome reaches info logs and per-pool metrics; removing the emission fails row count."
+    },
+    "supervisors/AGY-OBS-ACP-ROWS-QUOTA": {
+      "expect": "green",
+      "greenSince": "AGY-OBS-ACP-ROWS",
+      "reason": "Real ACP prompt outcome reaches info logs and per-pool metrics; removing the emission fails row count."
+    },
+    "supervisors/AGY-OBS-ACP-ROWS-CRASH": {
+      "expect": "green",
+      "greenSince": "AGY-OBS-ACP-ROWS",
+      "reason": "Real ACP prompt outcome reaches info logs and per-pool metrics; removing the emission fails row count."
+    }
+  }
+}

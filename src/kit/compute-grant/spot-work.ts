@@ -4,7 +4,7 @@ import { pullPolicy } from './spot-jobs.js';
 import { loadGrantPolicy } from './policy.js';
 
 type Work = Pick<JobInput, 'host' | 'budget' | 'steps'> & {
-  id?: string; kind: 'mission' | 'judge' | 'review' | 'heal-recipe' | 'rail-canary';
+  id?: string; kind: 'browser' | 'mission' | 'judge' | 'review' | 'heal-recipe' | 'rail-canary';
   repo: string; head?: string;
 };
 
@@ -14,10 +14,11 @@ export function queueWork(work: Work, resolve = gatewayHost, connect = hqGateway
   const target = resolve(host);
   if (!target) return null;
   const port = connect(), id = work.id ?? crypto.randomUUID();
-  const head = work.head ?? (kind === 'heal-recipe' ? createHash('sha256').update(JSON.stringify(steps)).digest('hex').slice(0, 40) : gitText(repo, ['rev-parse', 'HEAD']));
+  const head = work.head ?? (kind === 'browser' || kind === 'heal-recipe' ? createHash('sha256').update(JSON.stringify(steps)).digest('hex').slice(0, 40) : gitText(repo, ['rev-parse', 'HEAD']));
   const poll = pullPolicy(loadGrantPolicy().spot!).poll;
   const end = Date.now() + budget;
-  port.enqueue(repo, { host, target, kind, budget, steps, id, head, ref: head }, head);
+  const requirements = kind === 'browser' ? { requirements: ['os:windows', 'body:browser'] } : {};
+  port.enqueue(repo, { host, target, kind, budget, steps, id, head, ref: head, ...requirements }, head);
   function read() {
     const row = port.result(id);
     if (row.job.target !== target || row.job.id !== id || row.job.kind !== kind || row.job.head !== head || row.job.host !== host)

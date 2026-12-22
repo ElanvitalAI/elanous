@@ -10,8 +10,8 @@ export interface RunResult {
   readonly out: string;
 }
 
-export function run(bin: string, args: readonly string[], timeoutMs = 180_000): RunResult {
-  const r = spawnSync(bin, [...args], { encoding: 'utf8', timeout: timeoutMs });
+export function run(bin: string, args: readonly string[], timeoutMs = 180_000, cwd?: string): RunResult {
+  const r = spawnSync(bin, [...args], { encoding: 'utf8', timeout: timeoutMs, cwd, env: process.env });
   // ⛔ 「죽었다」와 「거부했다」를 섞지 않는다 — 시그널로 죽으면 status 가 null 이다.
   return {
     ok: r.status === 0,
@@ -22,8 +22,8 @@ export function run(bin: string, args: readonly string[], timeoutMs = 180_000): 
   };
 }
 
-export const ffmpeg = (args: readonly string[], t?: number): RunResult =>
-  run(process.env.ELANOUS_FFMPEG_BIN || 'ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', ...args], t);
+export const ffmpeg = (args: readonly string[], t?: number, cwd?: string): RunResult =>
+  run(process.env.ELANOUS_FFMPEG_BIN || 'ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', ...args], t, cwd);
 
 /**
  * ⛔⭐⭐ 되읽기의 «단 하나의» 자 — 길이를 «컨테이너 헤더»가 아니라 ***센 프레임***으로 읽는다.

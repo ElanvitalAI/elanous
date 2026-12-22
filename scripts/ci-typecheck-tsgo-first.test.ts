@@ -15,7 +15,7 @@ function tree(): string {
 }
 
 type Out = { ran: boolean; out: string; why?: string };
-function gate(answer: (compiler: 'tsgo' | 'tsc') => Out) {
+function gate(answer: (compiler: 'tsgo' | 'tsc') => Out, withSlot?: NonNullable<Parameters<typeof runGate>[0]>['withSlot']) {
   const cwd = tree();
   const calls: string[] = []; const logs: string[] = []; const errors: string[] = []; const exits: number[] = [];
   try {
@@ -26,6 +26,7 @@ function gate(answer: (compiler: 'tsgo' | 'tsc') => Out) {
       literalUnionMembers: () => [],
       resolveTscScript: () => '/fake/typescript/bin/tsc',
       tsgoScript: '/fake/native-preview/bin/tsgo',
+      withSlot,
       runTscCmd: (command) => { const c = command.includes('/fake/native-preview/bin/tsgo') ? 'tsgo' : 'tsc'; calls.push(`${c} ${/-p (\S+)/.exec(command)?.[1]}`); return answer(c); },
       log: (m) => logs.push(m), warn: () => {}, error: (m) => errors.push(m),
       exit: ((code: number) => { exits.push(code); return undefined as never; }) as never,
@@ -60,6 +61,15 @@ test('tsgo crash / unavailable (no verdict) → tsc for that run, recorded', () 
   expect(r.calls).toEqual(['tsgo tsconfig.gate.json', 'tsc tsconfig.gate.json', 'tsgo tsconfig.pwa-env.json', 'tsc tsconfig.pwa-env.json']);
   expect(r.exits).toEqual([]);
   expect(r.logs).toContain('[tsc-gate] tsgo 못 잼(tsc 실행 실패 (signal=SIGSEGV code=undefined status=null)) (tsconfig.gate.json) → tsc 로 확정한다.');
+});
+
+test('a host with no free memory costs one full slot wait, then the gate fails', () => {
+  const waits: unknown[] = [];
+  const r = gate(() => ({ ran: true, out: '' }), (_kind, _owner, _body, _log, _compiler, wait) => { waits.push(wait); return { refused: 'no-free-slot: mem available 13 GB' }; });
+  expect(waits[0]).toBe('required');
+  expect(waits.length).toBeGreaterThan(1);
+  expect(waits.slice(1).every((w) => w === 0)).toBe(true);
+  expect([r.calls, r.exits]).toEqual([[], [1]]);
 });
 
 test('whole-repository promotion: the base baseline is read lazily with tsgo — a tsgo PASS never runs a tsc base (12-04 900 s timeouts)', () => {

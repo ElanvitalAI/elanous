@@ -1,0 +1,13 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-WATCH-STOPPED-LOOP-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-WATCH-STOPPED-LOOP-PROOF.ts
+  - id: GOAL-WATCH-STOPPED-LOOP-PROOF-LIVE
+    module: src/ux-sim/sim-world/supervisors/GOAL-WATCH-STOPPED-LOOP-PROOF.ts
+  - id: GOAL-WATCH-STOPPED-LOOP-PROOF-ALREADY-ASKED
+    module: src/ux-sim/sim-world/supervisors/GOAL-WATCH-STOPPED-LOOP-PROOF.ts
+  - id: GOAL-WATCH-STOPPED-LOOP-PROOF-UNKNOWN-LOOP
+    module: src/ux-sim/sim-world/supervisors/GOAL-WATCH-STOPPED-LOOP-PROOF.ts
+  - id: GOAL-WATCH-STOPPED-LOOP-PROOF-MAIL-DOOR-DOWN
+    module: src/ux-sim/sim-world/supervisors/GOAL-WATCH-STOPPED-LOOP-PROOF.ts

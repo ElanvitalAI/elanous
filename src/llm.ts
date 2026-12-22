@@ -12,6 +12,7 @@ export {
   toChatToolChoice, toCodexResponsesTools, toOpenAITools, toResponsesToolChoice,
 } from './llm/openai-tool-wire.js';
 import { resolveToolCallRepair } from './core-turn/tool-call-repair.js';
+import { foreignKeyIssuer } from './llm/key-issuer.js';
 import { textOnly } from './llm/stream-text.js';
 import { createSideEffectBudget, createStationarityTracker, retractedTargetOf, sideEffectFallbackSummary, sideEffectSummaryPrompt, takeDriveContinuation, toolFreshnessToken, stationarityFallbackSummary, stationarityNudgeNote, stationaritySummaryPrompt } from './llm/seat-action-stationarity.js';
 import { resolveModelProfile, type ModelProfile } from './llm-model-profiles.js';
@@ -91,11 +92,13 @@ import { BedrockProvider, isBedrockCompatibleModel, makeBedrockProvider } from '
 import { HarmonyChannelFilter, type HarmonyToolCall } from './llm/wire/harmony.js';
 import { OPEN_WEIGHT_TOOL_DISCIPLINE } from './llm/open-weight-discipline.js';
 import { defaultFamilyToolPolicy, isUnmeasuredTamedFamily, resolveUnifiedTurnPolicy } from './llm/family-tool-policy.js';
-import { isZaiCodingPlanUrl, makeZaiCodingPlanProvider, ZAI_CREDENTIAL_MISSING_REASON, zaiCodingPlanAvailable, zaiLimitStopsRetry } from './llm/zai-coding-plan.js';
+import { isZaiCodingPlanUrl, makeZaiCodingPlanProvider, ZAI_CREDENTIAL_MISSING_REASON, zaiCodingPlanAvailable, zaiLimitStopsRetry, zaiStandsBy } from './llm/zai-coding-plan.js';
+import { glmDefaultModel } from './model-tier/llm-tier-map.js';
 import { makeHqProxyProvider } from './llm/hq-proxy-provider.js';
 import { acpLlmProviderForModel, isAcpRouteName } from './llm/acp-llm/route.js';
 import { ACP_LLM_BACKENDS, acpBackendInstalled, isAcpLlmBackendId, parseAcpModelRef } from './llm/acp-llm/backends.js';
-import { liveSubscriptionFallback } from './llm/acp-llm/subscription-fallback.js';
+import { isolatedBrain, isTestLiveProvider, testLiveActive } from './cli/test-live-llm.js';
+import { liveSubscriptionFallback, type SubscriptionFallbackStep } from './llm/acp-llm/subscription-fallback.js';
 import { isOpenRouterDeepSeekWireModel, nonEmptyReasoningDetails, openRouterDeepSeekCatalogEffort, openRouterDeepSeekEffort, openRouterDeepSeekRequestExtras, openRouterNeedsKimiToolSchema } from './llm/openrouter-deepseek.js';
 import { resolveModelAlias } from './intelligence-map/model-alias.js';
 import { BUILTIN_CATALOG, reasoningEffortCeiling as reasoningEffortCeilingOf } from './intelligence-map/model-catalog.js';
@@ -3092,13 +3095,21 @@ export const GrokProvider: LLMProvider = {
   async *chat(messages, opts = {}) { yield* textOnly(this.streamChat!(messages, opts)); },
 };
 
+/** A provider picked by name or by auto selection holds the same rule as a configured one: another company's key is never sent. */
+const ownKeyOnly = (provider: string, key: string | undefined): boolean => !!key && !foreignKeyIssuer(provider, key);
+function refuseForeignKey(provider: string, key: string | undefined): void {
+  const issuer = foreignKeyIssuer(provider, key);
+  if (issuer) throw new Error(`${provider} request refused before sending: the configured key belongs to ${issuer}`);
+}
+
 export const OpenAIProvider: LLMProvider = {
   name: 'openai',
   defaultModel: OPENAI_MODEL,
-  available: () => !!getOpenAIApiKey(),
+  available: () => ownKeyOnly('openai', getOpenAIApiKey()),
   async *streamChat(messages, opts = {}) {
     const apiKey = getOpenAIApiKey();
     if (!apiKey) throw new Error('OpenAI unavailable: set OPENAI_API_KEY');
+    refuseForeignKey('openai', apiKey);
     const tools = toOpenAITools(opts.tools);
     // stream_options.include_usage brings the final usage chunk —
     // carries prompt_tokens_details.cached_tokens from OpenAI's
@@ -3131,10 +3142,11 @@ export const OpenAIProvider: LLMProvider = {
 export const AnthropicProvider: LLMProvider = {
   name: 'anthropic',
   defaultModel: ANTHROPIC_MODEL,
-  available: () => !!getAnthropicApiKey(),
+  available: () => ownKeyOnly('anthropic', getAnthropicApiKey()),
   async *streamChat(messages, opts = {}) {
     const apiKey = getAnthropicApiKey();
     if (!apiKey) throw new Error('Anthropic unavailable: set ANTHROPIC_API_KEY');
+    refuseForeignKey('anthropic', apiKey);
 
     // Prompt caching: ON by default for Anthropic. All 4 of
     // Anthropic's cache_control slots are used when the dialogue is
@@ -3492,10 +3504,11 @@ function makeLocalProvider(cfg: UCLLMConfig): LLMProvider {
 export const GeminiProvider: LLMProvider = {
   name: 'gemini',
   defaultModel: GEMINI_MODEL,
-  available: () => !!getGeminiApiKey(),
+  available: () => ownKeyOnly('gemini', getGeminiApiKey()),
   async *streamChat(messages, opts = {}) {
     const apiKey = getGeminiApiKey();
     if (!apiKey) throw new Error('Gemini unavailable: set GEMINI_API_KEY or GOOGLE_API_KEY');
+    refuseForeignKey('gemini', apiKey);
     // Wave 1 (2026-05-04) — native Gemini API via @google/genai SDK.
     // Replaces the OpenAI-compat tunnel. Unblocks systemInstruction,
     // thinkingConfig (gemini-2.5+), safetySettings, finishReason
@@ -3554,8 +3567,9 @@ function makeGeminiProvider(cfg: UCLLMConfig): LLMProvider {
   return {
     name: 'gemini',
     defaultModel: model,
-    available: () => !!apiKey,
+    available: () => ownKeyOnly('gemini', apiKey),
     async *streamChat(messages, opts = {}) {
+      refuseForeignKey('gemini', apiKey);
       if (!apiKey) {
         throw new Error('Gemini unavailable: set GEMINI_API_KEY / GOOGLE_API_KEY or `llm.apiKey`');
       }
@@ -3698,7 +3712,7 @@ export const PROVIDERS: Record<string, LLMProvider> = {
   glm: {
     name: 'glm',
     get defaultModel() { return configuredZaiProvider().defaultModel; },
-    available: () => zaiCodingPlanAvailable(),
+    available: () => zaiStandsBy(),
     streamChat: (messages, opts = {}) => configuredZaiProvider().streamChat!(messages, opts),
     chat: (messages, opts = {}) => configuredZaiProvider().chat!(messages, opts),
   },
@@ -3809,7 +3823,7 @@ function providerDecisionCandidates(): Array<LLMProvider & { name: ProviderDecis
 /** Exported (OB1) so onboarding and `setup` judge «is there a usable ChatGPT/Codex login» exactly as the runtime does. */
 export function codexOAuthAvailable(): boolean {
   // SIM-RUN-NO-ACCOUNT-ROTATION: sim / fake-LLM runs never probe host Codex mirrors or trigger real account rotation.
-  if (process.env.ELANOUS_LLM_MODE !== 'real' && testFakeLlmFencesInjectedProvider(process.env)) return false;
+  if (!testLiveActive() && process.env.ELANOUS_LLM_MODE !== 'real' && testFakeLlmFencesInjectedProvider(process.env)) return false;
   if (process.env.ELANOUS_REMOTE_CODEX_ACCESS_ONLY === '1' || codexAccountReadStorePath(authStorePath()) !== authStorePath()) {
     try {
       readCodexOwnerMirrorForRun();
@@ -3952,6 +3966,8 @@ export function decideProviderForConfig(
     case 'timelyrouter':
       return { provider, model: selectedModel, auth: apiKey || getTimelyRouterApiKey(baseUrl) ? 'apikey' : 'none' };
     case 'bedrock': return { provider, model: selectedModel, auth: authKindForProvider('bedrock', selectedModel) };
+    // A GLM session answers on the user's own Z.AI key; its models are its own since isModelCompatible names them.
+    case 'glm': return { provider, model: selectedModel, auth: zaiCodingPlanAvailable() ? 'apikey' : 'none' };
     // acp:claude returns above, before this switch (LLM-PROVIDER-ACP-CLAUDE-CONFIG).
   }
   throw new Error(`unknown provider: ${provider as string}`);
@@ -4000,6 +4016,7 @@ function defaultModelForProvider(provider: ConcreteProviderName): string {
     case 'anthropic': return ANTHROPIC_MODEL;
     case 'gemini': return GEMINI_MODEL;
     case 'local': return LOCAL_LLM_MODEL;
+    case 'glm': return glmDefaultModel();
     case 'openrouter': return OPENROUTER_MODEL;
     case 'opengateway': return OPENGATEWAY_MODEL;
     case 'timelyrouter': return process.env.TIMELYROUTER_MODEL?.trim() || '(configure-model)';
@@ -4050,13 +4067,49 @@ export type FallbackCandidateSkipReason =
   | 'not-subscription'
   /** GUARDIAN-BRAIN-ROUTER — the guardian's brain door holds this provider on this host now (not signed in · window closed until
    *  its reset · a recent failure of its class) — the ladder walks past it instead of spending the turn on it. */
-  | 'brain-held';
+  | 'brain-held'
+  /** NO-SILENT-PAID-FALLBACK — the turn began on a subscription and this one costs credits (llm/accounts.yaml fallback_credits). */
+  | 'paid-not-allowed';
 
 export interface FallbackCandidateSkip {
   step: string;
   provider?: string;
   reason: FallbackCandidateSkipReason;
 }
+
+function subscriptionCandidate(step: SubscriptionFallbackStep): { provider: LLMProvider } | { reason: FallbackCandidateSkip['reason'] } {
+  const onPlan = step.provider === 'glm' ? zaiStandsBy() : authKindForProvider(step.provider, step.model) === 'oauth';
+  if (!step.provider.startsWith('acp:') && !onPlan) return { reason: 'not-subscription' };
+  const provider = providerByName(step.provider);
+  if (!provider?.available()) return { reason: 'not-available' };
+  if ((require('./kit/brain-door/llm-hook.js') as typeof import('./kit/brain-door/llm-hook.js')).brainOutHere(step.provider))
+    return { reason: 'brain-held' };
+  return { provider };
+}
+
+// Keep the fake-mode fence on injected providers, fallback chains and non-LLM ports.
+function testUniverseProvider(): LLMProvider {
+  return isolatedBrain(testFakeLlmProvider, step => {
+    const candidate = subscriptionCandidate(step);
+    return 'provider' in candidate ? candidate.provider : undefined;
+  });
+}
+
+/** Does a turn on this provider cost credits here? (GLM without its coding plan is billed per use · an ACP step is a subscription.) */
+function brainPaid(name: string): boolean {
+  if (isAcpRouteName(name) || name === testFakeLlmProvider.name) return false;
+  if (name === 'glm') return !zaiStandsBy();
+  return (require('./kit/resource-facts/paid-provider.js') as typeof import('./kit/resource-facts/paid-provider.js')).paysCredits(name);
+}
+const startsPaying = (from: string, to: string): boolean => !brainPaid(from) && brainPaid(to);
+
+/** The line a person sees at a switch: moving from a subscription to a paid brain says so. */
+function providerSwitchLine(from: string, to: string, why: string): string {
+  return startsPaying(from, to) ? `⚠ 구독 ${from} 실패(${why}) → 유료 ${to} 로 이어감 — 사용한 만큼 돈이 듭니다` : `⚠ 공급자 전환: ${from} → ${to} (${why})`;
+}
+
+/** @internal test seam — the line shown at a provider switch. */
+export const _providerSwitchLineForTest = providerSwitchLine;
 
 function explainFallbackCandidates(
   attemptedProviders: ReadonlySet<string>,
@@ -4077,7 +4130,10 @@ function explainFallbackCandidates(
   //   provider that bills an API key or another subscription. A caller that owns a route list reads `routeAway`.
   // GROK-NATIVE-PRIMARY (CEO 12-03 19:3x): a grok turn is a subscription brain too — its failure moves along the same
   //   subscription-only list, never into llm.fallbackChain / automatic candidates that may bill an API key.
-  const acpRoute = [...attemptedProviders].find(isAcpRouteName) ?? (attemptedProviders.has('grok') ? 'grok' : undefined);
+  // PAID-FALLBACK-SWITCH-IN-POD — the brain the turn BEGAN on decides. A turn that only passed through one of these on its
+  //   way (Codex → agy) keeps its own chain below, where `fallback_credits` says whether credits are the last step.
+  const [begunOn] = attemptedProviders;
+  const acpRoute = begunOn && (isAcpRouteName(begunOn) || begunOn === 'grok') ? begunOn : undefined;
   if (acpRoute) {
     // ACP-FALLBACK-SUBSCRIPTION (대표 12-03 13:2x · matrix row 14): once a turn ran on a subscription brain, it moves only along
     //   uses.yaml `subscription_fallback.order` (codex subscription · claude ACP · agy ACP · grok subscription) — never into
@@ -4088,24 +4144,30 @@ function explainFallbackCandidates(
     for (const step of plan.steps) {
       const at = `route:${step.route}`;
       if (attemptedProviders.has(step.provider)) { skipped.push({ step: at, provider: step.provider, reason: 'already-attempted' }); continue; }
-      // codex / grok count only on a subscription login right now (an API key there is paid metering).
-      // The Z.ai GLM Coding Plan key is a plan (subscription), not metered billing.
-      const onPlan = step.provider === 'glm' ? zaiCodingPlanAvailable() : authKindForProvider(step.provider, step.model) === 'oauth';
-      if (!step.provider.startsWith('acp:') && !onPlan) {
-        skipped.push({ step: at, provider: step.provider, reason: 'not-subscription' });
-        continue;
-      }
-      const provider = providerByName(step.provider);
-      if (!provider || !provider.available()) { skipped.push({ step: at, provider: step.provider, reason: 'not-available' }); continue; }
-      if ((require('./kit/brain-door/llm-hook.js') as typeof import('./kit/brain-door/llm-hook.js')).brainHeldHere(step.provider)) { skipped.push({ step: at, provider: step.provider, reason: 'brain-held' }); continue; }
+      const check = subscriptionCandidate(step);
+      if ('reason' in check) { skipped.push({ step: at, provider: step.provider, reason: check.reason }); continue; }
       candidates.push(step.provider);
     }
     return { candidates, skipped };
   }
   const seen = new Set<string>();
+  const { paidFallbackAllowed } = require('./kit/resource-facts/paid-provider.js') as typeof import('./kit/resource-facts/paid-provider.js');
+  const paid = brainPaid;
+  // A turn that really started on a paid brain was asked to spend; every other one may not start spending by itself.
+  const [first] = attemptedProviders;
+  const mayPay = !!first && paid(first) && PROVIDERS[first]?.available() === true || paidFallbackAllowed();
+  // Other subscriptions come before a paid step (12-22: GLM's 429 went straight to OpenRouter credits, no subscription was asked).
+  if (!(first && paid(first)) && providerNamesFromFallbackChain(chain).some(paid)) for (const step of liveSubscriptionFallback().steps) {
+    if (attemptedProviders.has(step.provider)) continue;
+    const check = subscriptionCandidate(step);
+    if ('reason' in check) { skipped.push({ step: `route:${step.route}`, provider: step.provider, reason: check.reason }); continue; }
+    seen.add(step.provider);
+    candidates.push(step.provider);
+  }
   const consider = (step: string, provider: LLMProvider) => {
     if (attemptedProviders.has(provider.name)) skipped.push({ step, provider: provider.name, reason: 'already-attempted' });
     else if (!provider.available()) skipped.push({ step, provider: provider.name, reason: 'not-available' });
+    else if (!mayPay && paid(provider.name)) skipped.push({ step, provider: provider.name, reason: 'paid-not-allowed' });
     else if ((require('./kit/brain-door/llm-hook.js') as typeof import('./kit/brain-door/llm-hook.js')).brainHeldHere(provider.name)) skipped.push({ step, provider: provider.name, reason: 'brain-held' });
     else candidates.push(provider.name);
   };
@@ -4167,6 +4229,12 @@ function explainAndLogFallbackCandidates(
   chain?: readonly string[],
 ): string[] {
   return explainAndLogFallbackCandidatesDetails(attemptedProviders, opts, context, chain).candidates;
+}
+
+/** The line a person reads when only paid brains were left. */
+function paidStopReason(skipped: readonly FallbackCandidateSkip[]): string | undefined {
+  const names = [...new Set(skipped.filter(s => s.reason === 'paid-not-allowed').map(s => s.provider))];
+  return names.length ? `구독을 쓸 수 없어 기다립니다 — 유료 두뇌(${names.join(', ')})로는 자동으로 넘어가지 않습니다. 쓰려면 /model 로 직접 고르세요` : undefined;
 }
 
 function podNoUsableProviderReason(
@@ -4257,7 +4325,7 @@ export function openrouterSameProviderFallbackModel(currentModel: string, config
 
 function finalizeStreamingProviderModel(provider: LLMProvider, model: string): { provider: LLMProvider; model: string } {
   // A pinned model reference cannot reroute a fake turn to an ACP subprocess.
-  if (provider === testFakeLlmProvider) return { provider, model: provider.defaultModel };
+  if (provider === testFakeLlmProvider || isTestLiveProvider(provider)) return { provider, model: provider.defaultModel };
   // ACP-PARITY-MODEL-REFS — an `agy:`/`claude:` ref is a route: whatever provider a caller pinned, the ref's
   // subscription CLI answers (never an HTTP provider sent a model name it cannot serve, never a paid fallback).
   const acp = acpLlmProviderForModel(model);
@@ -4303,7 +4371,7 @@ function activeGlmProviderForModel(model: string): LLMProvider | undefined {
  * available provider (preferring DEFAULT_PROVIDER env var if set).
  */
 export function getProvider(model?: string): LLMProvider {
-  if (testFakeLlmDefaultSelected()) return testFakeLlmProvider;
+  if (testFakeLlmDefaultSelected()) return testUniverseProvider();
   if (model) {
     // ACP-NATIVE-LLM — `agy:<model>` / `claude:<model>` run the vendor's ACP CLI under the user's own login.
     const acp = acpLlmProviderForModel(model);
@@ -4723,7 +4791,7 @@ function logLlmProviderSelection(provider: LLMProvider): void {
   const source = provider.name === 'test-fake-llm' ? 'fake'
     : provider.name.startsWith('sim-llm:') ? provider.name.endsWith(':fake') ? 'fake'
       : provider.name.endsWith(':replay') ? 'replay' : provider.name.endsWith(':real') ? 'real' : 'auto' : 'real';
-  const reason = process.env.ELANOUS_LLM_MODE
+  const reason = isTestLiveProvider(provider) ? 'test universe subscription opt-in' : process.env.ELANOUS_LLM_MODE
     ? `explicit --${process.env.ELANOUS_LLM_MODE}-llm override`
     : source === 'fake' && process.env.NODE_ENV === 'test'
       ? 'test-execution default'
@@ -4841,7 +4909,7 @@ async function streamLLMCore(
   // Explicit fake/sim selection fences every injection path, including the
   // session-turn pin. A plain test default still yields to an injected provider.
   let activeProvider = fakeDefault
-    ? testFakeLlmProvider
+    ? testUniverseProvider()
     : opts.provider ?? opts.initialProvider ?? await resolveDefaultProviderAsync(opts.model);
   const totalMs = totalStreamTimeoutMs(opts, opts.model ?? activeProvider.defaultModel);
   const totalDeadlineAt = started + totalMs;
@@ -4972,6 +5040,7 @@ async function streamLLMCore(
         debug.log('llm.router', 'overload-failover', {
           blockedProvider: activeProvider.name,
           fallbackProvider: switched.name,
+          paid: startsPaying(activeProvider.name, switched.name),
           streak: err.streak,
           status: err.status,
           kind: err.kind,
@@ -5012,6 +5081,7 @@ async function streamLLMCore(
       debug.log('llm.router', 'provider-fallback', {
         blockedProvider: activeProvider.name,
         fallbackProvider: fallback.name,
+        paid: startsPaying(activeProvider.name, fallback.name),
         reason,
         category: verdict.category,
         tools: opts.tools?.map((tool) => tool.name) ?? [],
@@ -5036,7 +5106,7 @@ async function streamLLMCore(
       throw err;
     }
     const terminal = terminalFallbackVerdict(verdict, blockedProviders,
-      noUsableProviderReason ?? 'fallback candidates exhausted');
+      noUsableProviderReason ?? paidStopReason(fallbackPlan.skipped) ?? 'fallback candidates exhausted');
     const screenError = formatProviderFallbackOutput(terminal);
     const finalText = full.length > 0 ? `${full}\n\n${screenError}` : screenError;
     const finalDelta = finalText.slice(full.length);
@@ -5106,7 +5176,7 @@ function summarizeRoles(messages: LLMMessage[]): Record<string, number> {
  *  Exported so skill-runner and other non-streamLLM callers can share
  *  the same precedence logic. */
 export function resolveDefaultProvider(model?: string): LLMProvider {
-  if (testFakeLlmDefaultSelected()) return testFakeLlmProvider;
+  if (testFakeLlmDefaultSelected()) return testUniverseProvider();
   // ACP-NATIVE-LLM — an explicit `agy:`/`claude:` model ref is a route, not a hint the configured provider may drop.
   const acp = acpLlmProviderForModel(model);
   if (acp) return acp;
@@ -5149,7 +5219,7 @@ export function resolveDefaultProvider(model?: string): LLMProvider {
 
 /** Async default resolver for requests that can use keys saved by setup service-keys. */
 export async function resolveDefaultProviderAsync(model?: string): Promise<LLMProvider> {
-  if (testFakeLlmDefaultSelected()) return testFakeLlmProvider;
+  if (testFakeLlmDefaultSelected()) return testUniverseProvider();
   const acp = acpLlmProviderForModel(model);
   if (acp) return acp;
   try {
@@ -5190,6 +5260,8 @@ export async function resolveDefaultProviderAsync(model?: string): Promise<LLMPr
 
 /** Handlers + result for `streamLLMWithTools`. */
 export interface StreamWithToolsHandlers {
+  /** Capability refusal before tool-name repair or dispatch; a normal tool result, not a failed turn. */
+  refuseToolCall?: (name: string) => string | undefined;
   /** Streaming text delta — invoked for every text chunk across all turns. */
   onText(delta: string, fullAcrossTurns: string): void;
   /** Transient user-visible status emitted by stream recovery (not model text). */
@@ -5273,7 +5345,9 @@ export interface StreamWithToolsHandlers {
    * `{ role:'assistant', content: fullText }` so callers can treat tool
    * and non-tool paths uniformly.
    */
-  onTurnComplete?(newMessages: LLMMessage[]): void;
+  onTurnComplete?(newMessages: LLMMessage[], history?: LLMMessage[]): void;
+  /** Canonical checkpoint after compaction/tool rounds, including before a later abort. */
+  onHistoryChanged?(history: LLMMessage[]): void;
   /** Phase F5: fires BEFORE a parallel Agent batch begins dispatching.
    *  The loop detects this condition automatically (≥2 Agent calls in
    *  a single turn's pendingCalls) and switches to Promise.all so the
@@ -8561,7 +8635,7 @@ export async function streamLLMWithTools(
   const forcedFake = testFakeLlmFencesInjectedProvider();
   const fakeDefault = testFakeLlmDefaultSelected()
     && (!(opts.provider ?? opts.initialProvider) || forcedFake);
-  const provider = fakeDefault ? testFakeLlmProvider : opts.provider ?? opts.initialProvider ?? await resolveDefaultProviderAsync(opts.model);
+  const provider = fakeDefault ? testUniverseProvider() : opts.provider ?? opts.initialProvider ?? await resolveDefaultProviderAsync(opts.model);
   const initial = finalizeStreamingProviderModel(provider, opts.model ?? provider.defaultModel);
   let activeProvider = initial.provider;
   let activeModel = initial.model;
@@ -8696,6 +8770,8 @@ export async function streamLLMWithTools(
   // across chat turns (the structural fix for "model starts search from
   // scratch on the follow-up question").
   const initialHistoryLen = history.length;
+  const snapshotHistory = () => history.filter(m => !(toolDiscipline !== null
+    && m.role === 'system' && m.content === toolDiscipline));
   // PLAN §4.1 (PR #762) — TurnUri identity for this stream. Honoured
   // if caller already minted one (e.g. dashboard wiring shared across
   // surfaces); otherwise we mint here so checkpoints have a stable
@@ -8847,7 +8923,7 @@ export async function streamLLMWithTools(
         ...(turnCodexTextPhase ? { phase: turnCodexTextPhase } : {}),
       });
     }
-    handlers.onTurnComplete?.(history.slice(initialHistoryLen));
+    handlers.onTurnComplete?.(history.slice(initialHistoryLen), snapshotHistory());
   };
   let fullText = '';
   let priorRoundHadToolCalls = false;
@@ -9135,7 +9211,7 @@ export async function streamLLMWithTools(
 
     // ELN-COMPACT-EVERY-TURN ② — before any compaction: at half the window, results older than the last 3 rounds
     // become frozen one-line placeholders (same bytes every later request · committed only when it reclaims enough).
-    if (turn > 0) {
+    if (turn > 0 && !opts.contextStrategy) {
       try {
         const { pruneOldToolResults } = require('./agent-substrate/tool-result-prune.js') as typeof import('./agent-substrate/tool-result-prune.js');
         const { resolveAutoCompactWindow } = require('./compact/auto.js') as typeof import('./compact/auto.js');
@@ -9173,7 +9249,7 @@ export async function streamLLMWithTools(
       try {
         const { getUserConfig } = require('./user-config.js') as typeof import('./user-config.js');
         const acCfg = getUserConfig().chat?.autoCompact;
-        if (acCfg?.enabled) {
+        if (acCfg?.enabled || opts.contextStrategy) {
           // ★ 조각1 breaker — 압축이 이미 무력 판정(open)이면 압축 워크 자체 스킵(폭주 차단·자기수복). 관측만.
           if (compactBreaker.state.open && compactOpenedAtTokens !== undefined
             && shouldRearmCompaction(compactOpenedAtTokens, estimateMessagesTokens(history))) {
@@ -9207,6 +9283,7 @@ export async function streamLLMWithTools(
             previousRequestEstimatedTokens = undefined;
             if (outcome.fired && outcome.reduced) {
               history.splice(0, history.length, ...outcome.messages);
+              handlers.onHistoryChanged?.(snapshotHistory());
               // ★ 관측(2026-07-21) — beforeTokens/afterTokens 포함(reduced 는 개수 아닌 **토큰** 감소로 판정).
               //   다음 compact-breaker 폭발 시 실제 크기 추이를 조회 가능하게(진단 seam).
               const compactData = { turn, beforeLen, afterLen: history.length, beforeTokens: outcome.beforeTokens, afterTokens: outcome.afterTokens, escalated: outcome.escalated, ratio: outcome.ratio, usedTokens: outcome.usedTokens };
@@ -9426,6 +9503,7 @@ export async function streamLLMWithTools(
             onCompacted: async (compactedProviderMessages: LLMMessage[]) => {
               const compactedHistory = mapProviderToolNamesInMessages(compactedProviderMessages, nameMap.toOriginalName);
               history.splice(0, history.length, ...compactedHistory);
+              handlers.onHistoryChanged?.(snapshotHistory());
               await requestSizeGuard.onCompacted?.(compactedHistory);
             },
           } : undefined;
@@ -9598,11 +9676,12 @@ export async function streamLLMWithTools(
                   turn,
                   blockedProvider: activeProvider.name,
                   fallbackProvider: switched.name,
+                  paid: startsPaying(activeProvider.name, switched.name),
                   reason: `no-progress after ${Math.max(1, Math.round(err.quietMs / 60_000))} min with pending calls`,
                   category: 'stream-stall',
                   tools: activeTools.map((tool) => tool.name),
                 }, { level: 'warn' });
-                try { handlers.onStatus?.(`⚠ 공급자 전환: ${activeProvider.name} → ${switched.name} (stream-stall)`); } catch { /* status is fail-soft */ }
+                try { handlers.onStatus?.(providerSwitchLine(activeProvider.name, switched.name, 'stream-stall')); } catch { /* status is fail-soft */ }
                 const finalized = finalizeStreamingProviderModel(switched, switched.defaultModel);
                 activeProvider = finalized.provider;
                 activeModel = finalized.model;
@@ -9661,11 +9740,12 @@ export async function streamLLMWithTools(
                   turn,
                   blockedProvider: activeProvider.name,
                   fallbackProvider: switched2.name,
+                  paid: startsPaying(activeProvider.name, switched2.name),
                   reason: `stream idle timeout after ${streamIdleTimeoutMs}ms with pending calls`,
                   category: 'stream-stall',
                   tools: activeTools.map((tool) => tool.name),
                 }, { level: 'warn' });
-                try { handlers.onStatus?.(`⚠ 공급자 전환: ${activeProvider.name} → ${switched2.name} (stream-stall)`); } catch { /* status is fail-soft */ }
+                try { handlers.onStatus?.(providerSwitchLine(activeProvider.name, switched2.name, 'stream-stall')); } catch { /* status is fail-soft */ }
                 const finalized2 = finalizeStreamingProviderModel(switched2, switched2.defaultModel);
                 activeProvider = finalized2.provider;
                 activeModel = finalized2.model;
@@ -9709,11 +9789,12 @@ export async function streamLLMWithTools(
               turn,
               blockedProvider: activeProvider.name,
               fallbackProvider: switched.name,
+              paid: startsPaying(activeProvider.name, switched.name),
               streak: err.streak,
               status: err.status,
               kind: err.kind,
             }, { level: 'warn' });
-            handlers.onStatus?.(`⚠ 공급자 전환: ${activeProvider.name} → ${switched.name} (${err.kind ?? err.name ?? 'unknown'})`);
+            handlers.onStatus?.(providerSwitchLine(activeProvider.name, switched.name, err.kind ?? err.name ?? 'unknown'));
             const finalized = finalizeStreamingProviderModel(switched, switched.defaultModel);
             activeProvider = finalized.provider;
             activeModel = finalized.model;
@@ -9803,7 +9884,7 @@ export async function streamLLMWithTools(
             verdict,
             blockedProviders,
             podNoUsableProviderReason(verdict.action === 'exhaust' ? 'exhaust' : 'stop', fallbackPlan.skipped)
-              ?? (verdict.action === 'stop' ? verdict.reason : 'fallback candidates exhausted'),
+              ?? (verdict.action === 'stop' ? verdict.reason : paidStopReason(fallbackPlan.skipped) ?? 'fallback candidates exhausted'),
           );
           debug.log('llm.router', terminal.action === 'exhaust' ? 'provider-fallback-exhausted' : 'provider-fallback-stop', {
             blockedProviders,
@@ -9833,12 +9914,13 @@ export async function streamLLMWithTools(
           turn,
           blockedProvider: activeProvider.name,
           fallbackProvider: fallback.name,
+          paid: startsPaying(activeProvider.name, fallback.name),
           reason: sanitizeProviderFailureReason(err instanceof Error ? err.message : String(err)),
           category: verdict.category,
           tools: activeTools.map((tool) => tool.name),
           ...(opts.model ? { modelOverrideDropped: opts.model } : {}),
         }, { level: 'warn' });
-        handlers.onStatus?.(`⚠ 공급자 전환: ${activeProvider.name} → ${fallback.name} (${verdict.category})`);
+        handlers.onStatus?.(providerSwitchLine(activeProvider.name, fallback.name, verdict.category));
         const finalized = finalizeStreamingProviderModel(fallback, fallback.defaultModel);
         activeProvider = finalized.provider;
         activeModel = finalized.model;
@@ -11081,6 +11163,8 @@ export async function streamLLMWithTools(
       const dispatchOne = async (
         call: typeof pendingCalls[number],
       ): Promise<DispatchedResult> => {
+        const refusal = handlers.refuseToolCall?.(call.name);
+        if (refusal !== undefined) return { result: refusal, isError: false, phaseRejected: false };
         if (phaseRejectionMessage !== null && phaseRejectedCallIds.has(call.id)) {
           return { result: phaseRejectionMessage, isError: false, phaseRejected: true };
         }
@@ -12181,6 +12265,7 @@ export async function streamLLMWithTools(
     }
 
     history.push({ role: 'user', content: resultBlocks });
+    handlers.onHistoryChanged?.(snapshotHistory());
     if (postToolResultUserNote) {
       // Appended after the tool_result user turn so the wire order is
       // assistant(tool_use) → user(tool_result) → user(intervention).
@@ -12637,11 +12722,14 @@ function makeOpenAICompatProvider(
     ? resolveFreshGrokCredential({ model: cfg.model || defaultModel })
     : null;
   const grokSub = grokSubscription?.kind === 'subscription' ? grokSubscription : null;
+  // A custom gateway may accept any key. The brand's own endpoint never receives another company's.
+  const foreignIssuer = resolvedUrl === defaultUrl ? foreignKeyIssuer(name, apiKey) : undefined;
   return {
     name,
     defaultModel: model,
-    available: () => !!apiKey || grokSub !== null,
+    available: () => (!!apiKey && !foreignIssuer) || grokSub !== null,
     async *streamChat(messages, opts = {}) {
+      if (foreignIssuer && !grokSub) throw new Error(`${name} request refused before sending: the configured key belongs to ${foreignIssuer}`);
       if (!apiKey && !grokSub) {
         throw new Error(`${name} unavailable: configure apiKey via \`elanous setup\``);
       }
@@ -13453,9 +13541,10 @@ function makeAnthropicProvider(cfg: UCLLMConfig): LLMProvider {
   return {
     name: 'anthropic',
     defaultModel: model,
-    available: () => !!apiKey,
+    available: () => ownKeyOnly('anthropic', apiKey),
     async *streamChat(messages, opts = {}) {
       if (!apiKey) throw new Error('Anthropic unavailable: configure apiKey via `elanous setup`');
+      refuseForeignKey('anthropic', apiKey);
       // Mirror AnthropicProvider — prompt caching ON, all 4 slots.
       const { getDefaultCacheTTL } = await import('./config.js');
       const cache = opts.promptCache !== false;
@@ -13597,6 +13686,8 @@ export function isModelCompatible(providerName: string, model: string | undefine
   // OPENROUTER-CLAUDE(11-17) — `anthropic/claude-…`·`openai/gpt-…` 는 OpenRouter 원어 id 다. 접두가 다른 계열을
   //   가리켜도 openrouter 가 명시됐으면 그대로 OpenRouter 로 보낸다(종전: anthropic 직결 재경로 → 401 · 1초 빈 done).
   if (providerName === 'openrouter' && isOpenRouterNativeModelId(model)) return true;
+  // The registry files the open GLM weights under `local`; the subscription serves the same names.
+  if (providerName === 'glm' && /^glm-/i.test(model)) return true;
   const implied = inferProviderFromModel(model);
   if (implied === null) return true;  // unknown prefix — let provider handle
   // openai-codex and openai accept each other's model families (gpt-*, codex-*).
@@ -13676,7 +13767,7 @@ export function getProviderForConfig(
   userConfig: UserConfig,
   model?: string,
 ): LLMProvider {
-  if (process.env.ELANOUS_LLM_MODE === 'fake') return testFakeLlmProvider;
+  if (process.env.ELANOUS_LLM_MODE === 'fake') return testUniverseProvider();
   const { provider } = userConfig.llm;
   // A named config provider is the caller's contract. The test default fake
   // covers only an unset provider (and the 'auto' no-candidate path below).
@@ -13769,6 +13860,8 @@ export function getProviderForConfig(
     }, { level: 'info' });
     foreignKeyDropped = keyMismatch;
   }
+  // PROVIDER-KEY-MISMATCH — a caller may have switched `provider` itself (`{ ...cfg.llm, provider }`), so the config looks same-family.
+  if (!userConfig.llm.baseUrl && foreignKeyIssuer(resolvedProviderName, userConfig.llm.apiKey)) foreignKeyDropped = true;
   const llm = { ...userConfig.llm, provider: resolvedProviderName, model: decision.model };
   // OPENROUTER-CLAUDE(11-17) — 다른 계열로 바뀌었는데 config 키가 원래 공급자 것이면 «가져가지 않는다».
   //   🩸 종전엔 OpenRouter 키가 그대로 api.anthropic.com 에 실렸다(401 invalid x-api-key · 키가 다른 회사로 나감).
@@ -13836,7 +13929,7 @@ export async function getProviderForConfigAsync(
   env: NodeJS.ProcessEnv = process.env,
   onSecretStoreCredential?: () => void,
 ): Promise<LLMProvider> {
-  if (testFakeLlmDefaultSelected()) return testFakeLlmProvider;
+  if (testFakeLlmDefaultSelected()) return testUniverseProvider();
   // ACP-LLM-PR3-TUI-ROUTE — the REPL turn (session/chat.ts runTurn) resolves here; an ACP ref is a route.
   const acp = acpLlmProviderForModel(model || userConfig.llm.model);
   if (acp) return acp;

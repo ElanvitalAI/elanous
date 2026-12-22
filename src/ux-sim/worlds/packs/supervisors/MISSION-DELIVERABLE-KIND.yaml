@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: MISSION-DELIVERABLE-KIND
+    module: src/ux-sim/sim-world/supervisors/MISSION-DELIVERABLE-KIND.ts

@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/BROWSER-LADDER-FETCH": {
+      "expect": "green",
+      "reason": "Production task entry selects the pinned rung and reason; skipped effects remain uncalled.",
+      "greenSince": "2026-12-21"
+    },
+    "supervisors/BROWSER-LADDER-RECIPE": {
+      "expect": "green",
+      "reason": "Production task entry selects the pinned rung and reason; skipped effects remain uncalled.",
+      "greenSince": "2026-12-21"
+    },
+    "supervisors/BROWSER-LADDER-SELFHEAL": {
+      "expect": "green",
+      "reason": "Production task entry selects the pinned rung and reason; skipped effects remain uncalled.",
+      "greenSince": "2026-12-21"
+    },
+    "supervisors/BROWSER-LADDER-AGENT": {
+      "expect": "green",
+      "reason": "Production task entry selects the pinned rung and reason; skipped effects remain uncalled.",
+      "greenSince": "2026-12-21"
+    },
+    "supervisors/GOAL-BROWSER-ESCALATION-LADDER-PROOF": {
+      "expect": "green",
+      "reason": "Production task entry selects the pinned rung and reason; skipped effects remain uncalled.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

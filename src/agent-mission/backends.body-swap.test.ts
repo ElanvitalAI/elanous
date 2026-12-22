@@ -39,7 +39,7 @@ test('exhausted startup candidates preserve the final reason and request human h
   try {
     const store = createMissionOutStore(root);
     const record = store.create({ agent: 'agy', prompt: 'work', cwd: root, outputPath: join(root, 'out.tmp'), targetOutputPath: join(root, 'out.md') });
-    await runMissionOutWorker(root, record.missionId, async attempt => ({ code: 1, stderr: `${attempt.agent} unavailable`, turns: 0 }));
+    await runMissionOutWorker(root, record.missionId, async attempt => ({ code: 1, stderr: `${attempt.agent} unavailable`, turns: 0 }), { bodyOrder: first => [first, 'codex', 'claude'] });
     const result = store.read(record.missionId)!;
     expect(result.status).toBe('failed');
     expect(result.error).toContain(`${result.tried!.at(-1)!.body} unavailable`);

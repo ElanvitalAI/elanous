@@ -157,6 +157,7 @@ export function createBody(env: BodyEnv, deps: SilenceDeps = liveDeps(env.stateR
   let skipsRecipient = (_to: string): boolean => false;
   let mails = new Map<number, OverdueMail & { reader: boolean | null; answer: LedgerAnswer | null }>();
   let notices = new Map<number, OpenNotice>();
+  let mainAlert: { key: string; to: string; body: string } | null = null;
   const answerOf = (m: OverdueMail): LedgerAnswer | null => {
     if (!m.cells?.length || !deps.ledgerAnswer) return null;
     try { return deps.ledgerAnswer(m); } catch { return null; }
@@ -189,7 +190,9 @@ export function createBody(env: BodyEnv, deps: SilenceDeps = liveDeps(env.stateR
     let releasePhase: ReleasePhaseSilence | null = null;
     try { releasePhase = deps.releasePhase ? deps.releasePhase(ctx.now) : null; } catch { releasePhase = null; }
     let mainRed: MainRedSilence | null = null;
+    mainAlert = null;
     try { mainRed = deps.mainRed ? deps.mainRed(ctx.now) : null; } catch { mainRed = null; }
+    if (mainRed?.silent && mainRed.alert) mainAlert = { ...mainRed.alert, body: mainRed.summary };
     if (all === null) { mails = new Map(); notices = new Map(); return { kpi: null, subjects: [], facts: ['우편 원장 읽기 실패 → 모름'], ...(warning ? { summary: warning } : {}) }; }
     let noticeRows: OpenNotice[] | null = [];
     try { noticeRows = deps.notices ? deps.notices(ctx.now, pn('sla_min')) : []; } catch { noticeRows = null; }
@@ -265,8 +268,13 @@ export function createBody(env: BodyEnv, deps: SilenceDeps = liveDeps(env.stateR
       describe: 'Refresh stale main evidence through the shared verifier',
       cooldownMin: () => 0,
       async run() {
+        // Tell first: the check itself can hang on the same busy hosts.
+        let told = false;
+        try { told = mainAlert !== null && deps.post(mainAlert.key, mainAlert.to, mainAlert.body, 'request') !== null; }
+        catch (error) { console.error('Main verification alert failed', error); }
+        const to = mainAlert?.to;
         await deps.refreshMain!();
-        return { ok: true, line: 'Requested main verification' };
+        return { ok: true, line: `Requested main verification${told ? ` and told ${to}` : ''}` };
       },
     },
     'succession-cards': {

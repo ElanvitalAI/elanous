@@ -1,0 +1,9 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-BROWSER-WIN-PARITY-SWEEP-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-BROWSER-WIN-PARITY-SWEEP-PROOF.ts
+  - id: GOAL-BROWSER-WIN-PARITY-SWEEP-HOST-LOSS
+    module: src/ux-sim/sim-world/supervisors/GOAL-BROWSER-WIN-PARITY-SWEEP-PROOF.ts
+  - id: GOAL-BROWSER-WIN-PARITY-SWEEP-MISSING-SUCCESS
+    module: src/ux-sim/sim-world/supervisors/GOAL-BROWSER-WIN-PARITY-SWEEP-PROOF.ts

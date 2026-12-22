@@ -50,7 +50,7 @@ describe('runs tree', () => {
     let output = '';
     registerRunsTreeCommands(program, {
       readRows: () => [row('begin', { fp: 'fp_parent', runId: 'run-123', entrance: 'ta', host: 'mbp' }, 1)],
-      kubectl: (nextArgs) => { args = nextArgs; return { status: 0, stdout: JSON.stringify({ items: [{ metadata: { name: 'ta-child', namespace: 'harness', labels: { 'elanous.ai/parent': 'run-123', 'elanous.ai/launch-host': 'msb1' }, annotations: { 'elanous.ai/fp': 'fp_child', 'elanous.ai/run': 'child-run', 'elanous.ai/parent': 'run-123' } }, spec: { nodeName: 'worker-1' }, status: { phase: 'Running' } }] }), stderr: '' }; },
+      kubectl: (nextArgs: readonly string[]) => { args = nextArgs; return { status: 0, stdout: JSON.stringify({ items: [{ metadata: { name: 'ta-child', namespace: 'harness', labels: { 'elanous.ai/parent': 'run-123', 'elanous.ai/launch-host': 'msb1' }, annotations: { 'elanous.ai/fp': 'fp_child', 'elanous.ai/run': 'child-run', 'elanous.ai/parent': 'run-123' } }, spec: { nodeName: 'worker-1' }, status: { phase: 'Running' } }] }), stderr: '' }; },
       out: (text) => { output = text; },
     });
     await program.parseAsync(['runs', 'tree', 'fp_parent', '--host', 'msb1', '--json'], { from: 'user' });

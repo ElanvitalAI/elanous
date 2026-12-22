@@ -198,43 +198,56 @@ exit 0
 // TSC-FOCUSED-MAIN-BASELINE (MAIN-RED-NO-STALL · 대표 12-21): the fast focused step judges «new vs main» only. 11:00Z #49168·#49250 parked
 // «Infrastructure retry exhausted» on the RED main's own failing test. Scenes: main shares the failure → passes on to the next step;
 // a failure main lacks → failed; main unreadable → failed (never a guessed pass).
-for (const scene of ['shared', 'new', 'main-unmeasured'] as const) {
+// Real git, real bun, the script's own choice of tests and the real comparer: only the install, the build and the type check are stand-ins.
+for (const scene of ['shared', 'recap', 'new', 'same-name', 'main-unmeasured', 'main-cut', 'head-cut'] as const) {
   test(`fast focused failure vs main: ${scene}`, () => {
     const home = mkdtempSync(join(tmpdir(), 'land-focused-base-'));
     try {
       const repo = join(home, 'source/elanous-ready');
-      mkdirSync(join(repo, 'test'), { recursive: true });
-      writeFileSync(join(repo, 'bun.lock'), '{}\n');
-      writeFileSync(join(repo, 'test/a.test.ts'), 'export {};\n');
+      const put = (file: string, text: string) => { mkdirSync(join(repo, file, '..'), { recursive: true }); writeFileSync(join(repo, file), text); };
       const git = (...args: string[]) => {
         const r = spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8' });
         if (r.status !== 0) throw new Error(r.stderr);
         return r.stdout.trim();
       };
+      const commit = () => { git('add', '.'); git('commit', '-qm', 'fixture'); return git('rev-parse', 'HEAD'); };
+      const HEAD = "import { expect, test } from 'bun:test';\n", bad = (name: string) => `test('${name}', () => expect(1).toBe(2));\n`;
+      const leaves = "test('leaves', () => { console.log('Ran 2 tests across 2 files. [1ms]'); process.exit(1); });\n"; // the run is cut, its summary faked
+      const many = Array.from({ length: 30 }, (_, i) => `test('ok ${i}', () => {});\n`).join('');
+      put('bun.lock', '{}\n');
+      put('src/kit/smart-merge/repair-lane.ts', "export const focusedTests = (_: string, files: string[]) => files.filter(f => f.endsWith('.test.ts')).sort();\n");
+      put('test/a.test.ts', HEAD + (scene === 'main-unmeasured' ? "process.kill(process.pid, 'SIGKILL');\n" : bad('shared')));
+      put('test/b.test.ts', HEAD + (scene === 'main-cut' ? leaves : "test('fine', () => {});\n"));
       git('init', '-q'); git('config', 'user.name', 'test'); git('config', 'user.email', 'test@example.invalid');
-      git('add', '.'); git('commit', '-qm', 'fixture');
-      const commit = git('rev-parse', 'HEAD');
+      const main = commit();
+      put('test/a.test.ts', HEAD + bad('shared') + (scene === 'new' ? bad('brand new') : '') + '// changed\n');
+      put('test/b.test.ts', HEAD + "test('fine', () => {});\n" + (({ 'same-name': bad('shared'), recap: many, 'head-cut': leaves } as Record<string, string>)[scene] ?? '') + '// changed\n');
+      const head = commit();
       mkdirSync(join(home, '.bun/bin'), { recursive: true });
       writeFileSync(join(home, '.bun/bin/node'), '#!/bin/bash\nexit 0\n', { mode: 0o755 });
-      const head = scene === 'new' ? "printf '(fail) shared [1.00ms]\\n(fail) brand new [1.00ms]\\n'" : "printf '(fail) shared [1.00ms]\\n'";
-      const main = scene === 'main-unmeasured' ? 'echo killed' : "printf 'test/a.test.ts:\\n(fail) shared [3.00ms]\\n\\n 1 fail\\nRan 2 tests across 1 file.\\n'";
       writeFileSync(join(home, '.bun/bin/bun'), `#!/bin/bash
-if [[ "$1" = install ]]; then mkdir -p node_modules/typescript; echo '{}' > node_modules/typescript/package.json; exit 0; fi
-if [[ "$1" = -e ]]; then printf 'test/a.test.ts' > "$FOCUSED_LIST"; ${head}; exit 1; fi
-if [[ "$1" = build ]]; then exit 0; fi
-if [[ "$1" = scripts/land/tsc-radius.ts ]]; then echo 'TSC_PREFLIGHT result=passed radius=fixture'; exit 0; fi
-if [[ "$1" = test && "$PWD" = *-focused ]]; then ${main}; exit 1; fi
-exit 0
+unset CLAUDECODE AGENT REPL_ID
+case "$1" in
+install) mkdir -p node_modules/typescript; echo '{}' > node_modules/typescript/package.json;;
+build) ;;
+scripts/land/compare-failures.ts) shift; exec '${process.execPath}' '${resolve('scripts/land/compare-failures.ts')}' "$@";;
+scripts/land/tsc-radius.ts) echo 'TSC_PREFLIGHT result=passed radius=fixture';;
+test) [ "$2" = scripts/ratchets/always-ratchets.test.ts ] || exec '${process.execPath}' "$@";;
+*) exec '${process.execPath}' "$@";;
+esac
 `, { mode: 0o755 });
-      const r = spawnSync('bash', [resolve('scripts/land/tsc-remote.sh'), '1', commit, commit, '-', 'fast'], {
+      const r = spawnSync('bash', [resolve('scripts/land/tsc-remote.sh'), '1', head, main, '-', 'fast'], {
         env: { ...process.env, HOME: home, ELN_LAND_SRC_DIRS: dirs }, encoding: 'utf8', timeout: 20000,
       });
-      if (scene === 'shared') {
+      if (scene === 'shared' || scene === 'recap') {
         expect({ status: r.status, stdout: r.stdout }).toEqual({ status: 0, stdout: expect.stringContaining('TSC_PREFLIGHT result=passed fast=complete') });
         expect(r.stdout).toContain('TSC_NOTE focused preexisting-only: 1 failure(s) also on main');
       } else {
         expect({ status: r.status, stdout: r.stdout }).toEqual({ status: 1, stdout: expect.stringContaining('TSC_PREFLIGHT result=failed reason=focused') });
-        if (scene === 'new') expect(r.stdout).toContain('TSC_ERR FOCUSED_NEW (fail) brand new');
+        if (scene === 'new') expect(r.stdout).toContain('TSC_ERR FOCUSED_NEW test/a.test.ts > brand new');
+        if (scene === 'same-name') expect(r.stdout).toContain('TSC_ERR FOCUSED_NEW test/b.test.ts > shared');
+        if (scene === 'main-cut') expect(r.stdout).toContain('TSC_ERR FOCUSED_UNKNOWN test/a.test.ts > shared');
+        if (scene === 'head-cut') expect(r.stdout).toContain('TSC_ERR FOCUSED_UNKNOWN the run did not reach its end');
       }
     } finally { rmSync(home, { recursive: true, force: true }); }
   });

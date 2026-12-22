@@ -34,13 +34,13 @@ test('BROWSER-ORIGIN-REBIND-BEFORE-FILL · protected desktop login across naviga
     const { pane, views, logs } = rig({ home });
     const store = fileProfileStore(config, parseProfilesPolicy());
     const bind = (identity: string) => store.write({ profiles: { [host]: {
-      name: host, owner: host, partition: policy.pane.partition, aside: { profile: host, account: identity },
+      name: host, owner: host, partition: pane['partitionForSpace']('agent'), aside: { profile: host, account: identity },
       createdAt: new Date().toISOString(), sites: {},
     } } });
     const opened = pane.bridgeStep('open', { url });
     const wc = views[1]!;
     wc.wall.passwordFields = 1;
-    const session = pane['electron'].session.fromPartition(policy.pane.partition);
+    const session = pane['electron'].session.fromPartition(pane['partitionForSpace']('agent'));
     Object.assign(wc, { session });
     pane['electron'].session.fromPartition = () => session;
     const outputs: unknown[] = [await opened];

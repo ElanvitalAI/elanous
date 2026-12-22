@@ -130,6 +130,7 @@ describe('OP-CONTEXT-BUS-MERGE', () => {
       if (r.kind === 'posted') lastOpId = r.entry.id;
     }
     busAck(rollRoot, lastOpId, 'OP', { space: 'OP', now: T0 - ONE_MIN_MS });
+    busAck(rollRoot, lastOpId, 'DIRECTOR', { space: 'OP', now: T0 - ONE_MIN_MS });
     busAck(rollRoot, lastOpId, 'CLAUDE-OP', { space: 'OP', now: T0 - ONE_MIN_MS });
     busPost(rollRoot, { type: 'status', from: 'OP', body: 'today op' }, { space: 'OP', now: T0, maxLines: 5 });
 

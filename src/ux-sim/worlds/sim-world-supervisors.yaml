@@ -7,6 +7,8 @@
 schema: 1
 world: supervisors
 scenarios:
+  - id: GOAL-IMMUNE-TRIGGER-STEWARD-DRIFT-HEAL-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-IMMUNE-TRIGGER-STEWARD-DRIFT-HEAL-PROOF.ts
   # REL-LOOP-STABLE (0.4.2 P0) — unmanned release loop (cut -> rehearsal-hard -> preauth-go -> publish -> board-flip -> update-all) + auto surgery + fault recovery
   - { id: SUP-REL-LOOP-STABLE, module: src/ux-sim/sim-world/supervisors/rel-loop-stable.ts }
   - { id: SUP-REL-LOOP-FAULTS, module: src/ux-sim/sim-world/supervisors/rel-loop-stable.ts }
@@ -149,3 +151,37 @@ scenarios:
   - { id: LEASE-PROVIDER-ADAPTER, module: src/ux-sim/sim-world/supervisors/lease-provider-adapter.ts }
   - { id: LEASE-PROVIDER-ADAPTER-2, module: src/ux-sim/sim-world/supervisors/lease-provider-adapter.ts }
   - { id: LEASE-PROVIDER-ADAPTER-3, module: src/ux-sim/sim-world/supervisors/lease-provider-adapter.ts }
+  - { id: IMMUNE-RECOVERY-TRIAGE-ROUTE-V2, module: src/ux-sim/sim-world/supervisors/IMMUNE-RECOVERY-TRIAGE-ROUTE-V2.ts }
+  - { id: GOAL-BROWSER-HARNESS-CHILD-DOOR-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-BROWSER-HARNESS-CHILD-DOOR-PROOF.ts }
+  - { id: GOAL-WEAVE-PLAY-AV-AB-PROOF, module: src/ux-sim/sim-world/supervisors/weave-play-av-ab.ts }
+  - { id: GOAL-WIN-HOST-READINESS-PS51-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-WIN-HOST-READINESS-PS51-PROOF.ts }
+  - { id: WIN-READINESS-HAZARDS, module: src/ux-sim/sim-world/supervisors/GOAL-WIN-HOST-READINESS-PS51-PROOF.ts }
+  - { id: WIN-READINESS-TAG-TRANSITION, module: src/ux-sim/sim-world/supervisors/GOAL-WIN-HOST-READINESS-PS51-PROOF.ts }
+  - { id: WIN-READINESS-TRANSPORT-TIMEOUT, module: src/ux-sim/sim-world/supervisors/GOAL-WIN-HOST-READINESS-PS51-PROOF.ts }
+  - { id: GOAL-TRAIN-NO-FREEZE-DURING-CUT-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-TRAIN-NO-FREEZE-DURING-CUT-PROOF.ts }
+  - { id: GOAL-IMMUNE-RECOVERY-TRIAGE-ROUTE-V3-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-IMMUNE-RECOVERY-TRIAGE-ROUTE-V3-PROOF.ts }
+  - { id: immune-triage-concurrent-supply, module: src/ux-sim/sim-world/supervisors/GOAL-IMMUNE-RECOVERY-TRIAGE-ROUTE-V3-PROOF.ts }
+  - { id: immune-triage-stale-alias-timeout, module: src/ux-sim/sim-world/supervisors/GOAL-IMMUNE-RECOVERY-TRIAGE-ROUTE-V3-PROOF.ts }
+  - id: GOAL-UNION-PATTERN-MAPREDUCE-PROOF
+    module: src/ux-sim/sim-world/supervisors/union-pattern-mapreduce.ts
+  - id: UNION-MAP-CONCURRENT-WRITER
+    module: src/ux-sim/sim-world/supervisors/union-pattern-mapreduce.ts
+  - id: UNION-RACE-CANCEL
+    module: src/ux-sim/sim-world/supervisors/union-pattern-mapreduce.ts
+  - id: UNION-VOTE-DEAD-MEMBER
+    module: src/ux-sim/sim-world/supervisors/union-pattern-mapreduce.ts
+  - id: UNION-MAP-MISSING-REF
+    module: src/ux-sim/sim-world/supervisors/union-pattern-mapreduce.ts
+  - id: UNION-MAP-NO-CAPABILITY
+    module: src/ux-sim/sim-world/supervisors/union-pattern-mapreduce.ts
+  - { id: GOAL-CHILD-HARNESS-ABORT-REASON-FIX-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-CHILD-HARNESS-ABORT-REASON-FIX-PROOF.ts }
+  - { id: GOAL-CHILD-HARNESS-ABORT-REASON-FIX-PROOF-TIMEOUT, module: src/ux-sim/sim-world/supervisors/GOAL-CHILD-HARNESS-ABORT-REASON-FIX-PROOF.ts }
+  - { id: GOAL-CHILD-HARNESS-ABORT-REASON-FIX-PROOF-OVERSIZED, module: src/ux-sim/sim-world/supervisors/GOAL-CHILD-HARNESS-ABORT-REASON-FIX-PROOF.ts }
+  - id: GOAL-UNION-PATTERN-TEAMMATES-PROOF
+    module: src/ux-sim/sim-world/supervisors/union-pattern-teammates.ts
+  - id: UNION-TEAM-NO-CAPABILITY
+    module: src/ux-sim/sim-world/supervisors/union-pattern-teammates.ts
+  - id: UNION-TEAM-HOST-LOST
+    module: src/ux-sim/sim-world/supervisors/union-pattern-teammates.ts
+  - id: UNION-PIPELINE-BOUNDED-ROUNDS
+    module: src/ux-sim/sim-world/supervisors/union-pattern-teammates.ts

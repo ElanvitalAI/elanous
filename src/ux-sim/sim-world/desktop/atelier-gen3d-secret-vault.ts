@@ -112,6 +112,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         removeHandler: channel => { handlers.delete(channel); },
       }, contents, controller.signal, {
         available: dpapi.available,
+        protect: async bytes => dpapi.protect(bytes),
         unprotect: async bytes => dpapi.unprotect(bytes),
       });
 

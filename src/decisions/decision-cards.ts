@@ -378,6 +378,22 @@ export class DecisionCardService {
         }
       }
     } else debug.log('hitl.card-bridge', 'skipped', { reason: 'pending-unreadable' });
+    // IMMUNE-DECISION-CARD-STALE-SWEEP: the bridge copies the question's expiry
+    // into dueAt. Ordinary decision deadlines are reminders, not withdrawal authority.
+    for (const [i, entry] of all.entries()) {
+      if (entry.status !== 'open' || !entry.resume || !entry.dueAt
+        || !(Date.parse(entry.dueAt) <= this.now().getTime())) continue;
+      try {
+        all[i] = this.ledger.withdraw(entry.id, 'Expired pending question — stale decision card withdrawn.');
+        debug.log('hitl.card-bridge', 'stale-card-withdrawn', { platform, decisionId: entry.id, questionId: entry.resume.questionId, dueAt: entry.dueAt });
+      } catch (error) {
+        debug.log('hitl.card-bridge', 'stale-card-sweep-failed', { platform, decisionId: entry.id,
+          reason: error instanceof Error ? error.message.slice(0, 80) : 'unknown' }, { level: 'warn' });
+        // Another writer may have closed the card after our snapshot. Never repaint
+        // that stale snapshot as open; unreadable state retries on the next tick.
+        try { all[i] = this.ledger.show(entry.id); } catch { return { sent, closed, reminded }; }
+      }
+    }
     // CROWN-DECISION-CLI-OOB-CONFIRM — a CLI confirm card past its deadline is withdrawn (its card closes below · a late YES records nothing).
     for (const [i, e] of all.entries()) {
       if (e.status !== 'open' || !isCliConfirmCard(e) || !cliConfirmExpired(e, this.now())) continue;

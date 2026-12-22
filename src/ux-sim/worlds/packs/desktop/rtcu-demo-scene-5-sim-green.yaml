@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: RTCU-DEMO-SCENE-5-SIM-GREEN
+    module: src/ux-sim/sim-world/desktop/rtcu-demo-scene-5-sim-green.ts

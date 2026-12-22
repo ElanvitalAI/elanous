@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import {
   acquireChainLock, chainLockDecision,
-  alertDue, backupAges, catchUpFrom, copyViolations, markHeld, pointerFor, mirrorAgeMin, tailPrune, mirrorViolation, excludedBy, kstId, mergePending, nextLinkKind, parseChainPolicy, parseItemize, parseTimeValue, planRestore,
+  alertDue, backupAges, catchUpFrom, copyViolations, markHeld, pointerFor, mirrorAgeMin, recoverable, tailPrune, mirrorViolation, excludedBy, kstId, mergePending, nextLinkKind, parseChainPolicy, parseItemize, parseTimeValue, planRestore,
   resolveSets, rpoViolations, type Manifest,
 } from './hq-backup-chain';
 
@@ -83,6 +83,8 @@ describe('sets', () => {
     for (const p of ['backup-key/hq-backup.age.pub', 'x/acp-token.json', 'auth.json', 'a/b/my-secret.txt', 'msg/messages.db-wal', 'x/.git/HEAD', 'release/0.4.13/critpath-prepared/a'])
       expect(excludedBy(p, policy.sets.excludeGlobs)).toBe(true);
     expect(excludedBy('decisions/2026-12-13.jsonl', policy.sets.excludeGlobs)).toBe(false);
+    expect(excludedBy('land-graph/smart-merge/wt/1-2/src/a.ts', policy.sets.excludeGlobs)).toBe(true);
+    expect(excludedBy('land-graph/smart-merge/1-abc.json', policy.sets.excludeGlobs)).toBe(false);
   });
 });
 
@@ -284,6 +286,31 @@ describe.skipIf(!haveTools)('round trip in a test universe', () => {
     expect(fs.existsSync(join(withTail, 'decisions/d.jsonl'))).toBe(false);
   }, 120000);
 
+  test('evidence ledgers and seat documents of any age travel, run output does not; the host copy holds no secret value', () => {
+    const { root, src, hq, id, env, run, last } = universe();
+    const old = new Date(Date.now() - 40 * 86_400_000);
+    const put = (rel: string, text = 'v') => { const f = join(hq, 'seat-state', rel); fs.mkdirSync(join(f, '..'), { recursive: true }); fs.writeFileSync(f, text); fs.utimesSync(f, old, old); };
+    const carried = ['OP/PLAN.md', 'OP/tools/run.sh', 'OP/evidence/ledger.tsv', 'OP/evidence/state.json', 'OP/evidence/20261101/plan.md'];
+    const left = ['OP/evidence/20261101/run.json', 'OP/evidence/shot.png', 'OP/evidence/a/b/deep.md', 'OP/evidence/my-token.json', 'OP/deep/er/old.md'];
+    for (const f of [...carried, ...left]) put(f);
+    fs.writeFileSync(join(hq, 'seat-state/OP/evidence/big.tsv'), 'x'.repeat(6 * 1024 * 1024));
+    fs.writeFileSync(join(src, 'config.json'), JSON.stringify({ llm: { model: 'm1', apiKey: 'plain-value' }, list: ['x'.repeat(50)] }));
+    env.HOME = join(root, 'home');
+    const pol = env.HQ_CHAIN_POLICY!; fs.writeFileSync(pol, fs.readFileSync(pol, 'utf8').replace('host_facts: false', 'host_facts: true'));
+    expect(run('full').out).toContain('full OK');
+    const to = join(root, 'r'); expect(last(run('restore', '--target', to, '--identity-file', id).out).restored).toBe(true);
+    const has = (f: string) => fs.existsSync(join(to, '.restored/seat-state', f));
+    expect(carried.filter((f) => !has(f))).toEqual([]);
+    expect([...left, 'OP/evidence/big.tsv'].filter(has)).toEqual([]);
+    expect(JSON.parse(fs.readFileSync(join(to, '.restored/host/config.redacted.json'), 'utf8'))).toEqual({ llm: { model: 'm1', apiKey: '<redacted>' }, list: ['<redacted>'] });
+    // The next full prunes documents past the window from the stage and must carry these again.
+    Bun.sleepSync(1100); expect(run('full').out).toContain('full OK');
+    const again = join(root, 'r2'); expect(last(run('restore', '--target', again, '--identity-file', id).out).restored).toBe(true);
+    expect(carried.filter((f) => !fs.existsSync(join(again, '.restored/seat-state', f)))).toEqual([]);
+  }, 120000);
+  test('a keep pattern that could reach the shell is refused', () => {
+    expect(() => parseChainPolicy(policyText.replace("dir: '*/tools'", "dir: '$(id)'"))).toThrow('invalid sets.seat_state.keep');
+  });
   test('a vanished last incremental is a gap and the tail is not applied over it', () => {
     const { root, sql, dest, id, run, last } = universe();
     expect(run('full').out).toContain('full OK');
@@ -338,6 +365,25 @@ describe.skipIf(!haveTools)('round trip in a test universe', () => {
     expect(last(r.out).target_untouched).toBe(true);
     expect(fs.readFileSync(join(target, 'msg/messages.db'), 'utf8')).toBe('existing');
     expect(fs.readdirSync(target).sort()).toEqual(['config.json', 'msg']);
+  }, 120000);
+
+  test('one number answers «how old is the newest copy»: the freshest of mirror and offsite, the whole state beside it', () => {
+    const ages = { full: 530, incr: 53, tail: 15 };
+    expect(recoverable(ages, 12)).toEqual({ criticalMin: 12, criticalFrom: 'mirror', wholeMin: 53 });
+    expect(recoverable(ages, null)).toEqual({ criticalMin: 15, criticalFrom: 'offsite', wholeMin: 53 });
+    expect(recoverable({ full: null, incr: null, tail: null }, null)).toEqual({ criticalMin: null, criticalFrom: 'none', wholeMin: null });
+  });
+
+  test('a path that becomes excluded leaves the stage, so the next full does not carry it again', () => {
+    const { src, root, dest, run } = universe();
+    const wt = join(src, 'land-graph/smart-merge/wt/1-2'); fs.mkdirSync(wt, { recursive: true });
+    fs.writeFileSync(join(wt, 'a.ts'), 'x'); fs.writeFileSync(join(src, 'land-graph/smart-merge/1-abc.json'), '{}');
+    const stage = join(root, 'work/stage/elanous/land-graph/smart-merge');
+    fs.mkdirSync(join(stage, 'wt/old'), { recursive: true }); fs.writeFileSync(join(stage, 'wt/old/b.ts'), 'y');
+    expect(run('full').out).toContain('full OK');
+    expect(fs.existsSync(join(stage, 'wt'))).toBe(false);
+    const id = JSON.parse(fs.readFileSync(join(dest, 'LATEST.json'), 'utf8')).full;
+    expect(JSON.stringify(JSON.parse(fs.readFileSync(join(dest, 'full', id, 'MANIFEST.json'), 'utf8')).changed)).not.toContain('smart-merge/wt/');
   }, 120000);
 
   test('a failed secondary full copy stays a violation and the next run (any kind) re-sends that same full', () => {
@@ -469,17 +515,17 @@ exec '${realCp}' "$@"
     const count = (re: RegExp) => fs.readFileSync(log, 'utf8').split('\n').filter((l) => re.test(l)).length;
     fs.writeFileSync(join(root, 'no-fed'), ''); fs.writeFileSync(join(root, 'no-tg'), '');
     run('status', '--alert');
-    expect(fs.existsSync(st('alert-hq-backup-rpo-full'))).toBe(false); // mail went out, the ledger row did not
-    expect(fs.existsSync(st('alert-hq-backup-rpo-full.mail'))).toBe(true);
+    expect(fs.existsSync(st('alert-hq-backup-recoverable'))).toBe(false); // mail went out, the ledger row did not
+    expect(fs.existsSync(st('alert-hq-backup-recoverable.mail'))).toBe(true);
     fs.rmSync(join(root, 'no-fed'));
     run('status', '--alert');
-    expect(fs.readFileSync(st('alert-hq-backup-rpo-full'), 'utf8')).toMatch(/^\d+ P0$/);
-    expect(fs.existsSync(st('alert-hq-backup-rpo-full.tg'))).toBe(false); // telegram failed — retried next run
-    const posts = count(/fed health post.*hq-backup-rpo-full/);
+    expect(fs.readFileSync(st('alert-hq-backup-recoverable'), 'utf8')).toMatch(/^\d+ P0$/);
+    expect(fs.existsSync(st('alert-hq-backup-recoverable.tg'))).toBe(false); // telegram failed — retried next run
+    const posts = count(/fed health post.*hq-backup-recoverable/);
     fs.rmSync(join(root, 'no-tg'));
     run('status', '--alert');
-    expect(fs.existsSync(st('alert-hq-backup-rpo-full.tg'))).toBe(true);
-    expect(count(/fed health post.*hq-backup-rpo-full/)).toBe(posts); // the row is not posted twice
+    expect(fs.existsSync(st('alert-hq-backup-recoverable.tg'))).toBe(true);
+    expect(count(/fed health post.*hq-backup-recoverable/)).toBe(posts); // the row is not posted twice
     const tg = count(/fed health telegram/);
     run('status', '--alert');
     expect(count(/fed health telegram/)).toBe(tg);
@@ -487,18 +533,18 @@ exec '${realCp}' "$@"
     fs.rmSync(join(root, 'work/state'), { recursive: true });
     fs.writeFileSync(join(root, 'no-fed'), '');
     run('status', '--alert');
-    expect(fs.existsSync(st('alert-hq-backup-rpo-full'))).toBe(false);
-    expect(fs.existsSync(st('alert-hq-backup-rpo-full.tg'))).toBe(true);
+    expect(fs.existsSync(st('alert-hq-backup-recoverable'))).toBe(false);
+    expect(fs.existsSync(st('alert-hq-backup-recoverable.tg'))).toBe(true);
     const telegramSent = count(/fed health telegram/);
-    const failedFed = count(/fed health post.*hq-backup-rpo-full/);
-    const mailed = count(/msg post.*hq-backup-rpo-full/);
+    const failedFed = count(/fed health post.*hq-backup-recoverable/);
+    const mailed = count(/msg post.*hq-backup-recoverable/);
     run('status', '--alert');
     expect(count(/fed health telegram/)).toBe(telegramSent);
-    expect(count(/fed health post.*hq-backup-rpo-full/)).toBe(failedFed + 1);
-    expect(count(/msg post.*hq-backup-rpo-full/)).toBe(mailed);
+    expect(count(/fed health post.*hq-backup-recoverable/)).toBe(failedFed + 1);
+    expect(count(/msg post.*hq-backup-recoverable/)).toBe(mailed);
     fs.rmSync(join(root, 'no-fed'));
     run('status', '--alert');
-    expect(fs.existsSync(st('alert-hq-backup-rpo-full'))).toBe(true);
+    expect(fs.existsSync(st('alert-hq-backup-recoverable'))).toBe(true);
     expect(count(/fed health telegram/)).toBe(telegramSent);
   }, 120000);
   test('a tail whose record pointer failed to upload is re-sent next run (the fingerprint waits for the pointer)', () => {

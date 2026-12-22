@@ -9,6 +9,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { readJsonlTail } from '../kit/work-pull/hand-switch-live.js';
 import { pullLedgerPath } from '../steward/space/sources.js';
 
 export const CODEX_HAND_SANDBOX = 'danger-full-access' as const;
@@ -169,20 +170,12 @@ export function readLatestWorkNextCompletion(
   seat: string,
   openedAtMs: number,
 ): ObservedWorkNextRow | undefined {
-  if (!existsSync(ledgerPath)) return undefined;
-  let text: string;
-  try {
-    text = readFileSync(ledgerPath, 'utf8');
-  } catch {
-    return undefined;
-  }
+  let rows: ReturnType<typeof readJsonlTail>;
+  try { rows = readJsonlTail(ledgerPath); } catch { return undefined; } // polled while a hand starts: the last 16 MB hold the row, not the whole ledger
   const wantSeat = seat.toUpperCase();
-  const lines = text.split('\n');
-  for (let i = lines.length - 1; i >= 0; i -= 1) {
-    const line = lines[i]!.trim();
-    if (!line || !line.includes(wantSeat)) continue;
+  for (let i = rows.length - 1; i >= 0; i -= 1) {
+    const row = rows[i]!;
     try {
-      const row = JSON.parse(line) as { seat?: unknown; at?: unknown; outcome?: unknown; exitCode?: unknown };
       if (typeof row.seat !== 'string' || row.seat.toUpperCase() !== wantSeat) continue;
       const atMs = typeof row.at === 'string' ? Date.parse(row.at) : Number.NaN;
       if (!Number.isFinite(atMs) || atMs < openedAtMs) continue;
@@ -190,7 +183,7 @@ export function readLatestWorkNextCompletion(
       const exitCode = typeof row.exitCode === 'number' && Number.isInteger(row.exitCode)
         ? row.exitCode
         : workNextOutcomeExitCode(row.outcome);
-      return { outcome: row.outcome, exitCode, raw: line };
+      return { outcome: row.outcome, exitCode, raw: JSON.stringify(row) };
     } catch {
       continue;
     }

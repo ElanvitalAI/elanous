@@ -1,0 +1,1 @@
+{"schema": 1, "entries": {"supervisors/WAKE-CANCEL-ALL-CRASH-SAFE": {"expect": "green", "greenSince": "2026-12-22 WAKE-CANCEL-ALL-CRASH-SAFE", "reason": "A process killed at every write of the real cancel-all, then restarted, finds every wake or none, in the file and the registry alike."}}}

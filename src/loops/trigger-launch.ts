@@ -249,10 +249,22 @@ export interface GroupBudget {
   perGroup: Record<string, number>;
   range: [number, number];
   sizeWarn: number;
+  /** TRIGGER-GROUP-SPLIT: supervisor → ordered [list name, graph id globs]. A list is counted against size_warn on its own. */
+  subgroups: Record<string, Array<[string, string[]]>>;
 }
 
 import { startGroup } from './trigger-accountability.js';
 export const triggerGroupOf = startGroup;
+
+/**
+ * TRIGGER-GROUP-SPLIT: the list a trigger is counted in. A supervisor with many triggers has named lists in the policy
+ * (`group_budget.subgroups`); the start budget stays the supervisor's own (triggerGroupOf), so a split adds no HQ load.
+ */
+export function sizeGroupOf(g: Pick<GroupBudget, 'subgroups'> | undefined, row: Parameters<typeof startGroup>[0] & { graphId: string }): string {
+  const group = startGroup(row);
+  for (const [name, globs] of g?.subgroups?.[group] ?? []) if (globs.some(glob => new Bun.Glob(glob).match(row.graphId))) return `${group}/${name}`;
+  return group;
+}
 
 export function groupBudgetOf(g: GroupBudget, group: string): number {
   return Math.min(g.range[1], Math.max(g.range[0], g.perGroup[group.toUpperCase()] ?? g.defaultBudget));
@@ -297,8 +309,8 @@ export function triggerGroupSummary(rows: readonly { graphId: string; group?: st
   const by = new Map<string, TriggerGroupRow>();
   for (const r of rows) {
     if (r.stage === 'retired' || r.condition) continue;
-    const g = triggerGroupOf(r);
-    const row = by.get(g) ?? { group: g, owners: [], count: 0, running: 0, waiting: 0, failed: 0, budget: groups ? groupBudgetOf(groups, g) : null, oversized: false };
+    const g = sizeGroupOf(groups, r);
+    const row = by.get(g) ?? { group: g, owners: [], count: 0, running: 0, waiting: 0, failed: 0, budget: groups ? groupBudgetOf(groups, triggerGroupOf(r)) : null, oversized: false };
     if (!row.owners.includes(r.owner)) row.owners.push(r.owner);
     row.count++;
     if (r.lastStatus === 'running') row.running++;
@@ -530,7 +542,15 @@ function parseGroupBudget(raw: unknown, ordinaryShare: number): GroupBudget | un
   if (!per || typeof per !== 'object' || Array.isArray(per)) fail('per_group', 'a map of group → budget');
   const perGroup: Record<string, number> = {};
   for (const [k, v] of Object.entries(per as Record<string, unknown>)) perGroup[k.trim().toUpperCase()] = inRange(int(v, `per_group.${k}`), `per_group.${k}`);
-  return { defaultBudget, perGroup, range: [lo, hi], sizeWarn: int(r.size_warn, 'size_warn') };
+  const subgroups: GroupBudget['subgroups'] = {};
+  const isMap = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+  if (r.subgroups !== undefined && !isMap(r.subgroups)) fail('subgroups', 'a map of supervisor → list → graph id globs');
+  for (const [k, lists] of Object.entries((r.subgroups ?? {}) as Record<string, unknown>)) {
+    if (!isMap(lists)) fail(`subgroups.${k}`, 'a map of list → graph id globs');
+    subgroups[k.trim().toUpperCase()] = Object.entries(lists as Record<string, unknown>).map(([name, globs]) =>
+      Array.isArray(globs) && globs.length && globs.every(x => typeof x === 'string' && x) ? [name, globs as string[]] : fail(`subgroups.${k}.${name}`, 'a list of graph id globs'));
+  }
+  return { defaultBudget, perGroup, range: [lo, hi], sizeWarn: int(r.size_warn, 'size_warn'), subgroups };
 }
 
 function parseOrdinaryAging(raw: unknown): OrdinaryAging | undefined {
@@ -552,6 +572,8 @@ function parseOrdinaryAging(raw: unknown): OrdinaryAging | undefined {
  */
 export interface ReflexLane {
   max: number; runTimeoutSec: number;
+  /** Measured exceptions to `runTimeoutSec`: a deterministic IO body the lane limit would cut after its work succeeded. */
+  perGraph?: Readonly<Record<string, number>>;
   /** GATE-DESK-DISPATCH-STARVED (12-11 · OP P0): true = a reflex launch is not admitted against run_concurrency.start_rate — the lane is
    *  already bounded by `max` open runs ⊕ `runTimeoutSec`, and in the start-rate's ordinary share (max − supervisor_max) it queued
    *  behind every supervisor-reserve start of the same pass (12-11 02:56Z→03:40Z: gate-desk 22 windows in a row «start_rate.max=12 −
@@ -665,7 +687,10 @@ function parseReflexLane(raw: unknown): ReflexLane | undefined {
   };
   const exempt = r.start_rate_exempt;
   if (exempt !== undefined && typeof exempt !== 'boolean') fail('start_rate_exempt', 'a boolean');
-  return { max: int('max'), runTimeoutSec: int('run_timeout_sec'), ...(exempt ? { startRateExempt: true } : {}) };
+  const own = r.per_graph;
+  if (own !== undefined && (!own || typeof own !== 'object' || Array.isArray(own)
+    || Object.values(own).some(v => typeof v !== 'number' || !Number.isSafeInteger(v) || v <= 0))) fail('per_graph', 'a map of positive integers');
+  return { max: int('max'), runTimeoutSec: int('run_timeout_sec'), ...(own ? { perGraph: own as Record<string, number> } : {}), ...(exempt ? { startRateExempt: true } : {}) };
 }
 
 // The missing-knob fallback is part of the landing admission contract.
@@ -913,7 +938,7 @@ export function loopAgentReserveGraphs(loopAgentsDir: string, authorities: reado
  */
 export const runTimeoutSec = (policy: RunTimeoutPolicy, graphId: string, goalDeadlineMin?: number, lane?: TriggerLane): number => {
   // TWO-TIER-CLOCK-REFLEX-THINK: a reflex run is bounded by its lane, not by its goal deadline.
-  if (lane === 'reflex' && policy.reflex) return policy.reflex.runTimeoutSec;
+  if (lane === 'reflex' && policy.reflex) return policy.reflex.perGraph?.[graphId] ?? policy.reflex.runTimeoutSec;
   const listed = policy.perGraph[graphId];
   if (listed !== undefined) return listed;
   const declared = typeof goalDeadlineMin === 'number' && Number.isFinite(goalDeadlineMin) && goalDeadlineMin > 0 ? Math.round(goalDeadlineMin * 60) : 0;

@@ -7,6 +7,7 @@ extensions:
   # The person's extensions of a profile: ~/.elanous/desktop/<this with {profile}> · unpacked copies under <store_dir>.
   list_file: browser-extensions-{profile}.json
   store_dir: browser-extensions
+  risk_permissions: ["<all_urls>", webRequest, scripting, cookies]
   permissions:
     storage: supported
     scripting: supported
@@ -19,6 +20,9 @@ extensions:
     # opens as one of the person's tabs.
     debugger: bridged
     sidePanel: bridged
+    declarativeNetRequest: unsupported
+    declarativeNetRequestWithHostAccess: unsupported
+    declarativeNetRequestFeedback: unsupported
     tabGroups: unsupported
     contextMenus: unsupported
     notifications: unsupported
@@ -26,6 +30,12 @@ extensions:
     downloads: unsupported
     identity: unsupported
     nativeMessaging: unsupported
+  # BROWSER-EXT-UBLOCK-LITE-DNR: installation is not evidence of ad blocking.
+  # Candidate handoff: 내부 문서 `browser-ext-ublock-lite-dnr`
+  unsupported_notes:
+    declarativeNetRequest: &dnr_note "Ad blocking is unverified in this browser; a DNR polyfill is a candidate, not installed"
+    declarativeNetRequestWithHostAccess: *dnr_note
+    declarativeNetRequestFeedback: *dnr_note
   bridge_notes:
     debugger: Elanous drives this browser's tabs itself — the extension's own debugger calls do not run here
     sidePanel: its panel opens as one of your tabs
@@ -35,13 +45,18 @@ extensions:
   chrome_version: "142.0.0.0"
   # A downloaded / chosen .crx bigger than this is refused.
   max_bytes: 52428800
+  # Bound signature-header parsing independently of the archive size.
+  max_header_bytes: 65536
+  update_interval_ms: 86400000 # Check on startup and once daily while running.
   # BROWSER-EXTENSIONS-ELECTRON (0.4.23) — a store id is installable only when it is on this list.
   # Rank 1 is uBlock Origin Lite (MV3). Anything else, including a valid CRX of an unlisted id, is refused.
   allow:
-    - id: ddjkkbikgjnorjijocjicgkkkfmnkocp
+    # chromewebstore.google.com/detail/ddkjiahejlhfcafbddmgiahcphecmpfh — offered by Raymond Hill (gorhill), read 2026-12-22.
+    - id: ddkjiahejlhfcafbddmgiahcphecmpfh
       name: uBlock Origin Lite
       rank: 1
-    # Fixture id the ELANOUS-BROWSER-EXTENSIONS scene installs from a store page (not a real store listing).
-    - id: abcdefghijklmnopabcdefghijklmnop
-      name: Grammar Helper
-      rank: 2
+  # BROWSER-EXT-ALLOW-BLOCK-LIST: deny wins over allow, including accidental overlap.
+  # AiFrame campaign IOC, reported by LayerX / Akamai on 2026-02-12:
+  # https://www.akamai.com/blog/security-research/aiframe-fake-ai-assistant-extensions-targeting-260000-chrome-users-via-injected-iframes
+  block:
+    - nlhpidbjmmffhoogcennoiopekbiglbp

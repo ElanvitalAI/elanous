@@ -19,6 +19,7 @@ import { AcpAgent, type AcpAgentOpts, type AcpPermissionApprovalRequest } from '
 import { v1InitializeResult } from '../../acp/acp-v2-shapes.js';
 import { processTreeRssBytes } from '../../platform/process-tree-probe.js';
 import { debug } from '../../debug/log.js';
+import { liveRelayPolicy } from '../brain-relay/policy.js';
 import type { AcpLlmBackendProfile } from './backends.js';
 import type { AcpMcpServerEntry, BridgeRoute } from './mcp-bridge.js';
 import { AcpLlmError, classifyAcpLlmError } from './errors.js';
@@ -83,7 +84,7 @@ export function defaultPoolPolicy(totalMemBytes: number = totalmem()): AcpPoolPo
     maxCallsPerWorker: 200,
     startProbeMs: 5_000,
     sessionOpenMs: 30_000,
-    answerMs: 300_000,
+    answerMs: liveRelayPolicy().policy.turnTimeoutSec * 1000,
     cooldownMs: { auth_required: 5 * 60_000, quota: 60_000, handshake_hang: 60_000, not_installed: 5 * 60_000 },
     toolResultWaitMs: 10 * 60_000,
     toolCoalesceMs: 40,
@@ -284,6 +285,7 @@ export class AcpLlmPool {
       const dead = this.workers.find((w) => !w.busy && !w.agent?.alive);
       if (dead) this.drop(dead, 'dead');
       if (this.workers.length < this.policy.maxWorkers) return this.take(await this.spawn(signal), false);
+      debug.log('llm.acp', 'pool-full', { backend: this.profile.id, max: this.policy.maxWorkers, waiting: this.waiters.length + 1 }, { level: 'warn' });
       await new Promise<void>((resolve, reject) => {
         const entry = { wake: resolve, ...(signal ? { signal } : {}) };
         this.waiters.push(entry);
@@ -422,6 +424,7 @@ export class AcpLlmPool {
     }
     if (!outcome.healthy || !worker.agent.alive) { this.drop(worker, outcome.healthy ? 'dead' : 'failed-call'); this.wakeOne(); return; }
     if (worker.calls >= this.policy.maxCallsPerWorker) { this.drop(worker, 'call-budget'); this.wakeOne(); return; }
+    if (this.workers.length > this.policy.maxWorkers) { this.drop(worker, 'pool-size'); this.wakeOne(); return; }
     // Keep the slot reserved until the probe settles so a queued call cannot reuse an oversized worker.
     void this.checkReleasedWorker(worker, outcome);
   }
@@ -446,6 +449,8 @@ export class AcpLlmPool {
     } else if (mb !== null && mb > this.policy.memoryCapMb) {
       debug.log('llm.acp', 'memory-cap', { backend: this.profile.id, worker: worker.n, rssMb: mb, capMb: this.policy.memoryCapMb }, { level: 'warn' });
       this.drop(worker, 'memory-cap');
+    } else if (this.workers.length > this.policy.maxWorkers) {   // made smaller while the probe ran
+      this.drop(worker, 'pool-size');
     } else {
       worker.busy = false;
       if (outcome.nextMeta && outcome.nextKey && !this.waiters.length) this.prewarm(worker, outcome.nextMeta, outcome.nextKey);
@@ -503,6 +508,15 @@ export class AcpLlmPool {
     const w = n === null ? undefined : this.workers.find((x) => x.n === n);
     if (!w || !w.agent?.alive || !w.live.includes(sessionId)) return 'no';
     return w.busy ? 'busy' : 'free';
+  }
+
+  /** How many processes may run at once. Fewer = idle extra ones stop now, a busy one stops when its turn ends. */
+  resize(maxWorkers: number): void {
+    if (maxWorkers < 1 || maxWorkers === this.policy.maxWorkers) return;
+    debug.log('llm.acp', 'pool-size', { backend: this.profile.id, from: this.policy.maxWorkers, to: maxWorkers });
+    this.policy.maxWorkers = maxWorkers;
+    for (const w of this.workers.filter((x) => !x.busy)) if (this.workers.length > maxWorkers) this.drop(w, 'pool-size');
+    for (const w of this.waiters.splice(0)) w.wake();   // each looks again and queues again when there is still no room
   }
 
   private wakeOne(): void {

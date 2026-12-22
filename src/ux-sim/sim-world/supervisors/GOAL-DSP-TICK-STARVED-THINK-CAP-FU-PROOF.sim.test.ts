@@ -52,16 +52,16 @@ function scene() {
   return { deps, fire, id: dsp.graphId, now, goal: dsp.goal.path.replace('{stateRoot}', root) };
 }
 
-for (const remove of [false, true]) test('DSP at 6/6 ordinary children ' + (remove ? 'without share' : 'with share'), async () => {
+for (const remove of [false, true]) test('DSP at 5/5 ordinary children ' + (remove ? 'without share' : 'with share'), async () => {
   const { deps, fire, id, now, goal } = scene();
   if (remove) {
     const stages = new Map(deps.tickStages);
     expect(stages.delete(id)).toBe(true);
     deps.tickStages = stages;
   }
-  for (let i = 0; i < 6; i++)
+  for (let i = 0; i < deps.tickLimit!; i++)
     expect(await fire('ordinary-' + i)).toContainEqual(expect.objectContaining({ event: 'launched' }));
-  const full = 'run_concurrency.tick_spawn: 6/6 children';
+  const full = `run_concurrency.tick_spawn: ${deps.tickLimit}/${deps.tickLimit} children`;
   const events = await fire(id);
   if (remove) {
     expect(events.find(e => e.event === 'deferred')?.detail).toContain(full);

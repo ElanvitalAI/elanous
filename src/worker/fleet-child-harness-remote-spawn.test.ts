@@ -30,7 +30,7 @@ interface FakeCall { readonly host: string; readonly kind: 'probe' | 'run'; read
 function fakeSsh(plan: (call: FakeCall) => Reply, log: { calls: string[]; beats: number; stops: string[] }) {
   return (argv: readonly string[], signal?: AbortSignal): ChildProcessWithoutNullStreams => {
     const host = argv[argv.length - 2]!;
-    const kind = argv[argv.length - 1]!.includes('command -v') ? 'probe' : 'run';
+    const kind = /command -v|git fetch/.test(argv[argv.length - 1]!) ? 'probe' : 'run';
     log.calls.push(`${kind}:${host}`);
     const out = new PassThrough();
     const err = new PassThrough();
@@ -229,4 +229,20 @@ test('artifacts older than the keep window are swept when the next receipt spill
   expect(left.length).toBe(2);
   expect(left).toContain('result-recent');
   expect(left).not.toContain('result-old');
+});
+
+test('union verb keeps its new aggregate base and CODE receipt through the live remote transport', async () => {
+  const base = 'b'.repeat(40); const head = 'c'.repeat(40);
+  const code = { kind: 'CODE' as const, branch: 'member/verify', base, head, files: ['verify.txt'],
+    tests: { head, command: 'bun test changed.test.ts', exitCode: 0, receipt: 'PASS' } };
+  let sent: unknown;
+  const remote = liveBatchRemote(ORIGIN, 60_000, { artifactRoot: join(tmp(), 'artifacts'), exec: fakeSsh(call => {
+    if (call.kind === 'probe') return { code: 0, stdout: base };
+    sent = call.goal;
+    return { code: 0, stdout: receipt('verify-unit', 'verified', { code, pid: 123 }) };
+  }, newLog()) }, { implementBase: 'a'.repeat(40) });
+  expect(await remote.ready('worker-a')).toBe(true);
+  const received = await remote.run('worker-a', { id: 'verify-unit', goal: 'verify combined change', verb: 'verify', deliverable: 'code', base });
+  expect(sent).toEqual([{ id: 'verify-unit', goal: 'verify combined change', verb: 'verify', deliverable: 'code', base }]);
+  expect(received.state === 'finished' && received.envelope.code).toEqual(code);
 });

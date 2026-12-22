@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-RTCU-TAILNET-REMOTE-HELPER-NEXT-PROOF": {
+      "expect": "green",
+      "reason": "Two discovered device rows, one authorized SSH execution, revocation and discovery errors fail closed.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

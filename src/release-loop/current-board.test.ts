@@ -128,15 +128,21 @@ describe('release graph tick — the board-flip step', () => {
     return { kind: r.kind, current: r.record.current, previous: r.record.previous };
   };
 
-  test('publish done → flip in the same tick, before npm starts · a dev-bump failure leaves the board alone', async () => {
-    await publish(deps(writer, { 'dev-bump': 1 }));
+  test('publish done → flip in the same tick, before npm starts', async () => {
+    await publish(deps(writer));
     const rows = readLedger(root, V).map(r => `${r.kind}:${r.step ?? ''}`);
     expect(rows.indexOf('board-flip:board-flip')).toBeLessThan(rows.indexOf('started:npm'));
     expect(rows.indexOf('board-flip:board-flip')).toBeGreaterThan(rows.indexOf('step-done:publish'));
     expect(loadRun(root, V)!.steps['board-flip']).toMatchObject({ status: 'done', by: 'graph', ref: 'board 0.3.38 → 0.3.39 (flipped)' });
     expect(readBoardRecord(root)).toMatchObject({ current: '0.3.39', previous: '0.3.38', by: 'release-graph:0.3.38', cause: 'published 0.3.38 (graph)', seq: 1 });
-    now = new Date('2026-11-27T21:03:00.000Z'); await tickRelease(V, deps(writer, { 'dev-bump': 1 }));
-    expect(loadRun(root, V)!.steps['dev-bump']!.by).toBe('graph(soft-fail)');
+    expect(started.includes('board-flip')).toBe(false);
+  });
+
+  test('a concurrent dev-bump hard stop blocks npm but keeps the published board flip', async () => {
+    await publish(deps(writer, { 'dev-bump': 1 }));
+    expect(loadRun(root, V)!.hardStop?.step).toBe('dev-bump');
+    expect(started).not.toContain('npm');
+    expect(loadRun(root, V)!.steps['dev-bump']!.status).toBe('failed');
     expect(readBoardRecord(root)?.current).toBe('0.3.39');
     expect(started.includes('board-flip')).toBe(false);
   });
@@ -156,7 +162,7 @@ describe('release graph tick — the board-flip step', () => {
     now = new Date('2026-11-27T21:02:00.000Z'); await tickRelease(V, deps(flaky));
     now = new Date('2026-11-27T21:03:00.000Z'); await tickRelease(V, deps(flaky));
     expect(loadRun(root, V)!.steps['board-flip']!.status).toBe('done');
-    expect(mail.filter(b => b.includes('current board flip failed'))).toHaveLength(1);
+    expect(mail.filter(b => b.includes('board flip or next approval failed') && b.includes('EIO'))).toHaveLength(1);
     expect(readBoardRecord(root)?.current).toBe('0.3.39');
   });
 

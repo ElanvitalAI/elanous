@@ -120,15 +120,15 @@ describe('INCIDENT-MAIL-KIND-EVENT: event vs request split + same-incident threa
         }
       }
       const base = { owner: 'WORK-01', severity: 'P0', detail: 'fault' };
-      const action = raise(io, { ...base, key: 'overflow-a', by: 'DETECT-A', actionRequired: true }, atMin(1));
+      const action = raise(io, { ...base, key: 'DETECT-A-90', by: 'DETECT-A', actionRequired: true }, atMin(1));
       expect(action.outcome).toBe('flooded');
       expect(action.notices[0]?.mailKind).toBe('request');
       expect(action.incident?.meta.actionRequired).toBe(true);
       expect(action.notices[0]?.actionRequired).toBe(true);
       expect(action.notices[0]?.deadlineAt).toBe(atMin(16).toISOString());
-      const info = raise(io, { ...base, key: 'overflow-b1', by: 'DETECT-B' }, atMin(1));
+      const info = raise(io, { ...base, key: 'DETECT-B-91', by: 'DETECT-B' }, atMin(1));
       expect(info.notices[0]?.mailKind).toBe('event');
-      const merged = raise(io, { ...base, key: 'overflow-b2', by: 'DETECT-B', actionRequired: true }, atMin(2));
+      const merged = raise(io, { ...base, key: 'DETECT-B-92', by: 'DETECT-B', actionRequired: true }, atMin(2));
       expect(merged.outcome).toBe('flooded');
       expect(merged.incident?.meta.actionRequired).toBe(true);
     } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }

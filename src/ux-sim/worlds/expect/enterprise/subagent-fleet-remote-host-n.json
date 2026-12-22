@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "enterprise/SUBAGENT-FLEET-REMOTE-HOST-N": {
+      "expect": "green",
+      "reason": "Four concurrent pull subagents; host loss recovers all four once without attempt burn; memory refusal waits unleased.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

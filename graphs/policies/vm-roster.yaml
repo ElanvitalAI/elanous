@@ -14,7 +14,10 @@ work_signal:
   processes: [eln, els, elanous, codex, claude, bun, node, pregate, tsc, buildkitd, cargo, rustc]
 
 cost:
-  daily_cost_cap_usd: 30   # 대표 확정 전 제안값 — over it = one guardian incident a day
+  # The daily cap has one home: guardian-spot-workers.yaml#budget.stage_daily_cap_usd (ops-value, CROWN). The $30 that stood here was a
+  # proposal nobody confirmed; it opened an incident on 12-22 with $200 a day approved. Over the cap = one guardian incident a day.
+  warn_at_ratio: 0.8       # this share of the cap = one earlier notice a day, before the cap is spent
+  warn_severity: P2
 
 # Never stopped by this graph (cloud-vm.sh refuses them too — two layers).
 protect: [dream, members, relay, elanous-dream, elanous-members, relay-edge-seoul-1]

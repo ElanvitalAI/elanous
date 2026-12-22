@@ -1,0 +1,77 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-CAPSULE-FLEET-SPOT-MULTIHOST-UNION-LIVE-PROOF
+    module: src/ux-sim/sim-world/supervisors/capsule-spot-union.ts
+  - id: GOAL-CAPSULE-FLEET-SPOT-MULTIHOST-UNION-LIVE-RECLAIM
+    module: src/ux-sim/sim-world/supervisors/capsule-spot-union.ts
+  - id: GOAL-CAPSULE-FLEET-SPOT-MULTIHOST-UNION-LIVE-BUSY
+    module: src/ux-sim/sim-world/supervisors/capsule-spot-union.ts
+  - id: GOAL-CAPSULE-FLEET-SPOT-MULTIHOST-UNION-LIVE-STALE
+    module: src/ux-sim/sim-world/supervisors/capsule-spot-union.ts
+  - id: GOAL-CAPSULE-FLEET-SPOT-MULTIHOST-UNION-LIVE-BUNDLE
+    module: src/ux-sim/sim-world/supervisors/capsule-spot-union.ts
+  - id: GOAL-CAPSULE-FLEET-SPOT-MULTIHOST-UNION-LIVE-RACE
+    module: src/ux-sim/sim-world/supervisors/capsule-spot-union.ts
+  - id: GOAL-CAPSULE-UNION-LIVE-ACCEPT-AND-PACK-PROOF
+    module: src/ux-sim/sim-world/supervisors/capsule-union-accept.ts
+  - id: GOAL-CAPSULE-UNION-LIVE-ACCEPT-AND-PACK-RECLAIM
+    module: src/ux-sim/sim-world/supervisors/capsule-union-accept.ts
+  - id: GOAL-CAPSULE-UNION-LIVE-ACCEPT-AND-PACK-VERIFY
+    module: src/ux-sim/sim-world/supervisors/capsule-union-accept.ts
+  - id: GOAL-CAPSULE-UNION-LIVE-ACCEPT-AND-PACK-QUEUE
+    module: src/ux-sim/sim-world/supervisors/capsule-union-accept.ts
+  - id: GOAL-CAPSULE-UNION-LIVE-ACCEPT-AND-PACK-CHEAP-RED
+    module: src/ux-sim/sim-world/supervisors/capsule-union-accept.ts
+  - id: GOAL-CAPSULE-UNION-LIVE-ACCEPT-AND-PACK-STALE-HEAD
+    module: src/ux-sim/sim-world/supervisors/capsule-union-accept.ts
+  - id: GOAL-CAPSULE-UNION-LIVE-ACCEPT-AND-PACK-BAD-RECEIPT
+    module: src/ux-sim/sim-world/supervisors/capsule-union-accept.ts
+  - id: GOAL-CAPSULE-UNION-LIVE-ACCEPT-AND-PACK-PR-ONLY
+    module: src/ux-sim/sim-world/supervisors/capsule-union-accept.ts
+  - id: GOAL-UNION-MEMBERS-RUN-TOGETHER-OVERLAP
+    module: src/ux-sim/sim-world/supervisors/union-parallel.ts
+  - id: GOAL-UNION-MEMBERS-RUN-TOGETHER-KILL-ONE
+    module: src/ux-sim/sim-world/supervisors/union-parallel.ts
+  - id: GOAL-UNION-MEMBERS-RUN-TOGETHER-LATE-ROOM
+    module: src/ux-sim/sim-world/supervisors/union-parallel.ts
+  - id: GOAL-UNION-MEMBERS-RUN-TOGETHER-NO-ROOM
+    module: src/ux-sim/sim-world/supervisors/union-parallel.ts
+  - id: GOAL-UNION-MEMBERS-RUN-TOGETHER-REVIEW-STOPPED
+    module: src/ux-sim/sim-world/supervisors/union-parallel.ts
+  - id: GOAL-UNION-MEMBERS-RUN-TOGETHER-REVIEWER
+    module: src/ux-sim/sim-world/supervisors/union-parallel.ts
+  - id: GOAL-UNION-MIXED-BODIES-MIXED
+    module: src/ux-sim/sim-world/supervisors/union-mixed-bodies.ts
+  - id: GOAL-UNION-MIXED-BODIES-SUBAGENT-DIES
+    module: src/ux-sim/sim-world/supervisors/union-mixed-bodies.ts
+  - id: GOAL-UNION-MIXED-BODIES-WRONG-BODY
+    module: src/ux-sim/sim-world/supervisors/union-mixed-bodies.ts
+  - id: GOAL-UNION-MIXED-BODIES-REVIEW-ROUTE-HOST
+    module: src/ux-sim/sim-world/supervisors/union-mixed-bodies.ts
+  - id: GOAL-UNION-MIXED-BODIES-CHECK-HOST-KEPT
+    module: src/ux-sim/sim-world/supervisors/union-mixed-bodies.ts
+  - id: GOAL-UNION-MIXED-BODIES-QUOTA-STOPS
+    module: src/ux-sim/sim-world/supervisors/union-mixed-bodies.ts
+  - id: GOAL-UNION-MIXED-BODIES-UNREGISTERED-BODY
+    module: src/ux-sim/sim-world/supervisors/union-mixed-bodies.ts
+  - id: GOAL-UNION-WORKER-DOOR-CHILD-HARNESS
+    module: src/ux-sim/sim-world/supervisors/union-worker-door.ts
+  - id: GOAL-UNION-WORKER-DOOR-SUBAGENT
+    module: src/ux-sim/sim-world/supervisors/union-worker-door.ts
+  - id: GOAL-UNION-RELAY-BRAINS-THREE-SUBSCRIPTIONS
+    module: src/ux-sim/sim-world/supervisors/union-relay-brains.ts
+  - id: GOAL-UNION-RELAY-BRAINS-REVIEW-SPILLS
+    module: src/ux-sim/sim-world/supervisors/union-relay-brains.ts
+  - id: GOAL-UNION-RELAY-BRAINS-RELAY-SHUT
+    module: src/ux-sim/sim-world/supervisors/union-relay-brains.ts
+  - id: GOAL-UNION-RELAY-BRAINS-UNNAMED
+    module: src/ux-sim/sim-world/supervisors/union-relay-brains.ts
+  - id: GOAL-UNION-RELAY-BRAINS-SAME-PAYER
+    module: src/ux-sim/sim-world/supervisors/union-relay-brains.ts
+  - id: GOAL-UNION-RELAY-BRAINS-LAUNCH
+    module: src/ux-sim/sim-world/supervisors/union-relay-brains.ts
+  - id: GOAL-UNION-MIXED-BODIES-REGISTERED-NOT-ON
+    module: src/ux-sim/sim-world/supervisors/union-mixed-bodies.ts
+  - id: GOAL-UNION-WORKER-DOOR-MISSION
+    module: src/ux-sim/sim-world/supervisors/union-worker-door.ts

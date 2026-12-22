@@ -106,6 +106,7 @@ describe('STAGE-SLOTS-BY-PRESSURE (impl stage)', () => {
     try {
       const ok = recordImplStageSignal(capped, ['격리 HAND-05: 첫 턴 없음 20분 — 닫음', '늘림 HAND-06 (pane-6)'], { now, stateRoot });
       expect(ok).toBe(true);
+      expect(readStageSignals(stageSignalsPath(stateRoot))[0]).toMatchObject({ inflight: 1 });
       const sigs = stageSignals(readStageSignals(stageSignalsPath(stateRoot)), 'impl');
       expect(sigs.length).toBe(1);
       expect(sigs[0]).toMatchObject({ stage: 'impl', waiting: 20, cap: 3, done: 2, refused: { 'first-turn-fail': 1 } });

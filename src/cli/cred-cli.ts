@@ -1,3 +1,4 @@
+import { readCredentialRenewalReport } from '../res-policy/credential-renewal-report.js';
 import type { Command } from 'commander';
 import { SERVICE_KEY_CATALOG, type ServiceKeyCatalogEntry } from '../setup/service-key-catalog.js';
 import { verifyServiceKey, type ServiceKeyVerification } from '../setup/service-keys.js';
@@ -105,6 +106,8 @@ export function buildCredentialInventory(
 }
 
 export interface CredCliDeps {
+  renewalVaultDir?: () => string;
+  now?: () => Date;
   listSecrets: () => Promise<string[]>;
   getSecret: (id: string) => Promise<string | undefined>;
   verifySecret?: (serviceId: string, value: string) => Promise<{ result: ServiceKeyVerification; httpStatus?: number }>;
@@ -120,6 +123,25 @@ export function registerCredCommands(program: Command, deps: CredCliDeps): Comma
   const output = deps.output ?? console;
   const setExitCode = deps.setExitCode ?? ((code: number) => { process.exitCode = code; });
   const cred = program.command('cred').description('Inventory credential metadata without displaying credential values.');
+  cred.command('renew').description('Inspect credential expiry and renewal receipts.').command('status')
+    .description('Show the UTC daily renewal report using metadata only.')
+    .option('--json', 'Print the daily report as JSON.')
+    .allowExcessArguments(false)
+    .action((options: { json?: boolean }) => {
+      try {
+        const report = readCredentialRenewalReport(deps.renewalVaultDir?.(), deps.now?.());
+        if (options.json) output.log(JSON.stringify(report, null, 2));
+        else {
+          output.log(`Credential renewal report · ${report.day} UTC · renewed today: ${report.renewedToday}`);
+          output.log('id\towner\texpires\texpiry\trenewal\tat');
+          for (const row of report.credentials) output.log(`${row.id}\t${row.ownerHost}\t${row.expiresAt ?? 'unknown'}\t${row.expiry}\t${row.renewal}\t${row.at ?? 'none'}`);
+        }
+        setExitCode(0);
+      } catch {
+        output.error('Credential renewal report unavailable: inspect vault metadata and renewal receipts.');
+        setExitCode(1);
+      }
+    });
   cred.command('inventory')
     .description('Show service, storage source names, credential type, and transfer policy; values are never read.')
     .option('--json', 'Print the inventory as JSON.')

@@ -1,0 +1,16 @@
+# Stage one: common focused-application actions, with no pixel coordinates.
+# Do not infer the target OS from the controller process.
+instruction: Prefer a listed keyboard shortcut over pixel clicks when it matches the goal and the focused application supports it. Observe the result before the next action; never use a shortcut to bypass confirmation or target scope.
+actions:
+  select-all:
+    label: Select all
+    win32: ctrl+a
+    darwin: cmd+a
+  copy:
+    label: Copy
+    win32: ctrl+c
+    darwin: cmd+c
+  find:
+    label: Find
+    win32: ctrl+f
+    darwin: cmd+f

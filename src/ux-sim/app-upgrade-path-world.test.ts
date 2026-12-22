@@ -7,7 +7,7 @@ import { createAppUpgradePathWorld } from './app-upgrade-path-world.js';
 const worlds: ReturnType<typeof createAppUpgradePathWorld>[] = [];
 afterEach(() => { setAppDeployUpgradeHook(undefined); for (const world of worlds.splice(0)) world.close(); });
 
-function world(options: { readonly failVerification?: boolean } = {}) {
+function world(options: Parameters<typeof createAppUpgradePathWorld>[0] = {}) {
   const created = createAppUpgradePathWorld(options);
   worlds.push(created);
   return created;

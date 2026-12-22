@@ -139,8 +139,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       { ok: eq(r.paths[1], ['read', 'route', 'write', 'verify', 'harvest', 'execution', 'place', ...tail, 'report', 'done']), reason: 'tick 1 did not walk read → route → write → verify → harvest → execution → place' },
       { ok: eq(r.launches.map(x => x.ids), [[A, B, C], [A, B, C], [B]]), reason: 'goals were launched for cells other than the small ones' },
       { ok: eq(r.launches.map(x => x.host), ['hand-a', 'hand-b', 'hand-b']), reason: 'the refused batch was not placed again on the next host' },
-      { ok: eq(r.launches[0]?.env, { ELANOUS_CODEX_ACCOUNT: 'acct-b' }), reason: 'the account pin from the llm-accounts route was not put on the placement' },
-      { ok: eq(r.mails.filter(m => m.to === 'OP').map(m => m.key), [`fleet-card:${D}:0`, `fleet-card:${E}:0`]), reason: 'the organ cell or the design cell did not become a card' },
+      { ok: eq(r.launches[0]?.env, { ELANOUS_CODEX_ACCOUNT: 'acct-b', ELANOUS_CAPSULE_PROD_DISPATCH: '1' }), reason: 'the account pin from the llm-accounts route was not put on the placement' },
+      { ok: eq(r.mails.filter(m => m.to === 'OP' && m.key.startsWith('fleet-card:')).map(m => m.key), [`fleet-card:${D}:0`, `fleet-card:${E}:0`]), reason: 'the organ cell or the design cell did not become a card' },
+      // FLEET-HOLD-SCOPED-RAIL (#49194): once the board is drained the idle fleet places nothing for longer than idle_min — one WATCH to OP, not one per tick.
+      { ok: r.mails.filter(m => m.to === 'OP' && m.key.startsWith('fleet-place-stall:')).length === 1, reason: 'an idle fleet with nothing to place did not raise exactly one stall watch' },
       { ok: r.events.includes(`organ-evidence:CHILD-HARNESS-TOOLCAP-AS-INTERIM:${B}`) && r.goalStatus[B] === 'done', reason: 'the tool-budget envelope was not classified and retried' },
       { ok: eq(r.pregateStarts.filter(([pr]) => pr === 50002).map(([, h]) => h), ['gate-b', 'gate-a', 'gate-a']), reason: 'the timed-out pregate did not move to another gate host' },
       { ok: eq(r.readied, [50001]), reason: 'ready was not limited to a draft PR at the passing head' },

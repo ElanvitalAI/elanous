@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/CHECK-MEMORY-BOX-OVER": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A check over its memory is not measured."
+    },
+    "land/CHECK-MEMORY-BOX-SMALL-HOST": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "The box fits the server."
+    },
+    "land/CHECK-MEMORY-BOX-NO-SCOPE": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "No user scope, the check still runs."
+    }
+  }
+}

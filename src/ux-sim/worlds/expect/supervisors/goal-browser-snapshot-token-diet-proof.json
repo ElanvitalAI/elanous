@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-BROWSER-SNAPSHOT-TOKEN-DIET-PROOF": {
+      "expect": "green",
+      "reason": "Region scoping reduces median estimated snapshot tokens, preserves controls and field-value suppression, refuses invalid regions, and never captures an unsolicited screenshot.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

@@ -1,0 +1,104 @@
+{
+  "schema": 1,
+  "live": true,
+  "pad": "disposable local git repository",
+  "command": "bun bin/elanous.mjs graph run <pad>/graph.yaml --json",
+  "graphId": "subagent-body-tools-live",
+  "runId": "d5f6800b-17ac-4e1d-8c71-8e4c430331ca",
+  "startedAt": "2026-12-21T20:21:16.867Z",
+  "finishedAt": "2026-12-21T20:23:34.316Z",
+  "status": "done",
+  "branch": "OP/subagent-live-proof",
+  "head": "0d57ee29d036d691a8de42b936895311efcc5b75",
+  "testReceipt": "Branch: OP/subagent-live-proof\nCommit: 0d57ee29d036d691a8de42b936895311efcc5b75\nTest: bun test ./cell.test.ts \u2014 PASS (1 pass, 0 fail; 1 expectation)\nCommitted files: cell.ts, cell.test.ts\nNo push or pull request was made.\n",
+  "prCandidate": "# Local PR candidate\n\n**Title:** Implement hello greeting\n\n**Branch:** `OP/subagent-live-proof`  \n**Commit:** `0d57ee29d036d691a8de42b936895311efcc5b75`\n\n## PR body\n\n### Summary\n- Add `hello()` in `cell.ts`, returning the literal string `\"hello\"`.\n- Add a Bun test asserting the exact greeting in `cell.test.ts`.\n\n### Tests\n- `bun test ./cell.test.ts` \u2014 passed (1 test, 0 failures, 1 expectation; exit code 0), including an independent verification run.\n\n### Note\nThe decision receipt proposed `greeting()` and `greeting.ts`; the committed implementation uses `hello()` and `cell.ts` instead, with the same return value.\n\nThis is a local candidate only; no pull request has been published.\n",
+  "limits": [
+    "Local pad; remote placement had no routable host.",
+    "Live produced a local PR candidate, not a published PR; push is exercised against a bare remote in the simulation."
+  ],
+  "receipts": [
+    {
+      "verb": "watch",
+      "executionId": "1db62fa6-a560-405c-9cb6-4154a0a9c660",
+      "outcome": "done",
+      "body": "subagent",
+      "artifacts": [
+        "watch.receipt.artifact.json",
+        "watch.receipt.txt"
+      ],
+      "handoffSha256": "b164a7c0452f5cf848ba3e147fde584a1bb02d2d3cc55f03badd6fa2e9b22ce7"
+    },
+    {
+      "verb": "research",
+      "executionId": "cfcf39b9-ba76-461d-8fd9-e6bb7c099a8f",
+      "outcome": "done",
+      "body": "subagent",
+      "artifacts": [
+        "research.receipt.artifact.json",
+        "research.receipt.txt"
+      ],
+      "handoffSha256": "b4022c97f7d618e3aa01154d736790da16df11f69f65fbd079b4fbdbda4b16f0"
+    },
+    {
+      "verb": "decide",
+      "executionId": "4af6c7b3-0895-4d5a-988b-aab1200fc890",
+      "outcome": "done",
+      "body": "subagent",
+      "artifacts": [
+        "decide.receipt.artifact.json",
+        "decide.receipt.txt"
+      ],
+      "handoffSha256": "46b208ba45685b65c5684b1979cdf82391b08c25f3becb861af1c7b678e53934"
+    },
+    {
+      "verb": "make",
+      "executionId": "a8461375-a8ae-4989-893a-8c4e7852f0ef",
+      "outcome": "done",
+      "body": "subagent",
+      "artifacts": [
+        "cell.test.ts",
+        "cell.ts",
+        "make.receipt.artifact.json",
+        "make.receipt.txt",
+        "op.cell-test.artifact.json",
+        "op.cell.artifact.json"
+      ],
+      "handoffSha256": "cc1638f6e0ac58fcdc8f13b459b6264340e73a9c61fc5c0eb924ca566133cb6b"
+    },
+    {
+      "verb": "execute",
+      "executionId": "3eaf5fae-af7d-40ea-9f94-932b25fc36c1",
+      "outcome": "done",
+      "body": "subagent",
+      "artifacts": [
+        "execute.receipt.txt",
+        "execution.receipt.artifact.json"
+      ],
+      "handoffSha256": "92dd5d84085ef185e712eaf3de5d8232e1b4e399ad6afe1f5e062e16b311a078"
+    },
+    {
+      "verb": "verify",
+      "executionId": "32c659ba-0118-4f78-8ce9-b3a7eafc104c",
+      "outcome": "done",
+      "body": "subagent",
+      "artifacts": [
+        "verification.receipt.artifact.json",
+        "verify.receipt.txt"
+      ],
+      "handoffSha256": "e9fc0c9ba349884b44972e0b8c6e55d19dee9de69b6b65f080992e807a29656d"
+    },
+    {
+      "verb": "remember",
+      "executionId": "cd2d13a3-54cf-4f71-9417-2ae375cdb5cc",
+      "outcome": "done",
+      "body": "subagent",
+      "artifacts": [
+        "op.pr-candidate.artifact.json",
+        "op.remember.artifact.json",
+        "pr-candidate.md",
+        "remember.receipt.txt"
+      ],
+      "handoffSha256": "351917754e5813c2ad42a4f1a0ba25dc26a5899a19552dbbaee682be8797cae5"
+    }
+  ]
+}

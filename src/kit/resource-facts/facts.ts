@@ -7,7 +7,9 @@ import { debug } from '../../debug/log.js';
 import { activeReservations, liveAvailabilityPolicy, liveReservations, type HostReservation } from './availability.js';
 import { llmPackView } from './llm-pack.js';
 import { readinessRowOf } from '../host-readiness/index.js';
+import { isBodyRoom } from '../fleet-conductor/body-room.js';
 import { DEFAULT_ACCOUNT_NAMES, DEFAULT_CAPS, DEFAULT_EXPIRIES, DEFAULT_HOSTS, DEFAULT_RETRY_HOSTS, DEFAULT_REVIEW, DEFAULT_LLM, DEFAULT_WARM_POOL_QUOTAS } from './defaults.js';
+import { KNOB, knobOf } from './cap-knobs.js';
 import { billingTier } from './spot-fact.js';
 import { effectiveTags, registryHealthOf, tryHostTagSchema, REGISTRY_STATES, type RegistryState } from './host-tags.js';
 import { HOST_HEALTH, HOST_ROLES, type Caps, type FactSource, type HostFact, type HostHealth, type HostRole, type LlmAccountFact, type LlmRouteFact, type LlmRouting, type LlmUseFact, type PolicyFile, type ResourceFacts, type ReviewPolicy } from './types.js';
@@ -42,6 +44,7 @@ export interface ActorLike {
   readonly declaredState: string;
   readonly state: string;
   readonly reason: string | null;
+  readonly createdAt?: string;
   readonly meta: Record<string, unknown>;
 }
 
@@ -128,6 +131,7 @@ function mergeLoad(row: MutableHost, actor: ActorLike, now: number, maxAge: numb
   // Same instant, conflicting readings → use the more conservative load.
   if (at > previous || (at === previous && load > (row.load1 ?? -Infinity))) {
     row.load1 = load;
+    row.cpuUsed = num(actor.meta.cpuUsed);
     row.loadAt = new Date(at).toISOString();
   }
 }
@@ -243,9 +247,11 @@ export function resolveFacts(input: ResolveInput): ResourceFacts {
       ...(num(m.repoMissingStreak) !== null ? { repoMissingStreak: num(m.repoMissingStreak)! } : {}),
       // Keep the measurement on the same owner as its registry health, even before the first sweep.
       ...(rowActor.get(name) === a && readiness ? { readiness, capability: m.capability } : {}),
+      ...(rowActor.get(name) === a && isBodyRoom(m.bodyRoom) ? { bodyRoom: m.bodyRoom } : {}),
       // HOST-READINESS-GATE: when the registry health last changed (host-registry.ts) — a readiness row older than it is void
       ...(rowActor.get(name) === a && typeof m.registryHealthAt === 'string' ? { registryHealthAt: m.registryHealthAt } : {}),
       ...(rowActor.get(name) === a && typeof m.registryHealthRevision === 'number' ? { registryHealthRevision: m.registryHealthRevision } : {}),
+      ...(rowActor.get(name) === a && a.createdAt ? { registeredAt: a.createdAt } : {}),
       health, note, source: 'ledger',
     });
     sources.add('ledger');
@@ -343,13 +349,15 @@ export function resolveFacts(input: ResolveInput): ResourceFacts {
     const held = reserved.find(r => r.host === h.host.toLowerCase());
     if (held && HEALTH_RANK.reserved > HEALTH_RANK[health]) { health = 'reserved'; note = `reservation: ${held.reason}${held.device ? ` (${held.device})` : ''}`; }
     const g = guardianFields.get(h.host);
+    // One place: every reader of load1 (placement · stage caps · type-check lanes) judges the host by the same number.
+    const used = knobOf({ guardian: g }, KNOB.cpuByUse) === 1 && h.load1 != null && h.cpuUsed != null ? { load1: h.cpuUsed, loadAverage: h.load1 } : {};
     // Effective tags already include legacy guardian roles and schema implications.
     const declared = declaredTags.get(h.host) ?? [];
     const billing = vmBilling.get(h.host);
     const tags = effectiveTags(billing ? [...declared.filter(t => !t.startsWith('billing:')), billing] : declared, h.roles, schema);
     const tier = billingTier(tags);
     const roles = tags.filter(tag => tag.startsWith('role:')).map(tag => tag.slice('role:'.length)).filter(isRole);
-    const f: HostFact = { ...h, health, note, tags, roles, state,
+    const f: HostFact = { ...h, ...used, health, note, tags, roles, state,
       ...(tier ? { paid: tier !== 'local', preemptible: tier === 'spot' } : {}),
       registryHealth: registryHealthOf(explicit, health, schema), ...(g ? { guardian: g } : {}) };
     (state === 'active' ? active : retired).push(f);

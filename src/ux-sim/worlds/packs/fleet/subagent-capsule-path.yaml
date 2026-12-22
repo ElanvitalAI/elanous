@@ -1,0 +1,11 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: FLEET-SUBAGENT-CAPSULE-DIRTY-SALVAGE
+    module: src/ux-sim/sim-world/fleet/subagent-capsule-path.ts
+  - id: FLEET-SUBAGENT-CAPSULE-CONCURRENT-WRITERS
+    module: src/ux-sim/sim-world/fleet/subagent-capsule-path.ts
+  - id: FLEET-SUBAGENT-CAPSULE-PARENT-LOSS
+    module: src/ux-sim/sim-world/fleet/subagent-capsule-conductor.ts
+  - id: GOAL-FLEET-SUBAGENT-CAPSULE-PATH-PROOF
+    module: src/ux-sim/sim-world/fleet/subagent-capsule-conductor.ts

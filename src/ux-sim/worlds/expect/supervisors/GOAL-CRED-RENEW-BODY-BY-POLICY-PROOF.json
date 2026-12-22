@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CRED-RENEW-BODY-BY-POLICY-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Synthetic expiry through renewExpiringHandles: reversed YAML driver order changes the selected discovery body; unavailable preferred body falls through, absent or empty policy bodies hand off, one authenticated endpoint stays pinned after discovery replacement, and the ledger prevents repeats. Mutation: reverse the selector iteration; this scene becomes RED. Process lifecycle edges (setsid, double-fork, sync-busy, reaper, windows, inherited-fd) are n/a: no processes are spawned."
+    }
+  }
+}

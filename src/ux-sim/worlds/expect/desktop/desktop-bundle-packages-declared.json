@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-BUNDLE-PACKAGES-DECLARED": {
+      "expect": "green",
+      "reason": "Bundles the shipped desktop main and checks that every package it takes is one a clean host installs; the desktop-only install of the 12-22 signing host is RED on yaml. Process lifecycle edges are not applicable: no child processes are introduced.",
+      "greenSince": "2026-12-22 DESKTOP-WIN-SIGN-ROOT-PACKAGES"
+    }
+  }
+}

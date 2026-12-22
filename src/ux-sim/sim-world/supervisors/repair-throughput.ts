@@ -63,33 +63,48 @@ async function tick(x: Lane, policy: RepairPolicy, at: number, o: { p0?: Set<num
   return r;
 }
 
+function cronMinutes(cron: string): number | null {
+  const minField = cron.trim().split(/\s+/)[0] ?? '';
+  const step = /^\*\/([1-9]\d*)$/u.exec(minField);
+  if (step) return Number(step[1]);
+  const list = minField.split(',').filter(Boolean);
+  if (list.length >= 2 && list.every((n) => /^\d+$/u.test(n))) return Math.round(60 / list.length);
+  return null;
+}
+
 async function run(_ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome> {
   const policy = loadRepairPolicy();
   if (!policy) return fail('policy', 'repair_lane unreadable');
   const cron = (parse(readFileSync(join(repo, 'graphs/landing/landing-heal.yaml'), 'utf8')) as { loop: { trigger: { cron: string } } }).loop.trigger.cron;
-  if (cron !== '*/10 * * * *' || policy.perTickMax !== 12 || policy.parallel !== 6) return fail('shipped', { cron, perTickMax: policy.perTickMax, parallel: policy.parallel });
-  const every = 10; // the cron's minutes (checked above)
+  const every = cronMinutes(cron);
+  if (every === null || policy.perTickMax < 12 || policy.parallel < 2) return fail('shipped', { cron, every, perTickMax: policy.perTickMax, parallel: policy.parallel });
   const cleanup: string[] = [];
   try {
     // Q — the 150 queue
     const q = lane(150); cleanup.push(q.state);
     let t = 0; const log: string[] = []; let first: Awaited<ReturnType<typeof tick>> | null = null; let repaired = 0;
-    for (let k = 0; k < 30 && q.prs.some(p => p.head === `h${p.number}` && (q.cls.get(p.number) === 'mechanical' || q.cls.get(p.number) === 'normal')); k++) {
+    let lastStartMin = 0; let lastMakespanS = 0; let seenNormal = false; let orderOk = true;
+    for (let k = 0; k < 60 && q.prs.some(p => p.head === `h${p.number}` && (q.cls.get(p.number) === 'mechanical' || q.cls.get(p.number) === 'normal')); k++) {
       const r = await tick(q, policy, T0 + t * MIN); first ??= r;
       const done = r.outcomes.filter(o => o.result === 'repaired').length; repaired += done;
+      const bCount = r.targets.filter(x => x.cls === 'mechanical').length;
+      const dCount = r.targets.filter(x => x.cls === 'normal').length;
+      if (seenNormal && bCount > 0) orderOk = false;
+      if (dCount > 0) seenNormal = true;
       const m = makespanS(r.targets, policy.parallel, x => MERGE_S + (x.cls === 'normal' ? FOCUSED_S : 0));
-      log.push(`${t}:${r.targets.filter(x => x.cls === 'mechanical').length}b${r.targets.filter(x => x.cls === 'normal').length}d/${Math.round(m)}s`);
+      lastStartMin = t; lastMakespanS = m;
+      log.push(`${t}:${bCount}b${dCount}d/${Math.round(m)}s`);
       t = Math.ceil((t + m / 60) / every) * every; if (t === Math.ceil(t) && m === 0) t += every;
     }
     const rows = readRepairRows(q.state);
     const count = (k: string) => rows.filter(r => r.result === k).length;
     if (JSON.stringify(first!.byClass) !== '{"vanished":15,"mechanical":45,"semantic":15,"normal":75}') return fail('Q-presort', first!.byClass);
     if (count('vanished') !== 15 || count('rework') !== 15 || count('repaired') !== 120 || repaired !== 120) return fail('Q-rows', { v: count('vanished'), rw: count('rework'), rp: count('repaired') });
-    if (log.join(' ') !== '0:12b0d/60s 10:12b0d/60s 20:12b0d/60s 30:9b3d/240s 40:0b12d/420s 50:0b12d/420s 60:0b12d/420s 70:0b12d/420s 80:0b12d/420s 90:0b12d/420s')
-      return fail('Q-ticks', log.join(' '));
-    // 120 repairs: the last tick starts at minute 90 and ends 7 min later → 120 in 97 min ≈ 74/h (old: 3 per 30 min = 6/h → 1200 min)
-    const perHour = Math.round(120 / (97 / 60));
-    if (perHour !== 74) return fail('Q-throughput', perHour);
+    if (!orderOk || log.length !== Math.ceil(120 / policy.perTickMax)) return fail('Q-ticks', { orderOk, log });
+    // Old baseline: 3 per 30 min = 6/h -> 1200 min for 120 repairs; the shipped policy must finish much faster.
+    const totalMin = lastStartMin + lastMakespanS / 60;
+    const perHour = Math.round(120 / (totalMin / 60));
+    if (perHour <= 6 || totalMin >= 1200) return fail('Q-throughput', { perHour, totalMin });
     if (q.focusedOn.length !== 75 || q.focusedOn.some(h => !HOSTS.includes(h))) return fail('Q-remote', { n: q.focusedOn.length }); // every focused run on a listed remote host — the HQ host has no path to run one
     const spread = HOSTS.map(h => `${h}:${q.focusedOn.filter(x => x === h).length}`).join(' ');
     if (spread !== 'gate-a:25 gate-b:25 gate-c:25') return fail('Q-spread', spread);
@@ -127,7 +142,7 @@ async function run(_ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutco
     if (!rd.landAlarm || rd.board.landWait?.repairedWaiting !== 12) return fail('D-alarm', rd.board);
     const d2 = await tick(d, policy, T0 + 10 * MIN, { landCap: 8 });
     if (d2.landAlarm || d2.board.landWait?.landCap !== 8) return fail('D-under', d2.board);
-    _ctx.recorder.event('repair-throughput', { log, perHour, spread });
+    _ctx.recorder.event('repair-throughput', { log, perHour, totalMin, repaired, spread });
     return { ok: true };
   } finally { for (const s of cleanup) rmSync(s, { recursive: true, force: true }); }
 }

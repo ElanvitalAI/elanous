@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COORD-SENDERS-REREAD-PER-MAIL": {
+      "expect": "green",
+      "greenSince": "COORD-SENDERS-REREAD-PER-MAIL",
+      "cell": "COORD-SENDERS-REREAD-PER-MAIL",
+      "reason": "The real question entrance recognizes a loop card, avoids repeated folder reads over 100 mails, and observes a changed card at the next mail, twice in the same folder."
+    }
+  }
+}

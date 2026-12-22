@@ -1,3 +1,4 @@
+import { readRecipe } from '../browser-shared/recipe.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -102,7 +103,8 @@ export class BrowserPlaybooks {
         || (fact.source !== 'distilled' && fact.source !== 'person')) {
         throw new Error('Invalid browser playbook revision.');
       }
-      return { ...fact, playbook: validatePlaybook(fact.playbook, site) };
+      const recipe = readRecipe(fact.playbook, 'web');
+      return { ...fact, playbook: { schema: recipe.schema, kind: recipe.kind, ...validatePlaybook(recipe, site) } };
     });
   }
 
@@ -167,7 +169,8 @@ export class BrowserPlaybooks {
           if (this.history(site).length !== previous.length) {
             throw new Error('A newer revision has been promoted. Review the run against the new revision.');
           }
-          const fact: PlaybookFact = { playbook, revision, runId, actorId, source: correction ? 'person' : 'distilled' };
+          const persisted = { ...playbook, schema: 'recipe@1', kind: 'web' };
+          const fact: PlaybookFact = { playbook: persisted, revision, runId, actorId, source: correction ? 'person' : 'distilled' };
           const yaml = stringify({ site, revisions: [...previous, fact] }, { aliasDuplicateObjects: false });
           writeFileSync(temporary, yaml, { mode: 0o600, flag: 'wx' });
           renameSync(temporary, path);

@@ -143,12 +143,13 @@ type ScreenRecipe = {
 };
 
 /** A proposal never edits the signed steps. Approval names the exact revision and API. */
-export function proposeRecipeApi(recipe: ScreenRecipe, runId: string) {
+export function proposeRecipeApi(recipe: ScreenRecipe, runId: string, api?: { shortcut: string }) {
   const [step] = recipe.steps;
   if (recipe.steps.length !== 1 || step?.verb !== 'click' || step.target.layer !== 'ax'
     || step.target.role !== 'button' || step.expect.title === recipe.done.title) return;
   return Object.freeze({ title: 'Promote to API', runId, recipeId: recipe.id, app: recipe.target_app,
     button: step.target.name, before: step.expect.title, after: recipe.done.title,
-    method: 'System.Windows.Automation.InvokePattern.Invoke' } as const);
+    ...(api && { shortcut: api.shortcut }),
+    method: api ? 'shortcuts.run' : 'System.Windows.Automation.InvokePattern.Invoke' } as const);
 }
 export type RecipeApiCard = NonNullable<ReturnType<typeof proposeRecipeApi>>;

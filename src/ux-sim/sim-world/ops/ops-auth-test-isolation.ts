@@ -47,7 +47,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     writeFileSync(preload, `import { mock } from 'bun:test';\nconst real = await import(${JSON.stringify(appServer)});\nmock.module(${JSON.stringify(appServer)}, () => ({ ...real, spawnCodexAppServer: () => ({ child: { kill() {} }, client: { request: async () => ({ rateLimits: {} }), close() {} } }) }));\nconsole.error('SIM_AUTH_CLI_PRELOAD_READY');\n`);
     const script = `import { saveTokens } from ${JSON.stringify(storeModule)};
 const tokens = { accessToken: 'fake-access', refreshToken: 'fake-refresh', idToken: 'fake-id', expiresAt: null };
-try { const state = saveTokens('openai-codex', tokens, { codexHome: process.env.CODEX_HOME, replaceDifferentCodexAccount: true }, process.env.STORE); console.log('mirror=' + state.codexMirrorResult); } catch (error) { if (error instanceof Error && error.message.startsWith('⛔ 테스트가 실제 ~/.codex/auth.json 을 덮으려 했다')) { console.log('rejected'); process.exitCode = 1; } else { console.error(error); process.exitCode = 2; } }`;
+try { const state = saveTokens('openai-codex', tokens, { codexHome: process.env.CODEX_HOME, replaceDifferentCodexAccount: true }, process.env.STORE); console.log('mirror=' + state.codexMirrorResult); } catch (error) { if (error instanceof Error && /^⛔ 테스트가 실제 ~\\/\\.codex\\/auth\\.json/.test(error.message)) { console.log('rejected'); process.exitCode = 1; } else { console.error(error); process.exitCode = 2; } }`;
     const invoke = (codexHome: string) => spawnSync(process.execPath, ['-e', script], {
       cwd: root, env: { ...env, CODEX_HOME: codexHome, STORE: join(root, 'test-store', 'auth.json') }, encoding: 'utf8', timeout: 30000,
     });

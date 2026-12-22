@@ -104,6 +104,8 @@ export interface LlmAccountPack {
   readonly handModels: HandModelPlan | null;
   readonly providers: Readonly<Record<string, ProviderPolicy>>;
   readonly fallback: readonly string[];
+  /** may a run that began on a subscription go on with a paid brain by itself? (paid-provider.ts) */
+  readonly fallbackCredits: boolean;
   readonly levels: {
     readonly dwellMin: number;
     readonly watermarks: Readonly<Record<'L1' | 'L2' | 'L3', Watermark>>;
@@ -114,6 +116,8 @@ export interface LlmAccountPack {
      *  guardian rewrites its state at least every 30 min — fuel-phase STATE_REFRESH_MS — and probes it every pulse tick).
      *  Absent here = a hand-built pack (tests) — no staleness judgement. */
     readonly stateMaxAgeMin?: number;
+    readonly creditBurnAlertMin?: number;
+    readonly creditBurnSiblingLevel?: number;
   };
   readonly phases: readonly PhaseRule[];
   readonly overrides: { readonly defaultHours: number };
@@ -164,7 +168,7 @@ export function lintPack(raw: unknown): { pack: LlmAccountPack | null; errors: s
   const errors: string[] = [];
   const warnings: string[] = [];
   if (!isObj(raw)) return { pack: null, errors: ['pack must be a mapping'], warnings };
-  unknownKeys(raw, ['version', 'providers', 'fallback', 'levels', 'phases', 'overrides', 'hand_models', 'acp_windows'], 'pack', errors);
+  unknownKeys(raw, ['version', 'providers', 'fallback', 'fallback_credits', 'levels', 'phases', 'overrides', 'hand_models', 'acp_windows'], 'pack', errors);
   if (raw.version !== 1) errors.push('pack.version must be 1');
   const providers: Record<string, ProviderPolicy> = {};
   if (!isObj(raw.providers)) errors.push('pack.providers must be a mapping');
@@ -216,11 +220,12 @@ export function lintPack(raw: unknown): { pack: LlmAccountPack | null; errors: s
   }
   const fallback = raw.fallback === undefined ? [] : strList(raw.fallback) ? raw.fallback : (errors.push('pack.fallback must be a list of fallback steps'), []);
   for (const s of fallback) if (!FALLBACK_STEP_NAMES.includes(s)) errors.push(`pack.fallback step ${s} is unknown (${FALLBACK_STEP_NAMES.join('|')})`);
+  if (raw.fallback_credits !== undefined && typeof raw.fallback_credits !== 'boolean') errors.push('pack.fallback_credits must be true or false');
   if (new Set(fallback).size !== fallback.length) errors.push('pack.fallback has duplicates');
 
   const phaseNames = Array.isArray(raw.phases) ? raw.phases.map(p => (isObj(p) && str(p.name) ? p.name : '')).filter(Boolean) : [];
   const lv = isObj(raw.levels) ? raw.levels : (raw.levels === undefined ? {} : (errors.push('pack.levels must be a mapping'), {}));
-  unknownKeys(lv, ['dwell_min', 'watermarks', 'actions', 'credit_actions', 'state_max_age_min'], 'levels', errors);
+  unknownKeys(lv, ['dwell_min', 'watermarks', 'actions', 'credit_actions', 'state_max_age_min', 'credit_burn_alert_min', 'credit_burn_sibling_level'], 'levels', errors);
   if (lv.dwell_min !== undefined && !nonNeg(lv.dwell_min)) errors.push('levels.dwell_min must be a number ≥ 0');
   if (lv.state_max_age_min !== undefined && !(nonNeg(lv.state_max_age_min) && (lv.state_max_age_min as number) > 0)) errors.push('levels.state_max_age_min must be a number > 0');
   const wm: Record<string, Watermark> = { L1: { below: 30, exitAt: 35 }, L2: { below: 10, exitAt: 15 }, L3: { below: null, exitAt: 5 } };
@@ -298,9 +303,11 @@ export function lintPack(raw: unknown): { pack: LlmAccountPack | null; errors: s
   if (errors.length) return { pack: null, errors, warnings };
   return {
     pack: {
-      version: 1, providers, fallback, handModels,
+      version: 1, providers, fallback, fallbackCredits: raw.fallback_credits !== false, handModels,
       ...(Object.keys(acpWindows).length ? { acpWindows } : {}),
       levels: { dwellMin: nonNeg(lv.dwell_min) ? lv.dwell_min : 15, watermarks: wm as LlmAccountPack['levels']['watermarks'], actions, creditActions,
+        creditBurnAlertMin: nonNeg(lv.credit_burn_alert_min) ? Math.max(1, Math.min(5, lv.credit_burn_alert_min)) : undefined,
+        creditBurnSiblingLevel: nonNeg(lv.credit_burn_sibling_level) ? Math.max(1, Math.min(3, Math.floor(lv.credit_burn_sibling_level))) : undefined,
         stateMaxAgeMin: nonNeg(lv.state_max_age_min) && (lv.state_max_age_min as number) > 0 ? lv.state_max_age_min as number : 45 },
       phases, overrides: { defaultHours: nonNeg(ov.default_hours) && (ov.default_hours as number) > 0 ? ov.default_hours as number : 24 },
     },

@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from 'bun:test';
 import { getElanousConfigDirOverride } from '../../../elanous-config-dir.js';
+import { liveSecurityReviewState } from '../../../land-graph/security-review-policy.js';
 import {
   REPLAY_PR_FIXTURES,
   runReviewCoreEdgeProofReplay,
@@ -72,6 +73,7 @@ test('core finding stays held until fixed with a same-head PASS receipt and secu
     fixedSameHeadReceiptDisposition: 'clear',
   });
 
+  const postLandSecurity = liveSecurityReviewState(new Date()).advisory;
   expect(report.security4).toEqual({
     pr: 43999,
     securityLevel: 4,
@@ -81,9 +83,9 @@ test('core finding stays held until fixed with a same-head PASS receipt and secu
     securityClearStripped: true,
     triageDisposition: 'author-card',
     settled: false,
-    admitted: false,
-    admissionOutcome: 'review-fail',
-    finalState: 'held',
+    admitted: postLandSecurity,
+    admissionOutcome: postLandSecurity ? 'clear' : 'review-fail',
+    finalState: postLandSecurity ? 'settled' : 'held',
     pr43684SecurityCount: 0,
     pr43684PromotedBySecurity: false,
     pr43684FinalState: 'settled',
@@ -130,12 +132,13 @@ test('exported simWorldScenarios exposes REVIEW-CORE-EDGE-PROOF and passes with 
         },
       },
     ]);
+    const postLandSecurity = liveSecurityReviewState(new Date()).advisory;
     expect(events.filter(e => e.kind === 'review-core-edge-proof.controls')).toEqual([
       {
         kind: 'review-core-edge-proof.controls',
         data: {
           coreHoldState: 'held',
-          security4State: 'held',
+          security4State: postLandSecurity ? 'settled' : 'held',
           pr43684State: 'settled',
           controlsUnchanged: true,
         },

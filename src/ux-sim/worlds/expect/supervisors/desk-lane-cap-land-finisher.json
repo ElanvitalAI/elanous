@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-DESK-LANE-CAP-LAND-FINISHER-PROOF-overload": {
+      "expect": "green",
+      "reason": "Overloaded and non-finite HQ load refuse all launches, then recover.",
+      "greenSince": "2026-12-22 DESK-LANE-CAP-LAND-FINISHER"
+    },
+    "supervisors/GOAL-DESK-LANE-CAP-LAND-FINISHER-PROOF-cancel": {
+      "expect": "green",
+      "reason": "Exact supervised group stops; TERM-resistant adopted descendant is reaped before cancellation completes.",
+      "greenSince": "2026-12-22 DESK-LANE-CAP-LAND-FINISHER"
+    },
+    "supervisors/GOAL-DESK-LANE-CAP-LAND-FINISHER-PROOF-tick-budget": {
+      "expect": "green",
+      "greenSince": "2026-12-22 DESK-LANE-CAP-LAND-FINISHER",
+      "reason": "Independent tick-budget refuses surplus launches even with requester-owned room."
+    },
+    "supervisors/GOAL-DESK-LANE-CAP-LAND-FINISHER-PROOF-lane-cap": {
+      "expect": "green",
+      "greenSince": "2026-12-22 DESK-LANE-CAP-LAND-FINISHER",
+      "reason": "Independent lane-cap refuses surplus launches even with requester-owned room."
+    },
+    "supervisors/GOAL-DESK-LANE-CAP-LAND-FINISHER-PROOF": {
+      "expect": "green",
+      "reason": "140 restored finishers drain within bounds; the primary proof also runs overload, lane/tick bounds, and real group cancellation.",
+      "greenSince": "2026-12-22 DESK-LANE-CAP-LAND-FINISHER"
+    }
+  }
+}

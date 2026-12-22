@@ -1,0 +1,9 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-WIN-OUTBOUND-PULL-WORKER-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-WIN-OUTBOUND-PULL-WORKER-PROOF.ts }
+  - { id: GOAL-WIN-OUTBOUND-PULL-WORKER-PROOF-replay, module: src/ux-sim/sim-world/supervisors/GOAL-WIN-OUTBOUND-PULL-WORKER-PROOF.ts }
+  - { id: GOAL-WIN-OUTBOUND-PULL-WORKER-PROOF-incompatible, module: src/ux-sim/sim-world/supervisors/GOAL-WIN-OUTBOUND-PULL-WORKER-PROOF.ts }
+  - { id: GOAL-WIN-OUTBOUND-PULL-WORKER-PROOF-lost-network, module: src/ux-sim/sim-world/supervisors/GOAL-WIN-OUTBOUND-PULL-WORKER-PROOF.ts }
+  - { id: WIN-PULL-ABORT-TREE, module: src/ux-sim/sim-world/supervisors/win-pull-lifecycle.ts }
+  - { id: WIN-PULL-TOKEN-FINALLY, module: src/ux-sim/sim-world/supervisors/win-pull-lifecycle.ts }

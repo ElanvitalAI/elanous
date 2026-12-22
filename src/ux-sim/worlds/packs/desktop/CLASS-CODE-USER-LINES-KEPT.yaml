@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: CLASS-CODE-USER-LINES-KEPT
+    module: src/ux-sim/sim-world/desktop/CLASS-CODE-USER-LINES-KEPT.ts

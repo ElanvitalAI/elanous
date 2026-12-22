@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-TRAIN-CHEAP-CHECK-CARRY-ACROSS-MAIN-V2-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Both train lanes wait for desk completion and carry only fresh disjoint GREEN receipts."
+    }
+  }
+}

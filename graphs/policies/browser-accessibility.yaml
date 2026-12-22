@@ -1,0 +1,2 @@
+# A full-page AX tree with no named content needs a visual observation.
+minimum_named_content_nodes: 1

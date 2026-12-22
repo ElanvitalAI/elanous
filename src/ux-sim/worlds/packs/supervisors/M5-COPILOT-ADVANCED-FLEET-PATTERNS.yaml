@@ -1,0 +1,9 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: M5-COPILOT-ADVANCED-FLEET-PATTERNS-map-reduce
+    module: src/ux-sim/sim-world/supervisors/GOAL-M5-COPILOT-ADVANCED-FLEET-PATTERNS-PROOF.ts
+  - id: M5-COPILOT-ADVANCED-FLEET-PATTERNS-competition
+    module: src/ux-sim/sim-world/supervisors/GOAL-M5-COPILOT-ADVANCED-FLEET-PATTERNS-PROOF.ts
+  - id: M5-COPILOT-ADVANCED-FLEET-PATTERNS-validator
+    module: src/ux-sim/sim-world/supervisors/GOAL-M5-COPILOT-ADVANCED-FLEET-PATTERNS-PROOF.ts

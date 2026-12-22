@@ -57,7 +57,7 @@ describe('REHEARSAL-CLOUD-HOST lifecycle through fake-cloud-vm', () => {
 
       await clock.tickAndFlushMicrotasks(90 * 60_000);
       expect(alerts).toEqual(['aws1 repair window reached 90 minutes; hand off the repair and persist its receipt before stopping']);
-      expect(repair).toBe('handed-off');
+      expect<RehearsalCloudHostRequest['repair']>(repair).toBe('handed-off');
       expect(fleet.status('aws1').state).toBe('ready');
     });
   });
@@ -104,7 +104,7 @@ describe('REHEARSAL-CLOUD-HOST lifecycle through fake-cloud-vm', () => {
         async () => ({ value: 'still pending', outcome: 'regression', receiptPersisted: false }),
         async () => { throw new Error('mail offline'); }, clock.now, failingObserver);
       await clock.tickAndFlushMicrotasks(90 * 60_000);
-      expect(repair).toBe('handed-off');
+      expect<RehearsalCloudHostRequest['repair']>(repair).toBe('handed-off');
       expect(failedAlerts).toEqual(['mail offline']);
     });
   });

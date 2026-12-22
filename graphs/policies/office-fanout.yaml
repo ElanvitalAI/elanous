@@ -1,0 +1,8 @@
+# One job's concurrency and admission bounds; clamp values on read.
+throttleLimit: 2
+maxTargets: 64
+maxSteps: 32
+limits:
+  throttleLimit: 16
+  maxTargets: 256
+  maxSteps: 128

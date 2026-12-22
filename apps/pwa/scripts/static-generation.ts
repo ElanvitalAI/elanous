@@ -316,15 +316,12 @@ export async function runStaticBuild(appDir = resolve(import.meta.dir, '..'), ho
     // Next resolves symlinks to real paths and skips TypeScript transforms under
     // node_modules. Copy repository sources so installed builds compile value
     // imports such as apps/desktop/src/design/live-preview.ts.
-    for (const directory of ['scenarios', 'plugins', 'apps/desktop/src/design']) {
+    // src/ imports the desktop app's sources (doctor remedy, computer use, design …). A list of single files here broke the
+    // 0.4.20 cut, then every fresh web build after #49812, each time src/ named one file more: stage the whole tree.
+    // src/kit imports the guardian's graph nodes the same way (graphs/loop-agents/guardian/nodes/codex-mirror.ts).
+    for (const directory of ['scenarios', 'plugins', 'apps/desktop/src', 'graphs/loop-agents']) {
+      if (!existsSync(join(repoRoot, directory))) continue;
       cpSync(join(repoRoot, directory), join(stagedRepo, directory), { recursive: true, dereference: true });
-    }
-    // src/platform/win-node-install.ts imports the desktop doctor-remedy catalog (#47903): without it the
-    // Next type check fails «Cannot find module» and the release prepare stops (0.4.20 cut · 12-20 04:17).
-    for (const file of ['apps/desktop/src/doctor-remedy.ts']) {
-      if (!existsSync(join(repoRoot, file))) continue;
-      mkdirSync(dirname(join(stagedRepo, file)), { recursive: true });
-      cpSync(join(repoRoot, file), join(stagedRepo, file), { dereference: true });
     }
     // First-run provider selection imports its curated model list from catalog/.
     linkStagedRepoDirectory(repoRoot, stagedRepo, 'catalog');

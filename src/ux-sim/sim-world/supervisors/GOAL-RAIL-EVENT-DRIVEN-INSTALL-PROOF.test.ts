@@ -26,7 +26,12 @@ const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 const at = (m: number) => new Date(Date.UTC(2026, 11, 19, 0, m));
 const ops = 'src/kit/brain-supply/live.ts';
-export function scene(remotes = 0) {
+/** The main verifier's record. By default it has already passed every landing of a scene. */
+export function mainCheck(dir: string, status: string, head: string) {
+  mkdirSync(join(dir, 'land-rail'), { recursive: true });
+  writeFileSync(join(dir, 'land-rail/main-status.json'), JSON.stringify({ status, head, checkedAt: '2026-12-22T00:00:00Z', failingChecks: status === 'red' ? ['ratchet'] : [], fixPr: 7 }));
+}
+export function scene(remotes = 0, verified = true) {
   const dir = mkdtempSync(join(isInsideOpsRoot(tmpdir()) ? '/tmp' : tmpdir(), 'rail-landing-'));
   dirs.push(dir);
   const repo = join(dir, 'repo.git'), vars = { stateRoot: dir, seatState: join(dir, 'seat') };
@@ -45,6 +50,7 @@ export function scene(remotes = 0) {
     writeFileSync(join(repo, path), String(m));
     git('add', path); git('commit', '-qm', path);
     git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+    if (verified) mainCheck(dir, 'green', git('rev-parse', 'HEAD'));
   }
   mkdirSync(vars.seatState); git('init', '-qb', 'main'); git('remote', 'add', 'origin', repo); land(-1, 'README.md');
   const done = join(dir, 'ops-graphs/rail.done'); mkdirSync(dirname(done));
@@ -73,6 +79,7 @@ export function scene(remotes = 0) {
         case 'update-all': return { ...ok, rc: options.updateFail ? 1 : 0 };
         case 'trigger-register': case 'els-restart': return ok; // external fleet commands
         case 'ledger-rc': return { ...ok, rc: projectRail(readRailRows(dir)).lastByKind.rail?.rc ?? 1 };
+        case 'all-hosts': return { ...ok, rc: projectRail(readRailRows(dir)).lastByKind.rail?.rc === 5 ? 1 : 0 };
         case 'install': break;
         default: throw new Error('Unexpected shell step ' + o.env.OPS_NODE);
       }
@@ -175,7 +182,7 @@ for (const choice of ['a', 'b', null]) test('council ' + (choice ?? 'timeout'), 
   expect(Date.parse(card!.dueAt!)).toBe(+at(75));
   expect(await s.tick(74)).toBe(0);
 
-  if (choice) s.ledger.decide(card!.id, choice, { kind: 'auto', agent: 'OP', delegation: 'simulation' });
+  if (choice) s.ledger.decide(card!.id, choice, { kind: 'auto', agent: 'OP', delegation: 'simulation' }, 'read src/auth/access.ts');
   expect(await s.tick(75)).toBe(choice === 'b' ? 0 : 1);
   await s.tick(80);
   if (choice === 'b') { await s.tick(119, { regular: true }); expect(s.results).toEqual([4]); expect(s.calls).toEqual([]); }

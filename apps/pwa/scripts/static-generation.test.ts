@@ -143,7 +143,7 @@ describe('PWA staged repository inputs', () => {
     const repo = join(root, 'checkout');
     const appDir = join(repo, 'apps', 'pwa');
     const expectedLinks = ['catalog', 'docs/profiles', 'graphs/hands', 'node_modules'];
-    const expectedCopies = ['scenarios', 'plugins', 'apps/desktop/src/design', 'graphs/policies'];
+    const expectedCopies = ['scenarios', 'plugins', 'apps/desktop/src', 'apps/desktop/src/design', 'graphs/policies', 'graphs/loop-agents'];
     for (const path of [...expectedLinks, ...expectedCopies, 'src', 'scripts', 'skills/omni-crawl', 'catalog/models/openrouter']) {
       mkdirSync(join(repo, path), { recursive: true });
     }
@@ -167,6 +167,10 @@ describe('PWA staged repository inputs', () => {
     mkdirSync(join(repo, 'src/platform'), { recursive: true });
     writeFileSync(join(repo, 'src/platform/win-node-install.ts'), "export { findPartSync } from '../../apps/desktop/src/doctor-remedy.js';\n");
     writeFileSync(join(repo, 'apps/desktop/src/doctor-remedy.ts'), 'export const findPartSync = () => null;\n');
+    // Any other desktop source src/ names must be there too, with what it imports (#49812 · every fresh web build stopped for six hours).
+    writeFileSync(join(repo, 'src/platform/screen.ts'), "export type { Frame } from '../../apps/desktop/src/screen-ledger.js';\n");
+    writeFileSync(join(repo, 'apps/desktop/src/screen-ledger.ts'), "export type { Frame } from './screen-frame.js';\n");
+    writeFileSync(join(repo, 'apps/desktop/src/screen-frame.ts'), 'export interface Frame { hash: string }\n');
     const pageImport = '../../../../../graphs/policies/pane-fixture.yaml';
     const pageDir = 'src/components/terminal';
 
@@ -194,6 +198,9 @@ describe('PWA staged repository inputs', () => {
         const remedy = ts.resolveModuleName('../../apps/desktop/src/doctor-remedy.js',
           join(stagedRepo, 'src/platform/win-node-install.ts'), { moduleResolution: ts.ModuleResolutionKind.Bundler }, ts.sys).resolvedModule;
         expect(remedy?.resolvedFileName).toBe(join(stagedRepo, 'apps/desktop/src/doctor-remedy.ts'));
+        const program = ts.createProgram([join(stagedRepo, 'src/platform/screen.ts')],
+          { moduleResolution: ts.ModuleResolutionKind.Bundler, module: ts.ModuleKind.ESNext, noEmit: true, types: [], noLib: true });
+        expect(program.getSemanticDiagnostics().map(d => ts.flattenDiagnosticMessageText(d.messageText, ' '))).toEqual([]);
         const resolved = ts.resolveModuleName('../../../plugins/upstage-solar-decide/plugin.js',
           join(stagedRepo, consumer), { moduleResolution: ts.ModuleResolutionKind.Bundler }, ts.sys).resolvedModule;
         expect(resolved?.resolvedFileName).toBe(join(stagedRepo, 'plugins/upstage-solar-decide/plugin.ts'));

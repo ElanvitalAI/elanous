@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-RTCU-DEMO-SCENE-6-REAL-3X-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-RTCU-DEMO-SCENE-6-REAL-3X-PROOF.ts

@@ -1,0 +1,10 @@
+version: 1
+phone_width: 360
+output_width: 1080
+title_safe: 0.1
+caption_phone_px: 18
+max_caption_lines: 3
+min_caption_seconds: 1
+max_caption_chars_per_second: 18
+allowed_engines: [Manim, Three.js, Chatterbox]
+denied_engines: [Remotion, Fish Speech, AudioCraft]

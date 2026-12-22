@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/BROWSER-WEAVE-PLAY-BREAKPOINT-INPUT": {
+      "expect": "green",
+      "reason": "Real Play API: one breakpoint pause, one input replacement, exactly one persisted intervention row.",
+      "greenSince": "BROWSER-WEAVE-PLAY-BREAKPOINT-INPUT"
+    }
+  }
+}

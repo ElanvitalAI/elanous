@@ -297,6 +297,7 @@ async function runCatchUpLocked(options: SelfUpdateOptions, deps: CatchUpDeps): 
     if (!shaMatches(readDesired() ?? '', desired)) return refuse(1, 'desired sha changed after OP approval');
     const approvedText = `OP approved on its terminal. host ${host}, installed ${record.commit.slice(0, 12)}, desired ${desired.slice(0, 12)}.`;
     try { await (deps.recordOpDecision ?? ((t: string, seat: string) => spawnRecord(opDecisionArgs(seat, t, host, desired))))(approvedText, options.seat ?? 'OP'); } catch { /* trace only */ }
+    // The shared notification floor journals this routine notice without a CEO send.
     try { await (deps.notifyOpBot ?? defaultNotifyOpBot)(opApprovedBotText(approvedText), 'op-report', options.seat ?? 'OP'); } catch { /* trace only */ }
   }
   if (options.dryRun) return done(0, `${plan.reason} (dry run)`);

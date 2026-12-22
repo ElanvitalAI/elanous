@@ -289,6 +289,31 @@ test('incomplete or modified shared copies are rebuilt from the source tree', ()
   expect(readFileSync(join(secondTree, 'node_modules', 'fixture-pkg', 'index.js'), 'utf8')).toBe('complete-source');
 });
 
+test('one check of a sealed store serves the whole host until it expires or the store is rebuilt', () => {
+  const root = tempRoot(), repo = join(root, 'repo'), store = join(root, 'shared-store');
+  mkdirSync(join(repo, 'node_modules', 'fixture-pkg'), { recursive: true });
+  writeFileSync(join(repo, 'bun.lock'), 'lock-v1\n');
+  writeFileSync(join(repo, 'node_modules', 'fixture-pkg', 'index.js'), 'complete-source');
+  const shared = join(store, createHash('sha256').update(realpathSync(repo)).digest('hex').slice(0, 16), lockHash(), 'node_modules');
+  const file = join(shared, 'fixture-pkg', 'index.js'), verified = `${shared}.verified.json`;
+  const link = (name: string) => {
+    const tree = targetTree(root, name); writeFileSync(join(tree, 'bun.lock'), 'lock-v1\n');
+    linkWorktreeDependencies(repo, tree, [], { sharedStoreRoot: store });
+    return readFileSync(join(tree, 'node_modules', 'fixture-pkg', 'index.js'), 'utf8');
+  };
+  link('built'); link('checked');
+  const receipt = JSON.parse(readFileSync(verified, 'utf8')) as { sealed: string; at: number };
+  // Changing the bytes shows whether the store is hashed again: within the hour the receipt is trusted, after it the damage is found.
+  chmodSync(file, 0o600); writeFileSync(file, 'tampered');
+  expect(link('within-the-hour')).toBe('tampered');
+  writeFileSync(verified, JSON.stringify({ ...receipt, at: Date.now() - 61 * 60_000 }));
+  expect(link('expired')).toBe('complete-source');
+  // The rebuilt store has another completion marker, so the old receipt says nothing about it.
+  writeFileSync(verified, JSON.stringify({ ...receipt, at: Date.now() }));
+  chmodSync(file, 0o600); writeFileSync(file, 'tampered');
+  expect(link('other-seal')).toBe('complete-source');
+});
+
 test('PWA dependency links compare the workspace lock independently from the root lock', () => {
   const root = tempRoot();
   const repo = join(root, 'repo');

@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { selectRemotePrimary } from '../control-plane/remote-primary-candidates.js';
+import { selectRemotePrimary, type PrimaryFetch } from '../control-plane/remote-primary-candidates.js';
 
 const candidates = [
   { machine: 'mbp', url: 'https://mbp.example:8413', token: 'a'.repeat(64) },
@@ -11,7 +11,7 @@ test('HQ move follower selects the serving advertisement, moves, and closes on s
   let generation = 7;
   let oldReachable = true;
   let newReachable = true;
-  const fetcher: typeof fetch = async (input, init) => {
+  const fetcher: PrimaryFetch = async (input, init) => {
     const url = String(input);
     const machine = url.includes('msb1') ? 'msb1' : 'mbp';
     if (machine === 'mbp' && !oldReachable || machine === 'msb1' && !newReachable) throw new Error('offline');

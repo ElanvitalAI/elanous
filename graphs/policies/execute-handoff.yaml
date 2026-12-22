@@ -1,0 +1,4 @@
+# Execute is never admitted to an in-process or L2 body. Spot placement uses world facts.
+bodies: [child-harness, pod, hand-tab]
+# Contract bound: at most one explicit repair after L1 verification fails.
+repair_limit: 1

@@ -1,0 +1,1 @@
+ledger_tail_bytes: 2097152 # cold run evidence, per file, clamped by ops-values

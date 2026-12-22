@@ -1,0 +1,9 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-M5-UNION-DOCS-MANUAL-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-M5-UNION-DOCS-MANUAL-PROOF.ts
+  - id: GOAL-M5-UNION-DOCS-MANUAL-PROOF-EDGE-STALE-FLAG
+    module: src/ux-sim/sim-world/supervisors/GOAL-M5-UNION-DOCS-MANUAL-PROOF.ts
+  - id: GOAL-M5-UNION-DOCS-MANUAL-PROOF-EDGE-DROPPED-ROUTE
+    module: src/ux-sim/sim-world/supervisors/GOAL-M5-UNION-DOCS-MANUAL-PROOF.ts

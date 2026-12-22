@@ -10,6 +10,7 @@ import type { ConversationPopupHost } from '../../conv-dash/popup-host.js';
 import type { ConversationPopupSummary, GitSegmentState, RunningBuildState, ShellRollupSummary, BackgroundJobsSummary, VwSummary } from '../../status/bar.js';
 import type { StatusProviderInfo } from '../../status/status-provider-info.js';
 import type { RotationEntry } from '../../user-config/types.js';
+import type { ContextKeys } from '../../input-core/context-keys.js';
 import type { ViewPreset } from '../../mouse-action-recipes.js';
 
 export type DockItemBound =
@@ -86,6 +87,8 @@ export interface DashboardStatusInput {
 }
 
 export interface DashboardMouseWiringDeps {
+  /** Receives the click region. The dashboard has not passed one since #36587, so there it does nothing. */
+  ctx?: { update(patch: Partial<ContextKeys>): void };
   /** Live terminal geometry. */
   termSize: () => { rows: number; cols: number };
   /** MR-2 — injectable scheduler for stable resize-handle hover.

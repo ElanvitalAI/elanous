@@ -35,7 +35,7 @@ test('verb receipt: the last node answer with a result is filed with its envelop
   const root = mkdtempSync(join(tmpdir(), 'verb-receipt-'));
   try {
     mkdirSync(join(root, 'state', 'graph-runs', 'verb-execute'), { recursive: true });
-    writeFileSync(join(root, 'state', 'graph-runs', 'verb-execute', 'r1.json'), JSON.stringify({ nodes: [
+    writeFileSync(join(root, 'state', 'graph-runs', 'verb-execute', 'r1.json'), JSON.stringify({ graphId: 'verb-execute', runId: 'r1', status: 'done', nodes: [
       { nodeId: 'execute', ok: true, output: '{"outcome":"done","result":{"changed":true},"evidence":{"cli":"x"},"undo":{"argv":["a"]}}' },
       { nodeId: 'done', ok: true },
     ] }));

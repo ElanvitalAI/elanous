@@ -47,30 +47,32 @@ function scene(n: number, isolated = 0) {
     tick: () => tickTriggers(db, deps) };
 }
 
-for (const isolated of [0, 3, 30]) test(`30 simultaneous fires, ${isolated} isolated, six slots shared across lanes`, async () => {
+// The shipped ordinary limit: max_children less the slots its from_ordinary shares take.
+const { max: FLOOR } = tickLoadPolicy(undefined, { stateRoot: '/nonexistent' });
+for (const isolated of [0, 3, 30]) test(`30 simultaneous fires, ${isolated} isolated, the ordinary slots shared across lanes`, async () => {
   const w = scene(30, isolated);
   const first = await w.tick();
-  expect(w.peak()).toBe(6);
-  expect(first.filter(e => e.event === 'deferred')).toHaveLength(24);
+  expect(w.peak()).toBe(FLOOR);
+  expect(first.filter(e => e.event === 'deferred')).toHaveLength(30 - FLOOR);
   w.advance(60000);
   const second = await w.tick();
-  expect(second.filter(e => e.detail === 'skipped: previous tick running')).toHaveLength(6);
-  expect(w.peak()).toBe(6);
+  expect(second.filter(e => e.detail === 'skipped: previous tick running')).toHaveLength(FLOOR);
+  expect(w.peak()).toBe(FLOOR);
   w.alive.clear();
   w.advance(60000);
   await w.tick();
-  expect(w.alive.size).toBe(6);
+  expect(w.alive.size).toBe(FLOOR);
 }, 30000);
 
-test('isolated-slots-self-starvation: six owners run their graphs and the next wave progresses', async () => {
-  const w = scene(12, 12);
+test('isolated-slots-self-starvation: the owners run their graphs and the next wave progresses', async () => {
+  const w = scene(10, 10);
   const ran = new Set<string>();
   for (const wave of [1, 2]) {
     w.advance(60000);
     const handoffs = (await w.tick()).filter(e => e.event === 'row-isolate-launched');
-    expect(handoffs).toHaveLength(6);
+    expect(handoffs).toHaveLength(FLOOR);
     const owners = readIsolation(w.db);
-    // Keep all six wrappers AND their detached runners alive throughout admission.
+    // Keep all wrappers AND their detached runners alive throughout admission.
     for (const { graphId } of handoffs) {
       const child = openTriggerRegistry(w.root);
       try {
@@ -79,8 +81,8 @@ test('isolated-slots-self-starvation: six owners run their graphs and the next w
         if (events.some(e => e.event === 'launched')) ran.add(graphId);
       } finally { child.close(); }
     }
-    expect(ran.size).toBe(wave * 6);
-    expect(w.alive.size).toBe(12);
+    expect(ran.size).toBe(wave * FLOOR);
+    expect(w.alive.size).toBe(2 * FLOOR);
     expect((await w.tick()).some(e => e.event === 'row-isolate-launched')).toBe(false);
     w.alive.clear();
   }

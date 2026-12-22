@@ -10,9 +10,14 @@
 // Never throws: a missing block = relay off (`enabled: false`), a bad key = an error line naming the file and key.
 import { readFileSync } from 'node:fs';
 import { parseDocument } from 'yaml';
+import { catalogRoute, loadLlmCatalog, routePayerKey, type LlmCatalog } from '../../kit/resource-facts/llm-catalog.js';
+import { dirname } from 'node:path';
+import { packCatalogFile } from '../../kit/resource-facts/llm-pack-reader.js';
 
 export interface RelayBackend {
   readonly id: string;
+  /** false = the guardian never changes these seats by itself */
+  readonly autoscale?: boolean;
   /** catalog route name (graphs/policies/llm/catalog.yaml) — the model ref is derived from it */
   readonly route: string;
   /** mix.yaml payer whose window this backend burns (pace factor 0 = at cap → refused, the capsule moves on) */
@@ -30,6 +35,8 @@ export interface RelayPolicy {
   readonly backends: Readonly<Record<string, RelayBackend>>;
   /** how long a turn waits for a slot before the relay answers «saturated» (the capsule then falls back) */
   readonly queueWaitSec: number;
+  /** every brain is full: the capsule is told at once to ask again after this long (until queue_wait_sec is over) */
+  readonly fullRetrySec: number;
   /** one relayed turn's upper bound — past it the HQ session is cancelled and the capsule falls back */
   readonly turnTimeoutSec: number;
   /** how long a turn parked on a tool call waits for the capsule's result — a preempted capsule never leaves a session on HQ longer */
@@ -48,6 +55,8 @@ export interface RelayPolicy {
   readonly bodies: Readonly<Record<string, RelayBodyMode>>;
   /** Review can disable spill. Other bodies use the relay's spill order. */
   readonly bodySpill?: Readonly<{ review?: 'none' }>;
+  /** SPOT-AGY-RELAY: a rented spot thinks with its own key, on this one backend · absent = spots get no key */
+  readonly spotKey?: Readonly<{ backend: string; ttlMs: number }>;
 }
 
 export const REVIEW_RELAY_CAPSULE_PREFIX = 'review:';
@@ -57,7 +66,7 @@ export type RelayBodyMode = 'off' | 'remote' | 'all';
 export const RELAY_BODY_MODES: readonly RelayBodyMode[] = ['off', 'remote', 'all'];
 
 export const RELAY_OFF: RelayPolicy = Object.freeze({
-  enabled: false, order: [], backends: {}, queueWaitSec: 60, turnTimeoutSec: 900, toolResultWaitSec: 300, cooldownSec: 300,
+  enabled: false, order: [], backends: {}, queueWaitSec: 60, fullRetrySec: 10, turnTimeoutSec: 900, toolResultWaitSec: 300, cooldownSec: 300,
   perCapsuleMax: 1, listenPort: 7841, maxRequestBytes: 8 * 1024 * 1024, fallbackProvider: 'openrouter', bodies: {}, bodySpill: {},
 });
 
@@ -66,7 +75,7 @@ const isObj = (v: unknown): v is Obj => !!v && typeof v === 'object' && !Array.i
 const ID = /^[a-z][a-z0-9-]{0,31}$/;
 
 /** Parse the `hq_relay` block of mix.yaml (the whole document is passed). */
-export function parseRelayPolicy(doc: unknown, file = 'mix.yaml'): { policy: RelayPolicy; errors: string[] } {
+export function parseRelayPolicy(doc: unknown, file = 'mix.yaml', catalog?: LlmCatalog): { policy: RelayPolicy; errors: string[] } {
   const errors: string[] = [];
   const raw = isObj(doc) ? doc.hq_relay : undefined;
   if (raw === undefined) return { policy: RELAY_OFF, errors };
@@ -82,12 +91,17 @@ export function parseRelayPolicy(doc: unknown, file = 'mix.yaml'): { policy: Rel
   else for (const [id, b] of Object.entries(raw.backends)) {
     if (!ID.test(id) || !isObj(b)) { errors.push(`${file} hq_relay.backends.${id}: an id [a-z0-9-] with a mapping`); continue; }
     const route = typeof b.route === 'string' && b.route.trim() ? b.route.trim() : null;
-    const payer = typeof b.payer === 'string' && b.payer.trim() ? b.payer.trim() : null;
+    let payer = typeof b.payer === 'string' && b.payer.trim() ? b.payer.trim() : null;
     const max = typeof b.max_sessions === 'number' && Number.isInteger(b.max_sessions) && b.max_sessions >= 0 ? b.max_sessions : null;
     if (!route) errors.push(`${file} hq_relay.backends.${id}.route: a catalog route name`);
     if (!payer) errors.push(`${file} hq_relay.backends.${id}.payer: a mix.yaml payer`);
     if (max === null) errors.push(`${file} hq_relay.backends.${id}.max_sessions: an integer ≥ 0`);
-    if (route && payer && max !== null) backends[id] = { id, route, payer, maxSessions: max, enabled: b.enabled !== false && max > 0 };
+    if (b.autoscale !== undefined && typeof b.autoscale !== 'boolean') errors.push(`${file} hq_relay.backends.${id}.autoscale: true | false`);
+    if (route && catalog) {
+      try { const r = catalogRoute(route, catalog); if (r.pool) payer = routePayerKey(r); }
+      catch (e) { errors.push(`${file} hq_relay.backends.${id}.pool: ${String(e)}`); continue; }
+    }
+    if (route && payer && max !== null) backends[id] = { id, route, payer, maxSessions: max, enabled: b.enabled !== false && max > 0, ...(b.autoscale === false ? { autoscale: false } : {}) };
   }
   const order = Array.isArray(raw.order) ? raw.order.filter((x): x is string => typeof x === 'string') : Object.keys(backends);
   for (const id of order) if (!backends[id]) errors.push(`${file} hq_relay.order: «${id}» is not a declared backend`);
@@ -116,12 +130,22 @@ export function parseRelayPolicy(doc: unknown, file = 'mix.yaml'): { policy: Rel
     && typeof c.min_factor === 'number' && Number.isFinite(c.min_factor) && c.min_factor > 0) {
     capacity = { windowMin: c.window_min, step: c.step, minFactor: c.min_factor };
   } else if (c !== undefined) errors.push(`${file} hq_relay.capacity: positive integer window_min and step, positive min_factor required`);
+  const k = raw.spot_key;
+  let spotKey: RelayPolicy['spotKey'];
+  if (k !== undefined) {
+    const ok = isObj(k) && typeof k.enabled === 'boolean' && typeof k.backend === 'string' && !!backends[k.backend]
+      && typeof k.ttl_min === 'number' && Number.isInteger(k.ttl_min) && k.ttl_min >= 1;
+    if (!ok) errors.push(`${file} hq_relay.spot_key: { enabled, backend, ttl_min } with a declared backend`);
+    else if (k.enabled) spotKey = { backend: k.backend as string, ttlMs: (k.ttl_min as number) * 60_000 };
+  }
   const policy: RelayPolicy = {
     capacity,
+    ...(spotKey ? { spotKey } : {}),
     enabled: raw.enabled !== false,
     order: order.filter(id => backends[id]),
     backends,
     queueWaitSec: n('queue_wait_sec', RELAY_OFF.queueWaitSec, 0),
+    fullRetrySec: n('full_retry_sec', RELAY_OFF.fullRetrySec, 1),
     turnTimeoutSec: n('turn_timeout_sec', RELAY_OFF.turnTimeoutSec, 10),
     toolResultWaitSec: n('tool_result_wait_sec', RELAY_OFF.toolResultWaitSec, 10),
     cooldownSec: n('cooldown_sec', RELAY_OFF.cooldownSec, 0),
@@ -141,9 +165,10 @@ export function loadRelayPolicy(path: string, overlay?: { stateRoot?: string; no
     const doc = parseDocument(readFileSync(path, 'utf8'), { uniqueKeys: true });
     if (doc.errors.length) return { policy: RELAY_OFF, errors: [`${path}: ${doc.errors.map(e => e.message).join('; ').slice(0, 200)}`] };
     const raw = doc.toJS();
-    if (!overlay) return parseRelayPolicy(raw, path);
+    const catalog = loadLlmCatalog(packCatalogFile(dirname(path)));
+    if (!overlay) return parseRelayPolicy(raw, path, catalog);
     const { withOpsValues } = require('../../kit/ops-values/reader.js') as typeof import('../../kit/ops-values/reader.js');
-    return parseRelayPolicy(withOpsValues('llm/mix.yaml', raw, overlay), path);
+    return parseRelayPolicy(withOpsValues('llm/mix.yaml', raw, overlay), path, catalog);
   } catch (e) { return { policy: RELAY_OFF, errors: [`${path}: ${String(e).slice(0, 160)}`] }; }
 }
 
@@ -181,7 +206,7 @@ export function relayBrainFor(policy: RelayPolicy, kind: string, onHq: boolean, 
   const backend = policy.order.find(id => {
     const backend = policy.backends[id];
     if (!backend?.enabled) return false;
-    if (paceFactor(backend.payer) !== 0) return true;
+    if (relayPayerFactor(backend.payer, paceFactor) !== 0) return true;
     capped.push(backend.payer);
     return false;
   });
@@ -194,4 +219,36 @@ export function parseHqRelayRef(model: string | undefined): { backend: string } 
   if (typeof model !== 'string' || !model.startsWith(HQ_RELAY_REF_PREFIX)) return null;
   const backend = model.slice(HQ_RELAY_REF_PREFIX.length).trim();
   return ID.test(backend) ? { backend } : null;
+}
+
+/** Exact model pool wins; parent-only readers can still report a provider-wide refusal. */
+export function relayPayerFactor(payer: string, read?: (payer: string) => number | null): number | null {
+  return read?.(payer) ?? (payer.includes(':') ? read?.(payer.split(':')[0]!) : null) ?? null;
+}
+
+/** Free relay sessions over every backend in use. A spot is given its backend by the brain door, so all of them can take work.
+ *  Left out: off, cooling down, or a payer at its cap (factor 0 — for Claude that is the 20% the subscription keeps back). */
+export function relayFreeSlots(policy: RelayPolicy, rows: readonly { backend: string; running: number; max: number; queued: number; coolingDownSec: number }[], paceFactor?: (payer: string) => number | null): number {
+  if (!policy.enabled) return 0;
+  return rows.reduce((sum, r) => {
+    const b = policy.order.includes(r.backend) ? policy.backends[r.backend] : undefined;
+    return b?.enabled && r.coolingDownSec === 0 && relayPayerFactor(b.payer, paceFactor) !== 0 ? sum + Math.max(0, r.max - r.running - r.queued) : sum;
+  }, 0);
+}
+
+/** How the relay served lately, from its audit lines: turns, failures and response time. Capsule names never leave this function. */
+export function relayHealth(lines: readonly string[], sinceMs: number): { turns: number; failed: number; refused: number; p50Ms: number | null; p90Ms: number | null } {
+  const ms: number[] = [];
+  let failed = 0, refused = 0;
+  for (const line of lines) {
+    let r: { at?: string; backend?: string; outcome?: string; ms?: number };
+    try { r = JSON.parse(line); } catch { continue; }
+    if (!r?.backend || !(Date.parse(r.at ?? '') >= sinceMs)) continue;
+    if (r.outcome === 'refused') refused++;
+    else if (r.outcome === 'error') failed++;
+    else if (r.outcome === 'ok' && typeof r.ms === 'number') ms.push(r.ms);
+  }
+  ms.sort((a, b) => a - b);
+  const at = (q: number) => ms.length ? ms[Math.min(ms.length - 1, Math.floor(ms.length * q))]! : null;
+  return { turns: ms.length + failed + refused, failed, refused, p50Ms: at(0.5), p90Ms: at(0.9) };
 }

@@ -1,0 +1,15 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: LAND-SYSTEM-SHARE
+    module: src/ux-sim/sim-world/supervisors/LAND-SYSTEM-SHARE.ts
+  - id: LAND-SYSTEM-SHARE-INDIVIDUAL
+    module: src/ux-sim/sim-world/supervisors/LAND-SYSTEM-SHARE.ts
+  - id: LAND-VERDICT-ROW-RED-TRAIN
+    module: src/ux-sim/sim-world/supervisors/LAND-SYSTEM-SHARE.ts
+  - id: LAND-VERDICT-ROW-RED-INDIVIDUAL
+    module: src/ux-sim/sim-world/supervisors/LAND-SYSTEM-SHARE.ts
+  - id: LAND-VERDICT-ROW-NONE-TRAIN
+    module: src/ux-sim/sim-world/supervisors/LAND-SYSTEM-SHARE.ts
+  - id: LAND-VERDICT-ROW-NONE-INDIVIDUAL
+    module: src/ux-sim/sim-world/supervisors/LAND-SYSTEM-SHARE.ts

@@ -1,3 +1,4 @@
+import { crxOf, makeZip, fixtureId } from './crx-fixture.js';
 // ELANOUS-BROWSER-EXTENSIONS (대표 12-06 20:4x «엘라누스 브라우저에 크롬 확장을 설치할 수 있게») — sim scene over the REAL BrowserPane
 // with the fake desktop devices and a fake Electron extension API (session.extensions).
 // Done-when: The Elanous extension (apps/browser-extension) loads in the browser session; the 🧩 menu shows what each permission
@@ -38,28 +39,6 @@ const extFolder = (root: string, name: string, manifest: Record<string, unknown>
 const label = (rows: MenuItem[] | undefined, start: string) => rows?.find((m) => m.label?.startsWith(start));
 const tick = () => new Promise((resolve) => setTimeout(resolve, 5));
 
-/** A small stored (uncompressed) zip; `claim` overrides the unpacked size the central directory states (a zip bomb). */
-function makeZip(files: Record<string, string>, claim?: number): Buffer {
-  const locals: Buffer[] = [];
-  const centrals: Buffer[] = [];
-  let offset = 0;
-  for (const [name, text] of Object.entries(files)) {
-    const data = Buffer.from(text);
-    const nameBuf = Buffer.from(name);
-    const local = Buffer.alloc(30);
-    local.writeUInt32LE(0x04034b50, 0); local.writeUInt32LE(data.length, 18); local.writeUInt32LE(data.length, 22); local.writeUInt16LE(nameBuf.length, 26);
-    const central = Buffer.alloc(46);
-    central.writeUInt32LE(0x02014b50, 0); central.writeUInt32LE(data.length, 20); central.writeUInt32LE(claim ?? data.length, 24); central.writeUInt16LE(nameBuf.length, 28); central.writeUInt32LE(offset, 42);
-    locals.push(local, nameBuf, data);
-    centrals.push(central, nameBuf);
-    offset += 30 + nameBuf.length + data.length;
-  }
-  const cd = Buffer.concat(centrals);
-  const eocd = Buffer.alloc(22);
-  eocd.writeUInt32LE(0x06054b50, 0); eocd.writeUInt16LE(Object.keys(files).length, 8); eocd.writeUInt16LE(Object.keys(files).length, 10); eocd.writeUInt32LE(cd.length, 12); eocd.writeUInt32LE(offset, 16);
-  return Buffer.concat([...locals, cd, eocd]);
-}
-const crxOf = (zip: Buffer) => Buffer.concat([Buffer.from('Cr24', 'latin1'), Buffer.from([3, 0, 0, 0, 4, 0, 0, 0]), Buffer.from([1, 2, 3, 4]), zip]);
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'ELANOUS-BROWSER-EXTENSIONS',
@@ -73,7 +52,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const policy = desktopBrowserPolicy();
     const home = join(ctx.universeRoot, 'home-ext');
     const src = mkdtempSync(join(ctx.universeRoot, 'ext-src-'));
-    const r = rig(home);
+    const r = rig(home, { showMessageBox: async () => ({ response: 1 }) });
+    Object.assign(r.pane, { policy: { ...r.pane['policy'], extensions: { ...policy.extensions, allow: [...policy.extensions.allow, { id: fixtureId, name: 'Fixture', rank: 99 }] } } });
     const ext = fakeExtensions(r);
     r.pane.openForPerson('https://docs.example/');
     await tick();
@@ -125,7 +105,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     check('a file that is not a .crx is refused', (await r.pane.installExtensionCrx(new Uint8Array(Buffer.from('hello world, not a crx')), 'crx')).note, 'Cannot add it: not a .crx package');
 
     // The Chrome Web Store page the person is on.
-    const storeUrl = 'https://chromewebstore.google.com/detail/some-tool/abcdefghijklmnopabcdefghijklmnop';
+    const storeUrl = `https://${policy.extensions.storeHosts[0]}/detail/some-tool/${fixtureId}`;
     const shownWc = (r.pane['tabs'] as unknown as { human: { view: { webContents: { url: string } } } }).human.view.webContents;
     shownWc.url = storeUrl;
     const offered = label(r.pane.extensionsMenuTemplate(), 'Add This Extension');
@@ -134,7 +114,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const fromStore = await r.pane.installFromStore(storeIdOf(storeUrl, policy.extensions.storeHosts)!);
     const first = policy.extensions.allow.find((row) => row.rank === 1)!;
     check('on a Web Store page the menu offers it; it downloads that id and installs', {
-      offered: Boolean(offered), ok: fromStore.ok, idInUrl: urls[0]?.includes('id%3Dabcdefghijklmnopabcdefghijklmnop') ?? false, note: lastToolbarState(r, 'note'),
+      offered: Boolean(offered), ok: fromStore.ok, idInUrl: urls[0]?.includes(`id%3D${fixtureId}`) ?? false, note: lastToolbarState(r, 'note'),
       first: label(r.pane.extensionsMenuTemplate(), `Install ${first.name}`)?.label ?? null,
     }, { offered: true, ok: true, idInUrl: true, note: 'Added Grammar Helper', first: `Install ${first.name} (recommended)` });
     shownWc.url = 'https://docs.example/';

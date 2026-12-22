@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FU-MAIN-624814BF296047E50629": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "FU-MAIN-624814BF296047E50629: real recordFailure identity formula holds; no test declared on main hashes to failure 4D177D77F2870B08226E, so nothing on main reproduces."
+    }
+  }
+}

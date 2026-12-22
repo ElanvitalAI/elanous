@@ -15,15 +15,16 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
   git('init', '-qb', 'main'); git('config', 'user.name', 'Sim'); git('config', 'user.email', 'sim@example.invalid');
   writeFileSync(join(repo, 'code.ts'), 'export const x = 1;\n'); git('add', '.'); git('commit', '-qm', 'base');
   git('update-ref', 'refs/remotes/origin/main', git('rev-parse', 'HEAD'));
+  writeFileSync(join(repo, 'code.test.ts'), "import { expect, test } from 'bun:test'; import { x } from './code'; test('head value', () => expect(x).toBe(2));");
   writeFileSync(join(repo, 'code.ts'), 'export const x = 2;\n'); git('add', '.'); git('commit', '-qm', 'head');
   const head = git('rev-parse', 'HEAD');
   // The remote command really runs the generated script, with a synthetic bun executable.
-  writeFileSync(join(bin, 'bun'), '#!/bin/sh\nprintf "stdout diagnostic\\n"\nprintf "stderr TS2322 diagnostic\\n" >&2\nexit "$SIM_EXIT"\n', { mode: 0o755 });
+  writeFileSync(join(bin, 'bun'), '#!/bin/sh\nif [ "$1" = test ]; then exec "$SIM_BUN" "$@"; fi\nprintf "stdout diagnostic\\n"\nprintf "stderr TS2322 diagnostic\\n" >&2\nexit "$SIM_EXIT"\n', { mode: 0o755 });
   const policy = parse(readFileSync('graphs/policies/pregate-light.yaml', 'utf8')) as { failure_tail_chars: number };
   for (const [index, exit] of [1, 0].entries()) {
     const job = { schema: 1, key: `scene-${index}`, kind: 'pregate-light', by: 'sim', params: { pr: String(ctx.seed * 10 + index), head }, status: 'running' as const, attempt: 1, submittedAt: '', queuedAt: '', updatedAt: '', host: DEFAULT_HOSTS[0]!.host };
     const result = runPregateLightJob(job, { stateRoot: root, seatState: root, timeoutMs: 30000, ratchet: null, ensureCommit: () => ({ ok: true }), runRemote: (_head, script) => {
-      const r = spawnSync(process.execPath, ['-e', script], { cwd: repo, encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, SIM_EXIT: String(exit) } });
+      const r = spawnSync(process.execPath, ['-e', script], { cwd: repo, encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, SIM_BUN: process.execPath, SIM_EXIT: String(exit) } });
       return { kind: 'done', rc: r.status ?? 1, stdout: r.stdout, stderr: r.stderr };
     } });
     if (!('receiptPath' in result) || !result.receiptPath) return { ok: false, reason: 'missing receipt', diff: JSON.stringify(result) };

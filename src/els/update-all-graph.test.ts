@@ -263,9 +263,9 @@ test('(d) E4 normal wave: two local seats move, one remote host caught up in its
 });
 
 // RAIL-UPDATE-ALL-TIMEOUT r1 (12-17 rail 912e7037): three silent remote hosts (a real SSH child each — a fake ssh that never answers) end
-// inside ONE host budget because the graph's remote node runs hosts in parallel; their rows are failed and the wave still migrates the
+// inside ONE host budget because the graph's remote node runs hosts in parallel; their rows are carried and the wave still migrates the
 // local seats and reports (the rail node no longer reaches its SIGTERM).
-test('(t) three silent remote hosts: the remote node ends within one host budget (parallel) · 3 failed hosts · local migrate and report still run', async () => {
+test('(t) three silent remote hosts: the remote node ends within one host budget (parallel) · 3 carried hosts · local migrate and report still run', async () => {
   const w = world();
   const bin = mkdtempSync(join(tmpdir(), 'els-silent-ssh-'));
   const fakeSsh = join(bin, 'ssh'); writeFileSync(fakeSsh, '#!/bin/sh\nexec sleep 30\n', { mode: 0o755 });
@@ -285,11 +285,12 @@ test('(t) three silent remote hosts: the remote node ends within one host budget
     const trail = await walk(w, 'run-t', { launch: 'cli', sender: 'OP', actor: 'OP', expectedDesired: DESIRED }, d);
     const elapsed = Date.now() - started;
     expect(trail.slice(0, 5)).toEqual(['actor:ok', 'install:ok', 'enumerate:ok', 'remote:ok', 'migrate:ok']);
-    expect(trail.at(-2)).toBe('report:fail');            // failed hosts make the wave rc 1 — but it REPORTS (no SIGTERM)
+    expect(trail.at(-2)).toBe('report:waiting'); // An unverified seat step is carried, not failed.
     expect(elapsed).toBeLessThan(3 * 400 + 5_000);      // parallel: not 3 × the host budget
     const wave = fileWaveIo(w.root).read()!;
-    expect(silent.map(h => wave.remote[h]?.result)).toEqual(['failed', 'failed', 'failed']);
-    expect(wave.remote['host-a']!.rows[0]!.detail).toContain('host-a: remote update timed out after 0s');
+    expect(silent.map(h => wave.remote[h]?.result)).toEqual(['waiting', 'waiting', 'waiting']);
+    expect(wave.rc).toBe(0);
+    expect(wave.remote['host-a']!.rows[0]!.detail).toContain('host-a: remote seat step timed out after 0s');
     expect(w.migrated).toEqual(['TC']);
   } finally { rmSync(w.root, { recursive: true, force: true }); rmSync(bin, { recursive: true, force: true }); }
 });
@@ -623,7 +624,7 @@ test('(w1) every remote answering waiting (busy tabs · next wave verifies) is p
     });
     const trail = await walk(w, 'run-w1', { launch: 'cli', sender: 'OP', actor: 'OP', expectedDesired: DESIRED }, d, null, undefined, undefined,
       () => new Map([['remote1', 'eligible' as const], ['remote2', 'eligible' as const]]));
-    expect(trail.slice(-2)).toEqual(['report:ok', 'done']);
+    expect(trail.slice(-2)).toEqual(['report:waiting', 'done']);
     const wave = fileWaveIo(w.root).read()!;
     expect(wave.rc).toBe(0);
     expect(hosts.map(h => wave.remote[h]!.result)).toEqual(['waiting', 'waiting']);

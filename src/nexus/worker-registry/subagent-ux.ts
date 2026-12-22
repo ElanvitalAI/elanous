@@ -230,9 +230,16 @@ function parseToolEvent(event: WorkerWatchEvent): { name: string; phase?: string
   return null;
 }
 
-function foldEventsByWorker(events: readonly WorkerWatchEvent[]): Map<string, WatchParsed> {
-  const byWorker = new Map<string, WatchParsed>();
+/** What the screens keep of the watch ledger: one small record per worker, and how far the ledger was read. */
+export interface WatchFold { seq: number; readonly byWorker: Map<string, WatchParsed>; readonly lastAt: Map<string, number> }
+const emptyFold = (): WatchFold => ({ seq: 0, byWorker: new Map(), lastAt: new Map() });
+
+function foldEvents(fold: WatchFold, events: readonly WorkerWatchEvent[]): WatchFold {
+  const { byWorker, lastAt } = fold;
   for (const ev of events) {
+    fold.seq = Math.max(fold.seq, ev.seq);
+    const at = Date.parse(ev.at);
+    if (Number.isFinite(at)) lastAt.set(ev.workerId, Math.max(at, lastAt.get(ev.workerId) ?? -Infinity));
     let cur = byWorker.get(ev.workerId);
     if (!cur) {
       cur = { currentTool: null, resultSummary: null, failureReason: null };
@@ -253,7 +260,7 @@ function foldEventsByWorker(events: readonly WorkerWatchEvent[]): Map<string, Wa
       cur.failureReason = detail || 'stopped';
     }
   }
-  return byWorker;
+  return fold;
 }
 
 function buildRow(row: WorkerRow, parentId: string, parsed: WatchParsed | undefined, nowMs: number, spinnerTick: number): SubagentRowModel {
@@ -309,12 +316,14 @@ const isSubagentKind = (kind: WorkerRow['kind']): boolean => kind === 'inline-ag
 export function projectSubagentUx(input: {
   readonly snapshot: WorkerRegistrySnapshot;
   readonly events?: readonly WorkerWatchEvent[];
+  /** A fold the caller keeps between reads, in place of `events`. */
+  readonly fold?: WatchFold;
   readonly nowMs?: number;
   readonly spinnerTick?: number;
 }): SubagentUxProjection {
   const nowMs = input.nowMs ?? Date.parse(input.snapshot.at) ?? Date.now();
   const spinnerTick = input.spinnerTick ?? Math.floor(nowMs / 100);
-  const folded = foldEventsByWorker(input.events ?? []);
+  const { byWorker: folded, lastAt: lastEvent } = input.fold ?? foldEvents(emptyFold(), input.events ?? []);
 
   // Bidirectional aliases (paneId <-> workerId) so parent groups keyed by either id resolve identically on TUI/els/PWA.
   const paneToWorkerId = new Map<string, string>();
@@ -397,11 +406,6 @@ export function projectSubagentUx(input: {
       const ghosts = new Map<string, ElsGhost>();
       const parents = workerParentAliases(input.snapshot.workers);
       const policy = elsGhostPolicy();
-      const lastEvent = new Map<string, number>();
-      for (const event of input.events ?? []) {
-        const at = Date.parse(event.at);
-        if (Number.isFinite(at)) lastEvent.set(event.workerId, Math.max(at, lastEvent.get(event.workerId) ?? -Infinity));
-      }
       for (const row of input.snapshot.workers) {
         if (!isSubagentKind(row.kind)) continue;
         const parent = row.parent ? parents.get(row.parent) ?? parents.get(`worker-${row.parent}`) : undefined;
@@ -468,14 +472,21 @@ export function projectSubagentUx(input: {
   };
 }
 
-/** Convenience helper reading both snapshot and watch events from ONE WorkerRegistryStore atomically. */
+// SUBAGENT-UX-INCREMENTAL: a side screen asks once a second, and each ask read the whole ledger (12-22 HQ: 274k rows, about 0.15 s of
+// CPU). The fold stays with the open store and only rows after the last read one are added.
+const folds = new WeakMap<WorkerRegistryStore, WatchFold>();
+
+/** Reads the snapshot and the watch events that are new since this store's previous read. */
 export function readSubagentUxFromStore(
   store: WorkerRegistryStore,
   opts?: { readonly nowMs?: number; readonly spinnerTick?: number },
 ): SubagentUxProjection {
+  const snapshot = store.snapshot();
+  let fold = folds.get(store);
+  if (!fold || snapshot.revision < fold.seq) folds.set(store, fold = emptyFold()); // a ledger that went back was replaced: read it afresh
   return projectSubagentUx({
-    snapshot: store.snapshot(),
-    events: store.eventsSince(0),
+    snapshot,
+    fold: foldEvents(fold, store.eventsSince(fold.seq)),
     ...(opts?.nowMs !== undefined ? { nowMs: opts.nowMs } : {}),
     ...(opts?.spinnerTick !== undefined ? { spinnerTick: opts.spinnerTick } : {}),
   });

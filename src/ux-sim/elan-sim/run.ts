@@ -246,7 +246,12 @@ export async function* elanSimSteps(scene: ElanSimScene, opts: ElanSimRunOptions
     const stateRoot = join(tmp, 'state');
     mkdirSync(stateRoot, { recursive: true });
     const lint = lintSupervisor(scene.agent, cards, { overlayPath: false });
-    const kind = lint.compiled?.body.nodes.find(n => n.node_id === lint.compiled!.body.entry)?.kind ?? null;
+    const entryKind = lint.compiled?.body.nodes.find(n => n.node_id === lint.compiled!.body.entry)?.kind ?? null;
+    const kind = entryKind && (BINDERS[entryKind] || entryKind === GATE_DESK_SCALE || entryKind === JUDGE_BUTLER_KIND)
+      ? entryKind
+      : entryKind === 'board.read'
+        ? lint.compiled?.body.nodes.find(n => BINDERS[n.kind])?.kind ?? entryKind
+        : entryKind;
     if (kind === JUDGE_BUTLER_KIND && lint.ok && lint.compiled) {
       const compiled = lint.compiled;
       const binder = bindJudgeButler(compiled, cards, stateRoot);

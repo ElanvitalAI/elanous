@@ -1,0 +1,17 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-GUARDIAN-IDLE-WHILE-QUEUED-PROOF
+    module: src/ux-sim/sim-world/supervisors/guardian-idle-while-queued.ts
+  - id: GUARDIAN-IDLE-CAP-BOUND
+    module: src/ux-sim/sim-world/supervisors/guardian-idle-while-queued.ts
+  - id: GUARDIAN-IDLE-REFUSED-TWICE
+    module: src/ux-sim/sim-world/supervisors/guardian-idle-while-queued.ts
+  - id: GUARDIAN-IDLE-STALE-DESK
+    module: src/ux-sim/sim-world/supervisors/guardian-idle-while-queued.ts
+  - id: GUARDIAN-IDLE-LOST-HOST
+    module: src/ux-sim/sim-world/supervisors/guardian-idle-while-queued.ts
+  - id: GUARDIAN-IDLE-DEGRADED-READY
+    module: src/ux-sim/sim-world/supervisors/guardian-idle-while-queued.ts
+  - id: GUARDIAN-IDLE-BALANCED
+    module: src/ux-sim/sim-world/supervisors/guardian-idle-while-queued.ts

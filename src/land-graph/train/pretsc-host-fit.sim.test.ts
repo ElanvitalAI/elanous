@@ -37,7 +37,7 @@ const attempts = readPretscAttempts(LEDGER, T, policy.check.timeoutSec, NOW - (f
 describe('LAND/TRAIN-PRETSC-HOST-FIT', () => {
   test('the policy block is in the shipped YAML (no literal in code) · timeout cut is the pre-tsc budget', () => {
     // 출처: #44323 — the shipped land-train.yaml pretscHostFit block these scenes pin (measured from the 12-08 minih/minim5 incident)
-    expect(fit).toEqual({ windowMin: 60, minSamples: 3, fitRatio: 0.8, benchAfter: 2, benchMin: 30, repick: 1 });
+    expect(fit).toEqual({ windowMin: 60, minSamples: 3, fitRatio: 0.8, benchAfter: 2, benchMin: 30, repick: 1, perHost: 1, waitPollSec: 10 });
     expect(attempts.every(a => a.timeoutSec === T)).toBe(true);
     expect(attempts.some(a => a.host === 'msb1')).toBe(false);
   });

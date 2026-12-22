@@ -21,28 +21,30 @@ codes:
     host/unreachable: 'not[- ]ready|unreachable or unavailable'
   S3:
     launch/spot-refused: 'spot launch refused: (Error: )?(head-mismatch|invalid implement base)'
+    launch/contract-refused: 'contract-refused'
     launch/entrance-missing: 'ELANOUS_HARNESS_ENTRANCE missing'
     launch/env-dropped: 'env dropped'
     launch/universe-not-derived: 'universe not derived'
   S4:
     brain/relay-unreachable: 'relay.*(unreachable|URL missing)'
-    brain/fake-pinned: 'fake-llm'
+    brain/fake-pinned: '^fake-llm$'
     brain/account-gate: 'account .* paced|auth_rejected'
     brain/tier-unavailable: 'tier unavailable|brain-call-failed'
   S5:
     implement/elaboration-park: 'goal-elaboration-ungrounded-path'
     implement/tool-budget-no-change: 'tool-budget-no-change'
+    implement/no-diff: 'no-diff'
     implement/agent-exit: 'agent exited|child exited'
   S6:
     verify/tsc-crash: 'SIGABRT|heap out of memory|heap limit'
     verify/tsc-red: 'typecheck failed|tsc failed|error TS[0-9]+'
-    verify/focused-red: 'focused tests? failed'
+    verify/focused-red: 'test-fail|focused tests? failed'
     verify/wall-timeout: 'wallclock|wall-clock'
   S7:
     commit/nothing-to-commit: 'nothing to commit|nothing-to-commit'
     commit/git-failed: 'commit-unmerged|git commit failed'
   S8:
-    ship/push-refused: 'push (refused|failed|실패)|non-fast-forward'
+    ship/push-refused: 'push-fail|push (refused|failed|실패)|non-fast-forward'
     ship/public-export: 'public[- ]export'
     ship/hq-ship-failed: 'repair bundle import failed|ship-to-hq failed|repair: stranded|HQ repair receipt|HQ ship failed'
   S9:

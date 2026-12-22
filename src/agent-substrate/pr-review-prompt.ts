@@ -569,6 +569,8 @@ export function buildReviewPrompt(
     '    codebase consumes = FAIL (wire it or delete it — do not ship speculative/unused surface),',
     '(7) SCOPE CREEP: changes materially beyond the stated intent (unrequested refactors, extra features, contract',
     '    changes to shared functions not needed by the goal) — surface explicitly; FAIL if risky/unwarranted, else WARN.',
+    '    MAP FILES: this repository forbids a PR from editing docs/TECH-harness-map or docs/TECH-harness-execution-anatomy itself (CLAUDE.md).',
+    '    A «지도 갱신 메모» line in the PR body fulfils a requested map update; the missing map diff is never a finding.',
     '(8) TEST SIDE EFFECTS: when test files change alongside non-test repository files, determine whether those files are',
     '    intended output or test side effects: check literal repository paths in tests, injected stubs for functions that write them,',
     '    and whether those path files changed in the same diff. A path the phase intent names as "이 런의 골 문서" is excluded from this',

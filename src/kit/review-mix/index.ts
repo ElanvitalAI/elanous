@@ -534,6 +534,18 @@ export function reviewFailureStreaks(results: ReadonlyArray<{ readonly reviewer:
   }
   return out;
 }
+type ReviewerRun = Parameters<typeof reviewFailureStreaks>[0][number];
+/** Per reviewer (same names as the streak above) since `since`: `answered` = it completed a review · `overloads` = runs its
+ *  provider answered with an overload after its last completed one. A run that failed or was refused is not one: reviewFailureStreaks bounds those. */
+export function reviewerRecordSince(results: readonly ReviewerRun[], since: number, modelsOf: (r: Reviewer) => readonly string[] = liveReviewerModels): Map<Reviewer, { answered: boolean; overloads: number }> {
+  return new Map(REVIEWERS.map(r => {
+    const models = modelsOf(r), claims = liveReviewerPattern(r);
+    const mine = results.filter(x => x.at >= since && x.refused !== true && !x.prSideMissing && (x.reviewer === r || models.includes(x.reviewer) || claims?.test(x.reviewer) === true)).sort((a, b) => a.at - b.at);
+    const done = mine.map(x => !x.failed && !x.overload), last = done.lastIndexOf(true);
+    return [r, { answered: last >= 0, overloads: mine.slice(last + 1).filter(x => x.overload).length }] as const;
+  }));
+}
+
 /** The streak's failure reasons, newest first, deduped and cut (an unrecorded reason reads «unrecorded»). */
 function streakReasons(rows: ReadonlyArray<{ readonly reason?: string }>): string {
   const seen: string[] = [];

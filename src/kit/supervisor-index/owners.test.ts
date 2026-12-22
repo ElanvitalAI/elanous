@@ -85,14 +85,14 @@ test('detectActRatio: detections in the window that saw an action ÷ all · empt
 
 test('leverOwnerRows: one row per constraint kind · lever id · lever owner · top-blocker owner («-» when not ranked)', () => {
   expect(leverOwnerRows({ 'ready-drought': { id: 'L-SUPPLY', owner: 'BRD' }, 'on-target': { id: 'L-NONE', owner: '-' } }, { 'ready-drought': 'BRD' }))
-    .toEqual(['lever\tready-drought\tL-SUPPLY\tBRD\tBRD', 'lever\ton-target\tL-NONE\t-\t-']);
+    .toEqual(['lever\tready-drought\tL-SUPPLY\tSUPPLY\tSUPPLY', 'lever\ton-target\tL-NONE\t-\t-']);
 });
 
-// BRD = 판·피처 서브 조율자 (CEO 11-30 · was BOARD) owns the ready supply
-test('shipped tree: ready-drought (L-SUPPLY) is owned by BRD in both the lever table and op-world.yaml', () => {
+// LEAD-NAMES-CANONICAL (#48816): display the supply lead's canonical name.
+test('shipped tree: ready-drought (L-SUPPLY) has the same canonical owner in the lever table and op-world.yaml', () => {
   const kinds = parseTopBlockerPolicy(readFileSync(join(import.meta.dir, '../../../graphs/policies/op-world.yaml'), 'utf8')).kinds;
   const rows = leverOwnerRows(LEVERS, Object.fromEntries(Object.entries(kinds).map(([k, v]) => [k, v.owner])));
-  expect(rows).toContain('lever\tready-drought\tL-SUPPLY\tBRD\tBRD');
+  expect(rows).toContain('lever\tready-drought\tL-SUPPLY\tSUPPLY\tSUPPLY');
 });
 
 test('ownerLabels: an agent whose address is not its id upper-cased shows «ADDRESS(id)» · others show the id (COS-RENAME 11-30)', () => {
@@ -100,6 +100,6 @@ test('ownerLabels: an agent whose address is not its id upper-cased shows «ADDR
   expect([label('sim-chief'), label('sim-keeper'), label('sim-gone')]).toEqual(['SC(sim-chief)', 'sim-keeper', 'sim-gone']);
   const shipped = readAgents(join(import.meta.dir, '..', '..', '..'));
   expect(ownerLabels(shipped)('steward-mail')).toBe('COS(steward-mail)');
-  expect(ownerLabels(shipped)('dsp')).toBe('dsp'); // DSP-RENAME 12-01: id = address lower-cased → one name, no «ADDRESS(id)»
-  expect(ownerLabels(shipped)('guardian')).toBe('guardian');
+  expect(ownerLabels(shipped)('dsp')).toBe('DISPATCH'); // LEAD-NAMES-CANONICAL (#48816)
+  expect(ownerLabels(shipped)('guardian')).toBe('GUARDIAN');
 });

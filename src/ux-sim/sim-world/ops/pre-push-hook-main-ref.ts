@@ -51,8 +51,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       return { status: result.status, typeError: result.stderr.includes('TS2322'), baseError: result.stderr.includes('main-base-unresolved') };
     };
     const preferred = push('preferred');
+    // A commit that passed is not checked again. Each layout needs a commit of its own on the same base.
+    git('commit', '-q', '--amend', '-m', 'mirror');
     git('remote', 'rename', remote, 'mirror');
     const mirror = push('mirror');
+    git('commit', '-q', '--amend', '-m', 'fetched');
     git('remote', 'remove', 'mirror');
     const fetched = push('fetched');
     // The same base is still HEAD~1; modify without creating another ancestor.
@@ -60,9 +63,16 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     git('add', '-A');
     git('commit', '-q', '--amend', '--no-edit');
     const broken = push('broken');
-    const actual = { preferred, mirror, fetched, broken, trace: readFileSync(trace, 'utf8'), refs: git('--git-dir', destination, 'for-each-ref', '--format=%(refname:short)', 'refs/heads'), privateRefs: git('for-each-ref', '--format=%(refname)', 'refs/capsule-hook') };
+    // The host last fetched main before the commit this slice starts from.
+    commit('const x: number = 3;');
+    const start = git('rev-parse', 'HEAD');
+    commit('const x: number = 4;');
+    git('fetch', '-q', url, '+refs/heads/main:refs/remotes/' + remote + '/main');
+    writeFileSync(join(git('config', 'core.hooksPath'), 'code-deliverable'), start);
+    const slice = push('slice');
+    const actual = { preferred, mirror, fetched, broken, slice, trace: readFileSync(trace, 'utf8'), refs: git('--git-dir', destination, 'for-each-ref', '--format=%(refname:short)', 'refs/heads'), privateRefs: git('for-each-ref', '--format=%(refname)', 'refs/capsule-hook') };
     ctx.recorder.event('capsule.main-ref', actual);
-    const expected = { preferred: { status: 0, typeError: false, baseError: false }, mirror: { status: 0, typeError: false, baseError: false }, fetched: { status: 0, typeError: false, baseError: false }, broken: { status: 1, typeError: true, baseError: false }, trace: 'base-ok\nbase-ok\nbase-ok\nbase-ok\n', refs: 'fetched\nmirror\npreferred', privateRefs: '' };
+    const expected = { preferred: { status: 0, typeError: false, baseError: false }, mirror: { status: 0, typeError: false, baseError: false }, fetched: { status: 0, typeError: false, baseError: false }, broken: { status: 1, typeError: true, baseError: false }, slice: { status: 0, typeError: false, baseError: false }, trace: 'base-ok\nbase-ok\nbase-ok\nbase-ok\nbase-ok\n', refs: 'fetched\nmirror\npreferred\nslice', privateRefs: '' };
     if (JSON.stringify(actual) !== JSON.stringify(expected)) return { ok: false, reason: 'Unexpected capsule pushes', diff: JSON.stringify(actual) };
     return { ok: true };
   },

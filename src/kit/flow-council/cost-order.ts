@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-export type CostOrder = { line: string; at: number; until: number; impl: string[]; pregate: string[]; drain: string[]; blocked: string[] };
+export type CostOrder = { line: string; at: number; until: number; impl: string[]; pregate: string[]; /** Idle hosts that can take the waiting work now. Only these stand in for a paid launch. */ usable?: { impl: string[]; pregate: string[] }; drain: string[]; blocked: string[] };
 export function costOrder(root: string | undefined, now: Date): CostOrder | undefined {
   if (!root) return;
   try {

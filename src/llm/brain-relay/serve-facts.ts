@@ -1,10 +1,10 @@
 // HQ-ACP-RELAY — what HQ's fleet conductor knows about its own relay: the URL the running `eln brain relay serve` advertised
 // (<state>/brain-relay/url · written at start, removed at stop) ⊕ the first enabled backend of mix.yaml hq_relay.order.
 // No literal host or address anywhere: the serving process writes what it listens on. 🔗 내부 문서 `WORKER-UNIFY` §20.
-import { readFileSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
+import { closeSync, fstatSync, openSync, readFileSync, readSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import type { RelayPinFacts } from '../../kit/fleet-conductor/graph-nodes.js';
-import { loadRelayPolicy, parseHqRelayRef, relayBrainFor, type RelayPolicy } from './policy.js';
+import { loadRelayPolicy, parseHqRelayRef, relayBrainFor, relayFreeSlots, relayHealth, type RelayPolicy } from './policy.js';
 
 const RELAY_URL_RE = /^https?:\/\/[A-Za-z0-9.:\[\]-]+\/?$/;
 
@@ -77,18 +77,25 @@ export function relayPinFacts(
 
 /** Use the owner-side lease metadata for remote placement. HQ can check its own key cache. */
 function capsuleHasRelayToken(host: string, onHq: boolean): boolean {
+  if (!onHq) return !!activeRelayLease(host);
   try {
-    if (onHq) {
-      const { keyFromCacheOrEnv } = require('../../config.js') as typeof import('../../config.js');
-      return Boolean(keyFromCacheOrEnv('ELANOUS_BRAIN_RELAY_TOKEN'));
-    }
+    const { keyFromCacheOrEnv } = require('../../config.js') as typeof import('../../config.js');
+    return Boolean(keyFromCacheOrEnv('ELANOUS_BRAIN_RELAY_TOKEN'));
+  } catch {
+    return false;
+  }
+}
+
+/** The unexpired relay key this host holds. */
+export function activeRelayLease(host: string): import('../../secret/static-lease.js').StaticLeaseRecord | null {
+  try {
     const { getElanousConfigDir } = require('../../elanous-config-dir.js') as typeof import('../../elanous-config-dir.js');
     const { readStaticLeaseRecords, staticLeaseStatus } = require('../../secret/static-lease.js') as typeof import('../../secret/static-lease.js');
     const lease = readStaticLeaseRecords(getElanousConfigDir()).filter(row =>
       row.id === 'brain-relay' && row.targetType === 'host' && row.target === host.toLowerCase()).pop();
-    return Boolean(lease && Number.isFinite(Date.parse(lease.expiresAt)) && staticLeaseStatus(lease, Date.now()) === 'active');
+    return lease && Number.isFinite(Date.parse(lease.expiresAt)) && staticLeaseStatus(lease, Date.now()) === 'active' ? lease : null;
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -97,10 +104,34 @@ export function liveRelayPinFacts(body?: { kind: string; onHq: boolean; host: st
   try { text = readFileSync(relayUrlFile(), 'utf8'); } catch { text = null; }
   const r = readRelayUrl(text, pidAlive);
   const hasToken = body && !body.gateway ? () => capsuleHasRelayToken(body.host, body.onHq) : undefined;
+  const { policy, factor } = livePolicy();
+  // A spot's own key opens one backend.
+  const own = body && !body.gateway && !body.onHq ? activeRelayLease(body.host)?.spotKey?.backend : undefined;
+  return relayPinFacts(r.url, own ? { ...policy, order: [own] } : policy, r.why, body, hasToken, factor);
+}
+
+function livePolicy(): { policy: RelayPolicy; factor: (payer: string) => number | null } {
   const { livePacing, llmMixPath } = require('../../kit/resource-facts/llm-mix.js') as typeof import('../../kit/resource-facts/llm-mix.js');
   const { llmPackDir } = require('../../kit/resource-facts/llm-pack.js') as typeof import('../../kit/resource-facts/llm-pack.js');
   const packDir = llmPackDir();
   const { policy } = loadRelayPolicy(llmMixPath(packDir), {});
   const factors = livePacing(undefined, packDir)?.factors;
-  return relayPinFacts(r.url, policy, r.why, body, hasToken, payer => factors?.[payer] ?? null);
+  return { policy, factor: payer => factors?.[payer] ?? null };
+}
+
+/** Free sessions over all backends, from the running relay's own status rows. */
+export function liveRelayFree(rows: Parameters<typeof relayFreeSlots>[1]): number {
+  const { policy, factor } = livePolicy();
+  return relayFreeSlots(policy, rows, factor);
+}
+
+/** The relay's recent failures and response time. Only the tail of its audit file is read. null = no file. */
+export function liveRelayHealth(sinceMs: number, path = join(relayUrlFile(), '..', 'audit.jsonl')): ReturnType<typeof relayHealth> | null {
+  let fd: number | undefined;
+  try {
+    fd = openSync(path, 'r');
+    const size = fstatSync(fd).size, buf = Buffer.alloc(Math.min(size, 1 << 19));
+    readSync(fd, buf, 0, buf.length, size - buf.length);
+    return relayHealth(buf.toString('utf8').split('\n'), sinceMs);
+  } catch { return null; } finally { if (fd !== undefined) closeSync(fd); }
 }

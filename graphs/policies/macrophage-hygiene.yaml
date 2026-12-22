@@ -55,9 +55,11 @@ hand_wt_age:
   mtime_scan_depth: 3                    # how deep the «any file changed?» walk goes (the scratch cleaner's find -maxdepth 3)
   mtime_skip_dirs: ['.git', 'node_modules']
   tree_dirs: [worktrees, work]           # per-seat folders whose children are hand trees (plus any <SEAT>/<x> holding a .git)
+  never_remove: [elanous-site]           # the home page's own clone: 12-22 dry run listed it first (only a missing lsof had held the pass)
   max_remove_per_run: 40
   salvage_dir: _salvage
   salvage_max_mb: 256                    # a dirty tree whose patch is bigger is kept (reported), never removed unsaved
+  origin_ask_sec: 30                     # one listing of origin per pass; no answer in time = every folder that needs it is kept
   host_timeout_sec: 40                   # host call budget (held hosts return the current pass)
   run_stale_min: 60                      # a pass lock older than this (its pid gone) is taken over
   pressure:

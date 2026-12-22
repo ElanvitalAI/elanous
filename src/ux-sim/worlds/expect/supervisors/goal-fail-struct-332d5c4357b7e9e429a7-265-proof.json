@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FAIL-STRUCT-332D5C4357B7E9E429A7-265-PROOF": {
+      "expect": "green",
+      "reason": "Host verdict checks scope train.shard-attempt by main, check mode (pretsc/fast/full), and exclude infra/non-failed exits from red verdicts.",
+      "greenSince": "2026-12-22 FAIL-STRUCT-332D5C4357B7E9E429A7-265"
+    }
+  }
+}

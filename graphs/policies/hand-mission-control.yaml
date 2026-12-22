@@ -42,3 +42,12 @@ host_migration:
   require_checkpoint_before_move: true
   preserve_receipt_sequence: true
   max_handoff_gap_sec: 60
+
+# HAND-TURN-EXTENDS-WHILE-ACTIVE: when one hand turn is cut (src/acp/hand-turn-clock.ts). One turn of an ACP body can be the whole job,
+# so a turn at work is not cut by time; the total is only the last limit. Registered in ops-values.yaml.
+turn_limit:
+  max_total_ms: 14400000       # 240 min
+  no_signal_ms: 600000         # no output, tool call or changed file at all since the start
+  no_progress_ms: 1800000      # nothing new for this long while no tool runs (a running tool counts as work)
+  git_ms: 30000                # one git command of the file check and the saved copy
+  stop_ms: 10000               # wait this long for a cut body to be gone before what it changed is saved

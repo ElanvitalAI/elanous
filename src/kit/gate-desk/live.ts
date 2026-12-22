@@ -1,5 +1,6 @@
+import { spawnDeskRunner, processBorn, processIdentity } from './runner.js';
 import { receiptProbePolicy, spotReceiptRoom } from '../host-readiness/receipt-roundtrip.js';
-import { cheapResult, cheapScript, testJob } from './cheap-check.js';
+import { answeredByCheapCheck, cheapResult, cheapScript, testJob } from './cheap-check.js';
 // kit/gate-desk live — the desk's IO: the kinds file, the guardian's room, the detached runner, and the executors
 // (pregate-light · e4-evidence · sim-scene). Every heavy run goes to a remote host the desk picked from the guardian's room
 // (gate-remote checkout · isolated test universe) — the HQ host only pushes the commit and reads the result (no local tests).
@@ -16,15 +17,16 @@ import { acceptPullReceipt, removePullEnvelope as revokeEnvelope, isPullHostActi
 import type { GateRemoteRunner } from '../../self-implement/gate-remote.js';
 import { randomUUID, createHash } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { hostname } from 'node:os';
+import { hostname, cpus, loadavg } from 'node:os';
 import { debug } from '../../debug/log.js';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
+import { compareFailures } from './failure-compare.js';
 import { loadAlwaysRatchetPatterns } from '../../../scripts/ratchets/always-ratchets.js';
 import { dirname, join, resolve } from 'node:path';
 import { spawnElanous, spawnElanousSync } from '../../instance/spawn-elanous.js';
 import { makeJobScratch, removeJobScratch } from '../hand-workspace/index.js';
 import { findSameHeadPregateReceipt, pregateLaneDir, writePregateReceipt, type PregateLane } from '../receipt/index.js';
-import { dispatchClaim, dispatchLaneRoom, interruptAttempt, dispatchOnce, fileDeskStore, finish, isInfraOutcome, jobKindOutcomes, GATE_DESK_ACTOR, JOB_KIND_ZERO_SUCCESS, answerAskFromReceipt, answeredBySameHead, cancelStaleHeadJobs, launchZeroIncidents, matchesHostTags, nextLaunchZero, parseJobKinds, remoteInstallPwa, requeueBusy, submit, type SameHeadReceipt, type DeskStore, type LaunchZeroState, type RepeatedWhy, type DispatchReport, type Job, type JobKind, type JobKinds, type JobResult, type RoomHost, type PrHeadFacts } from './index.js';
+import { dispatchClaim, dispatchLaneRoom, interruptAttempt, dispatchOnce, fileDeskStore, finish, isInfraOutcome, jobKindOutcomes, GATE_DESK_ACTOR, JOB_KIND_ZERO_SUCCESS, answerAskFromReceipt, answeredBySameHead, cancel, cancelStaleHeadJobs, launchZeroIncidents, matchesHostTags, nextLaunchZero, parseJobKinds, remoteInstallPwa, requeueBusy, submit, type SameHeadReceipt, type DeskStore, type LaunchZeroState, type RepeatedWhy, type DispatchReport, type Job, type JobKind, type JobKinds, type JobResult, type RoomHost, type PrHeadFacts } from './index.js';
 import { decideCapacity, latestRoom, leasedRoom, parseCapacityPolicy, parseCapLedger, planScale, unanswered, type CapacityDecision, type CapacityPolicy, type CapRow, type LeaseCandidate, type ScalePlan, type ScaleState } from './capacity.js';
 
 import { fileAgentMemory, readJsonl, type AgentCase } from '../../loop-agent/memory.js';
@@ -38,7 +40,11 @@ import type { RemoteRunOutcome } from '../../self-implement/gate-remote.js';
 
 const repoRoot = (): string => resolve(import.meta.dir, '../../..');
 export const jobKindsPath = (root = repoRoot()): string => join(root, 'graphs', 'policies', 'job-kinds.yaml');
-export const loadJobKinds = (path = jobKindsPath()): JobKinds => parseJobKinds(readFileSync(path, 'utf8'));
+export const loadJobKinds = (path = jobKindsPath()): JobKinds => {
+  const kinds = parseJobKinds(readFileSync(path, 'utf8'));
+  if (!kinds.desk.admission) throw new Error('Desk admission policy is required');
+  return kinds;
+};
 
 /** HOST-HEALTH-ONE-WRITER-GUARDIAN: the desk's transport observations go to the guardian's one stream (never a health write). */
 function observeHostLive(o: { host: string; signal: 'push' | 'ssh'; ok: boolean; rc: number | null; detail: string }): void {
@@ -92,16 +98,26 @@ export function pregateTscRoom(room: readonly RoomHost[], facts: ReadonlyMap<str
   });
 }
 
+import type { HostFact } from '../resource-facts/types.js';
+import type { GateRemoteSettings } from '../../self-implement/gate-remote.js';
+import { deskHostSlots } from './host-slots.js';
 import { capabilityView, measuredTags } from '../host-readiness/capability.js';
+import { toolMissingWhy } from '../../ux-sim/sim-world/scene-tools.js';
 
-function roomWithFacts(room: readonly RoomHost[], nowMs: number, lane?: string, store?: DeskStore, stateRoot?: string): RoomHost[] {
+function remoteSlotCap(settings: GateRemoteSettings, stateRoot: string, host: string) {
+  return deskHostSlots(settings, Date.now(), liveDeskStore(stateRoot)).capOf(host);
+}
+
+const tagsOf = (f: HostFact, nowMs: number): string[] => measuredTags(f.tags ?? [], capabilityView(f, nowMs).capabilities);
+
+function roomWithFacts(room: readonly RoomHost[], nowMs: number, lane?: string, store?: DeskStore, stateRoot?: string, facts?: readonly HostFact[]): RoomHost[] {
   const rf = require('../resource-facts/index.js') as typeof import('../resource-facts/index.js');
-  const byHost = new Map(rf.resourceFacts({ now: new Date(nowMs) }).hosts.map((f) => [f.host.toLowerCase(), f] as const));
+  const byHost = new Map((facts ?? rf.resourceFacts({ now: new Date(nowMs) }).hosts).map((f) => [f.host.toLowerCase(), f] as const));
   const admitted = lane === 'pregate' ? spotReceiptRoom(room, byHost, stateRoot ?? effectiveStateRoot(), nowMs) : room;
   const rows = lane === 'pregate' ? pregateTscRoom(admitted, byHost, nowMs, store) : admitted;
   return rows.map((h) => {
     const f = byHost.get(h.host.toLowerCase());
-    return f ? { ...h, hq: f.hq, fleet: f.roles.includes('hand'), roles: f.roles, tags: measuredTags(f.tags ?? [], capabilityView(f, nowMs).capabilities) } : { ...h, tags: undefined };
+    return f ? { ...h, hq: f.hq, fleet: f.roles.includes('hand'), roles: f.roles, tags: tagsOf(f, nowMs) } : { ...h, tags: undefined };
   });
 }
 
@@ -127,22 +143,28 @@ export function laneRoomByHost(laneHosts: readonly LaneHost[], headroom: number,
 }
 
 /** The guardian's room for one lane: route-purpose hosts × hostRoom (measured load · RES host-slot leases · scale_headroom). */
-export function liveRoom(lane: string, nowMs = Date.now(), stateRoot?: string, store?: DeskStore, skipped?: Record<string, string>): RoomHost[] {
+export function liveRoom(lane: string, nowMs = Date.now(), stateRoot?: string, store?: DeskStore, skipped?: Record<string, string>, inputs?: {
+  laneHosts: readonly LaneHost[];
+  facts: readonly HostFact[];
+  settings: GateRemoteSettings;
+}): RoomHost[] {
   try {
     const sl = require('../stage-slots/live.js') as typeof import('../stage-slots/live.js');
     const g = require('../../guardian-agent/def.js') as typeof import('../../guardian-agent/def.js');
     const gr = require('../../self-implement/gate-remote.js') as typeof import('../../self-implement/gate-remote.js');
     const { getUserConfig } = require('../../user-config/reader.js') as typeof import('../../user-config/reader.js');
-    const settings = (() => { try { return gr.resolveGateRemoteSettings(getUserConfig().gateRemote); } catch { return gr.resolveGateRemoteSettings(undefined); } })();
+    const settings = inputs?.settings ?? (() => { try { return gr.resolveGateRemoteSettings(getUserConfig().gateRemote); } catch { return gr.resolveGateRemoteSettings(undefined); } })();
     const headroom = g.gp('scale_headroom');
     const overloadLine = g.gp('host_load_per_cpu_max');
-    const laneHosts = sl.liveLaneHosts(lane, nowMs);
+    const laneHosts = inputs?.laneHosts ?? sl.liveLaneHosts(lane, nowMs);
     const rf = require('../resource-facts/index.js') as typeof import('../resource-facts/index.js');
-    const base = laneRoomByHost(laneHosts, headroom, overloadLine, (host) => gr.gateRemoteHostCap(settings, host), rf.liveKnobLookup(), lane === 'pregate' ? store : undefined, skipped, lane);
+    const facts = inputs?.facts ?? rf.resourceFacts({ now: new Date(nowMs), fresh: true }).hosts;
+    const { capOf, factOf } = deskHostSlots(settings, nowMs, store ?? liveDeskStore(stateRoot ?? effectiveStateRoot()), facts);
+    const base = laneRoomByHost(laneHosts, headroom, overloadLine, capOf, factOf, lane === 'pregate' ? store : undefined, skipped, lane);
     // GATE-DESK 2b: active hosts the guardian leased for this lane (room row) that the stage-slots room does not list yet
     const known = new Set(laneHosts.map((h) => h.host));
     const leased = leasedRoom(latestRoom(readCapRows(capacityLedgerPath(stateRoot ?? effectiveStateRoot()))), lane, known);
-    return roomWithFacts([...base, ...leased], nowMs, lane, store, stateRoot);
+    return roomWithFacts([...base, ...leased], nowMs, lane, store, stateRoot, facts);
   } catch { return []; }
 }
 const effectiveStateRoot = (): string => (require('../../instance/resolve.js') as typeof import('../../instance/resolve.js')).effectiveInstanceRoot();
@@ -160,10 +182,10 @@ function readLiveTestSlots(nowMs: number, stateRoot: string): { cap: number; hos
 export function interruptSpotJobs(stateRoot: string, host: string, nowMs: number) {
   const store = liveDeskStore(stateRoot);
   const runnerHost = hostname();
-  for (const job of store.list()) {
+  for (const job of store.open()) {
     if (job.status !== 'running' || job.host !== host) continue;
     interruptAttempt(store, job, {
-      nowMs, runnerHost, alive: pid => pidAliveHere(pid, runnerHost),
+      nowMs, runnerHost, alive: pid => pidAliveHere(pid, runnerHost), processBorn,
       kill: pid => { if (pid !== process.pid) process.kill(pid, 'SIGTERM'); },
       revoke: current => { if (current.remoteRun) revokeEnvelope(stateRoot, current.remoteRun.id); },
     });
@@ -172,6 +194,7 @@ export function interruptSpotJobs(stateRoot: string, host: string, nowMs: number
 
 export function liveDispatchRoom(stateRoot: string, nowMs: number, store?: DeskStore) {
   const testSlots = readLiveTestSlots(nowMs, stateRoot);
+  const cheapSlots = (require('../stage-slots/live.js') as typeof import('../stage-slots/live.js')).liveDeskStageSlots('cheap-check', { now: nowMs, stateRoot });
   const place = gatePlacement(nowMs, store ?? liveDeskStore(stateRoot));
   // Keep closed hosts out of scheduling (including avoid relaxation), but retain their lane's evidence.
   const closed = new Map<string, Record<string, string>>();
@@ -189,8 +212,14 @@ export function liveDispatchRoom(stateRoot: string, nowMs: number, store?: DeskS
       closed.set(lane, skipped);
       return liveRoom(lane, nowMs, stateRoot, store, skipped);
     },
-    roomZero: (lane: string) => Object.values(closed.get(lane) ?? {}).reduce<Record<string, number>>((out, why) => { out[why] = (out[why] ?? 0) + 1; return out; }, {}),
-    laneCap: (lane: string) => lane === 'pregate' ? testSlots?.cap ?? null : null,
+    /** Why the lane's hosts are closed; with `kind`, only the hosts that carry the tags the kind needs. */
+    roomZero: (lane: string, kind?: JobKind) => {
+      const shut = Object.entries(closed.get(lane) ?? {});
+      const capable = kind && shut.length ? new Set((require('../resource-facts/index.js') as typeof import('../resource-facts/index.js')).resourceFacts({ now: new Date(nowMs) }).hosts
+        .filter(f => matchesHostTags(kind, tagsOf(f, nowMs))).map(f => f.host.toLowerCase())) : null;
+      return shut.filter(([host]) => !capable || capable.has(host.toLowerCase())).reduce<Record<string, number>>((out, [, why]) => { out[why] = (out[why] ?? 0) + 1; return out; }, {});
+    },
+    laneCap: (lane: string) => lane === 'cheap-check' ? cheapSlots?.cap ?? 0 : lane === 'pregate' ? testSlots?.cap ?? null : null,
     laneHostOrder: (lane: string) => lane === 'pregate' ? testSlots?.hostOrder ?? null : null,
   };
 }
@@ -211,7 +240,7 @@ export function recordTestStageSignal(store: DeskStore, report: DispatchReport, 
     // over-launch signal — counted apart (`desk-busy` is no conflict class) and never a global test conflict.
     let deskBusy = 0;
     for (const j of jobs) {
-      if (!testJob(j.kind)) continue;
+      if (j.kind !== 'pregate-light') continue;
       const endedMs = j.endedAt ? Date.parse(j.endedAt) : NaN;
       if (!Number.isFinite(endedMs) || endedMs <= sinceMs || endedMs > nowMs) continue;
       if (j.status === 'done' && j.result?.rc === 0) { done++; continue; }
@@ -237,7 +266,7 @@ export function recordTestStageSignal(store: DeskStore, report: DispatchReport, 
             // minim5 — both already reserved, outside the lane) — that host already gives room 0. Counting each pass as a lost pregate
             // was a loss with no run behind it (one hot host = 1–3 «losses» per pass) → the down rule held the floor. A real overload
             // loss is a pregate job that FAILED on overload (the job loop above); the state stays in the desk events only.
-            if (ev.ev === 'busy' && typeof ev.key === 'string' && /^(pregate-light|cheap-check)-/.test(ev.key)) deskBusy++;
+            if (ev.ev === 'busy' && typeof ev.key === 'string' && /^pregate-light-/.test(ev.key)) deskBusy++;
           } catch { /* ignore torn events.jsonl line */ }
         }
       }
@@ -246,12 +275,12 @@ export function recordTestStageSignal(store: DeskStore, report: DispatchReport, 
     if (timeouts > 0) refused['pregate-timeout'] = timeouts;
     if (overloads > 0) refused['host-overload'] = overloads;
     if (deskBusy > 0) refused['desk-busy'] = deskBusy;
-    const waiting = (report.queued['pregate-light']?.count ?? 0) + (report.queued['cheap-check']?.count ?? 0);
-    const runningPregate = jobs.filter((j) => testJob(j.kind) && j.status === 'running').length;
-    const launchedPregate = report.launched.filter((l) => testJob(l.kind)).length;
+    const waiting = report.queued['pregate-light']?.count ?? 0;
+    const runningPregate = jobs.filter((j) => j.kind === 'pregate-light' && j.status === 'running').length;
+    const launchedPregate = report.launched.filter((l) => l.kind === 'pregate-light').length;
     const priorRunningPregate = Math.max(0, runningPregate - launchedPregate);
     const cap = capOverride ?? (typeof report.room.pregate === 'number' ? report.room.pregate + priorRunningPregate : Math.max(runningPregate, liveRoom('pregate', nowMs, stateRoot).reduce((s, h) => s + h.free, 0)));
-    const waitMinutes = jobs.filter(j => testJob(j.kind) && j.status === 'queued')
+    const waitMinutes = jobs.filter(j => j.kind === 'pregate-light' && j.status === 'queued')
       .flatMap(j => si.queueAgeMinutes(nowMs, j.queuedAt));
     return sl.recordStageSignal(si.testSignalOf({ waiting, cap, done, refused, waitMinutes }, new Date(nowMs)), { path: sigPath });
   } catch { return false; }
@@ -325,6 +354,7 @@ export function liveDispatch(stateRoot: string, nowMs = Date.now(), boundary?: {
 
 function dispatchPass(stateRoot: string, nowMs: number, boundary: Parameters<typeof liveDispatch>[2]): DispatchReport {
   const store = fileDeskStore(deskRoot(stateRoot), () => nowMs);
+  dropSupersededFacts(store, stateRoot, nowMs);
   const phase = liveDeskPhase(stateRoot, nowMs);
   const kinds = phase.kinds(loadJobKinds());
   const capacity = liveDispatchRoom(stateRoot, nowMs, store);
@@ -336,7 +366,10 @@ function dispatchPass(stateRoot: string, nowMs: number, boundary: Parameters<typ
   const measuredRoom = (rows: readonly RoomHost[]): readonly RoomHost[] => (unmeasured.size ? rows.filter((h) => !unmeasured.has(h.host)) : rows);
   const room = (lane: string) => measuredRoom(boundary ? roomWithFacts(boundary.room(lane), nowMs) : capacity.room(lane));
   const registry = deskRegistryHosts(nowMs);
+  // Read the current base once per pass; unreadable base cannot authorize reuse.
+  const main = (require('../../git-fs/smart-run.js') as typeof import('../../git-fs/smart-run.js')).gitAt(repoRoot())(['rev-parse', 'origin/main']);
   const report = dispatchOnce(store, kinds, {
+    detachedRunner: true, runnerIdentity: processIdentity, processBorn, loadPerCore: () => loadavg()[0] / cpus().length,
     rosterRoot: stateRoot,
     nowMs, runnerHost: hostname(), observeHost: observeHostLive, held,
     alive: (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } },
@@ -346,7 +379,7 @@ function dispatchPass(stateRoot: string, nowMs: number, boundary: Parameters<typ
     judgeFleet: () => judgeFleet(stateRoot, nowMs, room, registry),
     poll: boundary?.launch ?? ((job) => liveLaunch(job)),
     launch: boundary?.launch ?? ((job) => liveLaunch(job)),
-    answered: (job) => answeredBySameHead(job, liveSameHeadGreen(), kinds.kinds.get(job.kind)?.reaskTokens ?? []),
+    answered: (job) => answeredByCheapCheck(store, kinds, job, main.status === 0 ? main.stdout.trim() : '') ?? answeredBySameHead(job, liveSameHeadGreen(), kinds.kinds.get(job.kind)?.reaskTokens ?? []),
     prHeads: () => liveDeskPrHeads(stateRoot, nowMs),
   });
   recordTestStageSignal(store, report, stateRoot, nowMs, capacity.laneCap('pregate'));
@@ -356,6 +389,19 @@ function dispatchPass(stateRoot: string, nowMs: number, boundary: Parameters<typ
   const tmp = join(deskRoot(stateRoot), `last-dispatch.json.${process.pid}.tmp`);
   writeFileSync(tmp, JSON.stringify(report)); renameSync(tmp, join(deskRoot(stateRoot), 'last-dispatch.json'));
   return report;
+}
+
+/** Prune dead generations before room/dispatch; queued cancellation never signals a process. */
+export function dropSupersededFacts(store: DeskStore, stateRoot: string, nowMs: number,
+  read = (version: string) => (require('../pr-facts/live-sources.js') as typeof import('../pr-facts/live-sources.js')).liveFactsSources(stateRoot, version).cache) {
+  const caches = new Map<string, ReturnType<typeof read>>();
+  for (const job of store.open()) {
+    if (job.kind !== 'pr-facts' || job.status !== 'queued' || !job.params.factsToken || !job.params.version) continue;
+    const version = job.params.version;
+    const cache = caches.get(version) ?? read(version); caches.set(version, cache);
+    if (factsToken(cache, Number(job.params.pr)) !== job.params.factsToken)
+      cancel(store, job.key, nowMs, undefined, { by: GATE_DESK_ACTOR, why: 'superseded' }, j => j.status === 'queued');
+  }
 }
 
 /** Observe completed attempts · decide from job-kinds.yaml and liaison R&R · hand off one case and close it on success. */
@@ -455,7 +501,9 @@ export function liveLaunch(job: Job, spawnFn: typeof spawnElanous = spawnElanous
     entry = currentLandEntry(entry);
   }
   // JOB-RUN-ATTEMPT-FENCE: the runner carries the attempt it was launched for (same-tree cliEntry → same CLI version).
-  const child = spawnFn(['job', 'run', job.key, '--attempt', String(job.attempt)], { bin: entry, detached: true, stdio: 'ignore', env: { ...process.env, ELANOUS_TRACK: job.by } });
+  const args = ['job', 'run', job.key, '--attempt', String(job.attempt)];
+  const options = { bin: entry, detached: true, stdio: 'ignore' as const, env: { ...process.env, ELANOUS_TRACK: job.by } };
+  const child = spawnFn === spawnElanous ? spawnDeskRunner(args, options, loadRunnerGrace()) : spawnFn(args, options);
   child.on('error', () => { /* the pid check below reports it */ });
   if (child.pid === undefined || child.pid === null) {
     throw new Error(`spawn ${entry} job run gave no pid (cwd ${cwd}${existsSync(cwd) ? '' : ' — missing'} · TMPDIR ${process.env.TMPDIR ?? '-'}${process.env.TMPDIR && !existsSync(process.env.TMPDIR) ? ' — missing' : ''})`);
@@ -508,6 +556,12 @@ export const E4_NO_HOST_REACHED = /Reserved test host unavailable|등록 시험 
 export function e4NoReceiptWhy(out: string, status: number | null): string {
   return E4_NO_HOST_REACHED.test(out) ? `infra no test host reached (exit ${status ?? 'signal'})` : `no receipt (exit ${status ?? 'signal'})`;
 }
+/** Pure: the outcome of an e4 run that printed its receipt. SCENE-TOOL-MISSING: a host without a tool the scene runs measured nothing. */
+export function e4Measured(parsed: Record<string, unknown>, out: string, status: number | null): JobResult & { failed?: boolean; receipt: Record<string, unknown> } {
+  const rc = typeof parsed.rc === 'number' ? parsed.rc : status;
+  const lacking = toolMissingWhy(rc, out);
+  return { ...(lacking ? { rc: null, why: lacking, failed: true } : { rc }), outTail: tail(out, 300), receipt: parsed };
+}
 /** e4-evidence: the one evidence door (`release checklist evidence run <cell> --host <h>`) — it dispatches to the host over
  *  gate-remote, logs the receipt event and appends the E4 line to the cell (snapshot write). */
 function execE4(job: Job, stateRoot: string, timeoutMs: number): ExecOutcome {
@@ -529,13 +583,13 @@ function execE4(job: Job, stateRoot: string, timeoutMs: number): ExecOutcome {
   // SPOT-USERNS-JOB-MIRROR-ACCESS-FAIL: «no test host reached» = nothing measured (push-failed · busy · unreachable) — an infra outcome
   // (isInfraOutcome «infra …»), so the desk re-queues it elsewhere without burning an attempt instead of failing the cell's E4
   if (!parsed) return { rc: null, why: e4NoReceiptWhy(out, r.status), outTail: tail(out), failed: true };
-  return { rc: typeof parsed.rc === 'number' ? parsed.rc : (r.status ?? null), outTail: tail(out, 300), receipt: parsed };
+  return e4Measured(parsed, out, r.status);
 }
 
 const shq = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 /** sim-scene: runNamedScene (every seed · build must carry #pr@head) with each seed run on the job's remote host at the
  *  build commit; the summary comes back to the local sim-evidence root so the judge reads it like before. */
-function execScene(job: Job, timeoutMs: number, publish: Array<() => void>): ExecOutcome {
+function execScene(job: Job, stateRoot: string, timeoutMs: number, publish: Array<() => void>): ExecOutcome {
   const { world, scene, pr, head } = job.params;
   if (!world || !scene || !pr || !head || !job.host) return { rc: null, why: 'params world · scene · pr · head and a host required', failed: true };
   const se = require('../requirement-judge/sim-evidence.js') as typeof import('../requirement-judge/sim-evidence.js');
@@ -587,7 +641,7 @@ function execScene(job: Job, timeoutMs: number, publish: Array<() => void>): Exe
         'W=$(mktemp -d)', `trap 'rm -rf "$W"' EXIT`, 'infra() { exit 1; }', ...installPackages.map(sp.scenePackageInstallLine)];
       const queued = queueWork({ host: job.host!, repo: HQ_REPO_DIR, kind: 'judge', head: buildSha ?? undefined, budget: left,
         steps: [{ argv: ['sh', '-c', setup.join('\n')] }, { argv: ['sh', '-c', script] }] });
-      const o = queued?.waitSync() ?? gr.runOnRemote({ repo: HQ_REPO_DIR, host: job.host!, mirror: settings.mirror, commit: buildSha ?? undefined, argv: ['sh', '-c', script], hostCap: gr.gateRemoteHostCap(settings, job.host!), timeoutMs: left, installPwa, ...(installPackages.length ? { installPackages } : {}) });
+      const o = queued?.waitSync() ?? gr.runOnRemote({ repo: HQ_REPO_DIR, host: job.host!, mirror: settings.mirror, commit: buildSha ?? undefined, argv: ['sh', '-c', script], hostCap: remoteSlotCap(settings, stateRoot, job.host!), timeoutMs: left, installPwa, ...(installPackages.length ? { installPackages } : {}) });
       if (o.kind === 'busy') { busy = `host ${job.host} busy (${o.occupied ?? '?'} slots)`; return { rc: 98, out: busy }; }
       if (o.kind === 'infra') {
         transport = `infra ${o.reason}${o.stage ? ` @${o.stage}` : ''}`;
@@ -751,6 +805,7 @@ interface RemotePregatePayload {
   readonly changedTscRaw?: string;
   readonly failure?: string | null;
   readonly focusedBaseline?: unknown;
+  readonly ratchetBaseline?: unknown;
   readonly baselineFocusedRaw?: unknown;
 }
 
@@ -776,6 +831,12 @@ export function pregateUnmeasuredWhy(
   if (failure === 'changed-tsc') {
     const raw = changedTscRaw ?? '';
     if (/\berror TS\d+/u.test(raw)) return null;
+    // pr.pregate-infra-red: only concrete host diagnostics from the sole failed
+    // compiler step qualify. A timeout mentioned in a test or TS error stays RED.
+    if (/^(?:error: |Error: )?(?:ENOSPC: no space left on device\b|[^\n]*: No space left on device$)/imu.test(raw))
+      return 'changed-tsc host disk full';
+    if (/^ssh: connect to host \S+ port \d+: (?:No route to host|Connection timed out|Connection refused|Network is unreachable)\s*$/mu.test(raw))
+      return 'changed-tsc SSH connection failed';
     // ci-typecheck-changed can survive its compiler. Match its final execution failure,
     // excluding a failed fast compiler followed by a successful fallback.
     const signal = step.signal || /^\[tsc-gate\] ⛔ 실행 판정 실패 — tsc 실행 실패 \(signal=(SIG[A-Z]+)\b/mu.exec(raw)?.[1];
@@ -828,35 +889,33 @@ export function withSharedRatchetTests(src: string, root: string): string {
 
 /** A244 compares the same Bun selection on both trees, including fixes on head.
  * Keep the legacy name lists for reporting and the main log separately for receipt hashing. */
-export const FOCUSED_BASELINE_JS = String.raw`
-const parseFocusedFails = (raw, files) => {
-  const selected = new Set(files);
-  const out = new Set();
-  let file = '';
-  for (const line of String(raw || '').replace(/\x1b\[[0-9;]*m/gu, '').split('\n')) {
-    const t = line.trim();
-    // Bun prints the literal path, including spaces. Only selected files can start a section.
-    if (t.endsWith(':') && selected.has(t.slice(0, -1))) { file = t.slice(0, -1); continue; }
-    if (t.startsWith('(fail)')) out.add(file + ' > ' + t.slice(6).replace(/\s*\[\s*\d+(?:\.\d+)?\s*(?:ms|s|m)\s*\]\s*$/u, '').replace(/\s+/gu, ' ').trim());
-    else if (t === '# Unhandled error between tests') out.add(file + ' > # Unhandled error between tests');
-  }
-  return out;
-};
+export const FOCUSED_BASELINE_JS = 'const compareFailures = ' + compareFailures.toString() + ';' + String.raw`
 let baselineFocusedRaw;
-const measureFocusedBaseline = (headRun, files) => {
+/** One run of bun's tests, with the junit file it writes at its end: compareFailures reads which tests failed from there. */
+const testRun = (args, files, options) => {
+  const fs = require('node:fs');
+  const dir = fs.mkdtempSync(join(require('node:os').tmpdir(), 'pregate-junit-'));
+  try {
+    const out = join(dir, 'junit.xml');
+    const r = spawnSync('bun', [...args, '--reporter=junit', '--reporter-outfile=' + out, ...files], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, ...options });
+    return Object.assign(r, { files, log: (r.stdout || '') + (r.stderr || ''), junit: fs.existsSync(out) ? fs.readFileSync(out, 'utf8') : null });
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+};
+// ratchet = { args, env } of the ratchet step: only its failing files run again, on the main it was merged with
+const measureFocusedBaseline = (headRun, files, ratchet) => {
   try {
     const fbFs = require('node:fs');
-    if (headRun.error || headRun.signal || headRun.status === 124) return { error: 'head focused run interrupted' };
-    const mine = headRun.status === 0 ? new Set() : parseFocusedFails((headRun.stdout || '') + (headRun.stderr || ''), files);
-    if (headRun.status !== 0 && !mine.size) return { error: 'head focused failed without a parsed (fail) line' };
+    if (headRun.error || headRun.signal || (headRun.status !== 0 && headRun.status !== 1)) return { error: 'head focused run interrupted' };
+    const mine = headRun.status === 0 ? [] : compareFailures(headRun).all;
+    if (headRun.status !== 0 && !headRun.junit) return { error: 'head focused run did not reach its end' };
+    if (headRun.status !== 0 && !mine.length) return { error: 'head focused failed without a named failure' };
     const mainSha = main.status === 0 ? main.stdout.trim() : '';
     if (!mainSha) return { error: 'origin/main unavailable' };
-    if ([...mine].some(k => k.startsWith(' > '))) return { error: 'a failure without its test file' };
     const listed = run('git', ['--literal-pathspecs', 'ls-tree', '-rz', '--name-only', mainSha, '--', ...files]);
     if (listed.status !== 0 || listed.error) return { error: 'main test listing failed' };
     const tracked = new Set(listed.stdout.split('\0'));
-    const mainFiles = files.filter(f => tracked.has(f)).sort();
-    let baseFails = new Set();
+    const mainFiles = files.filter(f => tracked.has(f) && (!ratchet || mine.some(k => k.startsWith(f + ' > ')))).sort();
+    let baseFails = [], bRun = { log: '', junit: '<testsuites></testsuites>' }; // none of these files is on main: nothing fails there
     if (mainFiles.length) {
       const tmp = fbFs.mkdtempSync(join(require('node:os').tmpdir(), 'pregate-main-'));
       try {
@@ -869,20 +928,23 @@ const measureFocusedBaseline = (headRun, files) => {
           const dst = join(tmp, d, 'node_modules');
           if (fbFs.existsSync(src) && fbFs.existsSync(join(tmp, d)) && !fbFs.existsSync(dst)) fbFs.symlinkSync(src, dst);
         }
-        const bRun = spawnSync('bun', ['test', ...mainFiles], { cwd: tmp, timeout: baselineTimeoutMs, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, env: process.env });
-        baselineFocusedRaw = (bRun.stdout || '') + (bRun.stderr || '');
+        bRun = testRun(ratchet ? ratchet.args : ['test'], mainFiles, { cwd: tmp, timeout: baselineTimeoutMs, ...(ratchet ? { env: ratchet.env } : {}) });
+        if (!ratchet) baselineFocusedRaw = bRun.log;
         if (bRun.status === 124 || bRun.error?.code === 'ETIMEDOUT') return { error: 'baseline-focused TIMEOUT' };
-        if (bRun.error || bRun.status === null) return { error: 'main focused run did not finish: ' + String(bRun.error || bRun.signal).slice(0, 200) };
-        if (bRun.status !== 0) baseFails = parseFocusedFails(baselineFocusedRaw, mainFiles);
-        if (bRun.status !== 0 && !baseFails.size) return { error: 'main focused failed without a parsed (fail) line' };
+        if (bRun.error || (bRun.status !== 0 && bRun.status !== 1)) return { error: 'main focused run did not finish: ' + String(bRun.error || bRun.signal || 'exit ' + bRun.status).slice(0, 200) };
+        if (!bRun.junit) return { error: 'main focused run did not reach its end' };
+        if (bRun.status !== 0) baseFails = compareFailures(bRun).all;
+        if (bRun.status !== 0 && !baseFails.length) return { error: 'main focused failed without a named failure' };
       } finally {
         run('git', ['worktree', 'remove', '--force', tmp]);
         try { fbFs.rmSync(tmp, { recursive: true, force: true }); } catch {}
       }
     }
-    const newRed = [...mine].filter((k) => !baseFails.has(k)).sort();
-    const preexisting = [...mine].filter((k) => baseFails.has(k)).sort();
-    return { mine: mine.size, onMain: baseFails.size, newFailures: newRed, newRed, preexisting, mainSha, mainFiles, baseFailures: [...baseFails] };
+    const { fresh: newRed, preexisting, unknown, grown, differs } = headRun.status === 0
+      ? { fresh: [], preexisting: [], unknown: [], grown: {}, differs: [] } : compareFailures(headRun, bRun, !!ratchet);
+    // a new failure stops the PR whatever else is unclear; without one, an unclear failure is measured again
+    if (unknown.length && !newRed.length) return { error: 'could not be judged: ' + unknown.slice(0, 5).join(' · ').slice(0, 300) };
+    return { mine: mine.length, onMain: baseFails.length, newFailures: newRed, newRed, preexisting, ...(unknown.length ? { unknown } : {}), mainSha, mainFiles, baseFailures: baseFails, ...(ratchet ? { grown, differs } : {}) };
   } catch (e) {
     return { error: 'baseline threw: ' + String(e && e.message || e).slice(0, 200) };
   }
@@ -971,7 +1033,7 @@ const focused = sceneOnly ? [...sceneRefs, ...bunTests].sort() : bunTests;`,
     "let focusedRaw = '';",
     "let changedTscRaw;",
     "let failure = steps[0].exit !== 0 ? 'diff-check' : null;",
-    "let focusedBaseline;",
+    "let focusedBaseline, ratchetBaseline;",
     // AUTOPSY-LAND-NO-FOCUSED-STAGE: a code diff with no runnable focused test used to stay grade L2 and skip the
     // focused step (empty set → land refuses «no-focused-stage» after a green light receipt, seven repeats). The
     // stage is missing here, before changed-tsc, so the receipt is RED no-focused-stage instead of a skipped stage.
@@ -998,7 +1060,7 @@ const focused = sceneOnly ? [...sceneRefs, ...bunTests].sort() : bunTests;`,
   if (fail && !failure) failure = 'focused';
 }
 if (bunTests.length > 0) {`,
-    "  const fRun = run('bun', ['test', ...bunTests]);",
+    "  const fRun = testRun(['test'], bunTests);",
     "  focusedRaw += `${fRun.stdout || ''}${fRun.stderr || ''}`;",
     "  if (failure !== 'focused') outputs.focused = outputTail(fRun);",
     "  steps.push({ name: 'focused', exit: failure === 'focused' ? 1 : fRun.status ?? 1 });",
@@ -1009,21 +1071,23 @@ if (bunTests.length > 0) {`,
     "    else if (focusedBaseline.error || fRun.status !== 0) failure = 'focused';",
     "  }",
     "}",
+    // the PR as it would land: main ⊕ head when main moved and the merge is clean (a conflict keeps the head tree) · the caller goes back to head
+    "const onMainMerge = () => {",
+    "  const mainSha = main.status === 0 ? main.stdout.trim() : '';",
+    "  if (!mainSha || mainSha === base || run('git', ['merge-base', '--is-ancestor', head, mainSha]).status === 0) return false;",
+    "  const mt = run('git', ['merge-tree', '--write-tree', mainSha, head]);",
+    "  const tree = mt.status === 0 ? (mt.stdout || '').split('\\n')[0].trim() : '';",
+    "  const ident = { GIT_AUTHOR_NAME: 'pregate', GIT_AUTHOR_EMAIL: 'pregate@invalid', GIT_COMMITTER_NAME: 'pregate', GIT_COMMITTER_EMAIL: 'pregate@invalid' };",
+    "  const mc = /^[0-9a-f]{40,64}$/u.test(tree) ? run('git', ['commit-tree', tree, '-p', mainSha, '-p', head, '-m', 'pregate main+head'], ident) : null;",
+    "  const merged = mc && mc.status === 0 ? mc.stdout.trim() : '';",
+    "  return !!merged && run('git', ['checkout', '-q', '--detach', merged]).status === 0;",
+    "};",
     // PREGATE-LIGHT-TSC-MISSES-TRAIN-PRETSC (12-11 #45167): the train pre-tsc checks main ⊕ car against main, so a main-side type
     // change the head never saw went RED there while light (head alone) was GREEN · changed-tsc runs on the same main ⊕ head tree
     // with main as its base whenever main moved past the merge-base and the merge is clean (a conflict keeps the head tree).
     "if (grade !== 'L0' && failure !== 'no-focused-stage') {",
-    "  const mainSha = main.status === 0 ? main.stdout.trim() : '';",
-    "  let tscTree = 'head';",
-    "  let tscBase = base;",
-    "  if (mainSha && mainSha !== base && run('git', ['merge-base', '--is-ancestor', head, mainSha]).status !== 0) {",
-    "    const mt = run('git', ['merge-tree', '--write-tree', mainSha, head]);",
-    "    const tree = mt.status === 0 ? (mt.stdout || '').split('\\n')[0].trim() : '';",
-    "    const ident = { GIT_AUTHOR_NAME: 'pregate', GIT_AUTHOR_EMAIL: 'pregate@invalid', GIT_COMMITTER_NAME: 'pregate', GIT_COMMITTER_EMAIL: 'pregate@invalid' };",
-    "    const mc = /^[0-9a-f]{40,64}$/u.test(tree) ? run('git', ['commit-tree', tree, '-p', mainSha, '-p', head, '-m', 'pregate main+head'], ident) : null;",
-    "    const merged = mc && mc.status === 0 ? mc.stdout.trim() : '';",
-    "    if (merged && run('git', ['checkout', '-q', '--detach', merged]).status === 0) { tscTree = 'main-merge'; tscBase = mainSha; }",
-    "  }",
+    "  const tscTree = onMainMerge() ? 'main-merge' : 'head';",
+    "  const tscBase = tscTree === 'main-merge' ? main.stdout.trim() : base;",
     "  const tRun = run('bun', ['run', 'scripts/ci-typecheck-changed.ts', '--local'], tscBase ? { TSC_BASE_REF: tscBase } : undefined);",
     "  changedTscRaw = (tRun.stdout || '') + (tRun.stderr || '');",
     "  if (tscTree === 'main-merge') run('git', ['checkout', '-q', '--detach', head]);",
@@ -1040,6 +1104,9 @@ if (bunTests.length > 0) {`,
       "  return i <= f.length - parts[parts.length - 1].length; };",
       "const expand = (p) => { if (!p.includes('*')) return existsSync(p) ? [p] : []; const d = dirname(p); if (!existsSync(d)) return [];",
       "  return readdirSync(d).filter((f) => globMatch(basename(p), f)).sort().map((f) => join(d, f)); };",
+      // MAIN-RED-NO-STALL: judged where the PR lands, against that same main — 12-20~22 most RED light receipts were main's own ratchet
+      "const ratchetMerged = onMainMerge();",
+      "const ratchetBase = ratchetMerged ? main.stdout.trim() : base;",
       "const ratchetTests = ratchetPatterns.flatMap(expand);",
       "const ratchetMissing = ratchetPatterns.filter((p) => !expand(p).length);",
       // fail closed: the policy asks for a ratchet and nothing of it is in this checkout → never a silent GREEN without the step
@@ -1052,14 +1119,24 @@ if (bunTests.length > 0) {`,
       "  let workItem = '';",
       "  if (fragments.length === 1) { try { workItem = decodeURIComponent(fragments[0][1]); } catch { workItem = ''; } }",
       "  const t0 = Date.now();",
-      `  const rRun = spawnSync('bun', ${JSON.stringify(['run', 'test:deterministic', ...(typeof ratchet.perTestTimeoutSec === 'number' && Number.isInteger(ratchet.perTestTimeoutSec) && ratchet.perTestTimeoutSec >= 1 ? [`--timeout=${ratchet.perTestTimeoutSec * 1000}`] : [])])}.concat(ratchetTests), { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: ${ratchet.timeoutSec * 1000}, killSignal: 'SIGKILL', env: { ...process.env, ...(base ? { ELANOUS_GATE_BASE_SHA: base } : {}), ...(workItem && !process.env.ELANOUS_REVIEW_WORK_ITEM ? { ELANOUS_REVIEW_WORK_ITEM: workItem } : {}) } });`,
+      `  const ratchetRun = { args: ${JSON.stringify(['run', 'test:deterministic', ...(typeof ratchet.perTestTimeoutSec === 'number' && Number.isInteger(ratchet.perTestTimeoutSec) && ratchet.perTestTimeoutSec >= 1 ? [`--timeout=${ratchet.perTestTimeoutSec * 1000}`] : [])])}, env: { ...process.env, ...(ratchetBase ? { ELANOUS_GATE_BASE_SHA: ratchetBase } : {}), ...(workItem && !process.env.ELANOUS_REVIEW_WORK_ITEM ? { ELANOUS_REVIEW_WORK_ITEM: workItem } : {}) } };`,
+      `  const rRun = testRun(ratchetRun.args, ratchetTests, { timeout: ${ratchet.timeoutSec * 1000}, killSignal: 'SIGKILL', env: ratchetRun.env });`,
       "  outputs.ratchet = outputTail(rRun);",
       "  steps.push({ name: 'ratchet', exit: rRun.status ?? 1, sec: Math.round((Date.now() - t0) / 1000), ...(rRun.error?.code === 'ETIMEDOUT' ? { timedOut: true } : {}), ...(rRun.signal ? { signal: rRun.signal } : {}), ...(ratchetMissing.length ? { missing: ratchetMissing } : {}) });",
-      "  if ((rRun.status ?? 1) !== 0) { focusedRaw += '\\n--- ratchet ---\\n' + (rRun.stdout || '').slice(-20000) + (rRun.stderr || '').slice(-8000); if (!failure) failure = 'ratchet'; }",
+      "  if ((rRun.status ?? 1) !== 0) { focusedRaw += '\\n--- ratchet ---\\n' + (rRun.stdout || '').slice(-20000) + (rRun.stderr || '').slice(-8000); }",
+      "  if ((rRun.status ?? 1) !== 0 && !failure) {",
+      "    failure = 'ratchet';",
+      // a run that was cut, or a RED that names no test, keeps its old path
+      "    if (rRun.status !== null && !rRun.error && rRun.junit && compareFailures(rRun).all.length) {",
+      "      ratchetBaseline = measureFocusedBaseline(rRun, ratchetTests, ratchetRun);",
+      "      if (ratchetBaseline.newRed && ratchetBaseline.newRed.length === 0) { failure = null; Object.assign(steps[steps.length - 1], { exit: 0, rawExit: rRun.status, baseline: 'preexisting-only' }); }",
+      "    }",
+      "  }",
       "}",
+      "if (ratchetMerged) run('git', ['checkout', '-q', '--detach', head]);",
     ] : []),
     "console.log('__GATE_DESK_PREGATE_BEGIN__');",
-    "console.log(JSON.stringify({ head, base, measuredMain: main.status === 0 && main.stdout.trim() === base ? base : null, grade, files, focused, requiredScenes, steps, focusedRaw, changedTscRaw, failure, failureTail: failure ? outputs[failure] : undefined, focusedBaseline, baselineFocusedRaw }));",
+    "console.log(JSON.stringify({ head, base, measuredMain: main.status === 0 && main.stdout.trim() === base ? base : null, grade, files, focused, requiredScenes, steps, focusedRaw, changedTscRaw, failure, failureTail: failure ? outputs[failure] : undefined, focusedBaseline, ratchetBaseline, baselineFocusedRaw }));",
     "console.log('__GATE_DESK_PREGATE_END__');",
     "process.exit(failure ? 1 : 0);",
   ].join('\n');
@@ -1100,7 +1177,7 @@ function deltaPregateScript(delta: PregateDeltaLink | null): string[] {
     "  const steps = [];",
     "  const diff = run('git', ['diff', '--check', candidate.parentHead, head]);",
     "  steps.push({ name: 'diff-check', exit: diff.status ?? 1 });",
-    "  const fRun = run('bun', ['test', ...deltaFocused]);",
+    "  const fRun = testRun(['test'], deltaFocused);",
     "  let focusedBaseline;",
     "  if (steps[0].exit === 0) focusedBaseline = measureFocusedBaseline(fRun, deltaFocused);",
     "  steps.push(fRun.status !== 0 && focusedBaseline && focusedBaseline.newRed && focusedBaseline.newRed.length === 0 ? { name: 'focused', exit: 0, rawExit: fRun.status ?? 1, baseline: 'preexisting-only' } : { name: 'focused', exit: fRun.status ?? 1 });",
@@ -1151,7 +1228,9 @@ function publishPregate(job: Job, deps: Pick<PregateLightDeps, 'seatState' | 'st
   const focused = Array.isArray(parsed.focused) ? parsed.focused.filter((f): f is string => typeof f === 'string') : [];
   const grade = typeof parsed.grade === 'string' && parsed.grade ? parsed.grade : (focused.length ? 'L2' : 'L0');
   const fb = parsed.focusedBaseline as { error?: unknown; newRed?: unknown; preexisting?: unknown; baseFailures?: unknown } | undefined;
-  const baselineError = typeof fb?.error === 'string' ? 'FOCUSED_BASELINE_UNMEASURED_' + fb.error : null;
+  const rb = parsed.ratchetBaseline as { error?: unknown } | undefined;
+  const baselineError = typeof fb?.error === 'string' ? 'FOCUSED_BASELINE_UNMEASURED_' + fb.error
+    : typeof rb?.error === 'string' ? 'RATCHET_BASELINE_UNMEASURED_' + rb.error : null;
   const failure = baselineError ?? (typeof parsed.failure === 'string' && parsed.failure ? parsed.failure : null);
   if (parsed.deltaParent !== undefined && (!delta || resolvedHead !== head || parsed.deltaParent !== delta.parentHead ||
       parsed.measuredMain !== delta.measuredMain || !focused.length || (!failure && (!greenPregateSteps(steps) || remote.rc !== 0)))) {
@@ -1225,6 +1304,7 @@ function publishPregate(job: Job, deps: Pick<PregateLightDeps, 'seatState' | 'st
     ...(failureTail !== undefined ? { failureTail } : {}),
     ...(changedTscPlan ? { changedTscPlan } : {}),
     ...(parsed.focusedBaseline && typeof parsed.focusedBaseline === 'object' ? { focusedBaseline: parsed.focusedBaseline } : {}),
+    ...(rb && typeof rb === 'object' ? { ratchetBaseline: rb } : {}),
     // RECEIPT-WRITE-IDENTITY: base ⊕ the PR-own patch-id — without `base` no reader may carry this GREEN to a main-merge head.
     ...(() => { try { return deps.identity?.(prNum, resolvedHead) ?? {}; } catch (e) { return { identityError: String(e).slice(0, 120) }; } })(),
     by: job.by,
@@ -1353,13 +1433,13 @@ function execPregateLight(job: Job, stateRoot: string, timeoutMs: number, bounda
     const prepared = probe ? { kind: 'prepared', script: probeScript } as const : target ? { kind: 'prepared', script: gr.remoteScript({
       mirror: '~/.cache/elanous/spot/' + id, commit: head, mainSha: main, fetchShas: [...new Set([head, main])],
       argv: ['bun', '-e', script],
-      installPwa: remoteInstallPwa(loadJobKinds(), job.kind), hostCap: gr.gateRemoteHostCap(settings, job.host),
+      installPwa: remoteInstallPwa(loadJobKinds(), job.kind), hostCap: remoteSlotCap(settings, stateRoot, job.host),
       runLimitSeconds: Math.ceil(timeoutMs / 1000),
     }) } as const : gr.prepareRemoteRun({
       repo: HQ_REPO_DIR, host: job.host, mirror: settings.mirror, commit: head,
       ...(cheap ? { mainCommit: main } : {}),
       argv: ['bun', '-e', script],
-      hostCap: gr.gateRemoteHostCap(settings, job.host), timeoutMs,
+      hostCap: remoteSlotCap(settings, stateRoot, job.host), timeoutMs,
       installPwa: remoteInstallPwa(loadJobKinds(), job.kind),
     }, runner, true);
     if (prepared.kind === 'infra') return { rc: null, why: `infra ${prepared.reason}`, failed: true };
@@ -1493,7 +1573,7 @@ function execOffload(job: Job, stateRoot: string, timeoutMs: number): ExecOutcom
   const settings = (() => { try { return gr.resolveGateRemoteSettings(getUserConfig().gateRemote); } catch { return gr.resolveGateRemoteSettings(undefined); } })();
   const stable = loadOffloadPolicy().stableCheckout;
   return runOffloadJob(job, { stateRoot, timeoutMs,
-    runRemote: (o) => gr.runOnRemote({ repo: o.repo, host: o.host, mirror: settings.mirror, commit: o.commit, argv: o.argv, hostCap: gr.gateRemoteHostCap(settings, o.host), timeoutMs: o.timeoutMs, stableCheckout: stable }) });
+    runRemote: (o) => gr.runOnRemote({ repo: o.repo, host: o.host, mirror: settings.mirror, commit: o.commit, argv: o.argv, hostCap: remoteSlotCap(settings, stateRoot, o.host), timeoutMs: o.timeoutMs, stableCheckout: stable }) });
 }
 
 /** HEAVY-OFFLOAD: a desk pass for ONE queued job whose requester runs it itself (an interactive caller waits on it): the same
@@ -1503,19 +1583,20 @@ export function liveClaim(stateRoot: string, key: string, nowMs = Date.now()): D
   const store = liveDeskStore(stateRoot);
   const phase = liveDeskPhase(stateRoot, nowMs);
   const kinds = phase.kinds(loadJobKinds());
-  return dispatchClaim(store, kinds, {
+  return store.withLock('dispatch-pass', () => dispatchClaim(store, kinds, {
+    loadPerCore: () => loadavg()[0] / cpus().length,
     rosterRoot: stateRoot,
     held: phase.held, registryHosts: () => deskRegistryHosts(nowMs),
     nowMs, runnerHost: hostname(), observeHost: observeHostLive,
-    alive: (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } },
+    processBorn, alive: (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } },
     kill: (pid) => { if (pid !== process.pid) process.kill(pid, 'SIGTERM'); },
     ...liveDispatchRoom(stateRoot, nowMs),
     launch: () => process.pid,
-  }, key);
+  }, key));
 }
 
 export function runPrFactsJob(job: Job, runRemote: (build: string, argv: string[]) => RemoteRunOutcome, now: () => number = Date.now):
-    ExecOutcome | { envelope: PrFactsEnvelope } | { legacyInput: NonNullable<ReturnType<typeof prFactsJobInput>> } {
+    ExecOutcome | { envelope: PrFactsEnvelope } | { legacyInput: NonNullable<ReturnType<typeof prFactsJobInput>> } | { superseded: true } {
   const input = prFactsJobInput(job.params);
   if (!input && job.host) {
     const { policy, policyHash, main } = job.params;
@@ -1527,7 +1608,7 @@ export function runPrFactsJob(job: Job, runRemote: (build: string, argv: string[
   if (!input || !job.host) return { rc: null, why: 'Invalid PR facts job inputs or missing host', failed: true };
   const remote = runRemote(input.build, ['bun', 'src/kit/pr-facts/worker.ts', JSON.stringify(job.params)]);
   if (remote.kind === 'busy') return { busy: `Host ${job.host} busy` };
-  if (remote.kind === 'infra') return { rc: null, why: `infra ${remote.reason}`, failed: true };
+  if (remote.kind === 'infra') return { rc: null, why: remote.reason === 'repository-identity-missing' ? remote.reason : `infra ${remote.reason}`, failed: true };
   if (remote.rc !== 0) return { rc: remote.rc, why: `infra PR facts worker: ${tail(remote.stderr.toString(), 400)}`, failed: true };
   const [begin, block, end] = remote.stdout.toString().split(/\r?\n/u).slice(-4);
   try {
@@ -1554,12 +1635,12 @@ function execPrFacts(job: Job, stateRoot: string, timeoutMs: number, now: () => 
     const { liveFactsSources } = require('../pr-facts/live-sources.js') as typeof import('../pr-facts/live-sources.js');
     const p = liveFactsSources(stateRoot, job.params.version!);
     if (factsToken(p.cache, Number(job.params.pr)) !== job.params.factsToken)
-      return { rc: null, why: 'Facts generation superseded', failed: true };
+      return { superseded: true };
     job = { ...job, params: { ...job.params, sources: JSON.stringify(snapshotSources(p.sources, Number(job.params.pr), job.params.head!)) } };
   }
   return runPrFactsJob(job, (commit, argv) => gr.runOnRemote({
-    repo: HQ_REPO_DIR, host: job.host!, mirror: settings.mirror, commit, argv, timeoutMs,
-    hostCap: gr.gateRemoteHostCap(settings, job.host!),
+    repo: HQ_REPO_DIR, host: job.host!, mirror: settings.mirror, commit, argv, timeoutMs, requireRepositoryIdentity: true,
+    hostCap: remoteSlotCap(settings, stateRoot, job.host!),
   }), now);
 }
 
@@ -1577,7 +1658,7 @@ export function runLandFactsJob(
   const main = job.params.main;
   const remote = runRemote(main && /^[0-9a-f]{40}$/iu.test(main) ? main : undefined, ['bun', 'src/land-graph/decide-facts-worker.ts', JSON.stringify(job.params)]);
   if (remote.kind === 'busy') return { busy: `Host ${job.host} busy` };
-  if (remote.kind === 'infra') return { rc: null, why: `infra ${remote.reason}`, failed: true };
+  if (remote.kind === 'infra') return { rc: null, why: remote.reason === 'repository-identity-missing' ? remote.reason : `infra ${remote.reason}`, failed: true };
   if (remote.rc !== 0) return { rc: remote.rc, why: `land-facts worker rc=${remote.rc}: ${tail(remote.stderr.toString(), 400)}`, failed: true };
   const lines = remote.stdout.toString().split(/\r?\n/u);
   const beginIdx = lines.lastIndexOf(df.LAND_FACTS_BEGIN);
@@ -1599,8 +1680,8 @@ function execLandFacts(job: Job, stateRoot: string, timeoutMs: number): ExecOutc
   const { getUserConfig } = require('../../user-config/reader.js') as typeof import('../../user-config/reader.js');
   const settings = (() => { try { return gr.resolveGateRemoteSettings(getUserConfig().gateRemote); } catch { return gr.resolveGateRemoteSettings(undefined); } })();
   return runLandFactsJob(job, stateRoot, (commit, argv) => gr.runOnRemote({
-    repo: HQ_REPO_DIR, host: job.host!, mirror: settings.mirror, commit, argv, timeoutMs,
-    hostCap: gr.gateRemoteHostCap(settings, job.host!),
+    repo: HQ_REPO_DIR, host: job.host!, mirror: settings.mirror, commit, argv, timeoutMs, requireRepositoryIdentity: true,
+    hostCap: remoteSlotCap(settings, stateRoot, job.host!),
   }));
 }
 
@@ -1642,12 +1723,15 @@ export function runJobOnce(stateRoot: string, key: string, nowMs: () => number =
   const store = liveDeskStore(stateRoot);
   const claim = store.withLock(key, () => {
     const cur = store.read(key);
-    if (!cur || cur.status !== 'running' || (expectedAttempt !== undefined && cur.attempt !== expectedAttempt)) {
+    if (!cur || cur.status !== 'running' || cur.runner?.state === 'cancel-pending' || (expectedAttempt !== undefined && cur.attempt !== expectedAttempt)) {
       store.event({ ev: 'stale-attempt', key, expectedAttempt, attempt: cur?.attempt, status: cur?.status, pid: process.pid });
       return { refused: cur };
     }
     if (!cur.host && cur.kind !== 'pr-facts') return { refused: cur };
-    const job = { ...cur, runner: { host: hostname(), pid: process.pid } };
+    const pgid = Number(process.env.ELANOUS_DESK_PGID);
+    const identity = Number.isSafeInteger(pgid) && pgid > 1 ? processIdentity(pgid) : null;
+    const pid = identity ? pgid : process.pid;
+    const job = { ...cur, runner: { host: hostname(), pid, born: processBorn(pid) ?? undefined, ...(identity ? { pgid, identity } : {}) } };
     store.write(job);
     return { job };
   });
@@ -1670,7 +1754,7 @@ export function runJobOnce(stateRoot: string, key: string, nowMs: () => number =
       : job.kind === 'pr-facts' ? execPrFacts(job, stateRoot, timeoutMs, nowMs)
       : job.kind === 'land-facts' ? execLandFacts(job, stateRoot, timeoutMs)
       : job.kind === 'e4-evidence' ? execE4(job, stateRoot, timeoutMs)
-      : job.kind === 'sim-scene' ? execScene(job, timeoutMs, publish)
+      : job.kind === 'sim-scene' ? execScene(job, stateRoot, timeoutMs, publish)
       : job.kind === 'land-run' ? execLand(job, stateRoot, timeoutMs, kind.staggerSec, landBin)
       : job.kind === 'land-finisher' ? execLandFinisher(job, stateRoot, timeoutMs, landBin)
       : job.kind === 'risk-dryrun' ? execRiskDryrun(job, stateRoot, timeoutMs)
@@ -1693,6 +1777,7 @@ export function runJobOnce(stateRoot: string, key: string, nowMs: () => number =
       return waiting;
     });
   }
+  if ('superseded' in out) return finish(store, key, job.attempt, { rc: null }, nowMs(), () => null);
   if ('legacyInput' in out) {
     const { installedBuildSha } = require('../../fed-observe/sources-live.js') as typeof import('../../fed-observe/sources-live.js');
     const root = repoRoot();
@@ -1725,7 +1810,7 @@ export function runJobOnce(stateRoot: string, key: string, nowMs: () => number =
         const p = liveFactsSources(stateRoot, job.params.version!);
         const published = publishFleetFacts(p.cache, p.sources, envelope);
         store.event({ ev: 'facts-publication', key, pr: envelope.pr, published });
-        if (!published) throw new Error('Facts generation superseded');
+        if (!published) return null; // terminal cancellation; the next butler tick asks for the current generation
         return join(butlerHome(stateRoot), 'sign-cache.json');
       });
       return writeEnvelope(butlerHome(stateRoot), envelope);
@@ -1873,7 +1958,7 @@ export function deskCapacityLine(last: Pick<ScaleTickReport, 'at' | 'lanes'> & {
 }
 /** The gate-desk loop agent's main tick (node kind gate-desk.scale): demand → request rows only — never a lease, never a run. */
 export function liveScaleTick(stateRoot: string, o: { nowMs?: number; tickBudgetSec?: number; scaleSlotsMax?: number } = {},
-  boundary?: { room(lane: string): readonly RoomHost[]; laneCap(lane: string): number | null; roomZero?(lane: string): Record<string, number> }): ScaleTickReport {
+  boundary?: { room(lane: string): readonly RoomHost[]; laneCap(lane: string): number | null; roomZero?(lane: string, kind?: JobKind): Record<string, number> }): ScaleTickReport {
   const t0 = Date.now(); const now = o.nowMs ?? t0;
   // r1: an earlier tick that never finished (killed at the watchdog · threw) → one diagnostic row naming its step, before this tick
   // overwrites the progress record
@@ -1909,6 +1994,7 @@ export function liveScaleTick(stateRoot: string, o: { nowMs?: number; tickBudget
   const room: Record<string, number> = {}; const hostRoom: Record<string, number> = {}; const capRoom: Record<string, number | null> = {};
   const capacity = boundary ?? liveDispatchRoom(stateRoot, now);
   const roomZero: Record<string, Record<string, number>> = {};
+  const kindRoomZero: Record<string, Record<string, number>> = {};
   const kindHostRoom: Record<string, number> = {};
   const kindHostFree: Record<string, Record<string, number>> = {};
   const laneHostFree: Record<string, Record<string, number>> = {}; // DESK-ROOM-AVOID-HONEST: per-host room so avoided hosts are not room
@@ -1920,6 +2006,7 @@ export function liveScaleTick(stateRoot: string, o: { nowMs?: number; tickBudget
     for (const kind of kinds.kinds.values()) {
       if (kind.lane !== lane || kind.room !== 'lane' || !kind.wired || (!kind.requiredHostTag && !kind.excludedHostTag)) continue;
       kindHostFree[kind.id] = {};
+      kindRoomZero[kind.id] = capacity.roomZero?.(lane, kind) ?? {};
       kindHostRoom[kind.id] = hosts.reduce((sum, h) => {
         const free = r.free.get(h.host) ?? 0;
         if (free >= kind.slots && matchesHostTags(kind, h.tags)) kindHostFree[kind.id]![h.host] = free;
@@ -1935,7 +2022,7 @@ export function liveScaleTick(stateRoot: string, o: { nowMs?: number; tickBudget
   const statePath = join(deskRoot(stateRoot), 'scale-state.json');
   let state: ScaleState = { lanes: {} };
   try { state = JSON.parse(readFileSync(statePath, 'utf8')) as ScaleState; } catch { /* first tick */ }
-  const plan = planScale({ scaleSlotsMax: o.scaleSlotsMax ?? phase.scaleSlotsMax, jobs, kinds, policy, room, roomZero, hostRoom, kindHostRoom, kindHostFree, capRoom, laneHostFree, rows, state, nowMs: now });
+  const plan = planScale({ scaleSlotsMax: o.scaleSlotsMax ?? phase.scaleSlotsMax, jobs, kinds, policy, room, roomZero, kindRoomZero, hostRoom, kindHostRoom, kindHostFree, capRoom, laneHostFree, rows, state, nowMs: now });
   appendCapRows(stateRoot, plan.requests);
   atomicJson(statePath, plan.state);
   const report: ScaleTickReport = { at: new Date(now).toISOString(), lanes: plan.lanes, requested: plan.requests.map((r) => ({ id: r.id, kind: r.kind, lane: r.lane, slots: r.slots })),
@@ -2100,4 +2187,10 @@ export function livePregateKpiRow(nowMs: number, kinds: JobKinds = loadJobKinds(
     if (windows.length) receipts = readPregateKpiReceipts(seatStateRoot(), nowMs, Math.max(...windows) * 60_000); // not-policy: unit conversion
   } catch { receipts = null; }
   return pregateKpiRow(receipts, windows, nowMs);
+}
+
+export function loadRunnerGrace(): number {
+  const raw = (parseYaml(readFileSync(jobKindsPath(), 'utf8')) as { desk: { cancel_grace_sec: number } }).desk.cancel_grace_sec;
+  if (!Number.isFinite(raw)) throw new Error('desk.cancel_grace_sec must be finite');
+  return Math.max(1, Math.min(30, raw));
 }

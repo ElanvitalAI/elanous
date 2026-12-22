@@ -1,0 +1,6 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-RTCU-CARD-PROCESS-REPLAY-VIEW-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-RTCU-CARD-PROCESS-REPLAY-VIEW-PROOF.ts }
+  - { id: GOAL-RTCU-CARD-PROCESS-REPLAY-VIEW-PROOF-EMPTY, module: src/ux-sim/sim-world/supervisors/GOAL-RTCU-CARD-PROCESS-REPLAY-VIEW-PROOF.ts }
+  - { id: GOAL-RTCU-CARD-PROCESS-REPLAY-VIEW-PROOF-CHANGED-RUN, module: src/ux-sim/sim-world/supervisors/GOAL-RTCU-CARD-PROCESS-REPLAY-VIEW-PROOF.ts }

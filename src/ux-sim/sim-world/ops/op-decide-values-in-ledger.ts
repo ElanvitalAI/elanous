@@ -87,7 +87,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const firstDecide = first.decide;
     const secondDecide = second.decide;
     if (!firstDecide || !secondDecide) return { ok: false, diff: 'CEO decision step missing' };
-    const proof = { symptom: first.heal?.symptom, order: sent.find(a => a.includes('GATE-DESK'))?.join(' '),
+    const proof = { symptom: first.heal?.symptom, order: sent.find(a => a.includes('HQ-LOCAL-CHECKS-MOVE-OFF'))?.join(' '),
       first: firstDecide.rows.map(r => r.subject), deferred: firstDecide.deferred, second: secondDecide.rows.map(r => r.subject) };
     ctx.recorder.event('op.ceo-tick.ledger-proof', proof);
     if (proof.symptom !== 'hq-overload' || !proof.order?.includes('기한 12분') || JSON.stringify(proof.first) !== '["OP"]' || proof.deferred !== 1 || JSON.stringify(proof.second) !== '["TC"]' || secondDecide.deferred !== 0) return { ok: false, diff: JSON.stringify(proof) };

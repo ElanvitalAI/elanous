@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/GOAL-IMMUNE-RX-LIFECYCLE-CLOSE-PROOF":{"expect":"green","greenSince":"2026-12-21","reason":"One prescription closes once after machine verification; duplicate and late outcomes cannot reopen it."}}}

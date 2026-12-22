@@ -1,3 +1,5 @@
+import { brainTokenPath, installBrainToken } from './worker-local.js';
+import type { SpotSubagentPort } from './spot-subagent.js';
 import { spotScratch, releaseSpotScratch, spotRuntimePath } from './spot-heal.js';
 import { join } from 'node:path';
 import { rmSync, writeFileSync } from 'node:fs';
@@ -5,6 +7,7 @@ import { spawnElanous } from '../../instance/spawn-elanous.js';
 import { loadSpotCheckpointPolicy, spotCheckpointPolicyPath } from '../../worker/spot-checkpoint.js';
 import { loadFleetConductorPolicy, type BatchGoalRow } from '../fleet-conductor/graph-nodes.js';
 import { parseBatchOut, shipBranchOf } from '../fleet-conductor/index.js';
+import { WORK_LIMITS_ENV } from '../../worker/work-limits.js';
 import { bundleHash, gitText } from './spot-hq.js';
 import { receiveBundle, type Assignment } from './spot-run.js';
 
@@ -12,7 +15,7 @@ type FleetAssignment = Assignment & {
   brainToken: string; upload: string; save: string; resume: string;
   checkpoint?: { artifact?: { sha256: string } };
 };
-export type WorkerHooks = { base: string; step?: (rc: number) => void; checkpoint?: (park: boolean) => Promise<void>;
+export type WorkerHooks = { base: string; subagent?: SpotSubagentPort; step?: (rc: number) => void; checkpoint?: (park: boolean) => Promise<void>;
   save: (body: object) => Promise<void> };
 
 type Send = (url: string, init: RequestInit) => Promise<Response>;
@@ -32,14 +35,15 @@ export function fetchFleetSource(repo: string, file: string, job: Pick<Assignmen
       (job.main !== job.head && git('rev-parse', 'refs/spot/base') !== job.head)) throw Error('Invalid spot base');
 }
 
-export async function runFleetAssignment(input: Assignment, signal: AbortSignal, hooks: WorkerHooks, send: Send = fetch) {
+export async function runFleetAssignment(input: Assignment, signal: AbortSignal, hooks: WorkerHooks, send: Send = fetch, local = { tokenPath: brainTokenPath }) {
   const job = input as FleetAssignment;
-  const goal = job.steps[0] as BatchGoalRow & { model?: string };
+  const { workLimits, ...goal } = job.steps[0] as BatchGoalRow & { model?: string; workLimits?: string };
+  const limits = workLimits ? { [WORK_LIMITS_ENV]: workLimits } : {};
   if (!/^ebt_[a-f0-9]{64}$/.test(job.brainToken) || (['fleet-goal', 'land-repair'].includes(job.kind) && !goal.model?.startsWith('hq:'))) throw Error('Missing job brain');
   const dir = spotScratch();
   const repo = join(dir, 'repo'), file = join(dir, 'source.bundle'), goals = join(dir, 'goals.json');
   const git = (...args: string[]) => gitText(repo, args);
-  const token = '/run/elanous/brain-token';
+  const token = local.tokenPath();
   let installed = false;
   try {
     await receiveBundle(job.bundle_url, file, job.sha256, signal, send);
@@ -76,7 +80,7 @@ export async function runFleetAssignment(input: Assignment, signal: AbortSignal,
       const record = { missionId: job.id, prompt: goal.goal, cwd: repo, outputPath, targetOutputPath: outputPath,
         createdAt: now, updatedAt: now, status: 'running', agent: 'acp-hq-relay' } as const;
       const mission = await prepareHqRelayMission(record, {
-        env: { ...process.env, ELANOUS_MISSION_RELAY_HOST: job.host },
+        env: { ...process.env, ...limits, ELANOUS_MISSION_RELAY_HOST: job.host },
         relay: { token: () => job.brainToken, url: () => hooks.base + '/v1/spot/brain',
           fetch: (async (url, init) => send(String(url), { ...init, signal })) as typeof fetch },
         localBranch: name => { branch = name; },
@@ -88,10 +92,10 @@ export async function runFleetAssignment(input: Assignment, signal: AbortSignal,
         await mission.publish();
       } finally { mission.release(); }
     } else {
-      writeFileSync(token, job.brainToken, { mode: 0o600, flag: 'wx' });
+      installBrainToken(job.brainToken, token);
       installed = true;
       const child = spawnElanous(['fleet', 'batch', '--goals-file', goals, '--json'], { cwd: repo, signal,
-        stdio: ['ignore', 'pipe', 'inherit'], env: { ...process.env, ...policy.ship.env, PATH: spotRuntimePath(), GIT_ALLOW_PROTOCOL: 'file',
+        stdio: ['ignore', 'pipe', 'inherit'], env: { ...process.env, ...limits, ...policy.ship.env, PATH: spotRuntimePath(), GIT_ALLOW_PROTOCOL: 'file',
           [policy.placement.account.preemptible.modelEnv]: goal.model, ELANOUS_BRAIN_RELAY_URL: hooks.base + '/v1/spot/brain' } });
       let output = '';
       child.stdout!.on('data', b => { output += b; });

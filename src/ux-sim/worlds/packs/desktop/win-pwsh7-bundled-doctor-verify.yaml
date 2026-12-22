@@ -3,3 +3,5 @@ world: desktop
 scenarios:
   - id: WIN-PWSH7-BUNDLED-DOCTOR-VERIFY
     module: src/ux-sim/sim-world/desktop/win-pwsh7-bundled-doctor-verify.ts
+  - id: WIN-PWSH7-BUNDLED-UNRECORDED-REJECTION
+    module: src/ux-sim/sim-world/desktop/win-pwsh7-bundled-doctor-verify.ts

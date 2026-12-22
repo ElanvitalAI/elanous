@@ -28,7 +28,11 @@ export async function exercise(root: string) {
     id: String(i), at: old + i, pr: i + 1, head: String(i).repeat(40), host: source, mode: 'light', focused: [],
     stage: i === 7 ? 'unclassified' : 'changed-tsc', exit: i === 7 ? 1 : 124, failure: i === 8 ? 'Windows' : null,
   }));
+  // Two items wait for GUARDIAN (PR 9 and PR 98): one mail names both.
+  reds.push({ ...reds[8]!, id: 'windows-too', pr: 98, head: 'd'.repeat(40), at: old + 9 });
   const prs = reds.map(g => ({ number: g.pr!, headRefOid: g.head, files: [{ path: g.pr === 10 ? 'src/auth/token.ts' : 'src/work.ts' }] }));
+  // RUN-DOCTOR-RULES-ACT-WHEN-LATE: PR 99 is no longer open, so its RED gets neither a retry nor an owner card.
+  reds.push({ ...reds[0]!, id: 'closed', pr: 99, head: 'c'.repeat(40), at: old - 1 });
   // A second receipt in the same observation predates any retry.
   reds.push({ ...reds[0]!, id: 'duplicate', at: old + 10 });
   const exited = Bun.spawn([process.execPath, '-e', 'process.exit(0)']);
@@ -43,8 +47,8 @@ export async function exercise(root: string) {
     attempt: 1, runId: null, error: 'Transport interrupted', tail: '', node: null }));
   const views = faults.map((_, i) => ({ seat: `HAND-${i}`, address: `${source}:w/t/p${i}`, activity: 'idle' as const, hand: { id: i, owner: 'DSP', sinceMs: old } }));
   memory.writeState({ ...memory.readState(), marks: Object.fromEntries(views.map(v => [`stall:${v.seat}:decision:${old}:deadline-card`, new Date(old).toISOString()])) });
-  const mail: string[] = [];
-  const post = (_: string, to: string) => mail.push(to);
+  const mail: string[] = [], bodies: string[] = [];
+  const post = (_: string, to: string, body: string) => { bodies.push(body); return mail.push(to); };
   const live = liveDeps(root);
   let launches = 0;
   const authority = join(root, 'authority.yaml');
@@ -63,21 +67,22 @@ export async function exercise(root: string) {
   const rows = () => readActs(actsPath(root, card.id)).filter(r => r.ok);
   const first = await tick(now);
   assert.equal(first.error, undefined);
-  assert.equal(rows().length, 23, JSON.stringify(first));
+  assert.equal(rows().length, 24, JSON.stringify(first));
+  assert.ok(bodies.some(b => b.includes('9-888888888888') && b.includes('98-dddddddddddd')));
   assert.equal(store.list().filter(j => j.status === 'queued').length, 0);
   assert.equal(launches, 5);
   assert.equal(mail.filter(m => m === 'DSP').length, 5);
   for (const owner of ['BRD', 'GUARDIAN', 'REVIEW-LEAD']) assert.equal(mail.filter(m => m === owner).length, 1);
   assert.deepEqual(jobs.map(k => store.read(k)?.status), [...Array(10).fill('cancelled'), 'running', 'running']);
-  writeFileSync(authority, policy.replace('per_hour_ceiling: 40', 'per_hour_ceiling: 2'));
+  writeFileSync(authority, policy.replaceAll('per_hour_ceiling: 40', 'per_hour_ceiling: 2'));
   await tick(now + 1);
   assert.deepEqual(live.retries().map(r => r.key), ['1-000000000000', '2-111111111111']);
   writeFileSync(authority, policy);
   await tick(now + 2);
   await tick(now + 3);
   assert.equal(mail.filter(m => m === 'GUARDIAN').length, 1);
-  assert.equal(rows().length, 30);
-  assert.equal(new Set(rows().map(r => r.item)).size, 30);
+  assert.equal(rows().length, 31);
+  assert.equal(new Set(rows().map(r => r.item)).size, 31);
   const dispatch = (room: string[]) => dispatchOnce(store, kinds, { nowMs: now + 3600000, runnerHost: hq, alive: () => true, kill() {},
     room: () => room.map(host => ({ host, free: 20, hq: host === hq })), launch: () => 55 });
   assert.equal(dispatch([source, hq]).launched.length, 0);

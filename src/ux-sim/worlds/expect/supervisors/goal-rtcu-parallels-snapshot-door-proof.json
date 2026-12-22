@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-RTCU-PARALLELS-SNAPSHOT-DOOR-PROOF": {
+      "expect": "green",
+      "reason": "CLI drives the real reversible runner with synthetic carrier events: snapshot, task, rollback, failure handoff and VM lock. Removing rollback makes the same scene red. Process lifecycle E2-E7: n/a; existing transport reused.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: WAKE-CANCEL-ALL-CRASH-SAFE, module: src/ux-sim/sim-world/supervisors/WAKE-CANCEL-ALL-CRASH-SAFE.ts }

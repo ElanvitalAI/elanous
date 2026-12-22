@@ -17,6 +17,7 @@ import { parse as parseYaml } from 'yaml';
 import { redactSecretText } from '../debug/secret-redaction.js';
 import { withSnapshot, type PrlRun, type PrlTarget, type PrlUnstick } from '../land-graph/win-scenario-prlctl-transport.js';
 import { selectExperimentVmHost, type SelectedVmHost } from './cross-os-one-mac.js';
+import { copyResultDiffs, type VmResultDiff } from './vm-result-diff.js';
 import type { OutputRunRef } from './output-first-card.js';
 
 const DEFAULT_POLICY_PATH = resolve(import.meta.dir, '../../graphs/policies/reversible-computer.yaml');
@@ -57,8 +58,8 @@ export interface VmTaskOutcome {
   readonly ok: boolean;
   readonly reason: string;
   readonly unavailable?: boolean;
-  /** What comes out of the VM when the task worked: a one-line receipt, never the guest's files or state. */
-  readonly receipt?: { readonly what: string; readonly sha256?: string };
+  /** What comes out of the VM when the task worked: a receipt and explicit text diffs, never a guest filesystem or machine state. */
+  readonly receipt?: { readonly what: string; readonly sha256?: string; readonly diffs?: readonly VmResultDiff[] };
 }
 
 export type ReversibleStatus = 'done' | 'rolled-back' | 'needs-human';
@@ -71,6 +72,7 @@ export interface ReversibleCard {
   readonly result: string;
   readonly step: 'policy' | 'vm-select' | 'snapshot-switch' | 'resume' | 'task' | 'snapshot-restore' | 'done';
   readonly receipt?: VmTaskOutcome['receipt'];
+  readonly snapshot?: { readonly ok: boolean; readonly state: string };
   readonly restore?: { readonly ok: boolean; readonly state: string; readonly ms: number; readonly withinTarget: boolean };
   /** The run itself never touches the real PC; applying the result there waits for the user. */
   readonly realPc: { readonly touched: false; readonly apply: 'awaiting-user-confirm' | 'not-offered' };
@@ -138,27 +140,31 @@ export async function runReversibly(task: RiskyTask, ref: OutputRunRef, deps: Re
     ok: out.restore.ok, state: clean(out.restore.state), ms: out.restore.ms,
     withinTarget: out.restore.ok && out.restore.ms <= policy.restoreTargetMs,
   };
+  const snapshot = { ok: out.before.switched, state: clean(out.before.state) };
   if ('error' in out) {
     // The guest never opened: the real PC is NOT the fallback.
     const step = out.error === 'snapshot-switch' ? 'snapshot-switch' : 'resume';
     return stop(step, out.error === 'snapshot-switch' ? 'the VM snapshot could not be switched' : 'the VM did not start',
-      'Check the VM host, then ask again. Your PC was not touched', { restore });
+      'Check the VM host, then ask again. Your PC was not touched', { snapshot, restore });
   }
-  if (!restore.ok) {
+  if (!restore.ok || !restore.withinTarget) {
     // A VM that did not go back to its snapshot cannot vouch for anything: the result is void, nothing is carried out.
-    return stop('snapshot-restore', `the VM did not roll back (${clean(restore.state)}), so the result is void`,
-      'Reset the VM to its clean snapshot, then ask again. Your PC was not touched', { restore });
+    return stop('snapshot-restore', `the VM did not verify rollback within the time budget (${clean(restore.state)}), so the result is void`,
+      'Reset the VM to its clean snapshot, then ask again. Your PC was not touched', { snapshot, restore });
   }
   if (out.value.unavailable) {
-    return stop('task', 'the VM could not verify task execution', 'Check guest connectivity and shared folders before retrying', { restore });
+    return stop('task', 'the VM could not verify task execution', 'Check guest connectivity and shared folders before retrying', { snapshot, restore });
   }
   if (!out.value.ok) {
-    return card('rolled-back', 'task', `Rolled back to the snapshot in ${restore.ms} ms — ${out.value.reason}`, { restore });
+    return card('rolled-back', 'task', `Rolled back to the snapshot in ${restore.ms} ms — ${out.value.reason}`, { snapshot, restore });
   }
   return card('done', 'done', `Worked in the VM and rolled back — ${out.value.reason}`, {
-    restore, ...(out.value.receipt ? { receipt: { what: clean(out.value.receipt.what), ...(out.value.receipt.sha256 && /^[a-f0-9]{64}$/iu.test(out.value.receipt.sha256) ? { sha256: out.value.receipt.sha256 } : {}) } } : {}),
+    snapshot, restore, ...(out.value.receipt ? { receipt: { what: clean(out.value.receipt.what), diffs: copyResultDiffs(out.value.receipt.diffs), ...(out.value.receipt.sha256 && /^[a-f0-9]{64}$/iu.test(out.value.receipt.sha256) ? { sha256: out.value.receipt.sha256 } : {}) } } : {}),
   });
 }
+
+// Cards live in the issuing process; claim before awaiting the executor to reject double clicks.
+const attemptedCards = new WeakSet<ReversibleCard>();
 
 /** The only door to the real PC: a finished card plus the user's explicit confirmation. Anything else changes nothing. */
 export async function applyToRealPc(
@@ -166,8 +172,14 @@ export async function applyToRealPc(
   confirmation: { readonly confirmed: boolean },
   apply: (receipt: NonNullable<ReversibleCard['receipt']>) => Promise<void>,
 ): Promise<{ readonly applied: boolean; readonly why: string }> {
-  if (card.status !== 'done' || !card.restore?.ok || !card.receipt) return { applied: false, why: 'only a finished run with a receipt can be applied' };
+  if (card.status !== 'done' || !card.restore?.ok || !card.restore.withinTarget || !card.receipt) return { applied: false, why: 'only a finished run with a receipt can be applied' };
   if (confirmation.confirmed !== true) return { applied: false, why: 'waiting for the user to confirm' };
-  await apply(card.receipt);
+  if (attemptedCards.has(card)) return { applied: false, why: 'this card has already been attempted; verify the PC before a new run' };
+  attemptedCards.add(card);
+  try {
+    await apply(card.receipt);
+  } catch {
+    return { applied: false, why: 'PC execution was not verified; inspect the PC before a new run' };
+  }
   return { applied: true, why: 'applied after the user confirmed' };
 }

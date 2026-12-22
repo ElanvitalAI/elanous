@@ -5,10 +5,10 @@ import { Database } from 'bun:sqlite';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { migrateWorkerRegistry } from './schema.js';
+import { migrateWorkerRegistry, WORKER_REGISTRY_SCHEMA_VERSION } from './schema.js';
 import { WorkerRegistryStore } from './store.js';
 
-test('v4 table (browser, no elan) → v5: rows kept · kind elan accepted · user_version 5', () => {
+test('v4 table (browser, no elan) → current schema: rows kept · kind elan accepted', () => {
   const dir = mkdtempSync(join(tmpdir(), 'wr-v5-'));
   const dbPath = join(dir, 'worker-registry.db');
   try {
@@ -31,7 +31,7 @@ test('v4 table (browser, no elan) → v5: rows kept · kind elan accepted · use
       VALUES ('old-browser-1', 'browser', 'keep me', 'working', '2026-12-02T00:00:00.000Z', '2026-12-02T00:00:00.000Z');
     `);
     migrateWorkerRegistry(legacy);
-    expect((legacy.query('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(5);
+    expect((legacy.query('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(WORKER_REGISTRY_SCHEMA_VERSION);
     legacy.close();
     const store = new WorkerRegistryStore(dbPath, () => new Date('2026-12-03T00:00:00.000Z'));
     try {

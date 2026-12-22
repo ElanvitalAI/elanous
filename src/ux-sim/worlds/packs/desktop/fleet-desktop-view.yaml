@@ -1,0 +1,6 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: FLEET-DESKTOP-VIEW
+    module: src/ux-sim/sim-world/desktop/fleet-desktop-view.ts
+    packages: [apps/pwa]

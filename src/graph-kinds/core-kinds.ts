@@ -11,13 +11,16 @@ export const CORE_KIND_DESCRIPTIONS: Record<GraphKind, readonly string[]> = {
 };
 
 /** First-class built-in kit node kinds registered under `kit:<name>` (KIT-AS-NODE-KIND · zero shell).
- *  Every one runs the operating organization's own machinery (receipts · host picks · reaping · fleet mail · drills), so they
+ *  Unless explicitly product-facing, a kit runs the operating organization's own machinery (receipts · host picks · reaping · fleet mail · drills), so they
  *  register with `audience: 'hq'` (WEAVE-PALETTE-NO-HQ-KITS-1213) — graphs still run them; only a normal palette hides them. */
 export const BUILTIN_KIT_KINDS: readonly Readonly<{
   readonly kind: string;
   readonly kit: string;
+  readonly audience?: 'product' | 'hq';
   readonly description: string;
 }>[] = [
+  { kind: 'perceive:av', kit: 'perceive-av', audience: 'product', description: 'Understand owned or consenting audio/video/frames with a shared spend cap' },
+  { kind: 'kit:motion-lecture', kit: 'motion-lecture', description: 'Deliver consented lecture chapters, Korean subtitles and summary through perceive.av' },
   { kind: 'kit:receipt', kit: 'receipt', description: 'Record or read pregate/gate/land receipts via src/kit/receipt (in-process, no shell)' },
   { kind: 'kit:host-pick', kit: 'host-pick', description: 'Pick an eligible host for a purpose via src/kit/resource-facts pickHost (in-process, no shell)' },
   { kind: 'kit:reap', kit: 'reap', description: 'Plan or execute exact-PID orphan reaping with receipt via src/kit/reap (in-process, no shell)' },

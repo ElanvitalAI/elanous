@@ -1,0 +1,13 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: GOAL-WORK-LIMITS-PROOF
+    module: src/ux-sim/sim-world/fleet/GOAL-WORK-LIMITS-PROOF.ts
+  - id: GOAL-WORK-LIMITS-PROOF-MISMATCH
+    module: src/ux-sim/sim-world/fleet/GOAL-WORK-LIMITS-PROOF.ts
+  - id: GOAL-WORK-LIMITS-PROOF-UNSET
+    module: src/ux-sim/sim-world/fleet/GOAL-WORK-LIMITS-PROOF.ts
+  - id: GOAL-WORK-LIMITS-PROOF-LONG-WORK
+    module: src/ux-sim/sim-world/fleet/GOAL-WORK-LIMITS-PROOF.ts
+  - id: GOAL-WORK-LIMITS-PROOF-COMMAND
+    module: src/ux-sim/sim-world/fleet/GOAL-WORK-LIMITS-PROOF.ts

@@ -3,6 +3,9 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { classifyPodExit, podTerminalRow } from './pod-failure-reason.js';
+import { knownGithubCaller } from '../../../test/known-github-caller.js';
+
+knownGithubCaller();
 
 /**
  * GOODHART 방어 — 주입한 결과 행이 아니라 «실제 진입점» 이 만든 거절로 원장 행을 검사한다.

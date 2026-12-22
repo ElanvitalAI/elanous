@@ -6,8 +6,23 @@
 //   lint                           schema check of the book (exit 1 on any error)
 import type { Command } from 'commander';
 
-export function registerRecipeCommands(program: Command): void {
+export function registerRecipeCommands(program: Command, trace?: { root: string; write: (text: string) => void }): void {
   const recipe = program.command('recipe').description('Recipe book — signal → check → device → manual fix (graphs/recipes · read only)');
+  recipe.command('helpdesk').description('Run a signed office helpdesk recipe; JSON request on stdin')
+    .action(async () => {
+      const { runHelpdesk } = await import('../office-helpdesk/entry.js');
+      const { getElanousConfigDir } = await import('../elanous-config-dir.js');
+      const { recipeSigningKey } = await import('../graph-runner/capability-providers/computer-use-recipe.js');
+      const { readFileSync } = await import('node:fs');
+      console.log(JSON.stringify(await runHelpdesk(JSON.parse(readFileSync(0, 'utf8')), {
+        root: getElanousConfigDir(), signingKey: await recipeSigningKey(false),
+      })));
+    });
+  recipe.command('trace <run-id>').description('Trace screen actions, recipe replay, Weave Play and video by run ID')
+    .action(async (run: string) => {
+      const { renderRunTrace } = await import('../rtcu/run-trace.js');
+      (trace?.write ?? console.log)(renderRunTrace(run, trace?.root));
+    });
   recipe.command('find <query...>').description('Recipes for a signal or words, best first').option('--json')
     .action(async (query: string[], o: { json?: boolean }) => {
       const k = await import('../kit/recipe-book/index.js');

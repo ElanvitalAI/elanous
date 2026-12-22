@@ -13,6 +13,7 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
+import { currentSession } from './login-session.js';
 import type { CommandRunner } from './node-verdict.js';
 import { macHandDrGate, parseDrRecord, type MacHandDrRecord, type MacHandDrVerdict } from '../../apps/desktop/scripts/mac-hand-dr.js';
 
@@ -26,6 +27,9 @@ export interface MacSignPolicy {
   readonly notarized_source: string;
   readonly notice_line: string;
   readonly app_bundle: string;
+  /** More reads of the valid list when the full list names the identity without a fault, and the wait before each. */
+  readonly identity_rereads: number;
+  readonly identity_reread_wait_ms: number;
 }
 
 export interface MacSigning {
@@ -134,12 +138,26 @@ export function signingIdentityInKeychain(text: string, identity: string): boole
   return text.split(/\r?\n/u).some(line => /^\s*\d+\)\s+/u.test(line) && line.includes(`"${want}"`));
 }
 
+/** The identity list can leave out why this session distrusts an identity (cron, 2026-12-22): ask about the certificate itself. */
+function trustFault(signing: MacSigning, keychain: string, run: CommandRunner, scratchDir: string, timeoutMs: number): string {
+  const found = run('security', ['find-certificate', '-c', signing.identity, '-p', keychain], undefined, timeoutMs);
+  if (found.status !== 0 || !found.stdout.trim()) return 'no reason given';
+  mkdirSync(scratchDir, { recursive: true });
+  const leaf = join(scratchDir, '.elanous-sign-leaf.pem');
+  writeFileSync(leaf, found.stdout);
+  const verdict = run('security', ['verify-cert', '-c', leaf, '-p', 'codeSign', '-l', '-L'], undefined, timeoutMs);
+  return verdict.status === 0 ? 'the certificate itself is trusted'
+    : `${verdict.stdout}\n${verdict.stderr}`.match(/\bCSSMERR_[A-Z0-9_]+\b/u)?.[0] ?? `verify-cert exited ${verdict.status}`;
+}
+
 /** After the unlock: the identity must be inside the named keychain, then one signature from that keychain. `codesign --keychain`
  *  does not confine the identity search (POST-LAND-CORE-48270), so a login-keychain copy of the same name must not pass. */
 export function probeMacSigning(signing: MacSigning, policy: MacSignPolicy, run: CommandRunner, scratchDir: string, timeoutMs: number): void {
   const keychain = resolveSigningKeychainPath(signing.keychainPath);
-  const listed = run('security', ['find-identity', '-v', '-p', 'codesigning', keychain], undefined, timeoutMs);
-  if (listed.status !== 0 || !signingIdentityInKeychain(`${listed.stdout}\n${listed.stderr}`, signing.identity)) {
+  const listValid = () => run('security', ['find-identity', '-v', '-p', 'codesigning', keychain], undefined, timeoutMs);
+  const isValid = (result: ReturnType<typeof listValid>) => result.status === 0 && signingIdentityInKeychain(`${result.stdout}\n${result.stderr}`, signing.identity);
+  const listed = listValid();
+  if (!isValid(listed)) {
     // A background security session can omit an untrusted identity from -v. The full listing
     // is diagnostic only. Never log certificate names, hashes, paths or raw command output.
     const all = run('security', ['find-identity', '-p', 'codesigning', keychain], undefined, timeoutMs);
@@ -148,11 +166,16 @@ export function probeMacSigning(signing: MacSigning, policy: MacSignPolicy, run:
       throw new Error(`Mac signing probe failed: find-identity failed (valid=${listed.status}, all=${all.status}) — ${check}`);
     }
     const match = `${all.stdout}\n${all.stderr}`.split(/\r?\n/u).find(line => signingIdentityInKeychain(line, signing.identity));
-    if (match) {
-      const reason = match.slice(match.lastIndexOf('"') + 1).match(/\bCSSMERR_[A-Z0-9_]+\b/u)?.[0];
-      throw new Error(`Mac signing probe failed: identity present but not valid for codesigning${reason ? ` (${reason})` : ''} — ${check}`);
+    if (!match) throw new Error(`Mac signing probe failed: the identity is not in the signing keychain — check ${policy.keychain_secret}`);
+    const reason = match.slice(match.lastIndexOf('"') + 1).match(/\bCSSMERR_[A-Z0-9_]+\b/u)?.[0];
+    // The full list writes the fault behind an identity it rejects. No fault means the trust answer was not there yet for the
+    // first read (0.4.23: the same identity signed and notarized the same day). Read again; a named fault is never retried.
+    let valid = false;
+    for (let read = 0; !reason && !valid && read < policy.identity_rereads; read += 1) {
+      Bun.sleepSync(policy.identity_reread_wait_ms);
+      valid = isValid(listValid());
     }
-    throw new Error(`Mac signing probe failed: the identity is not in the signing keychain — check ${policy.keychain_secret}`);
+    if (!valid) throw new Error(`Mac signing probe failed: identity present but not valid for codesigning (${reason ?? trustFault(signing, keychain, run, scratchDir, timeoutMs)}) in session «${currentSession(args => run('launchctl', args, undefined, timeoutMs))}» — ${check}`);
   }
   mkdirSync(scratchDir, { recursive: true });
   const probe = join(scratchDir, '.elanous-sign-probe');

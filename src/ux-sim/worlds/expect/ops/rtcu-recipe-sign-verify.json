@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/RTCU-RECIPE-SIGN-VERIFY": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Real signing, store verification and playback entry: valid replay uses zero model calls; changed recipe body and damaged signature are refused before any playback device call. Dry-run fallback requests a new plan without executing cached steps."
+    }
+  }
+}

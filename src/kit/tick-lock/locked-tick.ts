@@ -43,6 +43,19 @@ function readHolder(home: string, nowMs: number): TickHolder | undefined {
   } catch { return undefined; }
 }
 
+/** A holder file survives release; only SQLITE_BUSY proves that it still owns the tick lock. */
+export function readHeldTick(home: string, nowMs: number): TickHolder | undefined {
+  if (!existsSync(join(home, 'tick-lock.sqlite'))) return undefined;
+  let db: Database | undefined;
+  try {
+    db = new Database(join(home, 'tick-lock.sqlite'), { create: false, readwrite: true });
+    db.exec('BEGIN IMMEDIATE');
+    db.exec('ROLLBACK');
+    return undefined;
+  } catch (e) { return (e as { code?: string }).code === 'SQLITE_BUSY' ? readHolder(home, nowMs) : undefined; }
+  finally { db?.close(); }
+}
+
 export async function runLockedTick<T extends { at: string; error?: string }>(
   home: string,
   tick: () => Promise<T>,

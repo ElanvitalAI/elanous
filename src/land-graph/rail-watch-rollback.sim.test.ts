@@ -15,7 +15,7 @@ import { readRailWatch, tickRailWatch, type RailWatchDeps, type RailWatchRollbac
 
 const A = 'a'.repeat(40), B = 'b'.repeat(40), C = 'c'.repeat(40), D = 'd'.repeat(40);
 // the shipped policy (graphs/policies/rail-watch.yaml) — the literals below follow it: verify 10 min · cooldown 60 min · pattern rail-edge
-const POLICY: RailWatchRollbackPolicy = loadRailWatchRollbackPolicy()!;
+const POLICY: RailWatchRollbackPolicy = { ...loadRailWatchRollbackPolicy()!, auto: true };
 const RAIL = '/work/OP-rail-edge', MANUAL = '/home/someone/checkout';
 const roots: string[] = [];
 afterEach(() => { for (const r of roots.splice(0)) rmSync(r, { recursive: true, force: true }); });

@@ -17,7 +17,7 @@ export function fleetBatchEnvelopeLines(envelopes: readonly BatchEnvelope[], ref
   const timedOut = envelopes.filter(e => e.refusal === 'slot-timeout');
   for (const e of envelopes) {
     if (e.refusal !== 'slot-timeout') {
-      lines.push(`  [${e.state}] ${e.id} ${e.workerId ?? '-'} · ${e.summary.split('\n')[0]}${e.left.length ? ` · left ${e.left.join(' · ')}` : ''}`);
+      lines.push(`  [${e.state}] ${e.id} ${e.workerId ?? '-'} · ${e.summary.split('\n')[0]}${e.left.length ? ` · left ${e.left.join(' · ')}` : ''}${e.kept?.length ? ` · kept ${e.kept.join(' · ')}` : ''}`);
       continue;
     }
     if (e !== timedOut[0]) continue;

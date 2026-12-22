@@ -35,6 +35,8 @@ export function identityRepo(root: string): { repo: string; A: string; B: string
   g('add', '.'); g('commit', '-qm', 'M0');
   g('checkout', '-qb', 'pr');
   writeFileSync(join(repo, 'feature.ts'), 'export const feature = 1;\n');
+  // ee8e07f6cd: affected-root carry must read the focused test named by the receipt.
+  writeFileSync(join(repo, 'feature.test.ts'), "import { feature } from './feature';\nexport const observed = feature;\n");
   g('add', '.'); g('commit', '-qm', 'A');
   const A = g('rev-parse', 'HEAD');
   g('checkout', '-q', 'main');

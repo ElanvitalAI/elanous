@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FLEET-COMMON-RESOURCE-CHECK-PROOF": {
+      "expect": "green",
+      "reason": "Guardian B-FLEET admits the real fleet node without a private probe; light bodies have more room.",
+      "greenSince": "2026-12-21 FLEET-COMMON-RESOURCE-CHECK"
+    },
+    "supervisors/FLEET-COMMON-RESOURCE-WITHDRAW": {
+      "expect": "green",
+      "reason": "L2: withdraw work_tree; next nodePlace launches nothing. Frozen evidence mutation is RED.",
+      "greenSince": "2026-12-21 FLEET-COMMON-RESOURCE-CHECK"
+    },
+    "supervisors/FLEET-COMMON-RESOURCE-STALE": {
+      "expect": "green",
+      "reason": "L2: capacity facts expire; next nodePlace launches nothing. Frozen evidence mutation is RED.",
+      "greenSince": "2026-12-21 FLEET-COMMON-RESOURCE-CHECK"
+    }
+  }
+}

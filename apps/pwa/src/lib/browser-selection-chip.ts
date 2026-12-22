@@ -1,5 +1,6 @@
 // BROWSER-ASK-ABOUT-SELECTION — the desktop browser pane hands a page selection (text or link/image/page URL) to the chat
 // as ONE attachment chip: a local note (masked, bounded), replacing any earlier selection chip. Never a password.
+import comparison from '../../../../graphs/policies/browser-comparison.json';
 import { maskSecrets, type LocalNote } from './local-note-attach';
 
 export const BROWSER_SELECTION_EVENT = 'elanous:browser-selection';
@@ -15,9 +16,12 @@ export function browserSelectionNote(detail: BrowserSelectionDetail | null | und
   if (!detail || typeof detail.text !== 'string' || detail.kind === 'password') return null;
   const raw = detail.text.trim();
   if (!raw) return null;
-  const max = detail.kind === 'element' ? BROWSER_ELEMENT_MAX_CHARS : BROWSER_SELECTION_MAX_CHARS;
+  const max = detail.kind === 'comparison' ? comparison.maxChars
+    : detail.kind === 'element' ? BROWSER_ELEMENT_MAX_CHARS : BROWSER_SELECTION_MAX_CHARS;
   // Mask BEFORE cutting: a cut can leave a half secret that no pattern matches. The raw input is capped first so masking stays cheap.
-  const masked = maskSecrets(raw.slice(0, max * 4));
+  if (detail.kind === 'comparison' && raw.length > max) return null;
+  const masked = maskSecrets(detail.kind === 'comparison' ? raw : raw.slice(0, max * 4));
+  if (detail.kind === 'comparison' && masked.length > max) return null;
   const text = masked.length > max ? `${masked.slice(0, max)}…` : masked;
   let host = '';
   try { host = new URL(String(detail.url ?? '')).hostname; } catch { /* no page host */ }
@@ -26,7 +30,7 @@ export function browserSelectionNote(detail: BrowserSelectionDetail | null | und
     text: `${host ? `${host}\n` : ''}${text}`,
     meta: {
       id: `${BROWSER_SELECTION_ID_PREFIX}${now}`,
-      filename: `${detail.kind === 'element' ? 'Element' : 'Selection'}${host ? ` · ${host}` : ''} · ${label}`,
+      filename: `${detail.kind === 'element' ? 'Element' : detail.kind === 'table' ? 'Table' : 'Selection'}${host ? ` · ${host}` : ''} · ${label}`,
       mediaType: 'text/plain',
       size: new TextEncoder().encode(text).length,
       downloadUrl: '',

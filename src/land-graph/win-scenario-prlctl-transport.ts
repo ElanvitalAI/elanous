@@ -6,8 +6,8 @@
 //   파일은 전용 공유 폴더로 넘겨 exec 수를 줄이고(파일당 복사 1회), 멱등 호출만 그 오류에 한해 지수 대기 재시도 · 나머지는 fail-closed.
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir, hostname } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { DeploySettings, ScenarioTransport } from './win-scenario-runner.js';
 
@@ -40,6 +40,7 @@ export function prlRun(host: string, spawn: typeof spawnSync = spawnSync): PrlRu
 /** The one transient prlctl answer seen right after resume (감독14 12-18 · 3 runs in a row), in both forms the SDK prints —
  *  «PrlJob_GetResult» and «PrlJob_GetRetCode» (감독15 12-18 mshq: the first exec after resume). Only this, nothing else, is retried. */
 export const PRL_TRANSIENT = /PrlJob_Get(?:Result|RetCode):\s*Invalid argument/i;
+const GUEST_STARTING = /Unable to open new session/i;
 export type ExecRetry = { tries: number; baseMs: number; maxMs: number };
 export const NO_RETRY: ExecRetry = { tries: 1, baseMs: 0, maxMs: 0 };
 const sleepSync = (ms: number) => { if (ms > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); };
@@ -55,7 +56,7 @@ export function retryTransient(call: () => ReturnType<PrlRun>, r: ExecRetry = NO
 
 /** The carrier's dedicated shared folder (policy host_share ↔ guest_share · never the home share): one private sub-folder per run.
  *  Bytes go in on the carrier side (ssh `cat >` · local write), the guest copies them out with one exec per file. */
-export type CarrierShare = { guestDir: string; put(name: string, bytes: Buffer): void; cleanup(): void };
+export type CarrierShare = { guestDir: string; put(name: string, bytes: Buffer): void; putFile?(name: string, file: string): void; cleanup(): void };
 export function carrierShare(host: string, o: { hostShare: string; guestShare: string; home?: string }, spawn: typeof spawnSync = spawnSync,
   id = randomUUID()): CarrierShare {
   if (!HOST.test(host) || !/^[\w.-]+(?:\/[\w.-]+)*$/.test(o.hostShare) || o.hostShare.split('/').some(x => x === '..' || x === '.') ||
@@ -71,6 +72,13 @@ export function carrierShare(host: string, o: { hostShare: string; guestShare: s
       if (local) { mkdirSync(local, { recursive: true, mode: 0o700 }); writeFileSync(join(local, name), bytes, { mode: 0o644 }); return; }
       const r = ssh(`mkdir -p -- ${sh(rel)} && cat > ${sh(rel + '/' + name)}`, bytes);
       if (r.error || r.status !== 0) throw Error('share put');
+    },
+    putFile(name, file) {
+      if (!/^[\w.-]+$/.test(name)) throw Error('guest name');
+      if (local) { mkdirSync(local, { recursive: true, mode: 0o700 }); copyFileSync(file, join(local, name)); return; }
+      if (ssh(`mkdir -p -- ${sh(rel)}`).status !== 0) throw Error('share directory');
+      const r = spawn('scp', ['-o', 'BatchMode=yes', resolve(file), host + ':' + rel + '/' + name], { timeout: 120_000, encoding: 'utf8' });
+      if (r.error || r.status !== 0) throw Error('share file');
     },
     cleanup() { if (local) rmSync(local, { recursive: true, force: true }); else ssh(`rm -rf -- ${sh(rel)}`); },
   };
@@ -105,17 +113,25 @@ export function guest(run: PrlRun, vm: string, timeoutMs: number, id = randomUUI
       while (ok < (opts.settle ?? 1)) {
         const probe = () => {
           const answer = raw('exit 0', Math.min(30_000, remaining()));
+          // Tools may start after the VM reaches running. Poll this readiness-only error.
+          if (answer.status !== 0 && GUEST_STARTING.test((answer.stderr ?? '') + answer.stdout)) {
+            ok = 0; return { ...answer, starting: true };
+          }
           if (answer.status !== 0) ok = 0;
           return answer;
         };
         if (opts.retry) {
-          must(retryTransient(probe, opts.retry, ms => (opts.sleep ?? sleepSync)(Math.min(ms, remaining()))), 'guest readiness');
+          const answer = retryTransient(probe, opts.retry, ms => (opts.sleep ?? sleepSync)(Math.min(ms, remaining())));
+          if ('starting' in answer) {
+            await new Promise(r => setTimeout(r, Math.min(gapMs, remaining()))); continue;
+          }
+          must(answer, 'guest readiness');
         } else {
           // Legacy callers without a retry policy poll while guest tools have no answer.
           const answer = probe();
           if (answer.timedOut || answer.status === null) must(answer, 'guest readiness');
           if (answer.status !== 0) {
-            if ((answer.stderr || answer.stdout) && !PRL_TRANSIENT.test(answer.stderr || answer.stdout))
+            if ((answer.stderr || answer.stdout) && !PRL_TRANSIENT.test(answer.stderr || answer.stdout) && !GUEST_STARTING.test(answer.stderr || answer.stdout))
               must(answer, 'guest readiness');
             await new Promise(r => setTimeout(r, Math.min(gapMs, remaining())));
             continue;
@@ -149,6 +165,12 @@ export function guest(run: PrlRun, vm: string, timeoutMs: number, id = randomUUI
         must(ps(`Set-Content -NoNewline -Encoding ascii -LiteralPath (Join-Path ${dir} '${name}.b64.${n}') -Value '${b64.slice(i, i + chunk)}'`), 'guest put');
       must(ps(`$ErrorActionPreference = 'Stop'; $p = 0..${n - 1} | % { Get-Content -Raw -LiteralPath (Join-Path ${dir} ('${name}.b64.' + $_)) }; ` +
         `[IO.File]::WriteAllBytes((Join-Path ${dir} '${name}'), [Convert]::FromBase64String(($p -join '').Trim()))`), 'guest put');
+    },
+    /** Large bundles cross as files, never as child stdin buffers. */
+    putFile(name: string, file: string) {
+      if (!/^[\w.-]+$/.test(name) || !opts.share?.putFile) throw Error('file share unavailable');
+      opts.share.putFile(name, file);
+      must(ps(`Copy-Item -Force -LiteralPath '${opts.share.guestDir}\\${name}' -Destination (Join-Path ${dir} '${name}')`), 'guest put');
     },
     get(name: string): Buffer {
       if (!/^[\w.-]+$/.test(name)) throw Error('guest name');
@@ -220,11 +242,16 @@ export function vmUuid(run: PrlRun, vm: string): string | null {
   return /^ID:\s*\{?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\}?\s*$/im.exec(r.stdout)?.[1]?.toLowerCase() ?? null;
 }
 
+/** The lock owner's identity written next to the token: `<host>:<pid>` of the runner process (host charset kept shell-safe). */
+export function prlLockOwnerRef(host = hostname(), pid = process.pid) { return `${host.replace(/[^\w.-]/g, '_')}:${pid}`; }
+const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === 'EPERM'; } };
+
 /** WIN-TEST-HOST-PARALLELS-REGISTER C2: one run per VM, whoever asks (receipt runner · scenario · fanout · vm-probe · another HQ).
- *  The lock lives ON THE CARRIER (`$HOME/<dir>/<vm uuid>` · one `mkdir` = the only atomic step) with an owner token; release removes it
- *  only when the token is still ours. Fail-closed: a lock is never reclaimed automatically — one older than ttlSec answers
- *  `prl-lock-stale` (the caller waits and the runner journal hands it to OP · `rm -rf` by hand after checking no run is alive).
- *  'vm-busy' = the caller waits and never touches the snapshots. */
+ *  The lock lives ON THE CARRIER (`$HOME/<dir>/<vm uuid>` · one `mkdir` = the only atomic step) with an owner token ⊕ the owner's `<host>:<pid>`;
+ *  release removes it only when the token is still ours. A lock older than ttlSec is reclaimed (PRL-CLONE-ADMIT-LOCK-SELF-HEAL · #47932) only when
+ *  its owner is provably dead — recorded on THIS host and `kill -0` says the pid is gone — by an atomic rename guarded by the owner token. Any
+ *  other stale lock (owner alive, on another host, or unrecorded) stays fail-closed: `prl-lock-stale` (the caller waits and the runner journal hands
+ *  it to OP · `rm -rf` by hand after checking no run is alive). 'vm-busy' = the caller waits and never touches the snapshots. */
 export function prlVmLock(t: { vm: string }, o: { run: PrlRun; sh: CarrierSh; dir: string; ttlSec: number }):
   { unlock: () => void; key: string } | { reason: 'vm-busy' | 'prl-lock-stale' | 'prl-lock-unreadable' | 'prl-vm-unknown' | 'prl-lock' } {
   if (!/^[\w.-]+$/.test(o.dir) || !Number.isSafeInteger(o.ttlSec) || o.ttlSec < 60) return { reason: 'prl-lock' };
@@ -232,19 +259,40 @@ export function prlVmLock(t: { vm: string }, o: { run: PrlRun; sh: CarrierSh; di
   if (!id) return { reason: 'prl-vm-unknown' };
   const token = randomUUID();
   const l = `"$HOME/${o.dir}/${id}"`;
-  const r = o.sh(prlVmLockScript(o.dir, id, token, o.ttlSec));
-  const word = r.stdout.trim().split(/\s+/).at(-1);
-  if (r.status !== 0 || !['got', 'busy', 'stale', 'unreadable'].includes(word ?? '')) return { reason: 'prl-lock' };
+  const acquire = () => {
+    const r = o.sh(prlVmLockScript(o.dir, id, token, o.ttlSec, prlLockOwnerRef()));
+    const word = r.stdout.trim().split(/\s+/).at(-1);
+    return r.status !== 0 || !['got', 'busy', 'stale', 'unreadable'].includes(word ?? '') ? 'error' : word!;
+  };
+  let word = acquire();
+  if (word === 'stale' && reclaimDeadOwner(o, id)) word = acquire();
+  if (word === 'error') return { reason: 'prl-lock' };
   if (word === 'busy') return { reason: 'vm-busy' };
   if (word === 'stale') return { reason: 'prl-lock-stale' };
   if (word === 'unreadable') return { reason: 'prl-lock-unreadable' };
   return { key: id, unlock: () => { o.sh(`[ "$(cat ${l}/owner 2>/dev/null)" = ${token} ] && rm -rf ${l}; exit 0`); } };
 }
+/** True when a stale lock's recorded owner (this host · pid gone) was removed. Never throws; any doubt = false (the lock stays). */
+function reclaimDeadOwner(o: { sh: CarrierSh; dir: string; ttlSec: number }, id: string): boolean {
+  const l = `"$HOME/${o.dir}/${id}"`;
+  const r = o.sh(`printf '%s %s' "$(cat ${l}/owner 2>/dev/null)" "$(cat ${l}/pid 2>/dev/null)"`);
+  const [tok, ref] = r.stdout.trim().split(/\s+/);
+  const m = /^([\w.-]+):(\d{2,9})$/.exec(ref ?? '');
+  if (r.status !== 0 || !tok || !/^[\w-]{8,64}$/.test(tok) || !m || m[1] !== prlLockOwnerRef().replace(/:\d+$/, '') || alive(Number(m[2]))) return false;
+  const gone = `"$HOME/${o.dir}/${id}.reclaim.${randomUUID()}"`;
+  // atomic: only the owner-token match ∧ still older than ttl moves the dir away; a lock someone re-took meanwhile is put back
+  const w = o.sh(`[ "$(cat ${l}/owner 2>/dev/null)" = ${tok} ] || { echo changed; exit 0; }
+[ -n "$(find ${l} -maxdepth 0 -mmin +${Math.ceil(o.ttlSec / 60)} 2>/dev/null)" ] || { echo changed; exit 0; }
+mv ${l} ${gone} 2>/dev/null || { echo changed; exit 0; }
+if [ "$(cat ${gone}/owner 2>/dev/null)" = ${tok} ]; then rm -rf ${gone}; echo reclaimed; else mv ${gone} ${l} 2>/dev/null; echo changed; fi`);
+  return w.status === 0 && w.stdout.trim().split(/\s+/).at(-1) === 'reclaimed';
+}
 /** The acquire step alone (exported for the multi-process race proof): mkdir wins or reports busy/stale — it never moves or deletes. */
-export function prlVmLockScript(dir: string, id: string, token: string, ttlSec: number) {
+export function prlVmLockScript(dir: string, id: string, token: string, ttlSec: number, ownerRef?: string) {
   const l = `"$HOME/${dir}/${id}"`;
+  const ref = ownerRef && /^[\w.-]+:\d+$/.test(ownerRef) ? ` && printf %s ${ownerRef} > ${l}/pid` : '';
   return `mkdir -p "$HOME/${dir}" || exit 3
-if mkdir ${l} 2>/dev/null; then printf %s ${token} > ${l}/owner && echo got; exit 0; fi
+if mkdir ${l} 2>/dev/null; then printf %s ${token} > ${l}/owner${ref} && echo got; exit 0; fi
 # OP 12-18 r1f: never hide an error — a lock whose age cannot be read is «unreadable» (fail now), not «busy» (wait forever).
 old=$(find ${l} -maxdepth 0 -mmin +${Math.ceil(ttlSec / 60)} 2>/dev/null); rc=$?
 if [ ! -e ${l} ]; then echo busy; exit 0; fi
@@ -266,7 +314,7 @@ export function baseSnapshot(run: PrlRun, vm: string, name: string): { id: strin
   return { id: ids[0]! };
 }
 
-/** Snapshot → resume → fn → snapshot again, whatever fn did. The VM ends suspended or the result says so. A VM stuck in a
+/** Snapshot → resume → fn → snapshot again, whatever fn did. The VM ends stopped or suspended, matching the base, or the result says so. A VM stuck in a
  *  transitional state is unstuck once (exact PID) and switched again — the restore row names what was killed. */
 export async function withSnapshot<T>(t: PrlTarget, run: PrlRun, fn: () => Promise<T>, unstick?: PrlUnstick) {
   let unstuck: string | undefined;   // any unstick of this run (before or after fn) stays on the final restore row
@@ -279,16 +327,16 @@ export async function withSnapshot<T>(t: PrlTarget, run: PrlRun, fn: () => Promi
     }
     let now = state(run, t.vm);
     if (switched && now === 'running') { run(['suspend', t.vm], 120_000); now = state(run, t.vm); }
-    return { ok: switched && now === 'suspended', state: now, switched, ms: Date.now() - t0, ...(unstuck ? { unstuck } : {}) };
+    return { ok: switched && ['stopped', 'suspended'].includes(now), state: now, switched, ms: Date.now() - t0, ...(unstuck ? { unstuck } : {}) };
   };
   const before = back();
-  if (!before.switched) return { error: 'snapshot-switch', restore: before } as const;
-  if (run(['resume', t.vm], 120_000).status !== 0 && state(run, t.vm) !== 'running')
-    return { error: 'resume', restore: back() } as const;
+  if (!before.switched) return { error: 'snapshot-switch', before, restore: before } as const;
+  if (run([before.state === 'stopped' ? 'start' : 'resume', t.vm], 120_000).status !== 0 && state(run, t.vm) !== 'running')
+    return { error: 'resume', before, restore: back() } as const;
   try {
-    return { value: await fn(), restore: back() } as const;
+    return { value: await fn(), before, restore: back() } as const;
   } catch (error) {
-    return { error: error instanceof Error ? error.message : String(error), restore: back() } as const;
+    return { error: error instanceof Error ? error.message : String(error), before, restore: back() } as const;
   }
 }
 
@@ -357,7 +405,9 @@ export async function vmProbe(t: PrlTarget, dir: string, run: PrlRun = prlRun(t.
   opts: { retry?: ExecRetry; share?: CarrierShare; settle?: number; denyGuestPaths?: readonly string[] } = {}) {
   const steps: { step: string; ms: number }[] = [];
   const timed = <T>(step: string, fn: () => T) => { const t0 = Date.now(); const v = fn(); steps.push({ step, ms: Date.now() - t0 }); return v; };
-  const out = await withSnapshot(t, run, async () => {
+  const base = t.snapshot.startsWith('{') ? { id: t.snapshot } : baseSnapshot(run, t.vm, t.snapshot);
+  if ('reason' in base) throw Error(base.reason);
+  const out = await withSnapshot({ ...t, snapshot: base.id }, run, async () => {
     const g = guest(run, t.vm, timeoutMs, undefined, opts);
     const t0 = Date.now(); await g.ready(); steps.push({ step: 'ready', ms: Date.now() - t0 });
     timed('mkdir', () => g.mkdir());

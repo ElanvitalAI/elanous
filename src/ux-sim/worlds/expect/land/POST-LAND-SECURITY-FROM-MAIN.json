@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/POST-LAND-SECURITY-FROM-MAIN": {
+      "expect": "green",
+      "greenSince": "0.4.24 FLEET-CANDIDATES-TRUTH",
+      "reason": "Security-4 lands are read from main itself: a hand land without a ledger row and a train land are each scored once on their PR head; an unreadable main or PR head is shown as unmeasured, never 0."
+    }
+  }
+}

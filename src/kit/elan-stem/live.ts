@@ -116,6 +116,8 @@ export function createLiveStemPool(opts: LiveStemPoolOptions) {
   const store = new Map<string, string>();
   const notifications: PoolNotification[] = [];
   const events: PoolEvent[] = [];
+  const held = new Set<string>();
+  const resets: ResetOutcome[] = [];
 
   const cellById = () => new Map(opts.getCells().map((c) => [c.id, c]));
 
@@ -128,7 +130,10 @@ export function createLiveStemPool(opts: LiveStemPoolOptions) {
     },
     ports: {
       now,
-      bodies: () => opts.getCells().map((c) => cellToBodyFact(c, { policy, universe })),
+      bodies: () => opts.getCells().map((c) => ({
+        ...cellToBodyFact(c, { policy, universe }),
+        ...(held.has(c.id) ? { newWorkHold: 'Body is running, resetting, or quarantined' } : {}),
+      })),
       account: (payer) => ({ concurrency: fleetPolicy.accountConcurrency[payer] ?? null, factor: 1 }),
       store: (key, content) => {
         store.set(key, content);
@@ -144,7 +149,19 @@ export function createLiveStemPool(opts: LiveStemPoolOptions) {
         if (!isEligibleStemHost(cell, policy)) {
           throw new Error(`refused HQ/ineligible host placement for ${cell.id} on ${cell.host} (${cell.hostClass})`);
         }
-        return await opts.runCell(cell, env, ctx);
+        if (held.has(cell.id)) throw new Error(`stem cell ${cell.id} is not reusable`);
+        held.add(cell.id);
+        try {
+          return await opts.runCell(cell, env, ctx);
+        } finally {
+          // Cleanup is part of the attempt: fleet completion must not expose a dirty body.
+          // An absent reset handler is unknown cleanliness, never permission to reuse.
+          const outcome = await resetCell(cell, policy, opts.resetStep ?? (() => {
+            throw new Error('Body reset handler is unavailable');
+          }), opts.onLedger);
+          resets.push(outcome);
+          if (outcome.outcome === 'reused') held.delete(cell.id);
+        }
       },
     },
   });
@@ -174,7 +191,8 @@ export function createLiveStemPool(opts: LiveStemPoolOptions) {
 
   async function leaseCells(req: StemLeaseRequest): Promise<StemLeaseResult> {
     const nowMs = now();
-    const cells = opts.getCells();
+    const cells = opts.getCells().filter((c) => !held.has(c.id));
+    const resetStart = resets.length;
     const signals = req.signals ?? { needs_merge: req.jobs.length };
     const plan = planHematopoiesis({
       policy,
@@ -200,13 +218,11 @@ export function createLiveStemPool(opts: LiveStemPoolOptions) {
     const noteStart = notifications.length;
     const eventStart = events.length;
     const launched: LaunchAnswer[] = [];
-    const leasedCells: StemCell[] = [];
     const cellMap = cellById();
 
     for (const diff of plan.differentiate) {
       const cell = cellMap.get(diff.cellId);
       if (!cell || !isEligibleStemHost(cell, policy)) continue;
-      leasedCells.push(cell);
       const ans = pool.launch({
         taskId: `${diff.recipe}:${diff.input}:${diff.cellId}`,
         description: `${diff.recipe} on ${diff.cellId}`,
@@ -232,19 +248,12 @@ export function createLiveStemPool(opts: LiveStemPoolOptions) {
 
     await pool.idle();
 
-    const resets: ResetOutcome[] = [];
-    if (opts.resetStep) {
-      for (const cell of leasedCells) {
-        resets.push(await resetCell(cell, policy, opts.resetStep, opts.onLedger));
-      }
-    }
-
     return {
       plan,
       refusedHq,
       launched,
       notifications: notifications.slice(noteStart),
-      resets,
+      resets: resets.slice(resetStart),
       events: events.slice(eventStart),
       snapshot: pool.snapshot(),
     };

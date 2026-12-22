@@ -83,13 +83,14 @@ export function createBody(_env: BodyEnv, deps: WatchersCheckDeps = liveDeps(_en
     const rows = watchRows(judgeWatchers(beats, ctx.now, deps.sourceHead, { retired }), expected);
     const bad = rows.filter(r => r.status !== 'OK');
     const subjects: Subject[] = bad.map(r => ({ id: r.name, kind: `watcher-${r.status.toLowerCase()}`,
-      summary: `${r.status} · ${r.reason}${r.expected ? '' : ' · (카드 밖 · 24h 안에 살아 있었음)'} · ${ownerOf(r.name, r.status, cards, triggers)}`,
+      summary: `owner=${_env.card?.supervisor ?? "unassigned"}; action=inspect and repair ${r.name} heartbeat/trigger · ${r.status} · ${r.reason}${r.expected ? '' : ' · (카드 밖 · 24h 안에 살아 있었음)'} · ${ownerOf(r.name, r.status, cards, triggers)}`,
       ...(r.ageMin !== null ? { ageMin: r.ageMin } : {}) }));
+    if (bad.length) subjects.push({ id: 'watchers-actions-0', kind: 'unacted-breach', summary: `owner=${_env.card?.supervisor ?? "unassigned"}; action=repair watcher routing and confirm recovery; breach findings=${bad.length}, actions=0/0` });
     const count = (s: WatchStatus) => bad.filter(r => r.status === s).length;
     // TRIGGER-TICK-NONBLOCKING: every trigger's lag is a fact line; a late one (past its timeout · launched > lag_warn_sec after
     // its window) is a subject too — the registry stops it at its timeout, the subject says which trigger made the tick late.
     const lags = deps.triggerLags?.(ctx.now) ?? null;
-    for (const lag of (lags ?? []).filter(r => r.late)) subjects.push({ id: `trigger:${lag.graphId}`, kind: 'trigger-lag', summary: `지연 · ${lagText(lag)} · 레지스트리가 타임아웃에 멈추고 주인 카드` });
+    for (const lag of (lags ?? []).filter(r => r.late)) subjects.push({ id: `trigger:${lag.graphId}`, kind: 'trigger-lag', summary: `owner=${_env.card?.supervisor ?? "unassigned"}; action=repair trigger timeout · 지연 · ${lagText(lag)} · 레지스트리가 타임아웃에 멈추고 주인 카드` });
     const facts = [
       `감시 대상 ${rows.length}(카드 ${ids.length} · 핵심 ${CORE_WATCHERS.length}) · 정상 ${rows.length - bad.length}`,
       `결손 ${bad.length}: MISSING ${count('MISSING')} · DEAD ${count('DEAD')} · BROKEN ${count('BROKEN')} · BLIND ${count('BLIND')}`,

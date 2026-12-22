@@ -59,7 +59,7 @@ export function ensureLoopLogsDir(stateRoot: string): string {
   const dir = join(stateRoot, 'loop-logs');
   const dirStats = lstatSync(dir, { throwIfNoEntry: false });
   if (dirStats) assertSafeDirectory(dir, dirStats);
-  mkdirSync(dir, { recursive: true });
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
   assertSafeDirectory(dir, lstatSync(dir)); // what we actually have now — mkdir follows a symlink planted mid-call
   return dir;
 }

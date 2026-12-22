@@ -1,0 +1,6 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-CHILD-HARNESS-HARVEST-PR-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-CHILD-HARNESS-HARVEST-PR-PROOF.ts }
+  - { id: GOAL-CHILD-HARNESS-HARVEST-PR-PROOF-RATCHET-RED, module: src/ux-sim/sim-world/supervisors/GOAL-CHILD-HARNESS-HARVEST-PR-PROOF.ts }
+  - { id: GOAL-CHILD-HARNESS-HARVEST-PR-PROOF-ISOLATION-RED, module: src/ux-sim/sim-world/supervisors/GOAL-CHILD-HARNESS-HARVEST-PR-PROOF.ts }

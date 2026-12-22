@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-BROWSER-HARNESS-CHILD-DOOR-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21 BROWSER-HARNESS-CHILD-DOOR",
+      "reason": "A child turn opens and reads the visible desktop via MCP; legacy calls stay zero, including unavailable desktop recovery."
+    }
+  }
+}

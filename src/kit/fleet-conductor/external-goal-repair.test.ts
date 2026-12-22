@@ -3,17 +3,17 @@
 // template (still no contract) and its verify node refused it. Now: a land repair unit is its PR's ONE repair goal (the repair kind ·
 // LAND-REPAIR-<pr> · the repair cell's contract) and any other Elan goal brings a planned-scene contract.
 import { afterAll, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { landRepairUnitGoal, landRepairUnitOf } from '../elan-organ/form-source.js';
 import { repairCellContract } from '../../land-graph/repair-cell.js';
 import { conductorOverflowFleet, elanGoalContract, liveRepairRowFor, retireContractlessRepairRows } from './external-goal.js';
 import { loadFleetConductorPolicy } from './graph-nodes.js';
+import { conductorTestDir } from './conductor-test-dir.js';
 import { verifyGoal, writeGoal } from './index.js';
 import { contractFromDocument, parseGoalContract } from '../goal-contract/index.js';
 
-const dir = mkdtempSync(join(tmpdir(), 'conductor-overflow-repair-'));
+const dir = conductorTestDir('conductor-overflow-repair-');
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 const now = new Date('2026-12-12T04:40:00Z');
 const ledger = () => JSON.parse(readFileSync(join(dir, 'ledger.json'), 'utf8')) as { goals: Record<string, Record<string, unknown> & { id: string; status: string }> };

@@ -31,7 +31,7 @@ describe('SIM-WORLD supervisors · HANDS-ACTIVE-POOL-WIRE', () => {
           expectBaseFile: null,
           isolate: 'inline',
         });
-        expect(result.ok).toBe(true);
+        expect(result.ok, JSON.stringify(result.scenarios)).toBe(true);
         expect(result.scenarios).toHaveLength(2);
         for (const row of result.scenarios) {
           expect(row).toMatchObject({ scenario: 'HANDS-ACTIVE-POOL-WIRE-ENFORCE', actual: 'pass', verdict: 'pass' });

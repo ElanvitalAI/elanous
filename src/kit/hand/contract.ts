@@ -57,6 +57,7 @@ export interface HandFailure {
   readonly class: HandFailureClass;
   readonly message?: string;
   readonly resetAt?: string;
+  readonly pool?: string;
 }
 
 export interface HandTerminalEvent {

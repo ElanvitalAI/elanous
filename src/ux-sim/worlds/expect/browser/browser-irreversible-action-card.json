@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "browser/BROWSER-IRREVERSIBLE-ACTION-CARD": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Synthetic irreversible buttons raise one real decision card with zero pre-approval input; missing card ports refuse execution."
+    }
+  }
+}

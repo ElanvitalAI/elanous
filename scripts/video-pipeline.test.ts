@@ -1150,7 +1150,12 @@ describe('provider 축 — 경계가 읽는 needsAccount', () => {
 //   🔑 이 조합(metered 는 비었는데 계정은 필요하다)이 «접으면 사라지는» 바로 그 칸이다.
 describe('plan 계정 축 — 돈 축과 «접지 않는다»', () => {
   it('⛔ 돈이 «0» 이면서 계정이 «필요한» 스택 — higgsfield-bridge 설정 필요', () => {
-    const j = JSON.parse(configuredOut(['plan', '--need', 'app-control', '--json'])) as {
+    // Without local FFmpeg the planner can legitimately select metered Topview fallbacks.
+    const config = join(FIXTURE_HOME, 'owned-bridge.json');
+    writeFileSync(config, JSON.stringify({ machines: { studio: {
+      detect: false, have: ['bridge-blender', 'ffmpeg-edl', 'ffmpeg-ass', 'ffmpeg-encode'],
+    } } }));
+    const j = JSON.parse(configuredOut(['plan', '--need', 'app-control', '--machine', 'studio', '--config', config, '--json'])) as {
       metered: string[]; accountsNeeded: { provider: string; auth: string | null }[];
     };
     expect(j.metered).toEqual([]);                                  // 돈은 «안» 든다

@@ -1,0 +1,60 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-UNION-MIXED-BODIES-MIXED": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Subagent and child-harness members make one PR; the worker, not the plan, says which body ran."
+    },
+    "supervisors/GOAL-UNION-MIXED-BODIES-SUBAGENT-DIES": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A lost subagent is replaced by another kind of body on another host, and the lost attempt stays in the receipt."
+    },
+    "supervisors/GOAL-UNION-MIXED-BODIES-WRONG-BODY": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A host that starts another body than the one asked for never counts as that body."
+    },
+    "supervisors/GOAL-UNION-MIXED-BODIES-REVIEW-ROUTE-HOST": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A review route that answers on one host is launched on that host."
+    },
+    "supervisors/GOAL-UNION-MIXED-BODIES-CHECK-HOST-KEPT": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "The host kept free for the check stays reserved while it is full for a moment."
+    },
+    "supervisors/GOAL-UNION-MIXED-BODIES-QUOTA-STOPS": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A member stopped by a quota that cannot reset leaves its host, brain, body, times and reason in the receipt."
+    },
+    "supervisors/GOAL-UNION-MIXED-BODIES-UNREGISTERED-BODY": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A body the contract does not register is refused with its reason before anything starts."
+    },
+    "supervisors/GOAL-UNION-WORKER-DOOR-CHILD-HARNESS": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A child-harness slice goes through the worker's real batch command on a host without a GitHub login."
+    },
+    "supervisors/GOAL-UNION-WORKER-DOOR-SUBAGENT": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A subagent slice goes through the worker's real batch command and names the process it ran in."
+    },
+    "supervisors/GOAL-UNION-MIXED-BODIES-REGISTERED-NOT-ON": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A registered member that is not on yet is refused with its own reason, and no other body starts in its place."
+    },
+    "supervisors/GOAL-UNION-WORKER-DOOR-MISSION": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A mission member goes through the worker's real batch command, is asked again in its own session, and hands its slice back."
+    }
+  }
+}

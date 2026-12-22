@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "enterprise/SUBAGENT-FLEET-MANUAL": {
+      "expect": "green",
+      "reason": "The linked manual passes CLI checks and the isolated copy exposes both injected faults.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

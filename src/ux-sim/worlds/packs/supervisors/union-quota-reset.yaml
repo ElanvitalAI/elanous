@@ -1,0 +1,15 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-M5-UNION-QUOTA-RESET-RESUME-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-M5-UNION-QUOTA-RESET-RESUME-PROOF.ts
+  - id: GOAL-M5-UNION-QUOTA-RESET-RESUME-EARLY-WAKE
+    module: src/ux-sim/sim-world/supervisors/GOAL-M5-UNION-QUOTA-RESET-RESUME-PROOF.ts
+  - id: GOAL-M5-UNION-QUOTA-RESET-RESUME-REPEATED
+    module: src/ux-sim/sim-world/supervisors/GOAL-M5-UNION-QUOTA-RESET-RESUME-PROOF.ts
+  - id: GOAL-M5-UNION-QUOTA-RESET-RESUME-MISSING-RESET
+    module: src/ux-sim/sim-world/supervisors/GOAL-M5-UNION-QUOTA-RESET-RESUME-PROOF.ts
+  - id: GOAL-M5-UNION-QUOTA-RESET-RESUME-STALE-RESET
+    module: src/ux-sim/sim-world/supervisors/GOAL-M5-UNION-QUOTA-RESET-RESUME-PROOF.ts
+  - id: GOAL-M5-UNION-QUOTA-RESET-RESUME-DISTANT-RESET
+    module: src/ux-sim/sim-world/supervisors/GOAL-M5-UNION-QUOTA-RESET-RESUME-PROOF.ts

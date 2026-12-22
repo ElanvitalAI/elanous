@@ -11,6 +11,7 @@ export const DESKTOP_BROWSER_TOOL_NAMES = [
   'desktop_browser_screenshot',
   'desktop_browser_print_pdf',
   'desktop_browser_credential_recipe',
+  'desktop_browser_recipe',
   'desktop_browser_click',
   'desktop_browser_press_key',
   'desktop_browser_hover',

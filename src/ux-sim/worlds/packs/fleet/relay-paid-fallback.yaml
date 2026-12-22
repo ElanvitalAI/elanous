@@ -1,0 +1,9 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: RELAY-PAID-FALLBACK-ALLOWED
+    module: src/ux-sim/sim-world/fleet/relay-paid-fallback.ts
+  - id: RELAY-PAID-FALLBACK-CLOSED
+    module: src/ux-sim/sim-world/fleet/relay-paid-fallback.ts
+  - id: RELAY-PAID-FALLBACK-SUBSCRIPTION
+    module: src/ux-sim/sim-world/fleet/relay-paid-fallback.ts

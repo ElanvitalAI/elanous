@@ -1,0 +1,7 @@
+# Seed values; operating changes go through eln ops-value. Ownership precedes age.
+yellow_bytes: 21474836480
+red_bytes: 10737418240
+orphan_grace_ms: 21600000
+dead_ttl_ms: 21600000
+upper_quota_bytes: 3221225472
+eviction_order: [snapshot, harvested, autopsy]

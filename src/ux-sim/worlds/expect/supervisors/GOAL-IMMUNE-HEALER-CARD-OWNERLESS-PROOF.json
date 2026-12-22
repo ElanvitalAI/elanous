@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-IMMUNE-HEALER-CARD-OWNERLESS-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "One ownerless card is delivered and assigned once. Duplicate ticks and incident-owned cards do not add assignments; failed delivery retries. Disabled healer is RED. Process lifecycle edges are n/a."
+    }
+  }
+}

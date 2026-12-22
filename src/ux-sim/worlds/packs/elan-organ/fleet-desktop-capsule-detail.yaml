@@ -1,0 +1,12 @@
+schema: 1
+world: elan-organ
+scenarios:
+  - id: GOAL-FLEET-DESKTOP-CAPSULE-DETAIL-PROOF
+    module: src/ux-sim/sim-world/elan-organ/fleet-desktop-capsule-detail.ts
+    packages: [apps/pwa]
+  - id: FLEET-DESKTOP-CAPSULE-DETAIL-GONE
+    module: src/ux-sim/sim-world/elan-organ/fleet-desktop-capsule-detail.ts
+    packages: [apps/pwa]
+  - id: FLEET-DESKTOP-CAPSULE-DETAIL-SECRET
+    module: src/ux-sim/sim-world/elan-organ/fleet-desktop-capsule-detail.ts
+    packages: [apps/pwa]

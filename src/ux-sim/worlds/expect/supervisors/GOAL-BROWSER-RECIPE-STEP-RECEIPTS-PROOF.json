@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-BROWSER-RECIPE-STEP-RECEIPTS-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21 BROWSER-RECIPE-STEP-RECEIPTS",
+      "reason": "Production browser actions leave correlated receipt rows, a pinned frame hash and value-free cursor files, including refused steps."
+    },
+    "supervisors/BROWSER-RECIPE-STEP-RECEIPTS-stale-target": {
+      "expect": "green",
+      "greenSince": "2026-12-21 BROWSER-RECIPE-STEP-RECEIPTS-FIX",
+      "reason": "Reversible action receipts survive stale-target at the production action entry and retain correlated recovery artifacts."
+    },
+    "supervisors/BROWSER-RECIPE-STEP-RECEIPTS-empty-frame": {
+      "expect": "green",
+      "greenSince": "2026-12-21 BROWSER-RECIPE-STEP-RECEIPTS-FIX",
+      "reason": "Reversible action receipts survive empty-frame at the production action entry and retain correlated recovery artifacts."
+    }
+  }
+}

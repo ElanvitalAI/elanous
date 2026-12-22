@@ -11,6 +11,7 @@
 // 세 얼굴: 관측 = `eln usage` 페이스 table ⊕ `eln llm policy show` mix lines ⊕ debug `llm-mix` · 판단 근거 = mix.yaml ⊕ usage snapshot ⊕
 //          eln phase · 수복과 인계 = no mix.yaml / no fact → factor 1 and the reader's own order (never a silent block).
 import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { debug } from '../../debug/log.js';
 import { opsValuesSig, withOpsValues } from '../ops-values/live.js';
 import { dirname, join } from 'node:path';
 import { parseDocument } from 'yaml';
@@ -28,7 +29,7 @@ export const MIX_USES = ['hand-hard', 'hand-medium', 'hand-easy', 'loop-voice-su
 export type MixUse = typeof MIX_USES[number];
 
 export interface DatedFactor { readonly fromMs: number | null; readonly untilMs: number; readonly payers: Readonly<Record<string, number>>; readonly why: string }
-export interface PacingRules { readonly spillTo: readonly string[];
+export interface PacingRules { readonly unknownPoolFactor?: number; readonly spillTo: readonly string[];
   /** LLM-HYDROGEN-SUB-FIRST (대표 12-07): a spill payer's member gets weight only when every subscription member of the row is at 0. */
   readonly prepaidLast?: boolean; readonly target: number; readonly warmAbove: number; readonly hotAbove: number; readonly coldBelow: number; readonly coldWindowHours: number; readonly minElapsedPercent: number; readonly windowHours: Readonly<Record<string, number>> }
 type CurvePoint = readonly [used: number, factor: number];
@@ -37,6 +38,8 @@ export interface MixPolicy {
   readonly pacing: PacingRules;
   readonly adjust: Readonly<Record<PaceState, number>>;
   readonly payers: Readonly<Record<string, string>>;
+  /** Payer → the usage rows that are windows of its ONE login. A turn spends from all of them, so the tightest one decides. */
+  readonly planWindows?: Readonly<Record<string, readonly string[]>>;
   /** always = every column · per phase = that column only. */
   readonly forbidMembers: Readonly<Partial<Record<'always' | MixPhase, readonly string[]>>>;
   readonly phases: Readonly<Record<string, Readonly<Record<string, number>>>>;
@@ -67,7 +70,7 @@ export function parseMix(raw: unknown, file = 'mix.yaml'): { policy: MixPolicy |
   }
   const spillTo = Array.isArray(p.spill_to) ? p.spill_to.filter((x): x is string => typeof x === 'string') : typeof p.spill_to === 'string' ? [p.spill_to] : [...DEFAULT_RULES.spillTo];
   if (p.prepaid_last !== undefined && typeof p.prepaid_last !== 'boolean') errors.push(`${file} pacing.prepaid_last: true | false`);
-  const pacing: PacingRules = { spillTo, prepaidLast: p.prepaid_last === true, target: rule('target', 1, 0.01), warmAbove: rule('warm_above', DEFAULT_RULES.warmAbove), hotAbove: rule('hot_above', DEFAULT_RULES.hotAbove), coldBelow: rule('cold_below', 0.7), coldWindowHours: rule('cold_window_hours', 48), minElapsedPercent: rule('min_elapsed_percent', 5), windowHours };
+  const pacing: PacingRules = { unknownPoolFactor: Math.min(1, rule('unknown_pool_factor', 0)), spillTo, prepaidLast: p.prepaid_last === true, target: rule('target', 1, 0.01), warmAbove: rule('warm_above', DEFAULT_RULES.warmAbove), hotAbove: rule('hot_above', DEFAULT_RULES.hotAbove), coldBelow: rule('cold_below', 0.7), coldWindowHours: rule('cold_window_hours', 48), minElapsedPercent: rule('min_elapsed_percent', 5), windowHours };
   if (!(pacing.coldBelow < pacing.warmAbove && pacing.warmAbove <= pacing.hotAbove)) errors.push(`${file} pacing: cold_below (${pacing.coldBelow}) < warm_above (${pacing.warmAbove}) ≤ hot_above (${pacing.hotAbove}) must hold`);
   const adjust: Record<PaceState, number> = { ...DEFAULT_ADJUST };
   if (isObj(raw.adjust)) for (const [k, v] of Object.entries(raw.adjust)) {
@@ -77,6 +80,12 @@ export function parseMix(raw: unknown, file = 'mix.yaml'): { policy: MixPolicy |
   }
   const payers: Record<string, string> = {};
   if (isObj(raw.payers)) for (const [k, v] of Object.entries(raw.payers)) if (typeof v === 'string' && v.trim()) payers[k] = v.trim(); else errors.push(`${file} payers.${k}: a payer name`);
+  const planWindows: Record<string, string[]> = {};
+  if (raw.plan_windows !== undefined && !isObj(raw.plan_windows)) errors.push(`${file} plan_windows: a map payer → usage window names`);
+  else for (const [k, v] of Object.entries(isObj(raw.plan_windows) ? raw.plan_windows : {})) {
+    if (!Array.isArray(v) || !v.length || !v.every((x) => typeof x === 'string' && x.trim())) errors.push(`${file} plan_windows.${k}: at least one usage window name`);
+    else planWindows[k] = v.map((x: string) => x.trim());
+  }
   const points: Record<string, CurvePoint[]> = Object.create(null);
   const curve = raw.usage_curve;
   if (curve !== undefined && !isObj(curve)) errors.push(`${file} usage_curve: expected a map`);
@@ -140,7 +149,7 @@ export function parseMix(raw: unknown, file = 'mix.yaml'): { policy: MixPolicy |
       mix[use]![ph as MixPhase] = out;
     }
   }
-  return { policy: { pacing, adjust, usageCurve, payers, forbidMembers, phases, dated, mix }, errors };
+  return { policy: { pacing, adjust, usageCurve, payers, planWindows, forbidMembers, phases, dated, mix }, errors };
 }
 
 // ── pace ──────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -205,7 +214,8 @@ export function usageCurveFactor(policy: Pick<MixPolicy, 'usageCurve'>, payer: s
 export function curvePayerOf(provider: string, policy: Pick<MixPolicy, 'payers'> | null): string {
   const viaMember = policy?.payers?.[provider];
   const payer = viaMember && viaMember !== 'mixed' ? viaMember : provider;
-  return SNAPSHOT_PAYER[payer] ?? payer;
+  const parent = payer.split(':')[0]!;
+  return SNAPSHOT_PAYER[parent] ?? parent;
 }
 export function curveFactorFor(provider: string, usedPercent: number | null,
   policy: Pick<MixPolicy, 'usageCurve' | 'payers'> | null = loadMix().policy): number {
@@ -342,27 +352,65 @@ export function paceRowsWithBudgets(
 /** The dated rows in force at `nowMs` (from ≤ now < until). */
 export const datedInForce = (policy: MixPolicy, nowMs: number): DatedFactor[] => policy.dated.filter(d => (d.fromMs === null || d.fromMs <= nowMs) && nowMs < d.untilMs);
 
+/** Declared pool membership comes from policy, never from a provider-name heuristic. */
+function payerPools(policy: MixPolicy): Map<string, string[]> {
+  const groups = new Map<string, string[]>();
+  for (const key of new Set(Object.values(policy.payers).filter(p => p.includes(':')))) {
+    const parent = key.split(':')[0]!;
+    groups.set(parent, [...(groups.get(parent) ?? []), key]);
+  }
+  return groups;
+}
+function aggregatePools(factors: Record<string, number>, policy: MixPolicy): void {
+  for (const [parent, pools] of payerPools(policy)) factors[parent] = Math.max(...pools.map(p => factors[p] ?? 0));
+}
+
+/** Pure: the rows that pay for a turn of this payer. Rows that are accounts: any of them can (the best one decides). Rows that are
+ *  windows of one login (`plan_windows`): each of them must have room. When the vendor sends none under these names, every row it did
+ *  send counts (as in the brain door: any of them may be the one that pays). undefined = the rows are accounts. */
+function planRows(rows: readonly PaceRow[], payer: string, policy: MixPolicy | undefined): readonly PaceRow[] | undefined {
+  const names = policy?.planWindows?.[payer];
+  const all = names ? rows.filter(r => r.provider === payer) : [];
+  if (!all.length) return undefined;
+  const own = all.filter(r => names!.some(n => r.id === `${payer}:${n}`));
+  return own.length ? own : all;
+}
+
 /** Pure: payer → factor = the best account's adjust factor (the llm-accounts route then puts that account first) × the eln phase
- *  factor × the dated rows in force (when `nowMs` is given). A payer with no pace row = adjust.unknown × phase × dated. */
+ *  factor × dated rows. Pool/account ids retain their own factor; missing pool rows use unknown_pool_factor.
+ *  Parent phase/dated adjustments apply to both pools unless a pool-specific adjustment is declared. */
 export function payerFactors(rows: readonly PaceRow[], policy: MixPolicy, opPhase: string | null, nowMs?: number): Record<string, number> {
   const out: Record<string, number> = {};
-  for (const r of rows) out[r.provider] = Math.max(out[r.provider] ?? 0, r.factor);
+  for (const r of rows) {
+    out[r.provider] = Math.max(out[r.provider] ?? 0, r.factor);
+    out[r.id] = r.state === 'unknown' ? policy.pacing.unknownPoolFactor ?? 0 : r.factor;
+  }
+  for (const payer of Object.keys(policy.planWindows ?? {})) {
+    const own = planRows(rows, payer, policy);
+    const named = own?.every(r => policy.planWindows![payer]!.some(n => r.id === `${payer}:${n}`));
+    if (own) out[payer] = Math.min(...own.map(r => named ? out[r.id]! : r.factor));
+  }
   const ph = (opPhase && policy.phases[opPhase]) || {};
   const dated = nowMs === undefined ? [] : datedInForce(policy, nowMs);
   const payers = new Set([...Object.values(policy.payers), ...Object.keys(out), ...Object.keys(ph), ...dated.flatMap(d => Object.keys(d.payers))]);
   // 6 decimals for display stability — but a positive factor (usage-curve tail) never rounds to a silent 0 at the consumer.
   for (const p of payers) {
-    const raw = dated.reduce((f, d) => f * (d.payers[p] ?? 1), (out[p] ?? policy.adjust.unknown) * (ph[p] ?? 1));
+    const parent = p.split(':')[0]!;
+    const unknown = p.includes(':') && rows.some(r => r.provider === parent) ? policy.pacing.unknownPoolFactor ?? 0 : policy.adjust.unknown;
+    const raw = dated.reduce((f, d) => f * (d.payers[p] ?? d.payers[parent] ?? 1), (out[p] ?? unknown) * (ph[p] ?? ph[parent] ?? 1));
     const rounded = Math.round(raw * 1e6) / 1e6;
     out[p] = raw > 0 && rounded === 0 ? raw : rounded;
   }
+  aggregatePools(out, policy);
   return out;
 }
 
-/** Pure: a payer's pace = its best (lowest) account pace — null = no judged account. */
-export function payerPace(rows: readonly PaceRow[], payer: string): number | null {
-  const ps = rows.filter(r => r.provider === payer && r.pace !== null).map(r => r.pace!);
-  return ps.length ? Math.min(...ps) : null;
+/** Pure: a payer's pace = its best (lowest) account pace, or its fastest window when its rows are windows of one login — null = no
+ *  judged account. */
+export function payerPace(rows: readonly PaceRow[], payer: string, policy?: MixPolicy): number | null {
+  const plan = planRows(rows, payer, policy);
+  const ps = (plan ?? rows.filter(r => r.provider === payer)).filter(r => r.pace !== null).map(r => r.pace!);
+  return ps.length ? (plan ? Math.max(...ps) : Math.min(...ps)) : null;
 }
 
 /** Pure: base weights × payer factor → effective %. The share a factor < 1 takes away (at_cap · hot · warm) moves first to the
@@ -370,7 +418,7 @@ export function payerPace(rows: readonly PaceRow[], payer: string): number | nul
  *  one) — so an over-demand week throttles into prepaid instead of burning every window early together. A factor > 1 (cold)
  *  raises its member. Renormalised to 100 (all zero → all zero). */
 export function effectiveMix(base: Readonly<Record<string, number>>, policy: MixPolicy, factors: Readonly<Record<string, number>>): Record<string, number> {
-  const fOf = (m: string) => factors[policy.payers[m] ?? m] ?? 1;
+  const fOf = (m: string) => { const key = policy.payers[m] ?? m; return factors[key] ?? factors[key.split(':')[0]!] ?? 1; };
   const spill = new Set(policy.pacing.spillTo);
   const isSpill = (m: string) => spill.has(policy.payers[m] ?? m);
   const keys = Object.keys(base);
@@ -475,9 +523,9 @@ export function lintMix(policy: MixPolicy, ctx: MixLintContext, file = 'mix.yaml
   const out: string[] = [];
   const knownPayers = new Set([...ctx.payers, 'mixed']);
   for (const payer of Object.keys(policy.usageCurve?.points ?? {}))
-    if (!Object.values(policy.payers).includes(payer)) out.push(`${file} usage_curve.${payer}: not a mapped payer`);
+    if (!Object.values(policy.payers).some(p => p.split(':')[0] === payer)) out.push(`${file} usage_curve.${payer}: not a mapped payer`);
   for (const k of ctx.kinds) if (!(k in policy.payers)) out.push(`${file} payers.${k}: the DSP worker kind ${k} has no payer`);
-  for (const [m, p] of Object.entries(policy.payers)) if (!knownPayers.has(p)) out.push(`${file} payers.${m}: ${p} is not a payer (${[...knownPayers].join(' · ')})`);
+  for (const [m, p] of Object.entries(policy.payers)) if (!knownPayers.has(p.split(':')[0]!)) out.push(`${file} payers.${m}: ${p} is not a payer (${[...knownPayers].join(' · ')})`);
   for (const p of policy.pacing.spillTo) if (!knownPayers.has(p)) out.push(`${file} pacing.spill_to: ${p} is not a payer`);
   for (const k of Object.keys(policy.pacing.windowHours)) if (!knownPayers.has(k.split(':')[0]!)) out.push(`${file} pacing.window_hours.${k}: ${k.split(':')[0]} is not a payer`);
   for (const [i, d] of policy.dated.entries()) for (const p of Object.keys(d.payers)) if (!knownPayers.has(p)) out.push(`${file} dated[${i}].payers.${p}: not a payer`);
@@ -586,11 +634,15 @@ export function recordRelayQuota(payer: string, until: number): void {
   const path = us.llmUsageCachePath() + '.relay-quota';
   const windows = relayQuotas(path);
   windows.set(payer, Math.max(windows.get(payer) ?? 0, until));
+  writeRelayQuotas(path, windows);
+  liveMemo = null;
+}
+
+function writeRelayQuotas(path: string, windows: Map<string, number>): void {
   mkdirSync(dirname(path), { recursive: true });
   const temp = path + '.' + process.pid;
   writeFileSync(temp, JSON.stringify(Object.fromEntries(windows)));
   renameSync(temp, path);
-  liveMemo = null;
 }
 
 export interface LivePacing { readonly exhausted?: ReadonlySet<string>; readonly policy: MixPolicy; readonly rows: readonly PaceRow[]; readonly factors: Readonly<Record<string, number>>; readonly opPhase: string | null; readonly phase: MixPhase; readonly order: readonly string[] }
@@ -660,11 +712,32 @@ export function livePacing(nowMs = Date.now(), packDir?: string): LivePacing | n
       const rows = snap ? paceRowsWithBudgets(snap.accounts, caps, policy, nowMs, snap.ts, prepaidBudgets) : [];
       const factors = payerFactors(rows, policy, opPhase, nowMs);
       const exhausted = new Set<string>();
-      for (const [payer, until] of relayQuotas(quotaPath)) {
+      const quotas = relayQuotas(quotaPath);
+      // COMPAT(parent-relay-quota) · introduced: #49914 · remove when parent-only markers have drained.
+      for (const [parent, pools] of payerPools(policy)) {
+        const until = quotas.get(parent);
+        const hit = rows.filter(r => pools.includes(r.id) && r.usedPercent !== null && r.usedPercent >= r.capPercent);
+        if (until === undefined || hit.length !== 1) continue; // Ambiguous evidence must not guess a pool.
+        const pool = hit[0]!.id;
+        const migrated = new Map(quotas);
+        migrated.set(pool, Math.max(migrated.get(pool) ?? 0, until));
+        migrated.delete(parent);
+        try { writeRelayQuotas(quotaPath, migrated); }
+        catch { debug.log('llm-mix', 'relay-quota-migration-deferred', { parent, pool }, { level: 'warn' }); continue; }
+        quotas.set(pool, migrated.get(pool)!);
+        quotas.delete(parent);
+        debug.log('llm-mix', 'relay-quota-migrated', { parent, pool, until });
+      }
+      for (const [payer, until] of quotas) {
         if (until <= nowMs) continue;
         exhausted.add(payer);
         factors[payer] = 0;
+        for (const pool of payerPools(policy).get(payer) ?? []) { factors[pool] = 0; exhausted.add(pool); }
         expires = Math.min(expires, until);
+      }
+      aggregatePools(factors, policy);
+      for (const parent of payerPools(policy).keys()) {
+        if (factors[parent] === 0) exhausted.add(parent); else exhausted.delete(parent);
       }
       out = { policy, rows, factors, exhausted, opPhase, phase, order: burnOrder(rows, prepaid) };
     }
@@ -687,16 +760,19 @@ export function liveMixWeights(use: MixUse, nowMs = Date.now()): Record<string, 
 export function livePayerCurve(provider: string, nowMs = Date.now()): number {
   const lp = livePacing(nowMs);
   if (!lp) return 1;
+  const key = lp.policy.payers[provider] ?? provider;
+  if (key.includes(':') || payerPools(lp.policy).has(key)) return lp.factors[key] ?? lp.policy.pacing.unknownPoolFactor ?? 0;
   const payer = curvePayerOf(provider, lp.policy);
   if (lp.exhausted?.has(payer)) return 0;
-  const used = lp.rows.filter(r => curvePayerOf(r.provider, lp.policy) === payer && r.usedPercent !== null).map(r => r.usedPercent!);
-  return used.length ? usageCurveFactor(lp.policy, payer, Math.min(...used)) : 1;
+  const plan = planRows(lp.rows, payer, lp.policy);
+  const used = (plan ?? lp.rows).filter(r => curvePayerOf(r.provider, lp.policy) === payer && r.usedPercent !== null).map(r => r.usedPercent!);
+  return used.length ? usageCurveFactor(lp.policy, payer, plan ? Math.max(...used) : Math.min(...used)) : 1;
 }
 
 /** The live pace of a payer (best account) — null = no mix.yaml / no judged account. */
 export function livePayerPace(payer: string, nowMs = Date.now()): number | null {
   const lp = livePacing(nowMs);
-  return lp ? payerPace(lp.rows, payer) : null;
+  return lp ? payerPace(lp.rows, payer, lp.policy) : null;
 }
 
 /** DSP: the live payer factor of a worker kind (mixed / unknown payer = 1). */
@@ -844,4 +920,10 @@ export function evaluateWeeklySubscriptionPacing(
     exceptions,
     ...(handMixEffective ? { handMixEffective } : {}),
   };
+}
+
+/** Pool reads fail closed when usage is partial; payer-only reads keep their established fallback. */
+export function livePoolFactor(key: string, nowMs = Date.now()): number {
+  const lp = livePacing(nowMs);
+  return lp?.factors[key] ?? (key.includes(':') ? lp?.policy.pacing.unknownPoolFactor ?? 0 : 1);
 }

@@ -88,7 +88,7 @@ test('judge-butler answers a deadline request before a body that exhausts the ti
     let clock = 0;
     const events: string[] = [];
     const memory = fileMemory(stateRoot);
-    const ports: ButlerPorts = { memory, merged: new Set(), sign: () => {}, readCell: () => null, freshFacts: () => new Map(), expireHolds: () => { events.push('body'); clock = 30_000; return []; }, post: () => null, answerHand: () => null, escalateHand: () => null };
+    const ports: ButlerPorts = { memory, merged: new Set(), clockMs: () => clock, sign: () => {}, readCell: () => null, freshFacts: () => new Map(), expireHolds: () => { events.push('body'); clock = 30_000; return []; }, post: () => null, answerHand: () => null, escalateHand: () => null };
     const io: JudgeButlerTickIo = {
       liveContext: () => ({ view: { version: '', now, cells: [], prFacts: new Map(), hands: [], holds: [], blocks: [] }, ports, store, inbox: null, stateRoot, close: () => {} }) as never,
       smart: async () => null, voiceLlm: () => null, cards: () => undefined as never,

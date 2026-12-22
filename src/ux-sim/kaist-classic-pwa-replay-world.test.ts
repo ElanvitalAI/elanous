@@ -56,7 +56,7 @@ test('KCB ticket receipt carries build-owned service and capacity fields while r
   const sourceBriefing = envelope.receipt.scenes['3']!.output.briefing as { id: string; topics: unknown[] };
   expect(mapping.briefingMapping.id).toBe(sourceBriefing.id);
   expect(mapping.briefingMapping.topics).toEqual(sourceBriefing.topics);
-  expect(mapping.acceptance).toEqual(envelope.receipt.scenes['5']!.output.acceptance);
+  expect<unknown>(mapping.acceptance).toEqual(envelope.receipt.scenes['5']!.output.acceptance);
   expect(envelope.receipt.graphPath).toEqual(['lookup-suggestion', 'build', 'simulate', 'approve-publish', 'publish', 'done']);
   expect(envelope.receipt.graphRun?.path).toEqual(envelope.receipt.graphPath);
   expect(mapping.briefingMapping.owner.status).toBe('missing');

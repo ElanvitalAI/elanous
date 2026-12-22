@@ -1,0 +1,9 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-BROWSER-SCENE-C-SIM-GREEN-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-BROWSER-SCENE-C-SIM-GREEN-PROOF.ts
+  - id: BROWSER-SCENE-C-TIMEOUT
+    module: src/ux-sim/sim-world/supervisors/browser-motion-edges.ts
+  - id: BROWSER-SCENE-C-DURATION
+    module: src/ux-sim/sim-world/supervisors/browser-motion-edges.ts

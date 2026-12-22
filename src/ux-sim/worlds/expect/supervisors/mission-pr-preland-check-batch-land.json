@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MISSION-PR-PRELAND-CHECK-BATCH-LAND-PROOF": {
+      "expect": "green",
+      "reason": "Pinned-main importer delta, mission window, moved-head recheck and conflict repair handoff; semantic owner V2 classification remains outside this slice.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}
