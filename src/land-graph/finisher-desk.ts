@@ -35,15 +35,15 @@ export function finisherCandidates(job: Job): FinishCand[] {
 }
 
 export function finisherDesk(store: DeskStore, kinds: JobKinds, now: () => number = Date.now, stateRoot?: string): FinisherDesk {
-  const room = () => store.list().filter(j => j.by === FINISHER_BY && j.kind === FINISHER_KIND && !TERMINAL.has(j.status)).length < readFinisherConcurrency(stateRoot);
+  const room = () => store.open().filter(j => j.by === FINISHER_BY && j.kind === FINISHER_KIND && !TERMINAL.has(j.status)).length < readFinisherConcurrency(stateRoot);
   return {
-    headMoves: () => store.list().filter(j => j.by === FINISHER_BY && j.kind === FINISHER_KIND && j.params.observed && !TERMINAL.has(j.status))
+    headMoves: () => store.open().filter(j => j.by === FINISHER_BY && j.kind === FINISHER_KIND && j.params.observed && !TERMINAL.has(j.status))
       .flatMap(j => finisherCandidates(j).map(c => c.pr.number)),
     submitHeadMove: (pr, observed) => !room() ? null : submit(store, kinds, {
       kind: FINISHER_KIND, by: FINISHER_BY,
       params: { batch: randomUUID(), observed: String(observed), candidates: JSON.stringify([{ pr, kind: 'refresh' }]) },
     }, now()).job.key,
-    open: () => store.list().filter(j => !j.params.observed)
+    open: () => store.open().filter(j => !j.params.observed)
       .filter(j => j.by === FINISHER_BY && j.kind === FINISHER_KIND && !TERMINAL.has(j.status))
       .flatMap(j => finisherCandidates(j).map(c => c.pr.number)),
     submit: candidates => {

@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-IMMUNE-DISK-PRESSURE-ANTIGEN-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Route away and resolve after measured recovery"
+    },
+    "supervisors/IMMUNE-DISK-PROBE-LOSS": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Missing or invalid measurements cannot close a disk case"
+    },
+    "supervisors/IMMUNE-DISK-CONCURRENT": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Two pressured hosts cannot route work to each other"
+    }
+  }
+}

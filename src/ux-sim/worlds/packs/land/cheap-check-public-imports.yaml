@@ -1,0 +1,7 @@
+schema: 1
+world: land
+scenarios:
+  - id: SYSTEM-CHECK-READS-PUBLIC-COPY
+    module: src/ux-sim/sim-world/land/cheap-check-public-imports.ts
+  - id: ONE-BROKEN-FILE-STOPS-NO-CHECK
+    module: src/ux-sim/sim-world/land/cheap-check-public-imports.ts

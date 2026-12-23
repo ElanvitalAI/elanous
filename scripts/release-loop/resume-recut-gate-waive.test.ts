@@ -10,7 +10,7 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { runGraph, type GraphRunState } from '../../src/graph-runner/runner.js';
+import { manageGraphRun, runGraph, type GraphRunState } from '../../src/graph-runner/runner.js';
 import { readWaiverEvents } from '../../src/release-loop/waiver-events.js';
 import { resumeReleaseRun } from './resume-release.js';
 import { releaseGateSweepCarry } from './resume.js';
@@ -80,10 +80,10 @@ async function stoppedAtGate(root: string, calls: string[]) {
       await Bun.sleep(100);
     }
     const runId = readFileSync(marker, 'utf8');
-    const stopped = await simCli(['graph', 'runs', 'stop', runId], { mode: 'spawn', allowPaths: [['graph', 'runs', 'stop']], stateRoot: root,
-      timeoutMs: CLI_TIMEOUT_MS });
-    expect(stopped.exitCode, stopped.stdout + stopped.stderr).toBe(0);
-    expect(stopped.stdout).toContain(`release-loop ${runId}: failed`);
+    // (#39880) `graph runs stop` now refuses a live release root run (it would skip traffic-failed-restore), so the
+    // stop that leaves the ledger is made by the ledger writer the CLI used, not through that refused CLI path.
+    const stopped = manageGraphRun('release-loop', runId, 'stop', root);
+    expect(stopped.status).toBe('failed');
     await runner.exited;
     const statePath = join(root, 'graph-runs', 'release-loop', `${runId}.json`);
     const saved = JSON.parse(readFileSync(statePath, 'utf8')) as GraphRunState;

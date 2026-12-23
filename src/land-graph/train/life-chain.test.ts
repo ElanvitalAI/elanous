@@ -7,6 +7,7 @@ import { gitAt } from '../../git-fs/smart-run.js';
 import { appendReceiptRow, readReceiptRows } from '../../kit/receipt/index.js';
 import { createReceiptIdentity, loadReceiptIdentityPolicy } from '../../kit/receipt-identity/index.js';
 import type { LandDeps } from '../land-graph.js';
+import { OpsValueStore } from '../../kit/ops-values/store.js';
 import { livePorts, loadLandTrainPolicyFile, trainLifeIdentity } from './live.js';
 import { parseLandTrainPolicy } from './plan.js';
 
@@ -47,6 +48,11 @@ test('live land port records a batch landing only when the land command succeeds
     } as unknown as LandDeps;
     const tool = join(tools, 'op-direct-land-v2.sh');
     writeFileSync(tool, 'exit 1\n');
+  // the system lands only what the operator opened: its share, the kinds and how many
+  {
+    const store = OpsValueStore.open(stateRoot)!;
+    try { for (const [key, value] of [['system_share_pct', 100], ['system_lands.named', 'other'], ['system_lands.left', 9]] as const) store.set(`land-train.yaml#${key}`, value, 'OP', 'sim', null, new Date().toISOString()); } finally { store.close(); }
+  }
     const ports = livePorts(parseLandTrainPolicy(loadLandTrainPolicyFile()), {
       stateRoot, seatState: root, tools, repo, ledgerFile: join(root, 'train.jsonl'), landLock: join(root, 'land.lock'),
       predictorFile: join(root, 'predictor.json'), knowhowFile: join(root, 'knowhow.md'),

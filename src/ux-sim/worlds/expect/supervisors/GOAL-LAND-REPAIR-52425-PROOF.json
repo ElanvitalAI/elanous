@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-52425-PROOF": {
+      "expect": "green",
+      "reason": "The goal floor runs and landing requires a green receipt for the repaired head.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

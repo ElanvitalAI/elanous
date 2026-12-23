@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { tickCalls } from '../op-mandate/live.js';
 import { loadOpDecide } from './index.js';
-import { readSeatWorktrees, runOpDecide, type OpDecidePorts } from './live.js';
+import { branchSettled, readSeatWorktrees, runOpDecide, type OpDecidePorts } from './live.js';
 
 const p = loadOpDecide();
 const NOW = Date.parse('2026-12-18T06:00:00Z');
@@ -58,7 +58,7 @@ test('read: oldest first · recent dirs skipped without git · probing stops at 
   const h = hq(104, 10);
   try {
     const s = host(h.gitDir, 3_000, 0);
-    const r = readSeatWorktrees(h.root, 'seats', '.claude/wt', 'OP', { ...readOpts(p.worktree_sweep.read_budget_sec * 1000), git: s.git, cwds: s.cwds, clock: s.clock })!;
+    const r = readSeatWorktrees(h.root, 'seats', '.claude/wt', 'OP', { ...readOpts(p.worktree_sweep.read_budget_sec * 1000), git: s.git, cwds: s.cwds, settled: () => true, clock: s.clock })!;
     expect(r.skipped.recent).toBe(10);
     expect(s.clock()).toBeLessThanOrEqual(p.worktree_sweep.read_budget_sec * 1000 + 3 * 3_000); // ≤ one probe past the check
     expect(r.skipped['read-budget']).toBeGreaterThan(0);
@@ -71,7 +71,7 @@ test('read: probing stops once per_tick_max candidates are found (fast git — n
   const h = hq(104, 0);
   try {
     const s = host(h.gitDir, 1, 0);
-    const r = readSeatWorktrees(h.root, 'seats', '.claude/wt', 'OP', { ...readOpts(p.worktree_sweep.read_budget_sec * 1000), git: s.git, cwds: s.cwds, clock: s.clock })!;
+    const r = readSeatWorktrees(h.root, 'seats', '.claude/wt', 'OP', { ...readOpts(p.worktree_sweep.read_budget_sec * 1000), git: s.git, cwds: s.cwds, settled: () => true, clock: s.clock })!;
     expect(r.list.length).toBe(p.worktree_sweep.per_tick_max);
     expect(r.skipped['not-probed']).toBe(104 - p.worktree_sweep.per_tick_max);
     expect(s.calls.git).toBe(3 * p.worktree_sweep.per_tick_max);
@@ -83,7 +83,7 @@ test('read worst case: lsof and every git call hang until their timeout — the 
   try {
     const s = host(h.gitDir, 'hang', 0);
     const budget = p.worktree_sweep.read_budget_sec * 1000;
-    const r = readSeatWorktrees(h.root, 'seats', '.claude/wt', 'OP', { ...readOpts(budget), git: s.git, cwds: s.cwds, clock: s.clock })!;
+    const r = readSeatWorktrees(h.root, 'seats', '.claude/wt', 'OP', { ...readOpts(budget), git: s.git, cwds: s.cwds, settled: () => true, clock: s.clock })!;
     expect(s.calls.lsof).toBe(1);
     expect(s.clock()).toBeLessThanOrEqual(budget);
     // a hung probe is unreadable (null) → never a removal candidate
@@ -99,7 +99,7 @@ test('scene: 114 worktrees on a slow host — the sweep ends inside the tick and
     const s = host(h.gitDir, 2_000, 20_000);
     const ports: OpDecidePorts = {
       crownConflict: () => false, deputyOf: () => null, triggerOf: () => null, clock: s.clock,
-      worktrees: (seat) => readSeatWorktrees(h.root, 'seats', '.claude/wt', seat, { ...readOpts(p.worktree_sweep.read_budget_sec * 1000), git: s.git, cwds: s.cwds, clock: s.clock }),
+      worktrees: (seat) => readSeatWorktrees(h.root, 'seats', '.claude/wt', seat, { ...readOpts(p.worktree_sweep.read_budget_sec * 1000), git: s.git, cwds: s.cwds, settled: () => true, clock: s.clock }),
     };
     const d = runOpDecide({ root: state, nowMs: NOW, heal, door: s.door, ports });
     const removes = s.calls.door - (d.digest ? 1 : 0);
@@ -128,11 +128,11 @@ test('worst-case tick: every blocking call (eln reads · lsof · git · removes 
     calls.json(['release', 'checklist', 'list', '--json']);
     for (let i = 0; i < 20; i++) calls.json(['msg', 'list', '--thread', String(i), '--json']);
     // the decision step: the sweep's read clamped to the tick · removes and the digest go through the same deadline
-    const removable = Array.from({ length: 20 }, (_, n) => ({ path: `/s/wt/${n}`, branch: `b${n}`, clean: true, lastUsedMs: NOW - 2 * DAY, cwdInside: false, primary: false }));
+    const removable = Array.from({ length: 20 }, (_, n) => ({ path: `/s/wt/${n}`, branch: `b${n}`, clean: true, lastUsedMs: NOW - 2 * DAY, cwdInside: false, settled: true, primary: false }));
     const ports: OpDecidePorts = {
       crownConflict: () => false, deputyOf: () => null, triggerOf: () => null, clock: s.clock, remainingMs: calls.remaining,
       worktrees: (seat) => {
-        const r = readSeatWorktrees(h.root, 'seats', '.claude/wt', seat, { ...readOpts(Math.min(p.worktree_sweep.read_budget_sec * 1000, calls.remaining())), git: s.git, cwds: s.cwds, clock: s.clock });
+        const r = readSeatWorktrees(h.root, 'seats', '.claude/wt', seat, { ...readOpts(Math.min(p.worktree_sweep.read_budget_sec * 1000, calls.remaining())), git: s.git, cwds: s.cwds, settled: () => true, clock: s.clock });
         return r ? { ...r, list: removable } : null; // the read hung (budget spent) · the removes still face the worst case
       },
     };
@@ -156,7 +156,7 @@ test('worst-case removes: the reads are quick but every remove door hangs until 
     const spawns: { argv: string; ms: number }[] = [];
     const calls = tickCalls({ budgetMs: p.tick.budget_sec * 1000, minCallMs: p.tick.min_call_sec * 1000, clock: () => t,
       call: (argv, ms) => { spawns.push({ argv: argv.join(' '), ms }); t += ms; return { status: null, stdout: '', stderr: '' }; } });
-    const removable = Array.from({ length: 20 }, (_, n) => ({ path: `/s/wt/${n}`, branch: `b${n}`, clean: true, lastUsedMs: NOW - 2 * DAY, cwdInside: false, primary: false }));
+    const removable = Array.from({ length: 20 }, (_, n) => ({ path: `/s/wt/${n}`, branch: `b${n}`, clean: true, lastUsedMs: NOW - 2 * DAY, cwdInside: false, settled: true, primary: false }));
     const ports: OpDecidePorts = { crownConflict: () => false, deputyOf: () => null, triggerOf: () => null, clock: () => t, remainingMs: calls.remaining,
       worktrees: () => ({ repo: '/s', list: removable, skipped: {} }) };
     const d = runOpDecide({ root: state, nowMs: NOW, heal, door: calls.run, ports });
@@ -181,7 +181,7 @@ test('a remove is not started with less than remove_min_sec left on the tick (ne
     const calls = tickCalls({ budgetMs: p.tick.budget_sec * 1000, minCallMs: p.tick.min_call_sec * 1000, clock: () => t,
       call: (argv, ms) => { spawns.push(argv.join(' ')); t += ms; return { status: null, stdout: '', stderr: '' }; } });
     t = p.tick.budget_sec * 1000 - (p.worktree_sweep.remove_min_sec * 1000 - 5_000); // the facts reads left less than remove_min_sec
-    const removable = [{ path: '/s/wt/0', branch: 'b0', clean: true, lastUsedMs: NOW - 2 * DAY, cwdInside: false, primary: false }];
+    const removable = [{ path: '/s/wt/0', branch: 'b0', clean: true, lastUsedMs: NOW - 2 * DAY, cwdInside: false, settled: true, primary: false }];
     const ports: OpDecidePorts = { crownConflict: () => false, deputyOf: () => null, triggerOf: () => null, clock: () => t, remainingMs: calls.remaining,
       worktrees: () => ({ repo: '/s', list: removable, skipped: {} }) };
     runOpDecide({ root: state, nowMs: NOW, heal, door: calls.run, ports });
@@ -217,7 +217,7 @@ test('per_tick_max caps tick-originated decisions and defers the overflow to the
       triggerOf: () => null,
       worktrees: (seat) => {
         sweptSeats.push(seat);
-        return { repo: `/s/${seat}`, list: [{ path: `/s/${seat}/wt/0`, branch: 'b0', clean: true, lastUsedMs: NOW - 2 * DAY, cwdInside: false, primary: false }], skipped: {} };
+        return { repo: `/s/${seat}`, list: [{ path: `/s/${seat}/wt/0`, branch: 'b0', clean: true, lastUsedMs: NOW - 2 * DAY, cwdInside: false, settled: true, primary: false }], skipped: {} };
       },
     };
     const executed: string[] = [];
@@ -240,4 +240,49 @@ test('per_tick_max caps tick-originated decisions and defers the overflow to the
     expect(executed.length).toBe(2);
     expect(ledgerOf(state).length).toBe(2);
   } finally { rmSync(state, { recursive: true, force: true }); }
+});
+
+test('WORKTREE-SWEEP-LANDED: only finished work goes — on main, or a PR closed at this very commit', () => {
+  const settled = (o: { ahead?: string | null; prs?: { state: string; head: { sha: string } }[] | null; ignored?: string }) => branchSettled('/none', 'OP/x', {
+    git: (_c, a) => (a.includes('--ignored') ? o.ignored ?? '' : a[0] === 'rev-list' ? o.ahead ?? null : 'sha1\n'), prs: () => o.prs ?? null });
+  const pr = (state: string, sha = 'sha1') => ({ state, head: { sha } });
+  expect(settled({ ahead: '0\n' })).toBe(true);
+  expect(settled({ ahead: '3\n', prs: [pr('closed')] })).toBe(true);
+  expect(settled({ ahead: '3\n', prs: [pr('closed', 'older')] })).toBe(false); // a commit after the PR closed
+  expect(settled({ ahead: '3\n', prs: [pr('closed'), pr('open')] })).toBe(false);
+  expect(settled({ ahead: '3\n', prs: [] })).toBe(false); // never sent as a PR
+  expect(settled({ ahead: '3\n', prs: null })).toBeNull();
+  expect(settled({ ahead: '0\n', ignored: '!! notes.md\0' })).not.toBe(true);
+});
+
+test('read entrance keeps a tree when an open PR is on page two', () => {
+  const h = hq(1, 0);
+  try {
+    const s = host(h.gitDir, 1, 0);
+    const closed = { state: 'closed', head: { sha: h.gitDir } };
+    const open = { state: 'open', head: { sha: h.gitDir } };
+    const r = readSeatWorktrees(h.root, 'seats', '.claude/wt', 'OP', {
+      ...readOpts(10_000), git: s.git, cwds: s.cwds, clock: s.clock,
+      gh: (args) => ({ exitCode: 0, stdout: JSON.stringify(args.includes('--paginate') ? [[closed], [open]] : [closed]) }),
+    })!;
+    expect(r.list).toHaveLength(1);
+    expect(r.list[0]!.settled).toBe(false);
+  } finally { h.close(); }
+});
+
+test('read entrance advances across ticks when oldest PR lookups consume each read budget', () => {
+  const h = hq(3, 0);
+  try {
+    const s = host(h.gitDir, 1, 0);
+    const checked: string[] = [];
+    let last: ReturnType<typeof readSeatWorktrees>;
+    for (let tick = 0; tick < 3; tick++) {
+      last = readSeatWorktrees(h.root, 'seats', '.claude/wt', 'OP', {
+        ...readOpts(20), git: s.git, cwds: s.cwds, clock: s.clock,
+        settled: (path) => { checked.push(path); s.tick(17); return path.endsWith('w000'); },
+      })!;
+    }
+    expect(checked.map(path => path.slice(path.lastIndexOf('/') + 1))).toEqual(['w002', 'w001', 'w000']);
+    expect(last!.list.some(w => w.path.endsWith('w000') && w.settled === true)).toBe(true);
+  } finally { h.close(); }
 });

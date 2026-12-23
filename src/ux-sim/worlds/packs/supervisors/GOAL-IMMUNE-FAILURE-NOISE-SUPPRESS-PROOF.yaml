@@ -1,0 +1,6 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-IMMUNE-FAILURE-NOISE-SUPPRESS-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-IMMUNE-FAILURE-NOISE-SUPPRESS-PROOF.ts }
+  - { id: GOAL-IMMUNE-FAILURE-NOISE-SUPPRESS-PROOF-REPEAT, module: src/ux-sim/sim-world/supervisors/GOAL-IMMUNE-FAILURE-NOISE-SUPPRESS-PROOF.ts }
+  - { id: GOAL-IMMUNE-FAILURE-NOISE-SUPPRESS-PROOF-MIXED, module: src/ux-sim/sim-world/supervisors/GOAL-IMMUNE-FAILURE-NOISE-SUPPRESS-PROOF.ts }

@@ -24,6 +24,7 @@ import type { SeatCellState } from '../../../kit/elan-organ/sources.js';
 import { brdReadyRefillLever, dspReassignLever, handTabRestartLever, type RefillCell } from '../../../kit/elan-organ/rx-levers-bodies.js';
 import { subRxTick } from '../../../kit/elan-organ/rx-sub-hook.js';
 import { loadOrgans } from '../../../kit/elan-organ/spec.js';
+import { loopMembership, readAgents } from '../../../kit/supervisor-index/owners.js';
 import { cycle, doctorHome, type Episode } from '../../../kit/bottleneck-doctor/cycle.js';
 import { livePorts, loadDoctor } from '../../../kit/bottleneck-doctor/live.js';
 import { decide, draft, MINUTE } from '../../../kit/bottleneck-doctor/index.js';
@@ -53,6 +54,15 @@ function org(): SimWorldScenarioOutcome | null {
     return fail('ORG: the retired doctor resolves to TC', doc.actors.TC);
   if (ups.some(u => u !== 'TC')) return fail('ORG: the supply organs climb to TC', ups);
   if ((doc.actors.OP?.down ?? []).some(a => ['BRD', 'DSP', 'RUN-DOCTOR'].includes(a))) return fail('ORG: OP keeps no supply organ', doc.actors.OP?.down);
+  // the loops themselves live in the TC space, and TC's supply levers keep their hourly limits (from #48420)
+  const members = loopMembership(readAgents(REPO));
+  const spaces = ['brd', 'dsp', 'run-doctor'].map(id => members.find(m => m.id === id)?.space);
+  if (spaces.some(space => space !== 'TC')) return fail('ORG: the supply loops belong to the TC space', spaces);
+  const authority = parseYaml(readFileSync(join(REPO, 'graphs/policies/coordinator-authority.yaml'), 'utf8')).organs.tc.decisions as Record<string, { owner: string; per_hour_max: number }>;
+  const limits = ['brd-ready-refill', 'dsp-reassign'].map(id => [authority[id]?.owner, authority[id]?.per_hour_max]);
+  if (JSON.stringify(limits) !== '[["BRD",2],["DSP",4]]') return fail('ORG: BRD and DSP keep their hourly limits', limits);
+  const causes = loadDoctor().policy.escalation?.op_causes ?? {};
+  if (causes.host_load_per_cpu !== 'budget' || Object.values(causes).some(c => !['crown', 'budget', 'org'].includes(c))) return fail('ORG: OP receives only crown, budget and org causes', causes);
   // a self-breach climbs to TC and ends there — no actor's ladder reaches COS or OP (OP gets crown · budget · org causes only)
   const sb = parseYaml(readFileSync(join(REPO, 'graphs/policies/self-breach-levers.yaml'), 'utf8')) as { actors: Record<string, { escalate?: string[] }> };
   const ladders = Object.entries(sb.actors).filter(([, a]) => JSON.stringify(a.escalate ?? []) !== '["TC"]').map(([id, a]) => `${id}:${(a.escalate ?? []).join('>')}`);

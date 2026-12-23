@@ -15,6 +15,7 @@ const cases = [
   { name: 'split', answer: `This needs to be split: the ledger and the view.\nI used ${token} to check. ${'detail '.repeat(120)}`, cls: 'child-needs-decompose', status: 'verified', says: 'needs to be split' },
   { name: 'dash', answer: 'needs-decompose — the lease contract and the worktree owner are two changes.', cls: 'child-needs-decompose', status: 'verified', says: 'the lease contract' },
   { name: 'prerequisite', answer: '선행 칸 OFFICE-FANOUT-JOB 이 main 에 아직 없습니다. 변경하지 않았습니다.', cls: 'child-needs-decompose', status: 'verified', says: 'OFFICE-FANOUT-JOB' },
+  { name: 'decision', answer: 'The policy names no limit, so I changed nothing.\nCHILD_RESULT CELL-A pr=none needs-decision how long may a held cap live? · owner TC', cls: 'child-needs-decision', status: 'card', says: 'names no limit' },
   // failure words of other classes (in progress · blocked · ENOSPC · tests failed) inside the quoted answer
   { name: 'words', answer: 'Work is in progress. The old test failed and I am blocked by ENOSPC in a log I read.', cls: 'relay-nothing-to-ship', status: 'verified', says: 'in progress' },
 ] as const;

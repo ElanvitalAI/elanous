@@ -21,8 +21,10 @@ import { createTaExecuteHandler } from '../../../graph-runner/ta-execute-handler
 import { taDecideHandler } from '../../../graph-runner/ta-decide-make-handlers.js';
 import { taRememberHandler } from '../../../graph-runner/ta-remember-handler.js';
 import type { m1VerbBodyView } from '../../../graph-runner/verb-body-matrix.js';
-import { shippedVerbCatalog, standaloneVerbUnit } from '../../../graph-runner/verb-catalog.js';
 import { foldWorld } from '../../../resource-ledger/world-registry.js';
+import { createChildHarnessFleetDriver } from '../../../worker/fleet-child-harness.js';
+import { loadWorkerFleetPolicy } from '../../../worker/fleet.js';
+import { currentElanWorkdirFacts, loadElanWorkdirPolicy, resolveElanWorkdirContract } from '../../../worker/workdir-contract.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
 type MatrixView = ReturnType<typeof m1VerbBodyView>;
@@ -66,6 +68,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           let value: unknown;
           if (command.includes('/verbs/watch.ts')) {
             value = await watchUnitOutput(runCtx.input);
+          } else if (command.includes('"dryRun":true')) {
+            value = { outcome: 'done', result: { met: true, key: 'dry-run', detail: 'dry-run' }, evidence: { method: 'trigger-conditions', dryRun: true } };
           } else if (command.includes('/verbs/research.ts')) {
             value = await researchUnitOutput(runCtx.input.ask, async topic => ({
               topic, skill: 'OmniSearch', ok: true,
@@ -104,10 +108,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         },
       };
 
+      let dryRunChild = false;
       async function runUnit(command: readonly string[]) {
         const input = JSON.parse(command[command.indexOf('--input') + 1]!);
         return runGraph(command[command.indexOf('run') + 1]!, {
           input,
+          dryRun: dryRunChild,
           quiet: true,
           routeGraphEvents: false,
           deps: graphDeps,
@@ -200,29 +206,58 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           cli: async () => { throw new Error('Injected hand port must not spawn CLI'); },
         });
 
-        // Inject a dry-run on the watch unit; it must not satisfy watch/child-harness.
-        const { catalog } = shippedVerbCatalog();
-        const watchGraph = standaloneVerbUnit(catalog!, 'watch')!.call.split('@')[0]!;
-        const dryDir = join(root, 'graph-runs', watchGraph);
-        mkdirSync(dryDir, { recursive: true });
-        writeFileSync(join(dryDir, 'dry-watch.json'), JSON.stringify({
-          graphId: watchGraph,
-          runId: 'dry-watch',
-          startedAt: at,
-          dryRun: true,
-          status: 'done',
-          path: [watchGraph, 'done'],
-          executed: 1,
-          nodes: [{ nodeId: watchGraph, ok: true, executed: true, output: JSON.stringify({ result: { ok: true } }) }],
-        }));
+        // Run a real child-harness dry-run on the watch unit; it must not satisfy watch/child-harness.
+        const dryFolder = join(root, 'dry-watch-work');
+        mkdirSync(dryFolder, { recursive: true });
+        const fleetPolicy = loadWorkerFleetPolicy();
+        const dryDriver = createChildHarnessFleetDriver(childHost, { afterDone: null });
+        const dryContract = resolveElanWorkdirContract({
+          ...currentElanWorkdirFacts({ run: 'm1-dry-watch', repo: dryFolder, universe: 'test' }),
+          stateRoot: root, configDir: root,
+        }, loadElanWorkdirPolicy());
+        dryRunChild = true;
+        let dryRunId: string;
+        let dryGraphId: string;
+        try {
+          const dryCapsule = await dryDriver.spawn({
+            goal: 'Handle the synthetic M1 fixture: watch',
+            owner: 'sim',
+            params: {
+              repo: dryFolder,
+              workdir: dryContract,
+              deliverable: 'document',
+              verb: 'watch',
+              context: { workdir: dryFolder, universe: 'test', watch_target: 'file-exists:never' },
+              prior: { ready: true },
+            },
+          }, fleetPolicy.drivers['child-harness']!, () => {});
+          while (!dryDriver.end(dryCapsule.ref)) await new Promise(r => setTimeout(r, 10));
+          await dryDriver.cleanup!(dryCapsule.ref, fleetPolicy.drivers['child-harness']!);
+          const dryHandback = dryDriver.handoff(dryCapsule.ref);
+          if (!dryHandback) return simWorldFailure(`Missing dry-run child handoff: ${JSON.stringify(dryDriver.end(dryCapsule.ref))}`, 'dry-run-missing-handoff');
+          const dryReceipt = JSON.parse(readFileSync(join(dryHandback.artifactsDir, 'verb.watch.json'), 'utf8'));
+          dryRunId = dryReceipt.runId;
+          dryGraphId = dryReceipt.graphId;
+          if (typeof dryRunId !== 'string' || !dryRunId || typeof dryGraphId !== 'string' || !dryGraphId) {
+            return simWorldFailure(`Missing dry-run receipt identity: ${JSON.stringify(dryReceipt)}`, 'dry-run-missing-id');
+          }
+          const dryRecord = readGraphRun(dryGraphId, dryRunId, root);
+          if (!dryRecord.dryRun || dryRecord.status !== 'done') {
+            return simWorldFailure(`Expected completed dry-run record for ${dryRunId}: ${JSON.stringify(dryRecord)}`, 'dry-run-record-mismatch');
+          }
+        } finally {
+          dryRunChild = false;
+        }
 
         const afterHand = await readMatrix();
         const handCells = afterHand.view.cells.filter(c => c.body === 'hand-tab');
         const childCellsBefore = afterHand.view.cells.filter(c => c.body === 'child-harness');
         if (afterHand.exitCode !== 1 || afterHand.view.complete
+          || afterHand.view.rejected !== 1
+          || afterHand.view.cells.some(c => c.lastRunId === dryRunId)
           || handCells.length !== 7 || handCells.some(c => c.runs !== 1 || !c.lastRunId)
           || childCellsBefore.length !== 7 || childCellsBefore.some(c => c.runs !== 0 || c.lastRunId !== null)) {
-          return simWorldFailure(`after hand-tab expected 7/7 hand-tab and 0/7 child-harness: ${JSON.stringify(afterHand)}`, 'hand-phase-mismatch');
+          return simWorldFailure(`after hand-tab expected 7/7 hand-tab, 0/7 child-harness, and rejected dry-run ${dryRunId}: ${JSON.stringify(afterHand)}`, 'hand-phase-mismatch');
         }
 
         // Phase 2: run child-harness to close all 14 combinations of 7 verbs x 2 bodies.
@@ -242,8 +277,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           TWO_BODIES.filter(body => !afterTwoBodies.view.cells.find(c => c.verb === verb && c.body === body && c.runs === 1 && c.lastRunId))
             .map(body => `${verb}/${body}`),
         );
-        if (twoBodyCells.length !== 14 || twoBodyIds.length !== 14 || new Set(twoBodyIds).size !== 14 || missingTwoBody.length !== 0) {
-          return simWorldFailure(`expected 14/14 distinct completed 7x2 cells, missing=${missingTwoBody.join(',')}`, 'matrix-14-incomplete');
+        if (twoBodyCells.length !== 14 || twoBodyIds.length !== 14 || new Set(twoBodyIds).size !== 14
+          || twoBodyIds.includes(dryRunId) || afterTwoBodies.view.rejected !== 1 || missingTwoBody.length !== 0) {
+          return simWorldFailure(`expected 14/14 distinct completed 7x2 cells (excluding dryRunId=${dryRunId}), missing=${missingTwoBody.join(',')}`, 'matrix-14-incomplete');
         }
 
         // Phase 3: also run subagent body so full `graph runs verb-matrix --m1` reaches complete=true (21/21, exit 0).
@@ -258,6 +294,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         const allIds = afterAll.view.cells.map(c => c.lastRunId).filter((id): id is string => Boolean(id));
         if (afterAll.exitCode !== 0 || !afterAll.view.complete || !afterAll.view.distinct
           || afterAll.view.missing.length !== 0 || afterAll.view.cells.length !== 21
+          || allIds.includes(dryRunId) || afterAll.view.rejected !== 1
           || new Set(allIds).size !== 21 || delivered !== 7 || verifiedHandoffs !== 3 || triggerRevived !== 3) {
           return simWorldFailure(`expected full M1 closure (exit=0, 21/21): ${JSON.stringify({ exitCode: afterAll.exitCode, view: afterAll.view, delivered, verifiedHandoffs, triggerRevived })}`, 'full-m1-incomplete');
         }

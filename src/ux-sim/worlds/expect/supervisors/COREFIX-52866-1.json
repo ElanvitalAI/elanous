@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-52866-1": {
+      "expect": "green",
+      "reason": "Max-lifetime idle test-stage spot with hand role and proven image retires even when impl goals wait; young spot stays held.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

@@ -12,9 +12,11 @@
 //   응답 불필요·SDK 가 로그 후 계속). 종전 hang 의 진짜 원인 = approver 부재 시 퍼미션 **자동 취소**로 Read
 //   툴이 반복 거부돼 정체. → **auto-allow approver**(대표 지시)로 해소. 이제 Opus 가 실제 레포 파일을 읽어
 //   호출처/전체 문맥까지 검증(예: "grep 검증 권고" 류 지적을 스스로 확인). 재사용: AcpAgent + session/set_model.
+import { liveBrainDoor, loadBrainDoorPolicy, type BrainDoor } from '../kit/brain-door/index.js';
 import { AcpAgent, type AcpAgentOpts } from '../acp/client.js';
 import { AcpAgentManager } from '../acp/agent-manager.js';
 import { canonicalizeBackendId, getAcpBackend } from '../acp/backend-registry.js';
+import { effectiveCodexAccountName, withCodexAccountOverride } from '../oauth/codex-account-override.js';
 import { debug } from '../debug/log.js';
 import type { ReviewImage } from './pr-reviewer.js';
 import { isReadOnlyReviewTool } from './review-channel.js';
@@ -29,6 +31,8 @@ export interface AcpReviewerOpts {
   cwd: string;
   /** ACP 백엔드 id (기본 claude = Claude Code via claude-code-acp). */
   backend?: string;
+  /** The codex account `backend` was chosen with (`defaultReviewer`). Absent = the door names one. */
+  account?: string;
   /** Per-review ACP spawn specification (subscription executor). */
   backendSpec?: import('../acp/backend-registry.js').AcpBackendSpec;
   /** Subscription child environment after billing credentials are removed. */
@@ -36,6 +40,8 @@ export interface AcpReviewerOpts {
   /** 모델 tier 별칭 (opus|sonnet|haiku 등). 지정 시 session/set_model 로 고정(백엔드 CLI 기본 위임 아님). */
   model?: string;
   // REVIEW-NO-SILENT-GLM-FALLBACK (#38337 · respondedModel was null on claude-acp results).
+  /** The brain door asked for the default reviewer and its codex account. Default: the live door. */
+  door?: Pick<BrainDoor, 'ask'>;
   /** Called once after a completed turn: `acp:<backend>` ⊕ the session's own current model (undefined = not advertised). */
   onResolved?: (provider: string, model: string | undefined) => void;
   /** Prompt deadline in milliseconds. Defaults to 600 seconds for Claude and agy, 300 for other backends. */
@@ -61,23 +67,34 @@ export function defaultAcpReviewTimeoutSec(backend: string): number {
   return canonical === 'claude' || canonical === 'agy' ? TOOL_HEAVY_ACP_REVIEW_TIMEOUT_SEC : ACP_REVIEW_TIMEOUT_SEC;
 }
 
-/**
- * ⛔⭐⭐ 리뷰어 기본 ACP 백엔드 — **`codex`**(2026-08-01 대표 지시 · 전문 =
- * [[INCIDENT-2026-08-01-cross-review-path-first-live-run-and-two-premature-verdicts]] · 원장 `JDG-S9`).
- *
- * **근본**: `claude-code-acp@0.16.2` 가 보내는 툴콜 진행 알림(`session/update` · `kind:"read"` ·
- * `content: []` ⊕ `locations`)이 **`-32602 Invalid params`**(zod 검증 실패)로 거부된다.
- * ⚠️ **파이프라인은 성공한다**(`verdict=pass` · `exit 0` · `ready-to-merge`) — **에러만 조용히 흐른다.**
- * ⇒ 심판이 *"파일이 실재함을 검증했다"* 라고 적었는데 **읽기 알림이 거부된 상태**였고,
- *   그것이 *"알림만 거부(판정 유효)"* 인지 *"툴콜 자체 실패(diff 만으로 판정)"* 인지 **가르지 못했다**
- *   (그 툴콜이 관측에 안 남는다 — `review.done` 요약만).
- *
- * ⭐ **대조군**: **codex 경로는 정상 동작한다**(대표 실측 2026-08-01) ⇒ 결손은 `claude-code-acp` 한정.
- *
- * ⛔⛔ **이것은 회피이지 수리가 아니다.** 이중 게이트가 claude 경로도 쓰므로 **반드시 고쳐야 한다**
- * (`JDG-S9` 열림). ⚠️ `backend: 'claude'` 를 **명시하면 그대로 탄다** — 수리 검증은 그 경로로 한다.
- */
-export const DEFAULT_REVIEW_BACKEND = 'codex';
+/** Who reviews: the ACP backend and, for codex, the account it was chosen with. The two stay together: one question to the door, one answer. */
+export interface Reviewer { backend: string; account?: string }
+
+/** The reviewer nobody named: the brain door's pick for role `review` (brain-door.yaml · uses.yaml review), as an ACP backend. It was a
+ *  constant `codex` (JDG-S9, 08-01: claude-code-acp@0.16.2 lost tool notices), so codex paid for every unnamed review whatever it had
+ *  left. A payer without a review body (the GLM plan · OpenRouter) is never asked. None left → an error with every reason. */
+export function defaultReviewer(canRun: (backend: string) => boolean = () => true, door: Pick<BrainDoor, 'ask'> = liveBrainDoor()): Reviewer {
+  const providers = Object.values(loadBrainDoorPolicy().policy?.providers ?? {});
+  const bodyOf = (usage: string) => providers.find(p => p.usage === usage)?.mission ?? null;
+  const pick = door.ask({ role: 'review', admit: c => { const b = bodyOf(c.provider); return b && canRun(b) ? null : 'no ACP reviewer for this payer'; } });
+  if (!pick.ok) throw new Error(`no review brain: ${pick.refused}`);
+  return { backend: bodyOf(pick.provider)!, ...(pick.account ? { account: pick.account } : {}) };
+}
+
+/** The final judge's default: the same door, only backends of the ACP registry (the judge's agent manager knows no others). */
+export const defaultJudge = (door?: Pick<BrainDoor, 'ask'>): Reviewer => defaultReviewer(b => {
+  try { getAcpBackend(b); return true; } catch { return false; }
+}, door);
+
+/** Run `fn` on the codex account this reviewer was chosen with; when only the backend was named, on the one the door ranks first for
+ *  `review`. An account a person named, or one already chosen for this call, stays; when the door has no codex account left the body's own
+ *  account choice decides (it never takes a refused one). */
+export function withReviewAccount<T>({ backend, account }: Reviewer, fn: () => T, door: Pick<BrainDoor, 'ask'> = liveBrainDoor()): T {
+  if (canonicalizeBackendId(backend) !== canonicalizeBackendId('codex') || effectiveCodexAccountName()) return fn();
+  if (account) return withCodexAccountOverride(account, fn);
+  const pick = door.ask({ role: 'review', admit: c => c.provider === 'codex' ? null : 'the reviewer is codex' });
+  return pick.ok && pick.account ? withCodexAccountOverride(pick.account, fn) : fn();
+}
 
 /** Stable failureReason prefix carried through reviewPullRequest's fail-soft result. */
 export const GROK_ACP_REVIEW_TIMEOUT = 'ACP_REVIEW_TIMEOUT:grok:';
@@ -111,8 +128,7 @@ const AGY_EMPTY_AFTER_DENY = 'Your shell command was refused (read-only review).
  *  - timeout: 초과 시 실패를 확정하고 cancel·stop. 오류/타임아웃은 각인 후 rethrow → reviewPullRequest 가 fail-soft
  *    (reviewed=false)로 흡수, CLI 가 reviewed=false 를 "리뷰 실패"로 표면화(부분결과 오판 pass 방지). */
 export function makeAcpReviewLLM(opts: AcpReviewerOpts): (prompt: string, images?: readonly ReviewImage[]) => Promise<string> {
-  return async (prompt: string, images?: readonly ReviewImage[]): Promise<string> => {
-    const requestedBackend = opts.backend ?? DEFAULT_REVIEW_BACKEND;
+  const review = async (requestedBackend: string, prompt: string, images?: readonly ReviewImage[]): Promise<string> => {
     const injected = Boolean(opts.createAgent);
     // The injected seam deliberately accepts arbitrary test backends. The
     // production path alone resolves aliases and transport through the factory.
@@ -363,6 +379,11 @@ export function makeAcpReviewLLM(opts: AcpReviewerOpts): (prompt: string, images
     debug.log('acp-review', 'done', { backend, chars: text.length, toolCalls: observedToolCalls.size, allowed, denied, respondedModel: respondedModel ?? null });
     try { opts.onResolved?.(`acp:${backend}`, respondedModel); } catch { /* observation seam must not fail a completed review */ }
     return text;
+  };
+  return async (prompt, images) => {
+    const reviewer: Reviewer = opts.backend ? { backend: opts.backend, account: opts.account } : defaultReviewer(undefined, opts.door);
+    const run = () => review(reviewer.backend, prompt, images);
+    return opts.createAgent && !opts.door ? run() : withReviewAccount(reviewer, run, opts.door);
   };
 }
 

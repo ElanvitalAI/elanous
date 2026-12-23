@@ -23,7 +23,7 @@
     },
     "land/LAND-TRAIN-UNMEASURED-SOLO": {
       "expect": "green",
-      "reason": "A solo car whose combined check is unmeasured (no tsc slot) goes back to the queue; it is never the culprit.",
+      "reason": "A solo car whose combined check is unmeasured (no tsc slot) lands after a second host gave no result either; it is never the culprit.",
       "greenSince": "2026-12-04"
     },
     "land/LAND-TRAIN-MAIN-RED": {
@@ -33,7 +33,7 @@
     },
     "land/LAND-TRAIN-UNMEASURED": {
       "expect": "green",
-      "reason": "An unmeasured combined check sends every car back (HOLD · requeue): no culprit, no land.",
+      "reason": "A combined check without a result on two hosts holds no car and blames none.",
       "greenSince": "2026-12-04"
     },
     "land/LAND-TRAIN-MERGE-API-HOLD": {

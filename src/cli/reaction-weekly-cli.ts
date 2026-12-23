@@ -24,8 +24,9 @@ export function registerReactionWeeklyCommand(bench: Command, deps: { write?: (l
         // Reading the benchmark never opens the signing-key backend or writes recipes.
         const all = createRecipeStore(opts.dir, undefined).reactions();
         const timestamp = (row: typeof all[number]) => row.recordedAt ? Date.parse(row.recordedAt) : NaN;
-        const undated = all.filter(row => !Number.isFinite(timestamp(row))).length;
-        const rows = all.filter(row => timestamp(row) >= start && timestamp(row) < end);
+        const dated = (row: typeof all[number]) => Number.isFinite(timestamp(row));
+        const undated = all.filter(row => !dated(row)).length;
+        const rows = all.filter(row => dated(row) && timestamp(row) >= start && timestamp(row) < end);
         const report = { start: new Date(start).toISOString(), endExclusive: new Date(end).toISOString(), undated, rows };
         const write = deps.write ?? console.log;
         write(opts.json ? JSON.stringify(report) : [

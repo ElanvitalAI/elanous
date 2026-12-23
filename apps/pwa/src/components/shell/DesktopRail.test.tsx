@@ -132,3 +132,17 @@ test('Labs and Hidden (web shell preferences) never add rows under the desktop r
   expect(rows()).toEqual(['home', 'chats', 'terminal', 'browser', 'design', 'rooms', 'apps', 'utilities', 'automations', 'settings']);
   expect([...host.querySelectorAll('nav a')].every((a) => a.closest('[data-rail-row]'))).toBe(true);
 });
+
+test('browser handoff shows My turn badge on the Browser rail item and clears when done', async () => {
+  await mount('/home/');
+  expect(row('browser').querySelector('[data-browser-turn-badge]')).toBeNull();
+  await act(async () => {
+    window.dispatchEvent(new CustomEvent('elanous:browser-turn', { detail: { turn: 'Your turn: sign in here, then press Done' } }));
+  });
+  expect(row('browser').getAttribute('data-browser-turn')).toBe('1');
+  expect(row('browser').querySelector('[data-browser-turn-badge]')?.textContent).toBe('My turn');
+  await act(async () => {
+    window.dispatchEvent(new CustomEvent('elanous:browser-turn', { detail: { turn: null } }));
+  });
+  expect(row('browser').querySelector('[data-browser-turn-badge]')).toBeNull();
+});

@@ -1,0 +1,7 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: GOAL-SUBAGENT-TOOLS-PROOF
+    module: src/ux-sim/sim-world/fleet/GOAL-SUBAGENT-TOOLS-PROOF.ts
+  - id: GOAL-SUBAGENT-TOOLS-PROOF-SHELL
+    module: src/ux-sim/sim-world/fleet/GOAL-SUBAGENT-TOOLS-PROOF.ts

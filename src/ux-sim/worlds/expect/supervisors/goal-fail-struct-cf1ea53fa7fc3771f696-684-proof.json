@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FAIL-STRUCT-CF1EA53FA7FC3771F696-684-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Cause removed on main by #50284 (LANDING-WAITS-NOT-REFUSALS, reroot #50839): in-queue is a train-queue wait owned by TRAIN-MANAGER, so the CF1EA53F failure line can no longer be born as an unclassified refusal. Scene drives runAudit and managerLedgerTick over the 12-PR in-queue shape of that day."
+    }
+  }
+}

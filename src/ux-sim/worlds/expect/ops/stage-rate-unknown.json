@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/STAGE-RATE-UNKNOWN": {
+      "expect": "green",
+      "greenSince": "2026-12-22 STAGE-RATE-UNKNOWN",
+      "reason": "Unmeasured or zero-clamped conversion rates set dependent stage targets to null and list them in verdict.unmeasured."
+    }
+  }
+}

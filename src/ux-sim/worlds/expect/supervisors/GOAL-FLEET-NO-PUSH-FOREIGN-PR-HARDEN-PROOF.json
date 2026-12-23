@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FLEET-NO-PUSH-FOREIGN-PR-HARDEN-PROOF": {
+      "expect": "green",
+      "greenSince": "FLEET-NO-PUSH-FOREIGN-PR-HARDEN",
+      "reason": "Foreign PR push guard refuses --no-verify, core.hooksPath override, gh api ref update, and raw ssh push under detached FETCH_HEAD and bumped GIT_CONFIG_COUNT, and nodeHarvest raises any foreign-head move to the PR owner within one tick."
+    }
+  }
+}

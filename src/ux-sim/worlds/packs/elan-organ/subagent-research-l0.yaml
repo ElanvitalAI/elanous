@@ -1,0 +1,11 @@
+schema: 1
+world: elan-organ
+scenarios:
+  - id: GOAL-SUBAGENT-VERB-RESEARCH-L0-PROOF
+    module: src/ux-sim/sim-world/elan-organ/subagent-research-l0.ts
+  - id: SUBAGENT-RESEARCH-L0-WRITE-REFUSED
+    module: src/ux-sim/sim-world/elan-organ/subagent-research-l0.ts
+  - id: SUBAGENT-RESEARCH-L0-QUOTA
+    module: src/ux-sim/sim-world/elan-organ/subagent-research-l0.ts
+  - id: SUBAGENT-RESEARCH-L0-SEARCH-UNAVAILABLE
+    module: src/ux-sim/sim-world/elan-organ/subagent-research-l0.ts

@@ -8,7 +8,9 @@ import { join } from 'node:path';
 import { MsgStore } from '../../../msg/msg-store.js';
 import { chooseWithin, type Candidate } from '../../../kit/bottleneck-doctor/index.js';
 import { loadDoctor } from '../../../kit/bottleneck-doctor/live.js';
-import { capacityGraphStep } from '../../../kit/cos-capacity/supervisor.js';
+import { recordIntake } from '../../../kit/cos-capacity/live.js';
+import { failures } from '../../../kit/failure-inbox/index.js';
+import { capacityGraphStep, runCapacitySupervisor } from '../../../kit/cos-capacity/supervisor.js';
 import { intakeLedgerRow, inspectIntake, loadCosCapacity, type IntakeInput, type IntakeRow } from '../../../kit/cos-capacity/index.js';
 import { loadLiaisonMap } from '../../../kit/liaison/index.js';
 import type { SimWorldScenario } from '../types.js';
@@ -73,6 +75,16 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       return 'judge_queue_median_wait';
     });
 
+    // 12-23: 14 of these cards went to OP in a day. A missed deadline is one repair goal for each owner and kind of incident, told to the owner.
+    const lateRoot = join(root, 'late'); mkdirSync(join(lateRoot, 'msg'), { recursive: true });
+    const late = ['pr-50930-review-must-fix', 'pr-48343-review-must-fix', 'pr-51096-tsc-preflight'].map((key, i) => recordIntake(lateRoot, {
+      id: `incident:${key}`, at: AT + i, source: 'incident', sender: 'PULSE', kind: 'request', incident_key: key, body: `[P1] ${key}` })!);
+    const lateAt = Math.max(...late.map(r => r.due ?? 0)), passes = [1, 2].map(i => runCapacitySupervisor(lateRoot, 'card', lateAt + i).cards);
+    const lateMail = new MsgStore(join(lateRoot, 'msg', 'messages.db')), owner = late[0]!.owner!;
+    let lateSeen: unknown;
+    try { lateSeen = { decisions: late.map(r => r.decision), passes, op: lateMail.list('OP').length, owner: lateMail.list(owner).length, goals: failures(lateRoot).map(f => [f.ref?.split(':').at(-1), f.count]).sort() }; } finally { lateMail.close(); }
+    ctx.recorder.event('op.late-owner', { lateSeen });
+
     const edgeRoot = join(root, 'edges');
     mkdirSync(edgeRoot, { recursive: true });
     const snapshot = () => (existsSync(edgeRoot) ? readdirSync(edgeRoot).sort() : []);
@@ -99,6 +111,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       { ok: JSON.stringify(asked) === JSON.stringify(['brain-high', 'brain-high', 'brain-base']) && chosen.brain === 'ok' && chosen.candidate?.cause_key === 'judge_queue_median_wait' && chosen.asks === 3, reason: 'two brain-high refusals did not fall through to the next grade' },
       { ok: refusals.every(row => 'refused' in row && oneLine(row.refused) && row.refused.startsWith('refused: ')) && JSON.stringify(after) === JSON.stringify(before), reason: 'out-of-contract input was not refused in one line with zero state change' },
     ];
+    checks.push({ ok: JSON.stringify(lateSeen) === JSON.stringify({ decisions: ['direct', 'direct', 'direct'], passes: [3, 0], op: 0, owner: 3, goals: [['pr-review-must-fix', 2], ['pr-tsc-preflight', 1]] }), reason: `a missed deadline did not become one repair goal: ${JSON.stringify(lateSeen)}` });
     const failed = checks.find(check => !check.ok);
     return failed ? { ok: false, diff: failed.reason, reason: failed.reason } : { ok: true };
   },

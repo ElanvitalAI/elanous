@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { withOpsValuesText } from '../kit/ops-values/reader.js';
 import { parse } from 'yaml';
@@ -15,18 +15,20 @@ import { raise, readIncidents, resolve, type IncidentIo } from '../kit/incident/
 import { liveIncidentIo, msgStoreMail } from '../kit/incident/live.js';
 import { readPolicyFile, resolveFacts } from '../kit/resource-facts/facts.js';
 import type { HostFact } from '../kit/resource-facts/types.js';
-import { hostRowOf, writeHost, type ReconcileReport } from '../resource-ledger/host-registry.js';
+import { healthReasonOf, hostRowOf, writeHost, type ReconcileReport } from '../resource-ledger/host-registry.js';
 import { readResourceLedger, recordWorldEventsWith, resourceLedgerPath } from '../resource-ledger/resource-ledger.js';
+import { readWorldView } from '../resource-ledger/room-view.js';
 import { foldWorld } from '../resource-ledger/world-registry.js';
 import type { WorldActor } from '../resource-ledger/world-types.js';
 import { seatOfFolder } from '../seat/seat-identity.js';
 import { acquireLockAsync } from '../storage/file-lock.js';
+import { OVER_BUDGET, stepBudget, type StepBudget } from '../loops/step-budget.js';
 
 import { busyHosts, hygiene, type Bodies } from './heal-body.js';
 
 import { repairSanity, type RepairPorts } from './heal-sanity.js';
 
-type Policy = { idle_min: number; watch_min: number; pinned_hours: number; pinned_cpu: number; interval_min: number; disk_passes: number; pane_timeout_ms: number; max_age_min: number; roles: Record<string, string[]> };
+type Policy = { idle_min: number; watch_min: number; pinned_hours: number; pinned_cpu: number; interval_min: number; disk_passes: number; pane_timeout_ms: number; budget_ms: number; mirror_seed_timeout_ms: number; max_age_min: number; roles: Record<string, string[]> };
 function policy(): Policy {
   const p: Policy = parse(withOpsValuesText('guardian-host-sanity.yaml', readFileSync(join(import.meta.dir, '../../graphs/policies/guardian-host-sanity.yaml'), 'utf8')));
   const clamp = (v: number, min: number, max: number) => {
@@ -36,7 +38,8 @@ function policy(): Policy {
   return { ...p, idle_min: clamp(p.idle_min, 1, 1440), watch_min: clamp(p.watch_min, 1, 1440),
     pinned_hours: clamp(p.pinned_hours, 1, 168), pinned_cpu: clamp(p.pinned_cpu, 90, 100),
     roles: loadReadinessPolicy().roleChecks ?? {}, interval_min: clamp(p.interval_min, 1, 1440), disk_passes: clamp(p.disk_passes, 2, 100),
-    pane_timeout_ms: clamp(p.pane_timeout_ms, 100, 60000), max_age_min: clamp(p.max_age_min, 1, 1440) };
+    pane_timeout_ms: clamp(p.pane_timeout_ms, 100, 60000), budget_ms: clamp(p.budget_ms, 1000, 400000),
+    mirror_seed_timeout_ms: clamp(p.mirror_seed_timeout_ms, 1000, 900000), max_age_min: clamp(p.max_age_min, 1, 1440) };
 }
 
 type Pane = { pid?: number; host: string; address: string; state: string; cwd?: string; title?: string; reach?: string };
@@ -46,6 +49,7 @@ export type Sources = {
   federation?: { hosts: string[]; seats: Record<string, string>; path: string };
   els?: { hosts: string[]; path: string }; panes?: Pane[];
   census?: ReconcileReport; readiness?: SweepReport; disks: Map<string, Disk[]>;
+  stale?: ReadonlySet<string>; // hosts whose readiness row is too old to say anything
 };
 type Kind = 'ghost-vm-actor' | 'shadow-actor' | 'declared-not-registered' | 'registered-not-declared'
   | 'retired-still-running' | 'untagged-provider' | 'readiness-gap' | 'disk-gc-stuck' | 'seat-ambiguous' | 'census-unavailable';
@@ -111,7 +115,7 @@ export function hostLedgerSanity(s: Omit<Sources, 'policy'> & {
       : [...h.roles, ...tags.filter(t => t.startsWith('role:')).map(t => t.slice(5))]);
     const required = new Set([...roles].flatMap(role => s.policy.roles[role] ?? []));
     if ([...roles].some(role => mirrorRoles.has(role))) required.add('gate_mirror');
-    const row = readinessCurrent(h);
+    const row = s.stale?.has(host) ? undefined : readinessCurrent(h);
     const gaps = row?.passed ? [...required].filter(id => !row.passed!.includes(id)) : [];
     if (row?.verdict === 'not-ready') out.push({ kind: 'readiness-gap', host, detail: row.failed.join(', '), action: degrade });
     else if (gaps.length)
@@ -144,7 +148,13 @@ type Options = {
   apply?: boolean; scheduled?: boolean; now?: Date; root?: string; ledger?: string; io?: IncidentIo;
   federation?: () => Sources['federation']; panes?: () => Pane[];
   retire?: (host: string, provider: string, instance: string) => Promise<void>;
+  budgetMs?: number; body?: typeof hygiene;
+  /** opens the one repair goal of an item that failed twice in a row · returns its cell id */
+  goal?: (item: string, why: string, now: Date) => string | Promise<string>;
 };
+
+/** One item that could not be worked: what, why, how many runs in a row, and its repair goal. */
+type FailedItem = { why: string; runs: number; cell?: string };
 
 async function retireSpot(host: string, provider: string, instance: string) {
   const spot = await import('../res-graphs/spot-workers.js');
@@ -157,11 +167,23 @@ async function retireSpot(host: string, provider: string, instance: string) {
   if (result.outcome !== 'ok' || !Array.isArray(result.done) || !result.done.includes(host)) throw Error('Retirement unconfirmed');
 }
 
+/** One slow answer costs its own result only: past the budget it is «unknown» and the report is still written. */
+export async function within<T>(work: Promise<T>, budget: StepBudget, name: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  work.catch(() => { /* a late failure belongs to an answer nobody waits for */ });
+  try {
+    return await Promise.race([work, new Promise<never>((_, no) => { timer = setTimeout(() => no(Error(`${name}(${OVER_BUDGET})`)), budget.timeout(2 ** 31 - 1)); })]);
+  } finally { clearTimeout(timer); }
+}
+
+const BLOCKED = 'heal:sanity-blocked';
 export async function sanityTick(o: Options = {}) {
   let now = o.now ?? new Date();
   const root = o.root ?? effectiveInstanceRoot(), ledger = o.ledger ?? resourceLedgerPath();
   const p = policy(), dir = join(root, 'host-registry'), file = join(dir, 'sanity.json');
   const unknown: string[] = [], errors: string[] = [];
+  const total = o.budgetMs ?? p.budget_ms, budget = stepBudget(total);
+  const share = total / 4; // the lock, then all retirements together: what follows them keeps at least half of the run
   const read = <T>(name: string, fn: () => T) => {
     try { return fn(); } catch (e) { unknown.push(name + ': ' + String(e)); return undefined; }
   };
@@ -173,17 +195,30 @@ export async function sanityTick(o: Options = {}) {
     return r;
   });
   if (o.apply) mkdirSync(dir, { recursive: true });
-  const lock = o.apply ? await acquireLockAsync(file + '.lock', { breakDeadHolder: true }) : undefined;
+  let lock: Awaited<ReturnType<typeof acquireLockAsync>> | undefined;
+  if (o.apply) {
+    const taking = acquireLockAsync(file + '.lock', { breakDeadHolder: true });
+    try { lock = await within(taking, budget.slice(share), 'sanity-lock'); }
+    catch (e) {
+      taking.then(late => late.release(), () => {});
+      // The run that holds it writes the report. If none came for watch_min, that run is stuck or gone, and somebody has to know.
+      const holder = read('sanity-lock holder', () => readFileSync(file + '.lock', 'utf8').trim()) ?? 'unknown';
+      const lastAt = read('last report', () => Date.parse(JSON.parse(readFileSync(file, 'utf8')).at));
+      appendFileSync(join(dir, 'heal.jsonl'), JSON.stringify({ at: now, by: 'HEAL', kind: 'sanity-lock', host: '*', detail: holder, action: 'skipped' }) + '\n');
+      const io = o.io ?? liveIncidentIo(root, msgStoreMail('GUARDIAN'));
+      if (!(lastAt && +now - lastAt < p.watch_min * 60000) && (!io || raise(io, { key: BLOCKED, by: 'WATCH', owner: 'HEAL', severity: 'P1',
+        detail: `No host sanity report since ${lastAt ? new Date(lastAt).toISOString() : 'ever'}; the lock is held by ${holder}` }, now).outcome === 'refused')) errors.push(BLOCKED + ': incident refused');
+      return { outcome: errors.length ? 'fail' : 'ok', skipped: true, findings: [], unknown: [String(e), ...unknown], errors };
+    }
+  }
   try {
-    let last: { since?: Record<string, number>; bodies?: Bodies; at?: string; retired?: string[] } = {};
+    let last: { since?: Record<string, number>; bodies?: Bodies; at?: string; retired?: string[]; failedItems?: Record<string, FailedItem> } = {};
     if (o.apply) try { last = JSON.parse(readFileSync(file, 'utf8')); }
     catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
     if (o.scheduled && last.at && now.getTime() - Date.parse(last.at) < p.interval_min * 60000)
       return { outcome: 'ok', skipped: true, findings: [], unknown, errors };
-    if (o.scheduled && o.apply && !o.ledger) try {
-      const { scheduledSweep } = await import('../../graphs/loop-agents/guardian/nodes/host-readiness.js');
-      if ((await scheduledSweep(root, p.interval_min * 60000)).outcome !== 'ok') errors.push('Readiness sweep failed');
-    } catch (e) { errors.push('Readiness: ' + String(e)); }
+    // HEAL-SANITY-BOUNDED (12-23): the readiness graph measures every host each 5 minutes. Running that whole sweep here again waited for
+    // its lock and passed this node's 420 s, so nothing below ever ran. Its rows are read below; an old report is «unknown».
     now = o.now ?? new Date();
     const federation = read('federation', o.federation ?? (() => {
       const { config, path } = readDeclaration();
@@ -229,11 +264,18 @@ export async function sanityTick(o: Options = {}) {
     const census = report<ReconcileReport>('host-registry/reconcile', r =>
       [r.measured, r.unavailable, r.drift, r.matches ?? []].every(Array.isArray)
       && (r.matches ?? []).every(m => typeof m.state === 'string'));
-    const sources = { ...world, policy: p, disks, federation, els, panes, census };
+    const stale = new Set((world?.registry ?? []).flatMap(h => {
+      const row = h.state === 'active' ? readinessCurrent(h) : undefined;
+      return row && !(+now - Date.parse(row.at) <= p.max_age_min * 60000) ? [h.host] : [];
+    }));
+    for (const host of stale) unknown.push('readiness ' + host + ': Stale report');
+    const sources = { ...world, policy: p, disks, federation, els, panes, census, stale };
     const findings = hostLedgerSanity(sources);
     const result = { at: now.toISOString(), findings, unknown, errors };
     if (!o.apply) return { outcome: 'ok', ...result };
     const by = 'GUARDIAN', done = new Set(last.retired);
+    // HEAL-ONE-SERVER-ONE-FAILURE (12-23): one spot whose identity did not match failed the whole run, while every other server had been
+    // worked. Each error is one named item (`<item>: <why>`); the rest is worked to the end and the run is done.
     const io = o.io ?? liveIncidentIo(root, msgStoreMail(by));
     const open = new Set(io && readIncidents(io).filter(i => i.state !== 'resolved').map(i => i.key));
     const rx = loadElanLedgerPolicy();
@@ -241,7 +283,7 @@ export async function sanityTick(o: Options = {}) {
       const group = findings.filter(f => f.kind === kind), key = 'host-sanity:' + kind;
       const detail = group.map(f => f.host + ' ' + f.detail).join(', ');
       if (!open.has(key) && (!io || raise(io, { key, owner: by, by, severity: 'P1', detail: kind + ' ' + detail }, now).outcome === 'refused'))
-        errors.push(key + ' incident refused');
+        errors.push(key + ': incident refused');
       appendRxOnce(rxPath(root, 'guardian', {}, rx), group.flatMap(f => f.command ? [rxRow({
         id: key + ':' + f.host + ':' + f.detail, elan: by, actor: 'OP', kpi: kind, symptom: f.host + ' ' + f.detail,
         door: f.command, verify: kind + ' == 0', due: new Date(now.getTime() + rx.rx.handoffDueMin * 60000).toISOString(),
@@ -258,19 +300,21 @@ export async function sanityTick(o: Options = {}) {
     });
     const degraded = new Set<string>();
     const updated = new Map<string, readonly string[]>();
-    for (const { host, kind, action, detail, instance } of findings) try {
+    const retiring = budget.slice(share);
+    for (const finding of findings) { const { host, kind, action, detail, instance } = finding; try {
       if (!action || action === 'off' || (action === 'degrade' && degraded.has(host))) continue;
       const current = hostRowOf(world?.actors ?? [], host);
       if (!current?.registered) throw Error('Missing registry actor');
       if (action === 'retire' && instance) {
         const key = [host, detail, instance, census?.at].join('/');
         if (!done.has(key) && retired(current.state)) {
-          const actors = foldWorld(readResourceLedger(ledger), now).actors;
+          const actors = readWorldView(ledger, now).actors;
           const live = registryFacts(actors).retiredHosts?.find(h => h.host === host);
           if (!live?.tags?.includes('billing:spot') || !retired(hostRowOf(actors, host)?.state)
             || live.tags.some(t => t === 'billing:ondemand' || t === 'billing:owned' || (t.startsWith('cloud:') && t !== 'cloud:' + detail)))
             throw Error('Retirement requires a matching spot registry row');
-          await (o.retire ?? retireSpot)(host, detail, instance);
+          if (retiring.left() <= 0) throw Error(`retire(${OVER_BUDGET})`);
+          await within((o.retire ?? retireSpot)(host, detail, instance), retiring, 'retire');
           done.add(key);
         }
       } else if (current.state === 'active') {
@@ -284,13 +328,26 @@ export async function sanityTick(o: Options = {}) {
         if (plan.result === 'applied' && plan.after) updated.set(host, plan.after.tags);
         if (action === 'degrade') degraded.add(host);
       }
-    } catch (e) { errors.push(host + ': ' + String(e)); }
+    } catch (e) { errors.push(host + ': ' + String(e)); } }
+    // SERVER-CLOSE-REOPEN-DOOR: this step closes a server on one «not ready» and nothing opened it again: on 12-23 four servers stayed closed
+    // after a ready check and missed an install, and on that morning people opened seven by hand. What this step closed for that reason, it
+    // opens on a ready check measured after the closing. A server somebody else closed is not touched.
+    const reopened: string[] = [], gap = new Set(findings.filter(f => f.kind === 'readiness-gap' || f.kind === 'disk-gc-stuck').map(f => f.host));
+    const back = (world?.registry ?? []).filter(h => !h.hq && h.state === 'active' && h.registryHealth === 'degraded' && !stale.has(h.host) && !gap.has(h.host) && readinessCurrent(h)?.verdict === 'ready');
+    let events: ReturnType<typeof readResourceLedger> | undefined;
+    for (const h of back) try {
+      events ??= readResourceLedger(ledger);
+      if (!healthReasonOf(events, h.host)?.startsWith('readiness-gap ')) continue;
+      const plan = writeHost({ op: 'set', host: h.host, by, health: 'ready', reason: `readiness ready at ${readinessCurrent(h)!.at}, measured after the closing` },
+          { ledgerPath: ledger, now, guard: row => row?.state === 'active' && row.health === 'degraded' && row.registryHealthRevision === h.registryHealthRevision });
+      if (plan.result === 'applied') reopened.push(h.host);
+    } catch (e) { errors.push(h.host + ': reopen: ' + String(e)); }
     const since: Record<string, number> = {};
     // An unreadable input is not evidence that its previous findings closed.
     for (const [key, start] of Object.entries(last.since ?? {})) {
       const kind = key.split('/')[0]!;
       if (!world || kind === 'seat-ambiguous' && !panes || kind.includes('declared') && (!els || !federation)
-        || kind === 'census-unavailable' && !census) since[key] = start;
+        || kind === 'census-unavailable' && !census || kind === 'readiness-gap' && stale.has(key.split('/')[1]!)) since[key] = start;
     }
     const overdue: string[] = [];
     for (const f of findings) {
@@ -299,33 +356,47 @@ export async function sanityTick(o: Options = {}) {
       since[key] = last.since?.[key] ?? +now;
     }
     for (const [key, start] of Object.entries(since)) if (+now - start >= p.watch_min * 60000) overdue.push(key);
+    if (io && open.has(BLOCKED)) resolve(io, BLOCKED, { by: 'WATCH', why: 'A run took the lock and reports' }, now);
     if (io) {
       const key = 'heal:sanity-overdue';
       if (overdue.length) {
-        if (raise(io, { key, by: 'WATCH', owner: 'HEAL', severity: 'P1', detail: overdue.join(', ') }, now).outcome === 'refused')
-          errors.push('WATCH incident refused');
+        const told = raise(io, { key, by: 'WATCH', owner: 'HEAL', severity: 'P1', detail: overdue.join(', ') }, now);
+        if (told.outcome === 'refused') errors.push(`${key}: incident refused: ${told.error}`);
       } else if (!unknown.length && open.has(key)) resolve(io, key, { by: 'WATCH', why: 'No overdue findings' }, now);
     }
-    if (findings.length && (!o.ledger || o.repair?.census && o.repair.seats && o.repair.close))
-      await repairSanity(sources, findings, root, ledger, now, o.repair ?? {}, errors);
-    else if (o.ledger && o.repair?.mirror)
-      await repairSanity(sources, findings.filter(f => f.kind === 'readiness-gap'), root, ledger, now, o.repair, errors);
+    // The hosts are asked while the repairs run, so neither waits for the other.
     const bodies: Bodies = {};
-    if (!o.ledger && o.scheduled && world) {
-      const workers = world.registry.filter(h => !h.hq && h.state === 'active' && h.health !== 'unhealthy');
-      const queue = workers.slice();
-      await Promise.all(Array.from({ length: Math.min(queue.length, loadReadinessPolicy().sweep.concurrency) }, async () => {
+    const asked = (async () => {
+      if (!(o.body || !o.ledger) || !o.scheduled || !world) return;
+      const queue = world.registry.filter(h => !h.hq && h.state === 'active' && h.health !== 'unhealthy');
+      const lanes = loadReadinessPolicy().sweep.concurrency;
+      const each = budget.left() / Math.ceil(queue.length / lanes); // silent hosts in every lane still leave the others their turn
+      await Promise.all(Array.from({ length: Math.min(queue.length, lanes) }, async () => {
         while (queue.length) {
           const { host } = queue.shift()!;
-          try { bodies[host] = await hygiene(host, root, +now, p, last.bodies?.[host], () => busyHosts(root).has(host),
-            undefined, undefined, (panes ?? []).flatMap(p => p.host === host && p.state === 'idle' && p.pid ? [p.pid] : [])); }
+          if (budget.skip(host, unknown)) continue;
+          try { bodies[host] = await within((o.body ?? hygiene)(host, root, +now, p, last.bodies?.[host], () => busyHosts(root).has(host),
+            undefined, undefined, (panes ?? []).flatMap(p => p.host === host && p.state === 'idle' && p.pid ? [p.pid] : [])), budget.slice(each), host); }
           catch (e) { unknown.push(host + ': ' + String(e)); }
         }
       }));
-    }
+    })();
+    if (findings.length && (!o.ledger || o.repair?.census && o.repair.seats && o.repair.close))
+      await repairSanity(sources, findings, root, ledger, now, { io, ...o.repair }, errors, budget, total);
+    else if (o.ledger && o.repair?.mirror)
+      await repairSanity(sources, findings.filter(f => f.kind === 'readiness-gap'), root, ledger, now, { io, ...o.repair }, errors, budget, total);
+    await asked;
     const capabilityTagDrift = o.ledger ? undefined : report<SweepReport>('host-readiness', r =>
       Number.isInteger(r.capabilityTagDrift) && r.measured > 0)?.capabilityTagDrift ?? null;
-    const saved = { ...result, capabilityTagDrift, since, sanityOpen: Object.keys(since).length, overdue, bodies: o.scheduled ? bodies : last.bodies, outcome: errors.length ? 'fail' : 'ok', retired: [...done].filter(k => !census || k.endsWith('/' + census.at)) };
+    // Twice in a row = the next run will not cure it either: one repair goal for that item, and the run is still done.
+    const failedItems: Record<string, FailedItem> = {}, goal = o.goal ?? (o.ledger ? undefined : async (item: string, why: string, at: Date) => (await import('../kit/director-catch/surgery-live.js')).liveRepairGoal(root, 'GUARDIAN')(`host check of ${item}`, why, at));
+    for (const line of errors) {
+      const cut = line.indexOf(': '), item = cut > 0 ? line.slice(0, cut) : line, before = last.failedItems?.[item];
+      failedItems[item] ??= { why: line.slice(cut > 0 ? cut + 2 : 0), runs: (before?.runs ?? 0) + 1, ...(before?.cell ? { cell: before.cell } : {}) };
+    }
+    if (goal) for (const [item, f] of Object.entries(failedItems)) if (f.runs > 1 && !f.cell)
+      try { f.cell = await goal(item, f.why, now); } catch (e) { unknown.push(`repair goal of ${item}: ${String(e)}`); } // no cell on the item: the next run asks again
+    const saved = { ...result, capabilityTagDrift, since, sanityOpen: Object.keys(since).length, overdue, bodies: o.scheduled ? bodies : last.bodies, failedItems, reopened, outcome: 'ok', retired: [...done].filter(k => !census || k.endsWith('/' + census.at)) };
     writeFileSync(file + '.tmp', JSON.stringify(saved));
     renameSync(file + '.tmp', file);
     return saved;
@@ -334,5 +405,6 @@ export async function sanityTick(o: Options = {}) {
 
 if (import.meta.main) {
   const r = await sanityTick({ apply: true, scheduled: true });
-  console.log(JSON.stringify({ outcome: r.outcome, findings: r.findings.length, unknown: r.unknown, errors: r.errors }));
+  console.log(JSON.stringify({ outcome: r.outcome, ...(r.errors.length ? { why: r.errors.join(' · ').slice(0, 300) } : {}), findings: r.findings.length, unknown: r.unknown, errors: r.errors }));
+  process.exit(); // the report is written · an answer past the budget no longer holds the node
 }

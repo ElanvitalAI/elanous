@@ -8,10 +8,10 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  archiveBranchName, isInside, isReleasableHand, namesCell, loadHandReleasePolicy, parseHandReleasePolicy, readbackAfterRelease, releaseHand, releaseHeldBoards,
+  archiveBranchName, isInside, isReleasableHand, namesCell, loadHandReleasePolicy, parseHandReleasePolicy, readbackAfterRelease, releaseHand, releaseHeldBoards, releaseWorkingVersion, clearWriterWithLease, WORKING_BOARD_UNKNOWN,
   type HandClaim, type HandMail, type HandReleaseDeps, type HandReleaseReport,
 } from './index.js';
-import { archiveWorktree, findWorktrees, inTestUniverse, liveHandReleaseDeps, processesUnder, releaseHandLive, removeLinkedWorktree, runWorkReleaseCli, stopPid } from './live.js';
+import { archiveWorktree, findWorktrees, inTestUniverse, liveHandReleaseDeps, releaseBoardWiring, processesUnder, releaseHandLive, removeLinkedWorktree, runWorkReleaseCli, stopPid } from './live.js';
 import { firstTurnIn } from '../../loops/op-pulse-live.js';
 
 const ENV = { ...process.env, GIT_AUTHOR_NAME: 'sim', GIT_AUTHOR_EMAIL: 'sim@example.invalid', GIT_COMMITTER_NAME: 'sim', GIT_COMMITTER_EMAIL: 'sim@example.invalid' };
@@ -328,8 +328,9 @@ describe("HAND-RELEASE-BLOCK-RESUME ②", () => {
 });
 
 describe('a hand still holding another cell', () => {
-  test('keeps the other cell\'s trees and their processes', () => {
+  test('keeps the other cell\'s trees, processes, and session', () => {
     const p = parseHandReleasePolicy(POLICY_TEXT);
+    let resetRequests = 0;
     const removed: string[] = []; const asked: string[][] = [];
     const report = releaseHand({ seat: 'ZZ-H-07', cell: 'CELL-A', event: 'released' }, p, {
       now: () => new Date('2026-11-29T03:10:00Z'), claim: () => null, heldCells: () => ['CELL-C'], clearWriter: () => 'missing', returnOwner: () => 'missing', coordinatorOf: () => 'CO-A',
@@ -340,13 +341,14 @@ describe('a hand still holding another cell', () => {
       ],
       archive: () => 'x', removeWorktree: (w) => { removed.push(w.path); },
       processesUnder: (r) => { asked.push([...r]); return [{ pid: 4242, cwd: '/sim/seats/ZZ-H-07/wt-c/src' }]; }, stop: () => true,
-      unreadMail: () => [], forwardMail: () => 0, runtimeOf: () => 'eln', requestReset: () => true, listDir: () => [], record: () => undefined,
+      unreadMail: () => [], forwardMail: () => 0, runtimeOf: () => 'eln', requestReset: () => { resetRequests++; return true; }, listDir: () => [], record: () => undefined,
     });
     expect(report.othersHeld).toEqual(['CELL-C']);
     expect(removed).toEqual(['/sim/seats/ZZ-H-07/wt-a']);
     expect(asked).toEqual([['/sim/seats/ZZ-H-07/wt-a']]);
     expect(report.stopped).toEqual([]);
-    expect(report.reset).toEqual({ how: '/new', requested: true });
+    expect(report.reset).toBeUndefined();
+    expect(resetRequests).toBe(0);
   });
 });
 
@@ -396,4 +398,99 @@ describe('⑦ first-turn readback after the return (reuses the #40819 readback)'
   test('an unreadable ledger never quarantines', () => {
     expect(readbackAfterRelease({ seat: 'ZZ-H-07', releasedAt: '2026-11-29T03:10:00Z', now: new Date('2026-11-29T04:00:00Z'), readbackMin: 10 }, () => undefined)).toBe('unknown');
   });
+});
+
+describe("LAND-REPAIR-43630 working board and writer lease", () => {
+  const POLICY = parseHandReleasePolicy(POLICY_TEXT);
+  type Item = { id: string; status: string; owner?: string; writer?: { seat: string } };
+  // two boards: the ritual is called for 0.4.2 (CELL-A) while the hand also holds CELL-B on the working board 0.4.4
+  const boardsOf = (): Map<string, Item[]> => new Map([
+    ['0.4.2', [{ id: 'CELL-A', status: 'yellow', owner: 'CO-A', writer: { seat: 'ZZ-H-07' } }]],
+    ['0.4.4', [{ id: 'CELL-B', status: 'yellow', owner: 'CO-B', writer: { seat: 'ZZ-H-07' } }]],
+  ]);
+  const ritual = (working: () => string) => {
+    const store = boardsOf(); const resets: string[] = [];
+    // the live ritual's own wiring (liveHandReleaseDeps uses releaseBoardWiring as is) over two synthetic boards
+    const { boards, heldCells } = releaseBoardWiring({ calledFor: '0.4.2', liveWorking: working, scheduled: () => [], isBoard: () => true,
+      canon: (x) => x.trim().toUpperCase(), items: (v) => store.get(v) ?? [] });
+    const deps = {
+      now: () => new Date('2026-12-18T14:00:00Z'),
+      claim: (c: string) => { for (const v of boards) { const i = store.get(v)?.find((x) => x.id === c); if (i) return { cell: c, status: i.status, owner: i.owner ?? null, writer: i.writer?.seat ?? null }; } return null; },
+      heldCells,
+      clearWriter: () => 'swapped' as const,
+      returnOwner: () => 'swapped' as const,
+      coordinatorOf: () => 'CO-A',
+      seatDir: () => { throw new Error('no seat dir in this scene'); },
+      worktrees: () => [], archive: () => { throw new Error('no archive'); }, removeWorktree: () => undefined,
+      processesUnder: () => [], stop: () => true, unreadMail: () => [], forwardMail: () => 0,
+      runtimeOf: () => 'codex', requestReset: (s: string, how: string) => { resets.push(`${s} ${how}`); return true; },
+      listDir: () => [], record: () => undefined,
+    } as unknown as HandReleaseDeps;
+    return { report: releaseHand({ seat: 'ZZ-H-07', cell: 'CELL-A', event: 'released' }, POLICY, deps), resets, boards };
+  };
+
+  test("a call for 0.4.2 reads the working 0.4.4 board: CELL-B protects the session, no reset", () => {
+    const { report, resets, boards } = ritual(() => '0.4.4');
+    expect(boards).toEqual(['0.4.2', '0.4.4']);
+    expect(report.othersHeld).toEqual(['CELL-B']);
+    expect(report.reset).toBeUndefined();
+    expect(resets).toEqual([]);
+  });
+
+  test("an unreadable working version fails closed: other WIP unknown, no reset (never the called-for board in disguise)", () => {
+    const { report, resets, boards } = ritual(() => { throw new Error('board down'); });
+    expect(boards).toEqual(['0.4.2']);
+    expect(report.othersHeld).toEqual([WORKING_BOARD_UNKNOWN]);
+    expect(report.reset).toBeUndefined();
+    expect(resets).toEqual([]);
+    expect(releaseWorkingVersion(() => '  ')).toBeUndefined();
+  });
+
+  test("CAS first: a lost or throwing CAS leaves the lease open", () => {
+    let leaseOpen = true;
+    const close = (): void => { leaseOpen = false; };
+    const claim = { cell: 'C', status: 'yellow', owner: 'TC', writer: 'ZZ-H-07' };
+    expect(clearWriterWithLease(claim, close, () => 'lost', () => undefined)).toBe('lost');
+    expect(leaseOpen).toBe(true);
+    expect(() => clearWriterWithLease(claim, close, () => { throw new Error('CAS EIO'); }, () => undefined)).toThrow('CAS EIO');
+    expect(leaseOpen).toBe(true);
+  });
+
+  test("a lease close failure after the CAS restores the writer, and the retry converges", () => {
+    let writer: string | null = 'ZZ-H-07'; let leaseOpen = true; let failLease = true;
+    const claim = () => ({ cell: 'C', status: 'yellow', owner: 'TC', writer });
+    const close = (): void => { if (failLease) throw new Error('ledger EIO'); leaseOpen = false; };
+    const cas = (): 'swapped' => { writer = null; return 'swapped'; };
+    const restore = (w: string): void => { writer = w; };
+    expect(() => clearWriterWithLease(claim(), close, cas, restore)).toThrow('writer restored for retry');
+    expect(writer).toBe('ZZ-H-07');
+    expect(leaseOpen).toBe(true);
+    failLease = false;
+    expect(clearWriterWithLease(claim(), close, cas, restore)).toBe('swapped');
+    expect(writer).toBeNull();
+    expect(leaseOpen).toBe(false);
+  });
+
+  test("failed restoration reports both errors without retrying an ambiguous close", () => {
+    let calls = 0;
+    const claim = { cell: 'C', status: 'yellow', owner: 'TC', writer: 'ZZ-H-07' };
+    expect(() => clearWriterWithLease(claim, () => { calls++; throw new Error('ledger EIO'); },
+      () => 'swapped', () => { throw new Error('restore lost'); })).toThrow(
+      'lease close failed (ledger EIO), writer restore failed (restore lost); reconciliation required',
+    );
+    expect(calls).toBe(1);
+  });
+
+});
+
+test('ambiguous restore failure never closes a restored writer lease', () => {
+  let writer: string | null = 'ZZ-H-07';
+  let open = true; let calls = 0;
+  expect(() => clearWriterWithLease(
+    { cell: 'C', status: 'yellow', owner: 'TC', writer },
+    () => { if (++calls === 1) throw new Error('close EIO'); open = false; },
+    () => { writer = null; return 'swapped'; },
+    () => { writer = 'ZZ-H-07'; throw new Error('restore acknowledgement lost'); },
+  )).toThrow();
+  expect([writer, open, calls]).toEqual(['ZZ-H-07', true, 1]);
 });

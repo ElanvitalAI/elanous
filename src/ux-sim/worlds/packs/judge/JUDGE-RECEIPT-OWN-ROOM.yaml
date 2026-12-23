@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: JUDGE-RECEIPT-OWN-ROOM
+    module: src/ux-sim/sim-world/judge/JUDGE-RECEIPT-OWN-ROOM.ts

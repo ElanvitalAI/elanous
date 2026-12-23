@@ -1,6 +1,7 @@
 // READY-GH-OR-HARVEST (12-22): new spots and half of the fixed workers come up without a GitHub login. The mission bundle refused them, and
 // a mission that did start there tried to push and stranded its commit. A login or the measured HQ harvest path opens the pad, and without
 // a login HQ publishes. Driven through the real nodePlace and nodeHarvest.
+import { nodeShipRound } from '../../../kit/fleet-conductor/ship-round.js';
 import { join } from 'node:path';
 import { missionPad } from '../../../kit/fleet-conductor/mission-pad.js';
 import { nodeExecution, nodeHarvest, nodePlace, readLedger } from '../../../kit/fleet-conductor/graph-nodes.js';
@@ -11,7 +12,7 @@ import type { SimWorldScenario } from '../types.js';
 
 const CASES = { login: ['gh_auth'], harvest: ['hq_harvest'], neither: [] } as const;
 
-export function harvestScene(root: string, name: keyof typeof CASES, measured = true) {
+export async function harvestScene(root: string, name: keyof typeof CASES, measured = true) {
   const now = Date.now(), host = crypto.randomUUID(), id = 'HARVEST-CELL';
   const login = measured ? name === 'login' : undefined;
   const base = missionFact(host, now, false);
@@ -31,7 +32,7 @@ export function harvestScene(root: string, name: keyof typeof CASES, measured = 
   nodeExecution(d);
   nodePlace(d);
   done = true;
-  nodeHarvest(c.d(new Date(now + 60_000)));
+  nodeHarvest(c.d(new Date(now + 60_000))); await nodeShipRound(c.d(new Date(now + 60_000)));
   return { door: missionPad(fact, false, null, now).door, missions: prompts.length,
     commitOnly: prompts.map(t => t.includes('CAPSULE_SHIP ' + id) && !t.includes('git push -u')), shipped, pr: readLedger(d).goals[id]!.pr ?? null };
 }
@@ -40,8 +41,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'GOAL-READY-GH-OR-HARVEST-PROOF',
   title: 'A mission host needs a GitHub login or the HQ harvest path; without a login HQ publishes the commit',
   async run(ctx) {
-    const got = { login: harvestScene(ctx.universeRoot, 'login'), harvest: harvestScene(ctx.universeRoot, 'harvest'),
-      unmeasured: harvestScene(ctx.universeRoot, 'login', false), neither: harvestScene(ctx.universeRoot, 'neither') };
+    const got = { login: await harvestScene(ctx.universeRoot, 'login'), harvest: await harvestScene(ctx.universeRoot, 'harvest'),
+      unmeasured: await harvestScene(ctx.universeRoot, 'login', false), neither: await harvestScene(ctx.universeRoot, 'neither') };
     const own = { door: 'native', missions: 1, commitOnly: [false], shipped: [], pr: null };
     const want = { login: own, harvest: { door: 'native', missions: 1, commitOnly: [true], shipped: ['true:fleet/own'], pr: 7 }, unmeasured: own,
       neither: { door: 'none', missions: 0, commitOnly: [], shipped: [], pr: null } };

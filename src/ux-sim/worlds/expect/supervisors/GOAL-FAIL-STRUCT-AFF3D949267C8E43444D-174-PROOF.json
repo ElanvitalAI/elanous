@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/GOAL-FAIL-STRUCT-AFF3D949267C8E43444D-174-PROOF":{"expect":"green","greenSince":"FAIL-STRUCT-AFF3D949267C8E43444D-174","reason":"The readiness sweep records verified selected lease evidence with the native login warning; account equivalence and active users remain unverified."}}}

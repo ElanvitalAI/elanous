@@ -1,0 +1,17 @@
+schema: 1
+world: land
+scenarios:
+  - id: TRAIN-SLOT-FULL-SHORT-BENCH-FULL
+    module: src/ux-sim/sim-world/land/slot-full-short-bench.ts
+  - id: TRAIN-SLOT-FULL-SHORT-BENCH-MEMORY
+    module: src/ux-sim/sim-world/land/slot-full-short-bench.ts
+  - id: TRAIN-SLOT-FULL-SHORT-BENCH-UNSAID
+    module: src/ux-sim/sim-world/land/slot-full-short-bench.ts
+  - id: TRAIN-SLOT-FULL-SHORT-BENCH-MEMORY-THEN-FULL
+    module: src/ux-sim/sim-world/land/slot-full-short-bench.ts
+  - id: TRAIN-SLOT-FULL-SHORT-BENCH-LEDGER-VALUE
+    module: src/ux-sim/sim-world/land/slot-full-short-bench.ts
+  - id: TRAIN-SLOT-FULL-SHORT-BENCH-HEALTH
+    module: src/ux-sim/sim-world/land/slot-full-short-bench.ts
+  - id: TRAIN-SLOT-FULL-SHORT-BENCH-COLD
+    module: src/ux-sim/sim-world/land/slot-full-short-bench.ts

@@ -78,7 +78,7 @@ export function verbUnitInput(input: string, inputs: readonly string[]): string 
  * an envelope, so the body files the unit's answer as `verb.<verb>.json` with its elan-artifact@1 envelope in the artifacts dir. The
  * answer is the last node output that carries `result`. No answer → nothing written (the done-artifact check then blocks the body).
  */
-export function writeVerbUnitReceipt(input: { bodyId: string; artifactsDir: string; stateRoot: string; graphId: string; graphRunId: string; verb: string }): string | null {
+export function writeVerbUnitReceipt(input: { bodyId: string; artifactsDir: string; stateRoot: string; graphId: string; graphRunId: string; verb: string; bodyKind?: 'child-harness' | 'subagent' }): string | null {
   if (!/^[A-Za-z0-9._-]+$/.test(input.graphId) || !/^[A-Za-z0-9._-]+$/.test(input.graphRunId) || !/^[a-z][a-z0-9-]*$/.test(input.verb)) return null;
   const { catalog } = shippedVerbCatalog();
   const unit = catalog && standaloneVerbUnit(catalog, input.verb);
@@ -106,13 +106,14 @@ export function writeVerbUnitReceipt(input: { bodyId: string; artifactsDir: stri
   // Validate the last answer, never fall back to an earlier valid result after a malformed final answer.
   const payload = Object.fromEntries(unit.outputs.filter(k => Object.hasOwn(answer, k)).map(k => [k, answer[k]]));
   if (checkVerbPayload(catalog, unit.verb, 'outputs', payload).length) return null;
+  const kind = input.bodyKind ?? CHILD_HARNESS_BODY;
   const name = `verb.${input.verb}`; // elan-artifact@1 ids are dotted
   mkdirSync(input.artifactsDir, { recursive: true });
   writeFileSync(join(input.artifactsDir, `${name}.json`), `${JSON.stringify({ verb: input.verb, graphId: input.graphId, runId: input.graphRunId, node: answer.node,
-    ...verbProvenance(CHILD_HARNESS_BODY, input.bodyId, answer.evidence),
+    ...verbProvenance(input.bodyKind ?? CHILD_HARNESS_BODY, input.bodyId, answer.evidence),
     contract, result: answer.result, evidence: answer.evidence, ...(Object.hasOwn(answer, 'undo') ? { undo: answer.undo } : {}) }, null, 2)}\n`);
   writeFileSync(join(input.artifactsDir, `${name}.artifact.json`), `${JSON.stringify({ apiVersion: 'elanous/elan-artifact@1', id: name, kind: 'doc',
-    title: `${input.verb} unit result`, path: `${name}.json`, producedBy: { elan: 'child-harness', template: input.graphId, role: input.verb }, version: 1,
+    title: `${input.verb} unit result`, path: `${name}.json`, producedBy: { elan: kind, template: input.graphId, role: input.verb }, version: 1,
     facts: { verb: input.verb, run_id: input.graphRunId } }, null, 2)}\n`);
   return `${name}.json`;
 }

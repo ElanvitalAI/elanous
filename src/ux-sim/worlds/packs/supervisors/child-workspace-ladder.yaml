@@ -1,0 +1,9 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-CHILD-HARNESS-WORKSPACE-LADDER-PROOF
+    module: src/ux-sim/sim-world/supervisors/child-workspace-ladder.ts
+  - id: CHILD-WORKSPACE-UNSUPPORTED
+    module: src/ux-sim/sim-world/supervisors/child-workspace-ladder.ts
+  - id: CHILD-WORKSPACE-PARTIAL
+    module: src/ux-sim/sim-world/supervisors/child-workspace-ladder.ts

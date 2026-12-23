@@ -14,7 +14,7 @@ members:
   - { role: convener, kind: resident, agent: dsp, duty: "Convenes design units across task Elans and judges dissolution" }
   - { role: doctor, kind: resident, agent: run-doctor, duty: "Supervises live design runs and reaps stalled members" }
   - { role: planner, kind: task, template: mice-analyst, isolation: none, max: $policies.one_per_lane, brain: brain-base, label: "Plan", color: "#5b5bd6", duty: "Design brief analysis, requirements, and UX flow outline" }
-  - { role: canvas, kind: task, template: mission, isolation: worktree, max: $policies.one_per_lane, brain: brain-base, label: "Canvas", color: "#0fa3a3", duty: "Browser selection to layer conversion, theme tokens, and preview" }
+  - { role: canvas, kind: task, template: mission, isolation: worktree, max: $policies.one_per_lane, brain: brain-base, label: "Canvas", color: "#0fa3a3", duty: "Browser selection to layer conversion, theme tokens, and preview; name the saved board in the canvas.drafts facts (boardId, frameId, projectId)" }
   - { role: reviewer, kind: task, template: mission, isolation: none, max: $policies.one_per_lane, brain: brain-base, label: "Review", color: "#2f6feb", duty: "Review drafts against SimKit verdicts (ED10) and the design system — accept or send back; applying a picked draft to code is the person's step (apply-to-code), not this organ's" }
   - { role: hand, kind: hand, per_slot: $policies.hands_per_slot, duty: "Task slot worker hand" }
 form:

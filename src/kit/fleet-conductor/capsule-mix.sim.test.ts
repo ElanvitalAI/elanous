@@ -30,7 +30,7 @@ test('⑤ spot host → OpenRouter brain env (secret lease), or the relay sessio
   expect(accountPinFor(true, acc, pick())).toEqual({
     account: null, why: 'preemptible host · openrouter z-ai/glm-5.3 · openrouter credits · HQ relay not used: no relay facts', env: { ELANOUS_LLM_PROVIDER: 'openrouter', ELANOUS_LLM_MODEL: 'z-ai/glm-5.3' } });
   expect(accountPinFor(true, acc, pick(), { url: 'http://100.64.0.9:7841', backend: 'claude', why: 'up' }).env).toEqual({
-    ELANOUS_LLM_PROVIDER: 'openrouter', ELANOUS_LLM_MODEL: 'hq:claude', ELANOUS_BRAIN_RELAY_URL: 'http://100.64.0.9:7841', ELANOUS_BRAIN_RELAY_FALLBACK_MODEL: 'z-ai/glm-5.3' });
+    ELANOUS_PAID_FALLBACK: '0', ELANOUS_LLM_PROVIDER: 'openrouter', ELANOUS_LLM_MODEL: 'hq:claude', ELANOUS_BRAIN_RELAY_URL: 'http://100.64.0.9:7841', ELANOUS_BRAIN_RELAY_FALLBACK_MODEL: 'z-ai/glm-5.3' });
 });
 
 describe('⑦ llm pick by payer — `--provider zai` reaches the GLM plan', () => {
@@ -94,8 +94,8 @@ describe('⑧ place → harvest: each capsule result on a mix-drawn brain reache
       };
       const d: ConductorDeps = { now: NOW, dir: root, runId: 'sim', policy: { ...policy, placement: { ...policy.placement, batchGoalsUnmeasured: 1 } }, ports };
       nodePlace(d);
-      expect(launches).toEqual([{ host: 'hand-a', env: { ELANOUS_CAPSULE_PROD_DISPATCH: '1', ELANOUS_LLM_PROVIDER: 'glm', ELANOUS_LLM_MODEL: 'glm-5.3' } },
-        { host: 'hand-b', env: { ELANOUS_CAPSULE_PROD_DISPATCH: '1', ELANOUS_CODEX_ACCOUNT: 'third', ELANOUS_LLM_PROVIDER: 'openai-codex', ELANOUS_LLM_MODEL: 'gpt-6.1-terra' } }]);
+      expect(launches).toEqual([{ host: 'hand-a', env: { ELANOUS_CAPSULE_PROD_DISPATCH: '1', ELANOUS_PAID_FALLBACK: '0', ELANOUS_LLM_PROVIDER: 'glm', ELANOUS_LLM_MODEL: 'glm-5.3' } },
+        { host: 'hand-b', env: { ELANOUS_CAPSULE_PROD_DISPATCH: '1', ELANOUS_CODEX_ACCOUNT: 'third', ELANOUS_PAID_FALLBACK: '0', ELANOUS_LLM_PROVIDER: 'openai-codex', ELANOUS_LLM_MODEL: 'gpt-6.1-terra' } }]);
       expect(ladders).toEqual([['glm', 'grok'], ['terra-third']]);
       const batches = Object.values(readLedger(d).batches);
       expect(batches.map(b => [b.host, b.brain ?? null])).toEqual([['hand-a', { route: 'glm', payer: 'zai' }], ['hand-b', { route: 'terra-third', payer: 'codex', account: 'third' }]]);
@@ -106,10 +106,12 @@ describe('⑧ place → harvest: each capsule result on a mix-drawn brain reache
       expect(reports).toMatchObject([{ host: 'hand-a', brain: { route: 'grok', payer: 'grok' }, ok: false, error: '401 Unauthorized — no API key' }]);
       expect(worked).toEqual([['grok', false]]);
       // the success rate: only a brain the receipt names and the catalog knows — a fixture brain or no receipt counts for nobody
-      for (const [selectedBrain, want] of [[{ name: 'glm' }, [['glm', true]]], [{ name: 'fixture' }, []], [undefined, []]] as const) {
+      // BRAIN-SUCCESS-IS-A-RESULT: and an end without a PR, a commit or evidence is no success (12-23: «ended» counted, so agy stood at 100 of 100)
+      const PR = `CHILD_RESULT G-1 pr=7 head=${'a'.repeat(40)}`;
+      for (const [selectedBrain, want, summary] of [[{ name: 'glm' }, [['glm', true]], PR], [{ name: 'glm' }, [['glm', false]], 'done'], [{ name: 'fixture' }, [], PR], [undefined, [], PR]] as const) {
         worked.length = 0;
         writeFile(join(root, 'ledger.json'), placed);
-        reply = `batch\n${JSON.stringify({ plan: { slots: { slots: 1 } }, envelopes: [{ id: 'G-1', state: 'done', selectedBrain, summary: 'done' }] })}`;
+        reply = `batch\n${JSON.stringify({ plan: { slots: { slots: 1 } }, envelopes: [{ id: 'G-1', state: 'done', selectedBrain, summary }] })}`;
         nodeHarvest({ ...d, now: new Date(NOW.getTime() + 60_000) });
         expect(worked).toEqual([...want]);
       }

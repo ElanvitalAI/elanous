@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: FAST-LANE-REVIEW-FAIL-BLOCKS
+    module: src/ux-sim/sim-world/land/fast-lane-review-fail-blocks.ts

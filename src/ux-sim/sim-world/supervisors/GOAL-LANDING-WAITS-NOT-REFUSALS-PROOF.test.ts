@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runAudit } from '../../../kit/landing-audit/live.js';
@@ -56,9 +56,18 @@ test('one real refusal among many waits is the first class of both organs', asyn
 });
 
 test('a line that ended badly is still a refusal', async () => {
+  const tmDir = join(root, 'loop-agents', 'train-manager');
+  mkdirSync(tmDir, { recursive: true });
+  const tmTick = join(tmDir, 'train-supervision.json');
+  writeFileSync(tmTick, '{}');
+  utimesSync(tmTick, new Date(NOW), new Date(NOW));
   write('train', { at: at(3), event: 'train.intake-skip', skipped: [{ pr: 21, kind: 'defer', reason: 'resolution-missing', why: 'queue resolution did not return a result' }] },
     { ...queued(5, 4), why: 'hold: cheap-check-4b51c724cad0952b unmeasured' });
-  expect(audit().first).toMatchObject({ class: 'other:hold', count: 1 });
+  const row = audit();
+  expect(row.first).toMatchObject({ class: 'check-unmeasured', count: 1, owner: 'TRAIN-MANAGER' });
+  expect(row.acts).toEqual([]);
+  expect(row.escalate).toBeNull();
+  expect(mail).toEqual([]);
   expect((await manager()).counts.map(c => c.code)).toEqual(['resolution-missing']);
 });
 
@@ -78,4 +87,19 @@ test('a PR that landed, or a new head, starts no old wait', () => {
   write('train', queued(1, 50), queued(2, 50), queued(3, 90), { at: at(8), event: 'train.landed', pr: 1 }, { ...queued(2, 6), head: head(99) });
   expect(lines(audit())).toEqual([['gate-check-queue', 'GATE-DESK', 1, 2, 6, 0]]);
   expect(mail).toEqual([]);
+});
+
+// 2026-12-22 20:24 KST: the audit's first class was «other:hold» 28 and it named no owner. These are its real sentences.
+test('a check that has not answered is a wait, a check that could not be measured names its owner', async () => {
+  const hold = (pr: number, why: string) => ({ at: at(3), event: 'train.parked', pr, head: head(pr), why });
+  write('train', ...[1, 2, 3].map(pr => hold(pr, 'hold: cheap-check-4b51c724cad0952b')),
+    hold(11, 'hold: pretsc-timeout · no answer in 600 s · retry later'),
+    hold(12, 'hold: tsc@msb1 rc=2 · LAND_CHECK_TRIED msb1:unmeasured:timeout | TSC_PREFLIGHT result=unmeasured'),
+    hold(13, 'Infrastructure retry exhausted'),
+    hold(14, 'hold: freshness pre-tsc unmeasured · pre-tsc@minim5 rc=2'));
+  const row = audit();
+  expect(lines(row)).toEqual([['gate-check-queue', 'GATE-DESK', 3, 1, 3, 0]]);
+  expect(row.top.map(t => [t.id, t.count])).toEqual([['check-unmeasured', 4]]);
+  expect(row.escalate).toBeNull();
+  expect((await manager()).waits).toEqual(row.waits!);
 });

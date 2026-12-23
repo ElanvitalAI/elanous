@@ -33,7 +33,7 @@ export function prlRun(host: string, spawn: typeof spawnSync = spawnSync): PrlRu
       : spawn('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', host, ['prlctl', ...args].map(sh).join(' ')],
         { timeout: timeoutMs, encoding: 'utf8', maxBuffer: PRL_MAX_BUFFER });
     const timedOut = (r.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT';
-    return { status: r.error ? null : r.status, stdout: r.stdout ?? '', stderr: String(r.stderr ?? ''), ...(timedOut ? { timedOut } : {}) };
+    return { status: r.error ? null : r.status, stdout: r.stdout ?? '', stderr: r.error && (r.error as NodeJS.ErrnoException).code === 'ENOENT' ? 'ENOENT' : String(r.stderr ?? ''), ...(timedOut ? { timedOut } : {}) };
   };
 }
 
@@ -100,7 +100,7 @@ export function guest(run: PrlRun, vm: string, timeoutMs: number, id = randomUUI
     return r;
   };
   return {
-    dir,
+    id, dir,
     /** Right after resume the guest tools answer late (and flap): poll a no-op until it answers `settle` times in a row. */
     async ready(maxMs = 90_000, gapMs = 2_000) {
       const end = Date.now() + maxMs;
@@ -316,7 +316,7 @@ export function baseSnapshot(run: PrlRun, vm: string, name: string): { id: strin
 
 /** Snapshot → resume → fn → snapshot again, whatever fn did. The VM ends stopped or suspended, matching the base, or the result says so. A VM stuck in a
  *  transitional state is unstuck once (exact PID) and switched again — the restore row names what was killed. */
-export async function withSnapshot<T>(t: PrlTarget, run: PrlRun, fn: () => Promise<T>, unstick?: PrlUnstick) {
+export async function withSnapshot<T>(t: PrlTarget, run: PrlRun, fn: () => Promise<T>, unstick?: PrlUnstick, beforeStart?: () => boolean) {
   let unstuck: string | undefined;   // any unstick of this run (before or after fn) stays on the final restore row
   const back = (): Restore => {
     const t0 = Date.now();
@@ -331,6 +331,11 @@ export async function withSnapshot<T>(t: PrlTarget, run: PrlRun, fn: () => Promi
   };
   const before = back();
   if (!before.switched) return { error: 'snapshot-switch', before, restore: before } as const;
+  if (beforeStart) {
+    let allowed = false;
+    try { allowed = beforeStart() === true; } catch { /* Unknown is not permission to start. */ }
+    if (!allowed) return { error: 'pre-start', before, restore: back() } as const;
+  }
   if (run([before.state === 'stopped' ? 'start' : 'resume', t.vm], 120_000).status !== 0 && state(run, t.vm) !== 'running')
     return { error: 'resume', before, restore: back() } as const;
   try {
@@ -352,6 +357,7 @@ export function prlctlTransport(o: { run: PrlRun; vm: string; dir: string; timeo
   share?: CarrierShare; retry?: ExecRetry; settle?: number; denyGuestPaths?: readonly string[]; sleep?: (ms: number) => void }): ScenarioTransport {
   const g = guest(o.run, o.vm, o.timeoutMs, undefined, { share: o.share, retry: o.retry, settle: o.settle, sleep: o.sleep });
   let ids: string[] = [];
+  let ended = true;
   return {
     async deploy(steps, settings) {
       ids = steps.map(s => s.id);
@@ -362,8 +368,10 @@ export function prlctlTransport(o: { run: PrlRun; vm: string; dir: string; timeo
       g.put('scenario.json', Buffer.from(JSON.stringify(o.config(steps, settings))));
     },
     async *run() {
+      ended = false;
       try {
         g.exec(`$env:PYTHONUTF8='1'; & '${o.python}' -I -u (Join-Path ${g.dir} 'uia_runner.py') *> (Join-Path ${g.dir} 'runner.log')`);
+        ended = true;
       } finally {
         for (const id of ids) {
           let line: string;
@@ -372,6 +380,16 @@ export function prlctlTransport(o: { run: PrlRun; vm: string; dir: string; timeo
           if (JSON.parse(line).result !== 'pass') break;
         }
       }
+    },
+    async stop() {
+      // The guest call came back: the runner it waited for is over. Otherwise (timeout, lost answer) look for it in the guest.
+      if (ended) return true;
+      const mine = `@(Get-CimInstance Win32_Process -ErrorAction Stop | ? { $_.Name -like 'py*' -and $_.CommandLine -like '*eln-prl-${g.id}*uia_runner.py*' })`;
+      try {
+        g.exec(`$ErrorActionPreference = 'Stop'; ${mine} | % { Stop-Process -Id $_.ProcessId -Force }; Start-Sleep -Milliseconds 500; if (${mine}.Count) { exit 1 }`);
+        ended = true;
+      } catch { /* not confirmed */ }
+      return ended;
     },
     async fetch(files) { for (const file of files) writeFileSync(join(o.dir, file), g.get(file), { mode: 0o600 }); },
   };

@@ -1,0 +1,1 @@
+{"schema": 1, "entries": {"supervisors/GH-REST-REFUSAL-KEEPS-OTHER-ROUTES": {"expect": "green", "greenSince": "2026-12-23 GH-REST-REFUSAL-KEEPS-OTHER-ROUTES", "reason": "The real GitHub door over a fake answer: one refused REST route rests alone while both counters have calls left; a secondary limit and an empty counter hold as before."}}}

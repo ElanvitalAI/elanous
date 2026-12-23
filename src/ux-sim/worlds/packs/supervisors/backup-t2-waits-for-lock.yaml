@@ -1,0 +1,7 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: BACKUP-T2-WAITS-FOR-LOCK
+    module: src/ux-sim/sim-world/supervisors/backup-t2-waits-for-lock.ts
+  - id: GOAL-LAND-REPAIR-51573-PROOF
+    module: src/ux-sim/sim-world/supervisors/backup-t2-waits-for-lock.ts

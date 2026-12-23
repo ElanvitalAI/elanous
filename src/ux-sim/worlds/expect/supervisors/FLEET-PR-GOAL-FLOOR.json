@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FLEET-PR-GOAL-FLOOR": {
+      "expect": "green",
+      "greenSince": "FLEET-PR-GOAL-FLOOR",
+      "reason": "A fleet PR that omits the goal's newFiles, required options, or scenes is refused with goal-floor-miss and relaunched once."
+    }
+  }
+}

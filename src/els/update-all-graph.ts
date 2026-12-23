@@ -165,14 +165,28 @@ function engineDeps(w: UpdateWave, p: UpdateAllGraphPorts): UpdateAllDeps {
     onInstall: status => { w.install = status; } });
 }
 
+function recordPendingWait(p: UpdateAllGraphPorts, id: string, why: string): void {
+  p.wave.notePending?.(id, why, p.now().toISOString());
+  p.log?.(`pending ${id} ${why}`);
+}
+
 /** One step against the wave ledger. Never throws for an expected refusal — the outcome names it. */
 export async function runUpdateAllStep(step: UpdateAllStep, p: UpdateAllGraphPorts): Promise<StepResult> {
   const launch = p.input.launch ?? 'tick';
   const prior = p.wave.read();
   if (step === 'actor') {
-    if (heldByOther(prior, p.runId, p.now(), WAVE_LOCK_STALE_MS)) return { outcome: 'busy', detail: `wave held by run ${prior!.lock!.runId}` };
     const queued = launch === 'tick' && p.wave.pending?.();
-    if (queued && p.hold?.()) return { outcome: 'idle', detail: 'Tab moves on hold' };
+    if (heldByOther(prior, p.runId, p.now(), WAVE_LOCK_STALE_MS)) {
+      const why = `wave held by run ${prior!.lock!.runId}`;
+      if (queued) recordPendingWait(p, queued.id, `waiting: ${why}`);
+      return { outcome: 'busy', detail: why };
+    }
+    const hold = queued ? p.hold?.() : null;
+    if (queued && hold) {
+      const why = `waiting: ${seatUpdateHoldLine(hold)}`;
+      recordPendingWait(p, queued.id, why);
+      return { outcome: 'idle', detail: why };
+    }
     if (!queued && launch === 'tick') {
       if (!prior || prior.phase !== 'waiting') return { outcome: 'idle', detail: prior ? `wave ${prior.phase}` : 'no wave' };
       if (prior.ticks >= WAVE_MAX_TICKS || p.now().getTime() - Date.parse(prior.startedAt) > WAVE_MAX_AGE_MS) {
@@ -200,6 +214,7 @@ export async function runUpdateAllStep(step: UpdateAllStep, p: UpdateAllGraphPor
     if (!req.ok) {
       // RAIL-ACTOR-LEDGER: the door refused (rail-actor-missing incident to the rail owner) — nothing installs, nothing moves.
       // A refused tick leaves a waiting wave as it was (its seats stay carried); a refused launch records the refusal.
+      if (queued) recordPendingWait(p, queued.id, `waiting: rail ledger refused: ${req.reason}`);
       if (w !== prior) { w.phase = 'failed'; w.reason = `rail ledger refused: ${req.reason}`; w.rc = 1;
         if (req.incidentKey) w.incidents = [...w.incidents, req.incidentKey]; p.wave.write(touch(w, p)); }
       return { outcome: 'refused', detail: `${req.reason}${req.incidentKey ? ` · incident ${req.incidentKey}` : ''}` };
@@ -521,7 +536,7 @@ function report(w: UpdateWave, p: UpdateAllGraphPorts): StepResult {
   w.lock = null;
   w.updatedAt = now.toISOString();
   p.wave.write(w);
-  if (w.backgroundId) p.wave.acknowledge?.(w.backgroundId);
+  if (w.backgroundId) p.wave.acknowledge?.(w.backgroundId, w.reason ?? w.phase);
   return { outcome: failed ? 'fail' : w.phase === 'waiting' ? 'waiting' : 'ok', detail: railDetail };
 }
 

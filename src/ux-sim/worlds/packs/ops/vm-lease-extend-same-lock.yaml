@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: VM-LEASE-EXTEND-SAME-LOCK
+    module: src/ux-sim/sim-world/ops/vm-lease-extend-same-lock.ts

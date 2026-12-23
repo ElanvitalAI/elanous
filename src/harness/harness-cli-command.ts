@@ -1013,7 +1013,7 @@ async function dispatchHarnessAskSay(
     readonly wouldStart: string;
     readonly goalPath?: string;
   },
-  dispatch: (resolved: ResolvedHarnessSubstrate, stampedOpts: HarnessAskSayChildLlmOptions & HarnessDryRunOpts) => Promise<void>,
+  dispatch: (resolved: ResolvedHarnessSubstrate, stampedOpts: HarnessAskSayChildLlmOptions & HarnessDryRunOpts) => Promise<void | { readonly accepted?: boolean }>,
   gate: PreLaunchGateDeps & { readBudget?: () => Promise<BudgetDecision | 'unknown'> } = {},
   queueDeps?: HarnessQueueDeps,
   immediateLaunch?: HarnessQueueDeps['launch'],
@@ -1199,7 +1199,7 @@ async function dispatchHarnessAskSay(
       passJourneyNode('dispatch', { ...journey, outcome: (stampedOpts as HarnessSubstrateOpts).repairCommitOnly ? 'pr-source' : 'fresh',
         data: { substrate: resolved.substrate } });
       const benchRow = bench ? recordBenchLaunch(bench, stampedOpts, resolved.substrate, dryRunPreview.entrance, benchDeps) : undefined;
-      try { await dispatch(resolved, stampedOpts); }
+      try { return await dispatch(resolved, stampedOpts); }
       finally {
         if (benchRow) recordBenchFinish(benchRow, benchDeps);
         if (previous === undefined) delete process.env.ELANOUS_HARNESS_SEAT;
@@ -1254,6 +1254,17 @@ async function dispatchHarnessAskSay(
       originalRef: goalId,
       reason: `entry=${dryRunPreview.entrance}`,
     });
+    let inflightClaim: { release(): void } | undefined;
+    const consumeOpts = () => ({
+      force: opts.forceGate === true,
+      ta: resolved.substrate === 'pod',
+      target: {
+        ...(process.env.ELANOUS_TASK_CARD_ID ? { card: process.env.ELANOUS_TASK_CARD_ID } : {}),
+        ...(process.env.ELANOUS_POD_SLOT_ID ? { cell: process.env.ELANOUS_POD_SLOT_ID } : {}),
+        ...(/^commit:[0-9a-f]{40}$/u.test((opts as HarnessSubstrateOpts).source ?? '') ? { commit: (opts as HarnessSubstrateOpts).source!.slice('commit:'.length) } : {}),
+      },
+      ...(inheritedLaunchDoorReceipt !== undefined ? { inheritedReceipt: inheritedLaunchDoorReceipt } : {}),
+    });
     const decision = await withJourneyNode('launch-gate', journey, async () => {
       const { budget, budgetSource, snapshotAgeSec } = await resolveLaunchBudget({
         provider: opts.childLlmProvider,
@@ -1264,16 +1275,14 @@ async function dispatchHarnessAskSay(
       // LAUNCH-SINGLE-DOOR-1C — 관문을 통과한 요청만 단일문을 두드린다: 소비 영수증은 requestId 기준 최초 1회만
       // 발급되고, 이미 소비됐으면 중복 발사로 거절한다(force 와 부모 상속 영수증은 그대로 지나간다).
       if (gateDecision.action !== 'proceed' || launchDoor === undefined || launchDoorRequestId === undefined) return gateDecision;
-      const doorConsumption = launchDoor.consume(launchDoorRequestId, {
-        force: opts.forceGate === true,
-        ta: resolved.substrate === 'pod',
-        target: {
-          ...(process.env.ELANOUS_TASK_CARD_ID ? { card: process.env.ELANOUS_TASK_CARD_ID } : {}),
-          ...(process.env.ELANOUS_POD_SLOT_ID ? { cell: process.env.ELANOUS_POD_SLOT_ID } : {}),
-          ...(/^commit:[0-9a-f]{40}$/u.test((opts as HarnessSubstrateOpts).source ?? '') ? { commit: (opts as HarnessSubstrateOpts).source!.slice('commit:'.length) } : {}),
-        },
-        ...(inheritedLaunchDoorReceipt !== undefined ? { inheritedReceipt: inheritedLaunchDoorReceipt } : {}),
-      });
+      // ONE-FLEET-ASK-BUSY: on the fleet branch (without an inherited receipt), only claim the request here and spend the receipt after the fleet accepts it.
+      if (queueSubstrate === 'fleet' && inheritedLaunchDoorReceipt === undefined && launchDoor.claim !== undefined) {
+        const claim = launchDoor.claim(launchDoorRequestId, consumeOpts());
+        if (claim.status === 'refused') return { ...gateDecision, action: 'blocked-duplicate' as const, reason: claim.reason };
+        if (claim.status === 'claimed' || claim.status === 'forced') inflightClaim = claim;
+        return gateDecision;
+      }
+      const doorConsumption = launchDoor.consume(launchDoorRequestId, consumeOpts());
       if (doorConsumption.status === 'refused') {
         return { ...gateDecision, action: 'blocked-duplicate' as const, reason: doorConsumption.reason };
       }
@@ -1290,14 +1299,22 @@ async function dispatchHarnessAskSay(
       ...(decision.budget === 'unknown' ? ['budget unknown'] : decision.budget.action === 'next-provider' ? [decision.budget.reasons.join(' · ') || 'next-provider'] : []),
     ];
     if (warnings.length > 0) console.error(`⚠️ launch gate: ${warnings.join(' · ').split(/\r?\n/, 1)[0]}`);
+    let accepted = true;
     try {
-      await launch();
+      const outcome = await launch();
+      if (outcome && typeof outcome === 'object' && outcome.accepted === false) accepted = false;
     } catch (error) {
+      accepted = false;
       // LAUNCH-SINGLE-DOOR-1C — 발사 실패 사유를 원장에 append 한다(관측 — 소비된 영수증은 그대로다).
       if (launchDoor !== undefined && launchDoorRequestId !== undefined) {
         launchDoor.fail(launchDoorRequestId, error instanceof Error ? error.message : String(error));
       }
       throw error;
+    } finally {
+      if (inflightClaim && accepted && launchDoor !== undefined && launchDoorRequestId !== undefined) {
+        launchDoor.consume(launchDoorRequestId, consumeOpts());
+      }
+      inflightClaim?.release();
     }
   }); } finally { if (!journeyPreset) delete process.env[JOURNEY_KEY_ENV]; }
 }
@@ -4135,9 +4152,10 @@ export function installHarnessCliCommand(program: Command, deps: HarnessCliComma
                 staleMin: loadFleetConductorPolicy().lock.staleMin, policy: loadWorkerFleetPolicy(), world: 'ops', version: 'ask', runId });
               const result = await submitAskFleet({ fleet, runId, goal: readFileSync(goalPath, 'utf8'), host: fleetPlan.host, why: fleetPlan.why,
                 base: stampedOpts.base, seat: stampedOpts.seat, correlation: stampedOpts.correlation, append: appendRunLedgerEntry });
-              if (!result.ok) { console.error(`[harness] fleet refused: ${result.refused} · check fleet conductor and retry`); process.exitCode = 1; return; }
+              if (!result.ok) { console.error(`[harness] fleet refused: ${result.refused} · check fleet conductor and retry`); process.exitCode = 1; return { accepted: false }; }
               const line = { runId, substrate: 'fleet', host: fleetPlan.host, hostStatus: 'planned', why: fleetPlan.why, workerId: result.workerId };
               console.log(stampedOpts.json ? JSON.stringify(line) : `[harness] fleet queued · run ${runId} · planned host ${fleetPlan.host} · ${fleetPlan.why}`);
+              return { accepted: true };
             })();
             return resolved.substrate === 'pod' ? onPod(stampedOpts, 'cli-harness-ask', goalPath, resolved.pool!, deps.podDispatchTask)
               : withGraphGrowthScope('harness', () => { announceLocalChildProvider(stampedOpts); return ask(goalPath, normalizeHarnessAskSayOptions(stampedOpts)); });

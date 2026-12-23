@@ -247,6 +247,8 @@ const fakeRemoteSsh: typeof realGateRemoteRunner.ssh = (host, script) => {
 let prodFreezeRoot: string;
 let isolatedStateDir: string;
 let savedStateDir: string | undefined;
+let savedTrack: string | undefined;
+let savedTrainRunner: string | undefined;
 // PR-CLI-TEST-ANSWERS: landing hosts come only from the world ledger (#47443), and an isolated home has none. This file's world is the
 // two hosts its fake remote answers for; the code-default seeds are retired so they are no candidates.
 const savedFacts = { ledger: process.env.RESOURCE_FACTS_LEDGER, policy: process.env.RESOURCE_FACTS_POLICY };
@@ -270,7 +272,12 @@ afterAll(() => {
   rmSync(factsDir, { recursive: true, force: true });
 });
 // Both freeze authorities are isolated: the operational root (injected) and the local universe (ELANOUS_STATE_DIR).
+// Also isolate ELANOUS_TRACK / ELANOUS_TRAIN_RUNNER so ambient mission/seat environments cannot trigger train-only refusals.
 beforeEach(() => {
+  savedTrack = process.env.ELANOUS_TRACK;
+  savedTrainRunner = process.env.ELANOUS_TRAIN_RUNNER;
+  delete process.env.ELANOUS_TRACK;
+  delete process.env.ELANOUS_TRAIN_RUNNER;
   realGateRemoteRunner.ssh = fakeRemoteSsh;
   resetRemoteExpect();
   prodFreezeRoot = mkdtempSync(join(tmpdir(), 'pr-cli-freeze-'));
@@ -281,6 +288,8 @@ beforeEach(() => {
   expect(effectiveInstanceRoot()).not.toBe(prodInstanceRoot());
 });
 afterEach(() => {
+  if (savedTrack === undefined) delete process.env.ELANOUS_TRACK; else process.env.ELANOUS_TRACK = savedTrack;
+  if (savedTrainRunner === undefined) delete process.env.ELANOUS_TRAIN_RUNNER; else process.env.ELANOUS_TRAIN_RUNNER = savedTrainRunner;
   realGateRemoteRunner.ssh = realRemoteSsh;
   if (savedStateDir === undefined) delete process.env.ELANOUS_STATE_DIR; else process.env.ELANOUS_STATE_DIR = savedStateDir;
   resetEffectiveInstanceRoot();
@@ -517,12 +526,17 @@ describe('elanous pr land', () => {
     const sink = output();
     const state = mkdtempSync(join(tmpdir(), 'pr-cli-queue-'));
     const before = process.env.ELANOUS_STATE_DIR;
+    const beforeTrack = process.env.ELANOUS_TRACK;
     const logged = spyOn(debug, 'log').mockImplementation(() => {});
     try {
+      process.env.ELANOUS_TRACK = 'OP';
       process.env.ELANOUS_STATE_DIR = state;
       enableLandingFreeze({ reason: 'cut', by: 'OP' }, prodFreezeRoot);
-      const run = (cmd: string, args: readonly string[]) => cmd === 'git' && args.join(' ') === 'rev-parse HEAD'
-        ? { ok: true, out: 'a'.repeat(40) } : baseLookupRun(cmd, args);
+      const run = (cmd: string, args: readonly string[]) => {
+        if (cmd === 'git' && args.join(' ') === 'rev-parse HEAD') return { ok: true, out: 'a'.repeat(40) };
+        if (cmd === 'git' && ['diff --name-only --no-renames origin/main...HEAD', 'diff --name-only --no-renames refs/remotes/origin/main...HEAD', 'diff --name-only HEAD'].includes(args.join(' '))) return { ok: true, out: '' };
+        return baseLookupRun(cmd, args);
+      };
       const deps = { ...baseDeps, manager, run, out: sink.out };
       expect(await runPrLand({}, deps)).toBe(0);
       expect(calls).toEqual(['find', 'upsert']);
@@ -535,6 +549,8 @@ describe('elanous pr land', () => {
       ]);
     } finally {
       logged.mockRestore();
+      if (beforeTrack === undefined) delete process.env.ELANOUS_TRACK;
+      else process.env.ELANOUS_TRACK = beforeTrack;
       if (before === undefined) delete process.env.ELANOUS_STATE_DIR;
       else process.env.ELANOUS_STATE_DIR = before;
       rmSync(state, { recursive: true, force: true });
@@ -572,10 +588,15 @@ describe('elanous pr land', () => {
     const sink = output();
     const root = mkdtempSync(join(tmpdir(), 'pr-cli-child-state-'));
     const previous = process.env.ELANOUS_STATE_DIR;
+    const previousTrack = process.env.ELANOUS_TRACK;
     try {
+      process.env.ELANOUS_TRACK = 'OP';
       process.env.ELANOUS_STATE_DIR = root;
-      const run = (cmd: string, args: readonly string[]) => cmd === 'git' && args.join(' ') === 'rev-parse HEAD'
-        ? { ok: true, out: 'a'.repeat(40) } : baseLookupRun(cmd, args);
+      const run = (cmd: string, args: readonly string[]) => {
+        if (cmd === 'git' && args.join(' ') === 'rev-parse HEAD') return { ok: true, out: 'a'.repeat(40) };
+        if (cmd === 'git' && ['diff --name-only --no-renames origin/main...HEAD', 'diff --name-only --no-renames refs/remotes/origin/main...HEAD', 'diff --name-only HEAD'].includes(args.join(' '))) return { ok: true, out: '' };
+        return baseLookupRun(cmd, args);
+      };
       expect(await runPrLand({}, { ...baseDeps, run, manager, out: sink.out })).toBe(0);
       expect(calls).toEqual(['find', 'upsert']);
       expect(sink.logs.join('\n')).toContain('동결 중 · isolated');
@@ -585,6 +606,8 @@ describe('elanous pr land', () => {
       mkdir.mockRestore();
       write.mockRestore();
       read.mockRestore();
+      if (previousTrack === undefined) delete process.env.ELANOUS_TRACK;
+      else process.env.ELANOUS_TRACK = previousTrack;
       if (previous === undefined) delete process.env.ELANOUS_STATE_DIR;
       else process.env.ELANOUS_STATE_DIR = previous;
       rmSync(root, { recursive: true, force: true });
@@ -798,10 +821,13 @@ describe('elanous pr land', () => {
   it('blocks landing when the injected mock-module restoration gate finds a violation before find', async () => {
     const { manager, calls } = fakeManager();
     const sink = output();
-    const code = await runPrLand({}, {
+    const code = await runPrLand({ hold: true }, {
       ...baseDeps,
       manager,
       out: sink.out,
+      run: (cmd, args) => cmd === 'git' && (args.join(' ') === 'diff --name-only --no-renames origin/main...HEAD' || args.join(' ') === 'diff --name-only HEAD')
+        ? { ok: true, out: '' }
+        : baseLookupRun(cmd, args),
       runMockModuleRestoreGate: gateOut => {
         gateOut.error('[mock-module-restore-gate] FAIL — test/new-leak.test.ts');
         return false;
@@ -907,6 +933,7 @@ describe('elanous pr land', () => {
       ...baseDeps,
       currentBranch: () => 'release-version-dev-bump-1763790000000-4242',
       run: makeRun(),
+      runLandGlobalChecks: () => true,
       manager: fakeManager().manager,
       out: devBumpSink.out,
     })).toBe(0);
@@ -919,6 +946,7 @@ describe('elanous pr land', () => {
       ...baseDeps,
       currentBranch: () => 'feat/edit-next-notes',
       run: makeRun(),
+      runLandGlobalChecks: () => true,
       manager: fakeManager().manager,
       out: regularSink.out,
     })).toBe(0);
@@ -2516,6 +2544,14 @@ describe('elanous pr land', () => {
       }).manager;
       const sink = output();
       const { dir, evidence } = evidenceFiles();
+      const savedFacts = { ledger: process.env.RESOURCE_FACTS_LEDGER, policy: process.env.RESOURCE_FACTS_POLICY, track: process.env.ELANOUS_TRACK };
+      delete process.env.ELANOUS_TRACK;
+      process.env.RESOURCE_FACTS_LEDGER = join(dir, 'resource-ledger.jsonl');
+      process.env.RESOURCE_FACTS_POLICY = join(dir, 'absent-policy.json');
+      recordWorldEvents([{ event: 'world-actor', at: '2026-12-13T00:00:00.000Z', by: 'loop:guardian',
+        actor: { id: 'host:msb1', kind: 'host', mode: 'owner', registered: true, host: 'msb1', owner: 'RES',
+          meta: { roles: ['gate'], health: 'healthy', priority: 1, registryHealth: 'ready' } } }], process.env.RESOURCE_FACTS_LEDGER);
+      resetResourceFactsCache();
       let slept = 0;
       const timings: Array<{ stage: string; attempt?: number; elapsedMs: number }> = [];
       const logged = spyOn(debug, 'log').mockImplementation((scope, event, data) => {
@@ -2540,7 +2576,14 @@ describe('elanous pr land', () => {
         expect(timings.map(({ stage }) => stage)).toContain('merge-retry-wait');
         expect(timings).toContainEqual(expect.objectContaining({ stage: 'pre-merge-base-check', attempt: 1, elapsedMs: expect.any(Number) }));
         expect(timings.filter(({ stage }) => stage === 'merge')).toHaveLength(1);
-      } finally { logged.mockRestore(); rmSync(dir, { recursive: true, force: true }); }
+      } finally {
+        logged.mockRestore();
+        if (savedFacts.ledger === undefined) delete process.env.RESOURCE_FACTS_LEDGER; else process.env.RESOURCE_FACTS_LEDGER = savedFacts.ledger;
+        if (savedFacts.policy === undefined) delete process.env.RESOURCE_FACTS_POLICY; else process.env.RESOURCE_FACTS_POLICY = savedFacts.policy;
+        if (savedFacts.track === undefined) delete process.env.ELANOUS_TRACK; else process.env.ELANOUS_TRACK = savedFacts.track;
+        resetResourceFactsCache();
+        rmSync(dir, { recursive: true, force: true });
+      }
     });
 
     it('does not retry merge when main moves during the UNKNOWN wait and the remote regate fails', async () => {
@@ -3703,8 +3746,16 @@ describe('elanous pr land', () => {
   it('keeps the default landing commit message as chore: land ${branch}', async () => {
     const { manager, upserts } = fakeManager();
     const sink = output();
-    expect(await runPrLand({ title: 'docs(cli): land' }, { ...baseDeps, manager, out: sink.out })).toBe(0);
-    expect(upserts[0]?.commitMessage).toBe('chore: land feat/land');
+    const savedTrack = process.env.ELANOUS_TRACK;
+    try {
+      delete process.env.ELANOUS_TRACK;
+      const code = await runPrLand({ title: 'docs(cli): land', cwd: emptyGitCwd() }, { ...baseDeps, manager, out: sink.out });
+      expect(code, JSON.stringify({ logs: sink.logs, errors: sink.errors })).toBe(0);
+      expect(upserts[0]?.commitMessage).toBe('chore: land feat/land');
+    } finally {
+      if (savedTrack === undefined) delete process.env.ELANOUS_TRACK;
+      else process.env.ELANOUS_TRACK = savedTrack;
+    }
     expect(upserts[0]?.title).toBe('docs(cli): land');
   });
 

@@ -28,7 +28,9 @@ export const GUARDIAN_DEMOTERS = new Set(['RES', 'OP', 'CLAUDE-OP', 'CEO']);
 // GUARDIAN-V3-SMART: every number below is an agent.yaml policy (graphs/loop-agents/guardian · def.ts gp()) — scale_ratio ·
 // scale_headroom · idle_hand_scale_down_h · proposal_every_min · digest_every_min · host_load_per_cpu_max. No copy here.
 
-export interface HandIn { readonly pid?: number; readonly seat: string; readonly host: string | null; readonly state: 'idle' | 'working' | 'no-pane'; readonly idleMs: number }
+import { ageHandTui, type SeatRelaunchEvent } from '../kit/stall-elan/relaunch-age.js';
+
+export interface HandIn { readonly pid?: number; readonly seat: string; readonly host: string | null; readonly state: 'idle' | 'working' | 'no-pane'; readonly idleMs: number; readonly etimeMs?: number; readonly relaunchAtMs?: number }
 export interface GuardianView {
   readonly now: Date;
   readonly probes: readonly HostProbe[];
@@ -37,6 +39,8 @@ export interface GuardianView {
   /** host → its processes (null = could not list) */
   readonly procs: ReadonlyMap<string, readonly Proc[] | null>;
   readonly registry: ReadonlyMap<string, readonly Registration[]>;
+  /** The servers were not asked for their processes: an empty `procs` then says nothing about orphans. */
+  readonly unswept?: boolean;
   /** ready (yellow, unowned) cells in the target release, by difficulty */
   readonly ready: { readonly total: number; readonly p0: number } | null;
   readonly hands: readonly HandIn[] | null;
@@ -53,6 +57,11 @@ export interface GuardianView {
   readonly cases?: { readonly open: number; readonly overdue: number } | null;
   /** GUARDIAN-PAID-VM-CARD-GATE: guardian-paid-vm-card.yaml ⊕ ops-value overlay (absent = loaded live). */
   readonly paidVmGate?: PaidVmCardGate;
+  /** The spot fleet's own last decision: how many it runs, how many it wants, and the work it can take now. */
+  readonly spotFleet?: string;
+  /** Recent seat-control-relaunch events and policy age window (min) for aging hand TUIs. */
+  readonly relaunchEvents?: readonly SeatRelaunchEvent[];
+  readonly handRelaunchFreshMin?: number;
 }
 
 export interface GuardianPorts {
@@ -80,6 +89,7 @@ export interface GuardianPlan {
   /** idle hands > gate.idleHandsMax with ready demand and no local room = an assignment problem (DSP), never a VM card. */
   readonly assignSignal?: string | null;
   readonly budgetHold?: string | null;
+  readonly staleByAgeHands?: readonly string[];
   readonly kpi: { maxRatio: number | null; overloaded: string[]; orphansOver2h: number; unnormalized?: number | null };
 }
 
@@ -136,7 +146,21 @@ export function planGuardian(view: GuardianView): GuardianPlan {
     if (conflict.winner === 'budget') { budgetHold = conflict.why; scaleUp = null; paidEscalation = null; }
   }
   const scaleDown = (view.hands ?? []).filter(h => h.state === 'idle' && h.idleMs >= IDLE_HAND_SCALE_DOWN_MS).map(h => h.seat);
-  return { reap, route, scaleUp, scaleDown, idlePressure, paidEscalation, ...(assignSignal ? { assignSignal } : {}), ...(budgetHold ? { budgetHold } : {}), kpi: { maxRatio, overloaded, orphansOver2h, ...(view.cases !== undefined ? { unnormalized: view.cases?.open ?? null } : {}) } };
+  const freshMin = view.handRelaunchFreshMin;
+  const staleByAgeHands: string[] = [];
+  if (typeof freshMin === 'number' && Number.isFinite(freshMin) && freshMin >= 0) {
+    for (const h of view.hands ?? []) {
+      const hostProcs = h.host ? (view.procs.get(h.host) ?? null) : null;
+      const proc = h.pid !== undefined ? hostProcs?.find(p => p.pid === h.pid) : undefined;
+      const etimeMs = h.etimeMs ?? proc?.ageMs ?? null;
+      const events = h.relaunchAtMs !== undefined
+        ? [...(view.relaunchEvents ?? []), { seat: h.seat, ...(h.pid !== undefined ? { pid: h.pid } : {}), atMs: h.relaunchAtMs }]
+        : view.relaunchEvents;
+      const aged = ageHandTui({ seat: h.seat, pid: h.pid, etimeMs, relaunchEvents: events, nowMs, policyMaxAgeMin: freshMin });
+      if (aged.staleByAge) staleByAgeHands.push(h.seat);
+    }
+  }
+  return { reap, route, scaleUp, scaleDown, idlePressure, paidEscalation, ...(assignSignal ? { assignSignal } : {}), ...(budgetHold ? { budgetHold } : {}), ...(staleByAgeHands.length ? { staleByAgeHands } : {}), kpi: { maxRatio, overloaded, orphansOver2h, ...(view.cases !== undefined ? { unnormalized: view.cases?.open ?? null } : {}) } };
 }
 
 export interface GuardianReport {

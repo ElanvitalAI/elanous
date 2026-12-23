@@ -9,7 +9,7 @@
     "fleet/SUBAGENT-CAPSULE-KIND-TAGS-CEILING": {
       "expect": "green",
       "greenSince": "2026-12-22",
-      "reason": "With the operating ceiling at L1, writing goals go straight to a child harness while reviews stay on a subagent."
+      "reason": "With the operating ceiling at L1, every goal that writes goes straight to a child harness, cells about reviews included."
     },
     "fleet/SUBAGENT-CAPSULE-KIND-TAGS-UNMEASURED-HOST": {
       "expect": "green",
@@ -25,6 +25,11 @@
       "expect": "green",
       "greenSince": "2026-12-22",
       "reason": "A board cell must name a file and a test, and a red-main goal its failing test, before a subagent writes code for it; anything vaguer goes to a child harness."
+    },
+    "fleet/SUBAGENT-REVIEW-CELL-CAN-WRITE": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "RED before: 12-22, four cells named REVIEW- were sent eight times to a body that can only read and none delivered. A goal that itself asks to read or watch keeps its light body."
     }
   }
 }

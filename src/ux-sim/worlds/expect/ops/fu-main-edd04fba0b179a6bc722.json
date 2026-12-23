@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FU-MAIN-EDD04FBA0B179A6BC722": {
+      "expect": "green",
+      "greenSince": "2026-12-23 FU-MAIN-EDD04FBA0B179A6BC722",
+      "reason": "Same-second malformed DR requests keep separate quarantined evidence; empty {} / [] requests are quarantined, logged, and alerted with exit code 1 and 0 failovers."
+    }
+  }
+}

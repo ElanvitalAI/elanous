@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REPAIR-WAITS-FOR-RUNNING-ONLY": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The real shared file door admits repairs past open PRs while retaining running-work and new-work waits."
+    }
+  }
+}

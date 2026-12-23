@@ -1,0 +1,13 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: REPAIR-COUNTS-ITS-OWN-FILES-MERGE
+    module: src/ux-sim/sim-world/fleet/repair-counts-its-own-files.ts
+  - id: REPAIR-COUNTS-ITS-OWN-FILES-MAIN-TEST
+    module: src/ux-sim/sim-world/fleet/repair-counts-its-own-files.ts
+  - id: REPAIR-COUNTS-ITS-OWN-FILES-ASKED-AGAIN
+    module: src/ux-sim/sim-world/fleet/repair-counts-its-own-files.ts
+  - id: REPAIR-COUNTS-ITS-OWN-FILES-RECEIPT
+    module: src/ux-sim/sim-world/fleet/repair-counts-its-own-files.ts
+  - id: REPAIR-COUNTS-ITS-OWN-FILES-HOST
+    module: src/ux-sim/sim-world/fleet/repair-counts-its-own-files.ts

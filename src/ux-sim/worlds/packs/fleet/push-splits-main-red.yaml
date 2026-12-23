@@ -1,0 +1,13 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: PUSH-MAIN-RED-GOES-ON
+    module: src/ux-sim/sim-world/fleet/push-splits-main-red.ts
+  - id: PUSH-MAIN-RED-OWN-RED
+    module: src/ux-sim/sim-world/fleet/push-splits-main-red.ts
+  - id: PUSH-MAIN-RED-SAME-NAME
+    module: src/ux-sim/sim-world/fleet/push-splits-main-red.ts
+  - id: PUSH-MAIN-RED-ONE-OF-TWO
+    module: src/ux-sim/sim-world/fleet/push-splits-main-red.ts
+  - id: PUSH-MAIN-RED-BASE-UNMEASURED
+    module: src/ux-sim/sim-world/fleet/push-splits-main-red.ts

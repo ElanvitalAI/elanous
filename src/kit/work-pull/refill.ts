@@ -12,7 +12,10 @@ type Boards = { current: string; next: string | null; later?: readonly string[] 
 
 export function rosterRefill(root: string, { current, next, later }: Boards) {
   const ledger = readRoster(root);
-  const row = ledger?.version === current ? ledger : ledger?.rows?.find(r => r.version === current);
+  const lists = ledger ? [ledger, ...ledger.rows ?? []] : [];
+  // Right after the cut the new board has no list yet: it starts from the newest earlier one, whose open cells moved here with it.
+  const row = lists.find(r => r.version === current)
+    ?? lists.filter(r => r.cells.length && versionOrder(r.version, current) < 0).sort((a, b) => versionOrder(b.version, a.version))[0];
   if (!row || (!row.cells.length && row.by !== 'BRD') || !sameInstanceRoot(root, releaseLedgerRoot())) return;
   const policy = loadPullPolicy();
   const sizes = policy.roster;
@@ -58,6 +61,9 @@ export function rosterRefill(root: string, { current, next, later }: Boards) {
     const why = 'BRD roster exceeds MUST policy · OP review required';
     return { review: true, why, apply: () => ({ ok: false, line: why }) };
   }
+  // A person's list longer than the roster size has nothing to fill. Written back at that size, it would lose the order of every cell
+  // after it (12-23: a list of 1,226 would keep 150 ranks).
+  if (row.by !== 'BRD' && kept.length > cap) return;
   for (const c of cells) {
     if (main.length >= sizes.main) break;
     if (!must.has(c.id)) main.push(c);

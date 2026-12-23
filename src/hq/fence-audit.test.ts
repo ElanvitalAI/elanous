@@ -110,14 +110,17 @@ test('CLI fence-audit warns when the installed hq-fence wrapper cd targets a wor
   expect(result.status, result.stderr).toBe(0);
   expect(result.stderr).toContain('hq fence-audit: warning — hq-fence wrapper cd targets a repository worktree');
   expect(readFileSync(join(configDir, 'bin', 'hq-fence'), 'utf8')).toContain('wt-ops-hq');
-});
+}, 60_000);
 
 test('CLI --json reads fake operational crontab once and performs zero crontab writes', () => {
   const cron = fakeCrontab('*/5 * * * * bun scripts/steward.ts\n*/6 * * * * hq-fence cron \'bun scripts/steward.ts\'\n');
-  const result = spawnSync('bun', [join(import.meta.dir, '../../bin/elanous.mjs'), '--test', 'hq', 'fence-audit', '--json'], {
+  // Exercise the operational crontab path in a disposable HOME; --test selects
+  // the isolated file-backed crontab and deliberately bypasses the executable.
+  const prodRoot = join(cron.root, '.elanous');
+  const result = spawnSync('bun', [join(import.meta.dir, '../../bin/elanous.mjs'), '--config-dir', prodRoot, 'hq', 'fence-audit', '--json'], {
     encoding: 'utf8', timeout: 60_000,
     env: { ...process.env, PATH: `${cron.bin}${delimiter}${process.env.PATH}`, HOME: cron.root,
-      ELANOUS_STATE_DIR: join(cron.root, 'state'), ELANOUS_CONFIG_DIR: join(cron.root, 'config') },
+      ELANOUS_STATE_DIR: prodRoot, ELANOUS_CONFIG_DIR: prodRoot },
   });
   expect(result.status, result.stderr).toBe(0);
   expect(JSON.parse(result.stdout)).toMatchObject([{

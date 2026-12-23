@@ -205,6 +205,22 @@ test('sheet exposes the active owner run as a desktop busy signal', async () => 
   expect(harness.find((element) => element.props.hidden === true && element.props['data-elanous-terminal-running'] === 'true')).toBeTruthy();
 });
 
+// DESKTOP-UPDATE-BUSY-SIGNAL-SHEET-FU r1 core — the hidden span must aggregate ALL tabs
+// (`tabs.some`), not just the active row. T2 = active idle prompt; T1 = background tab
+// whose owning run is still running with no output. If the product reverts the span to
+// active-only this test goes RED — the scene sheetBusy must not re-implement `some`
+// away from the real component (review r1 on #49784).
+test('sheet busy signal stays on while a non-active tab runs silently (active-only revert goes red)', async () => {
+  await renderTabs([], [], 'T2', ['T2', 'T1'], [
+    { terminalId: 'T2', isAlive: true, ownerRunUsage: 'unknown' },
+    { terminalId: 'T1', isAlive: true, ownerRunUsage: 'running' },
+  ], true);
+  connection.state = 'OPEN';
+  harness.act(() => stateListener?.('OPEN'));
+  await harness.settle();
+  expect(harness.find((element) => element.props.hidden === true && element.props['data-elanous-terminal-running'] === 'true')).toBeTruthy();
+});
+
 describe('TerminalTabs initial daemon issuance interaction', () => {
   test('keeps issuance, add, switch and local close working when storage writes fail', async () => {
     const active: string[] = [];

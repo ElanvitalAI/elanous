@@ -181,6 +181,7 @@ describe('SEAT-INBOX-PROTOCOL B1-A mf2: SCHEMA-V2 columns, origin range, envelop
     } finally { store.close(); }
   });
 
+  // #48459: a delegated directive is a request and must name a declared act door.
   test('(g) MSG-FILTERS-RELAX: CLI post stores a --crown-directive id missing from the ledger, with a warning', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'elanous-msg-fromkind-cli-'));
     dirs.push(dir);
@@ -195,6 +196,7 @@ describe('SEAT-INBOX-PROTOCOL B1-A mf2: SCHEMA-V2 columns, origin range, envelop
       const stdout: string[] = []; const stderr: string[] = []; const exits: number[] = [];
       const program = new Command();
       registerMsgCommands(program, {
+        callerSeat: () => 'OP', // #41528: explicit fixture identity.
         openStore: () => new MsgStore(join(dir, 'messages.db')),
         out: { log: line => stdout.push(line), error: line => stderr.push(line) },
         readStdin: async () => 'body', sleep: async () => undefined,
@@ -202,8 +204,8 @@ describe('SEAT-INBOX-PROTOCOL B1-A mf2: SCHEMA-V2 columns, origin range, envelop
         wake: async (address, msgId) => ({ wake: 'none', source: 'unresolved', address, msgId, result: 'skipped' }),
         setExitCode: code => exits.push(code),
       });
-      await program.parseAsync(['msg', 'post', '--from', 'OP', '--to', 'TC', '--crown-directive', '999', '--json'], { from: 'user' });
-      expect(exits).toEqual([]);
+      await program.parseAsync(['msg', 'post', '--from', 'OP', '--to', 'TC', '--crown-directive', '999', '--ref', 'act:mail-drain', '--json'], { from: 'user' });
+      expect({ exits, stderr }).toMatchObject({ exits: [] });
       expect(stderr.some(line => line.includes('--crown-directive: 지시 원장을 찾을 수 없습니다'))).toBe(true);
       expect((JSON.parse(stdout.at(-1)!) as { crownDirective: string }).crownDirective).toBe('999');
 
@@ -215,6 +217,7 @@ describe('SEAT-INBOX-PROTOCOL B1-A mf2: SCHEMA-V2 columns, origin range, envelop
       fake.close();
       const program2 = new Command();
       registerMsgCommands(program2, {
+        callerSeat: () => 'OP', // #41528: explicit fixture identity.
         openStore: () => new MsgStore(join(dir, 'messages.db')),
         out: { log: line => stdout.push(line), error: line => stderr.push(line) },
         readStdin: async () => 'second body', sleep: async () => undefined,
@@ -222,7 +225,7 @@ describe('SEAT-INBOX-PROTOCOL B1-A mf2: SCHEMA-V2 columns, origin range, envelop
         wake: async (address, msgId) => ({ wake: 'none', source: 'unresolved', address, msgId, result: 'skipped' }),
         setExitCode: code => exits.push(code),
       });
-      await program2.parseAsync(['msg', 'post', '--from', 'OP', '--to', 'TC', '--crown-directive', '1', '--json'], { from: 'user' });
+      await program2.parseAsync(['msg', 'post', '--from', 'OP', '--to', 'TC', '--crown-directive', '1', '--ref', 'act:mail-drain', '--json'], { from: 'user' });
       expect(stderr.filter(line => line.includes('crown-directive')).length).toBe(1); // no new warning
       const saved = JSON.parse(stdout.at(-1)!) as { id: number };
       const reopen = new MsgStore(join(dir, 'messages.db'));

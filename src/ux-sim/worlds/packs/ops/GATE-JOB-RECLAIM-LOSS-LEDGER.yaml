@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: GATE-JOB-RECLAIM-LOSS-LEDGER
+    module: src/ux-sim/sim-world/ops/GATE-JOB-RECLAIM-LOSS-LEDGER.ts

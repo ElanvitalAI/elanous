@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-GUARDIAN-BOARD-DR-REMOTE-READ-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-GUARDIAN-BOARD-DR-REMOTE-READ-PROOF.ts }

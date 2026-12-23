@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ASK-ANSWERS-WHEN-READY-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22 ASK-ANSWERS-WHEN-READY",
+      "reason": "A refused ask is followed by a supply row: being made with the measured time and success rate, taken by a ready host, or blocked with its cause and door. A provider that never made a machine is not counted as making one, and too few measurements give no time."
+    }
+  }
+}

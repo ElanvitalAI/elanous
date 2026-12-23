@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: GRID-CAPTAIN-ON-A-SERVER
+    module: src/ux-sim/sim-world/fleet/grid-captain-live.ts

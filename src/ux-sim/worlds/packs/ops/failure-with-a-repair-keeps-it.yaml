@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: FAILURE-WITH-A-REPAIR-KEEPS-IT
+    module: src/ux-sim/sim-world/ops/failure-with-a-repair-keeps-it.ts

@@ -37,6 +37,34 @@ fi
 t=$(date +%s)
 sudo -u $U -H bash -lc "export PATH=\$HOME/.bun/bin:/usr/local/bin:\$HOME/.local/bin:\$PATH; cd $S && want=\$(cat .bun-version 2>/dev/null); [ -z \"\$want\" ] || [ \"\$(bun --version)\" = \"\$want\" ] || curl -fsSL https://bun.sh/install | bash -s \"bun-v\$want\" >/tmp/g-bunup.log 2>&1; bun install --frozen-lockfile >/tmp/g-install.log 2>&1 && { [ ! -d apps/pwa ] || (cd apps/pwa && bun install --frozen-lockfile >>/tmp/g-install.log 2>&1); } && bun bin/elanous.mjs nexus build >/tmp/g-nexusbuild.log 2>&1 && ELANOUS_ACTOR=GUARDIAN ELANOUS_TRACK=GUARDIAN ELANOUS_INSTALL_INTERACTIVE=1 ELANOUS_INSTALL_ANSWER=y ELANOUS_INSTALL_SETUP_EXEC=/usr/bin/true \$HOME/.local/bin/eln self-update --from $S --dev >/tmp/g-selfupdate.log 2>&1"; need eln-install $t $?
 [ -f $S/package.json ] || { echo "BUILD-FAIL source-missing"; FAILED="$FAILED source-missing"; }
+# FIXED-VM-GOLDEN-ELS-SERVER: the four aws4 hand fixes ride in the image and run on first boot
+# (tailnet IP is filled then). A golden without the script is not baked.
+t=$(date +%s)
+PREP=/usr/local/bin/golden-els-hand-prep.sh
+if [ -s /tmp/golden-els-hand-prep.sh ]; then
+  install -o root -g root -m 755 /tmp/golden-els-hand-prep.sh "$PREP"
+	  UNITD=/etc/systemd/system/golden-els-hand-prep.service
+	  # GOLDEN_SSH_HOSTS is the bake's registry list (role:hq). Quoted so a space-separated list stays one value.
+	  cat > "$UNITD" <<-EOF
+	[Unit]
+	Description=fixed-VM golden els hand prep (first boot)
+	After=network-online.target
+	Wants=network-online.target
+
+	[Service]
+	Type=oneshot
+	Environment=GOLDEN_SSH_HOSTS=${GOLDEN_SSH_HOSTS:-}
+	ExecStart=/usr/local/bin/golden-els-hand-prep.sh
+	RemainAfterExit=yes
+
+	[Install]
+	WantedBy=multi-user.target
+	EOF
+  systemctl enable golden-els-hand-prep.service >/dev/null 2>&1 || true
+fi
+[ -s "$PREP" ] && grep -q 'side serve --http' "$PREP" && grep -q 'accept-dns' "$PREP" && grep -q 'do-allow.json' "$PREP" && grep -q '50-elanous-hq.conf' "$PREP"
+need els-hand-prep $t $?
+
 # G4: DR tools at the same path as on the HQ (sanitize keeps exactly this dir and scans it). Missing tools = failed build.
 t=$(date +%s); DT=$H/$HQD/seat-state/OP/dr-1213/tools
 [ -s /tmp/dr-tools.tar ] && rm -rf $DT && mkdir -p $DT && tar -xf /tmp/dr-tools.tar -C $DT && chmod 755 $DT/*.sh && chown -R $uid:$gid $H/$HQD/seat-state \

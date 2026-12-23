@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/IMMUNE-OUTPUT-DROP-SUSPECT": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Zero landings record at least three hypothesis rows paired with verification actions in the shared COS-Guardian ledger; failed verifiers remain unobserved and joint-ledger write failures surface."
+    }
+  }
+}

@@ -4,6 +4,7 @@ graph:
   version: 2.0.0
   layer: flow
   purpose: "구조화 시스템 설계 → 편집 도식 → 통합 PDF → 산출 검증"
+allow: { capabilities: [architecture] }
 entry: design
 nodes:
   - { id: design, type: capability, requires: architecture.design@1, with: { stage: design } }

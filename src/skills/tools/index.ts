@@ -53,6 +53,7 @@ import { knownLongShellRunner, type CapsulePolicy, type CapsuleStatus } from '..
 import { runShellCapsule, shellCapsulePolicy, type ShellCapsuleDeps } from '../../turn-capsule/shell-capsule.js';
 import { terminateTree } from '../../shell-primitive/terminate-tree.js';
 import { gateShellCommand } from '../../shell-primitive/runtime.js';
+import { withGitLimiterForShellLine } from '../../harness/git-limiter.js';
 import {
   createSeqTracker,
   makeEnvelope,
@@ -106,6 +107,15 @@ export interface BashToolOpts {
   emitFeedback?: (env: FeedbackEnvelope) => void;
   /** Parent ACP toolCallId — surfaces on envelope for renderer correlation. */
   toolCallId?: string;
+  /** When true, LLM-supplied `args.sandbox` cannot weaken `opts.sandbox`. */
+  lockSandbox?: boolean;
+  /** Additional writable directories for sandboxed execution (e.g. capsule artifactsDir). */
+  extraWriteDirs?: readonly string[];
+  /** Subpaths denied for writes inside the workspace/repo (e.g. git hooks). */
+  denyWriteDirs?: readonly string[];
+  tempDir?: string;
+  /** Optional pre-exec guard for capsule shell confinement. */
+  capsuleGuard?: (command: string, cwd: string) => string | null;
 }
 
 const DEFAULTS = {
@@ -212,6 +222,10 @@ export async function dispatchBash(
   }
   const boundaryReject = harnessCommandWriteReject(command, opts.cwd, 'bash');
   if (boundaryReject) return rejectedResult(boundaryReject);
+  if (opts.capsuleGuard) {
+    const capsuleReject = opts.capsuleGuard(command, opts.cwd);
+    if (capsuleReject) return rejectedResult(capsuleReject);
+  }
   // MASS-KILL-TRAP (12-06 15:15 outage): a pattern kill that can reach els pane holders / server / nexus never runs — every
   // surface (seat TUI · ACP brain · daemon tools) dispatches through here, OP included; exact-PID kill is the safe form.
   const killTrap = massKillTrap(command);
@@ -227,9 +241,11 @@ export async function dispatchBash(
   const maxOutput = opts.maxOutputChars ?? DEFAULTS.maxOutputChars;
   // Per-call overrides win over opts (LLM-supplied sandbox/network
   // on the tool call take priority over the dashboard-default).
-  const sandboxMode = (typeof args.sandbox === 'string' && ['off', 'auto', 'strict'].includes(args.sandbox))
-    ? (args.sandbox as 'off' | 'auto' | 'strict')
-    : opts.sandbox;
+  const sandboxMode = opts.lockSandbox
+    ? opts.sandbox
+    : (typeof args.sandbox === 'string' && ['off', 'auto', 'strict'].includes(args.sandbox))
+      ? (args.sandbox as 'off' | 'auto' | 'strict')
+      : opts.sandbox;
   const networkMode = (typeof args.network === 'string' && ['inherit', 'off'].includes(args.network))
     ? (args.network as 'inherit' | 'off')
     : opts.network;
@@ -269,6 +285,9 @@ export async function dispatchBash(
       cwd: opts.cwd,
       network: networkMode,
       sandbox: sandboxMode,
+      extraWriteDirs: opts.extraWriteDirs,
+      denyWriteDirs: opts.denyWriteDirs,
+      tempDir: opts.tempDir,
     });
     sandboxedArgv = d.command;
     sandboxed = d.sandboxed;
@@ -340,7 +359,7 @@ export async function dispatchBash(
     emitProgress('start', 'generic', [`$ ${commandPreview}`]);
   }
 
-  return new Promise<BashResult>((resolve) => {
+  return withGitLimiterForShellLine(command, () => new Promise<BashResult>((resolve) => {
     let stdout = '';
     let stderr = '';
     let timedOut = false;
@@ -538,6 +557,22 @@ export async function dispatchBash(
         finish(code ?? null);
       }, SHELL_BG_EXIT_DRAIN_MS).unref();
     });
+  }), { signal: opts.signal }).catch((error: unknown) => {
+    if (opts.signal?.aborted && error instanceof Error && error.name === 'AbortError') {
+      return {
+        output: 'Command aborted while waiting for git concurrency slot',
+        stdout: '',
+        stderr: '',
+        exitCode: null,
+        timedOut: false,
+        aborted: true,
+        truncated: false,
+        durationMs: 0,
+        sandboxed,
+        sandboxTool,
+      };
+    }
+    throw error;
   });
 }
 

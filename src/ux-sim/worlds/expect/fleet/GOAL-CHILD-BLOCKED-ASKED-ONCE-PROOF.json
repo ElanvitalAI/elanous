@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GOAL-CHILD-BLOCKED-ASKED-ONCE-PROOF": {
+      "expect": "green",
+      "reason": "12-23: two child harnesses read for a minute, wrote blocked and ended with no blocker. RED before: the first blocked line was final.",
+      "greenSince": "2026-12-23 CHILD-BLOCKED-ASKED-ONCE"
+    },
+    "fleet/GOAL-CHILD-BLOCKED-ASKED-ONCE-PROOF-REAL-BLOCKER": {
+      "expect": "green",
+      "reason": "A real blocker still ends the body, after one short question.",
+      "greenSince": "2026-12-23 CHILD-BLOCKED-ASKED-ONCE"
+    },
+    "fleet/GOAL-CHILD-BLOCKED-ASKED-ONCE-PROOF-PUSH-DEPS": {
+      "expect": "green",
+      "reason": "12-23: a finished commit with a green scene was refused because its folder had no type packages. RED before: refused.",
+      "greenSince": "2026-12-23 CHILD-BLOCKED-ASKED-ONCE"
+    }
+  }
+}

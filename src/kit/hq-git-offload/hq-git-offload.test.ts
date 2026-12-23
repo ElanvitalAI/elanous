@@ -4,7 +4,7 @@
 // only HQ-only commits · a pure read is computed once and served from the shared git-read cache.
 import { afterAll, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { seedGateRefsFromForge, runOnRemote, type ExecResult, type GateRemoteRunner } from '../../self-implement/gate-remote.js';
@@ -243,6 +243,64 @@ test('r4 pruned object: a cached answer for a SHA the repo no longer has fails l
   const args = ['merge-base', a, s];
   expect(git(repo, args).status).toBe(0);
   g('branch', '-qD', 'side'); g('reflog', 'expire', '--expire=now', '--all'); g('gc', '-q', '--prune=now');
+  expect(direct(repo, args).status).not.toBe(0);
+  expect(git(repo, args).status).toBe(direct(repo, args).status);
+});
+
+// GIT-MEMO-FREE-PIN: the pin itself was one git start per remembered read, so a hit cost as much as asking git.
+/** The git commands started while `f` runs (git's own trace). */
+const started = (f: () => void): string[] => {
+  const file = join(mk('hq-git-trace-'), 't'); process.env.GIT_TRACE2_EVENT = file;
+  try { f(); } finally { delete process.env.GIT_TRACE2_EVENT; }
+  try { return readFileSync(file, 'utf8').split('\n').filter((l) => l.includes('"event":"start"')).map((l) => (JSON.parse(l) as { argv: string[] }).argv.find((a, i) => i > 0 && !a.startsWith('-') && !a.startsWith('/'))!); }
+  catch { return []; }
+};
+const trainRepo = () => {
+  const r = realRepo();
+  const main = r.commit('a'); r.g('checkout', '-qb', 'pr'); const head = r.commit('b'); r.g('checkout', '-q', 'main');
+  r.g('update-ref', 'refs/remotes/origin/main', main);
+  return { ...r, main, head, git: memoizeGit((cwd: string, args: readonly string[]) => direct(cwd, args), { policy: POLICY, dir: mk('hq-git-memo-') }) };
+};
+const TRAIN_DIFF = (head: string) => ['diff', '--name-only', '-z', '--no-renames', `origin/main...${head}`];
+
+test('free pin: the train read of a PR it has seen starts no git at all, and a moved main is followed at once', () => {
+  for (const pack of [false, true]) {
+    const { repo, g, commit, head, git } = trainRepo();
+    if (pack) { g('pack-refs', '--all'); g('gc', '-q'); }
+    expect(started(() => { expect(git(repo, TRAIN_DIFF(head)).stdout).toBe('b\0'); })).toEqual(['rev-parse', 'diff']);
+    expect(started(() => { expect(git(repo, TRAIN_DIFF(head)).stdout).toBe('b\0'); })).toEqual([]);
+    expect(started(() => { git(repo, ['merge-base', 'refs/remotes/origin/main', head]); })).toEqual(['merge-base']);
+    const next = commit('c'); g('merge', '-q', '--no-edit', 'pr'); g('update-ref', 'refs/remotes/origin/main', 'HEAD');
+    const now = direct(repo, TRAIN_DIFF(head)).stdout;
+    expect(now).toBe('');   // the PR is in main now
+    expect(started(() => { expect(git(repo, TRAIN_DIFF(head)).stdout).toBe(now); })).toEqual(['rev-parse', 'diff']);
+    expect(git(repo, ['merge-base', 'origin/main', head]).stdout.trim()).toBe(head);
+    expect(next).not.toBe(head);
+  }
+});
+
+test('free pin: another ref that answers to `origin/main` first is read as git reads it', () => {
+  for (const packed of [false, true]) {
+    const { repo, g, head, git } = trainRepo();
+    git(repo, ['merge-base', 'origin/main', head]);
+    g('update-ref', 'refs/tags/origin/main', head); if (packed) g('pack-refs', '--all');
+    const args = ['rev-list', '--count', 'origin/main'];
+    expect(git(repo, args).stdout).toBe(direct(repo, args).stdout);
+    expect(git(repo, args).stdout.trim()).toBe('2');
+  }
+});
+
+test('free pin: a commit seen before and then pruned from a pack fails like direct git; one that a fetch leaves alone is not asked again', () => {
+  const { repo, g, main, head, git } = trainRepo();
+  g('gc', '-q');
+  const args = ['merge-base', main, head];
+  expect(git(repo, args).status).toBe(0);
+  const other = realRepo(); other.commit('z'); other.g('gc', '-q');
+  g('fetch', '-q', '--keep', other.repo, 'main:refs/heads/z');            // adds a pack, takes none away
+  expect(started(() => { expect(git(repo, args).status).toBe(0); })).toEqual([]);
+  g('update-ref', '-d', 'refs/heads/pr'); g('reflog', 'expire', '--expire=now', '--all');
+  for (const f of readdirSync(join(repo, '.git/objects/pack'))) if (f.endsWith('.keep')) rmSync(join(repo, '.git/objects/pack', f));
+  g('gc', '-q', '--prune=now');
   expect(direct(repo, args).status).not.toBe(0);
   expect(git(repo, args).status).toBe(direct(repo, args).status);
 });

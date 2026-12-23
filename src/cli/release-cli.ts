@@ -20,6 +20,8 @@
 // ⛔ prepare 는 «네트워크에 아무것도 쓰지 않는다»(공개 저장소를 «읽기»로 clone 만 한다) — 쓰는 것은 publish 뿐이고 `--yes` 가 있어야 한다.
 //    공개는 되돌릴 수 없다(그 판은 영구히 공개 라이선스).
 // ⛔ 공개본은 «원본 매니페스트»(`release/public-export.yaml`)대로만 만든다 — 매매 실행 코드는 그 매니페스트가 이미 뺀다(🅢 #20529).
+import { planYank, type PublishStep, type ReleaseInfo } from './release-yank-plan.js';
+export { planYank, type PublishStep, type ReleaseInfo } from './release-yank-plan.js';
 import { parseInstalledVersionLine } from '../version/installed-version-line.js';
 import { verifyFailureCauses } from '../kit/release-desktop-gate/index.js';
 import { spawn, spawnSync } from 'node:child_process';
@@ -37,6 +39,7 @@ import { getElanousConfigDirOverride } from '../elanous-config-dir.js';
 import { envLiteral } from '../platform/env-literal.js';
 import { firstRunEnvironment, isNexusFirstRunPass, type NexusFirstRunReceipt } from '../../scripts/release-loop/nexus-first-run.js';
 import { getUserConfig } from '../user-config/reader.js';
+import { copiedRowLine } from '../kit/goal-contract/copied-rows.js';
 import { addItem, addItems, cellDoor, parseChecklistBulkFile, cellsReferencingDoc, claimItem, decodeClaimHistoryEntry, inspectChecklistTargetPaths, lintDocRefs, listChecklist, normalizeRefs, noteDispatchSkip, ownerMatches, parseOwner, parityGap, refRoots, removeItem, renderRefsStatus, seedFromRoadmap, setItems, unassignItem, type ChecklistStatus, type ChecklistDisposition, type ChecklistKind, type ChecklistDispatchKind } from '../release-loop/checklist.js';
 import * as features from '../release-loop/feature-store.js';
 import { evidencePlan, fetchMergedChecklistPrs, landedButYellow, type MergedPrRunner } from '../release-loop/landed-but-yellow.js';
@@ -48,7 +51,7 @@ import { readTrafficSignal } from '../seat-loop/traffic-signal.js';
 import { parseRubric, parseRubricS, readRubricItems, rubricGrade, rubricScore } from '../release-loop/rubric.js';
 import { writeStdoutJson } from './stdout-json.js';
 import { CliUserError } from './cli-user-error.js';
-import { checklistContractOpt, CONTRACT_OPTION_HELP, doneProofOpt, prepareChecklistAmend, reportChecklistAmend } from './release-checklist-amend.js';
+import { checklistContractOpt, CONTRACT_OPTION_HELP, doneProofOpt, prepareChecklistAmend, REASON_OPTION_HELP, reportChecklistAmend } from './release-checklist-amend.js';
 import { assertManualSeatClaimOpenPrOwner, type ManualSeatClaimDeps } from './release-manual-seat-claim.js';
 import { hqCliWriteAllowed, type HqDeps } from '../hq/hq.js';
 import { fileLeaseStore } from '../hq/lease.js';
@@ -317,8 +320,6 @@ export async function prepareRelease(opts: PrepareOptions, run: Runner = default
   }
 }
 
-export interface PublishStep { what: string; command: string; args: string[]; cwd: string }
-
 /** publish 가 «할 일»을 명령 목록으로 — `--yes` 없으면 이것만 보여 준다. */
 export function planPublish(m: ReleaseManifest, notesFile: string): PublishStep[] {
   // ⛔ 설치기는 `SHA256SUMS` 로 받은 묶음을 확인한다 — 빠지면 그 판의 설치가 «전부» 실패한다.
@@ -502,28 +503,8 @@ export function manualPublishSucceeded(result: ManualPublishResult): boolean {
 // 그러면 `latest/download/install.sh` 가 직전 판을 준다. 자산은 남는다 — 판을 고정한 사용자(`ELANOUS_VERSION=`)도
 // 받을 수 있고 `--undo` 로 되돌린다. (gemini-cli 의 `release-rollback` 과 같은 자리 · 참조 04 `~/source/ref`)
 
-export interface ReleaseInfo { tagName: string; isPrerelease: boolean; isDraft: boolean; isLatest: boolean; publishedAt: string }
-
 export function listReleases(repo: string, run: Runner, cwd: string): ReleaseInfo[] {
   return JSON.parse(must(run('gh', ['release', 'list', '--repo', repo, '--limit', '50', '--json', 'tagName,isPrerelease,isDraft,isLatest,publishedAt'], cwd), `릴리스 목록 ${repo}`)) as ReleaseInfo[];
-}
-
-export function planYank(releases: readonly ReleaseInfo[], tag: string, repo: string, undo = false): PublishStep[] {
-  const target = releases.find((r) => r.tagName === tag);
-  if (!target) throw new Error(`없는 릴리스다: ${tag}`);
-  const version = tag.replace(/^v/, '');
-  if (undo) {
-    return [{ what: `${tag} 되돌리기 — 정식 판 ⊕ Latest ⊕ 제목 원래대로`, command: 'gh', args: ['release', 'edit', tag, '--repo', repo, '--prerelease=false', '--latest', '--title', `elanous ${tag}`], cwd: '.' }];
-  }
-  if (target.isPrerelease) throw new Error(`이미 pre-release 다(yank 됐거나 미리보기): ${tag} — 되돌리려면 --undo`);
-  const previous = releases
-    .filter((r) => r.tagName !== tag && !r.isPrerelease && !r.isDraft)
-    .sort((a, b) => b.publishedAt.localeCompare(a.publishedAt))[0];
-  if (!previous) throw new Error(`${tag} 말고 정식 판이 없다 — 내리면 Latest 가 비어 한 줄 설치가 전부 실패한다. 내리지 않는다`);
-  return [
-    { what: `${tag} 내리기 — pre-release 로 강등 ⊕ Latest 해제 ⊕ 제목 (yanked) · 자산은 남긴다`, command: 'gh', args: ['release', 'edit', tag, '--repo', repo, '--prerelease', '--latest=false', '--title', `elanous ${tag} (yanked)`], cwd: '.' },
-    { what: `${previous.tagName} 을 Latest 로 — latest/download/install.sh 가 이 판을 준다(v${version} 을 고정한 사용자는 ELANOUS_VERSION=${version} 로 여전히 받는다)`, command: 'gh', args: ['release', 'edit', previous.tagName, '--repo', repo, '--latest'], cwd: '.' },
-  ];
 }
 
 /** `latest/download/install.sh` 가 지금 어느 판으로 가나(리다이렉트 Location) — 못 읽으면 null. */
@@ -921,7 +902,7 @@ export async function stageReleaseNotes(
   const version = options.version;
   if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error('release notes: version must be x.y.z');
   if (!options.to) throw new Error('release notes: cut SHA is required');
-  const ledgerRoot = deps.ledgerRoot ?? releaseLedgerRoot();
+  const ledgerRoot = deps.ledgerRoot ?? (process.env.ELANOUS_RELEASE_LIVE_READ_ROOT?.trim() || releaseLedgerRoot());
   const previousSource = () => {
     const previous = latestPublishedPreviousVersion(version, ledgerRoot);
     const record = JSON.parse(readFileSync(join(ledgerRoot, 'release', previous, 'release.json'), 'utf8')) as { sourceCommit?: unknown };
@@ -1502,13 +1483,14 @@ export function registerReleaseCommands(program: Command, releaseRunDeps: Unatte
       const rows = parseChecklistBulkFile(text, opts.format as 'jsonl' | 'md' | undefined).map((row) => ({ ...defaults, ...row, origin: { by: 'hand' as const, via: 'cli' } }));
       if (!opts.dryRun && !mayWrite(cmd)) return;
       const result = addItems(version, rows, { allowDuplicateId: opts.allowDuplicateId, dryRun: opts.dryRun });
-      if (json) console.log(JSON.stringify({ version: result.version, dryRun: result.dryRun, ok: result.errors.length === 0, added: result.added, errors: result.errors }));
+      if (json) console.log(JSON.stringify({ version: result.version, dryRun: result.dryRun, ok: result.errors.length === 0, added: result.added, errors: result.errors, copied: result.copied }));
       else if (result.errors.length) {
         for (const row of result.errors) console.error(`⛔ 행 ${row.row}${row.id ? ` ${row.id}` : ''}: ${row.errors.join(' · ')}`);
         console.error(`⛔ ${result.errors.length}행 오류 — 아무것도 쓰지 않았다 (${rows.length}행 중)`);
       } else {
         for (const item of result.added) console.log(`${result.dryRun ? '· 드라이런' : '✅'} ${item.id} ${item.priority ?? '-'} ${item.owner ?? '-'} · ${item.title}`);
         console.log(result.dryRun ? `· 드라이런 ${result.added.length}칸 → ${version} (쓰지 않음)` : `✅ 합계 ${result.added.length}칸 ${version} 추가`);
+        for (const row of result.copied) console.log(`⚠ ${copiedRowLine(row)}`);
       }
       if (result.errors.length) process.exitCode = 1;
     });
@@ -1523,7 +1505,7 @@ export function registerReleaseCommands(program: Command, releaseRunDeps: Unatte
     .option('--body <text>', '내용 — 무엇·왜 (빈 문자열이면 지운다)').option('--done <criterion>', '완료 판정식 (빈 문자열이면 지운다)').option('--source <quote>', '출처 — 요청 원문 또는 원 우편 id (빈 문자열이면 지운다)')
     .option('--contract <file>', CONTRACT_OPTION_HELP)
     .option('--proof-universe <universe>', '완료 증명 우주(합성 E4) — test|ops-synthetic|sim · live 는 principles-lint 예외 줄이 있어야 한다').option('--proof-command <command>', '완료 증명 명령 — 그 우주에서 완료를 재는 한 줄')
-    .option('--reason <reason>', 'CHECKLIST-PROOF-AMEND: why this proof or contract amendment replaces the stored one (kept on the history row)')
+    .option('--reason <reason>', REASON_OPTION_HELP)
     .action(async (ids: string[], opts: { body?: string; done?: string; source?: string; contract?: string; proofUniverse?: string; proofCommand?: string; reason?: string; ref?: string[]; status?: string; evidence?: string; owner?: string; disposition?: string; kind?: string; priority?: string; deadlineVersion?: string; predecessor?: string[] | false; ceoMinutes?: string; ceoDate?: string; accelerator?: boolean; reserve?: boolean }, cmd: Command) => {
       const { version, json } = context(cmd);
       if (opts.status !== undefined && !['green', 'yellow', 'red', 'done'].includes(opts.status)) throw new CliUserError(`잘못된 상태: ${opts.status}`, 'green|yellow|red|done');
@@ -1615,6 +1597,24 @@ export function registerReleaseCommands(program: Command, releaseRunDeps: Unatte
         for (const id of ids) console.log(`✅ ${id} ${from} → ${to}`);
         if (ids.length > 1) console.log(`✅ 합계 ${ids.length}칸 ${from} → ${to}`);
       }
+    });
+  withContext(checklist.command('rows <id>').description('Rewrite the edge and the event of one cell after a model of another company checked them'))
+    .option('--file <file>', 'JSON: expected (the contract that was read), edge, event, leaving, author, checker, verdict, why').option('--undo', 'Put back the contract from before the last rewrite')
+    .action(async (id: string, opts: { file?: string; undo?: boolean }, cmd: Command) => {
+      const { version, json } = context(cmd);
+      if (Boolean(opts.file) === Boolean(opts.undo)) throw new CliUserError('Give --file or --undo', 'eln release checklist rows <id> --file <file>');
+      const { amendRows, undoRows } = await import('../release-loop/amend-rows.js');
+      let input: Record<string, unknown> = {};
+      if (opts.file) try { input = JSON.parse(readFileSync(opts.file, 'utf8')) as Record<string, unknown>; }
+        catch (error) { throw new CliUserError(`${opts.file} cannot be read: ${error instanceof Error ? error.message : String(error)}`); }
+      const absent = opts.file ? ['expected', 'edge', 'event', 'leaving', 'author', 'checker', 'verdict'].filter(k => !input[k]) : [];
+      if (absent.length) throw new CliUserError(`${opts.file} has no ${absent.join(', ')}`);
+      if (!mayWrite(cmd)) return;
+      const by = process.env.ELANOUS_TRACK || 'cli';
+      const contract = opts.undo ? undoRows(version, id, by)
+        : amendRows({ why: '', ...input, version, id } as unknown as Parameters<typeof amendRows>[0], by);
+      if (json) console.log(JSON.stringify({ version, id, undone: Boolean(opts.undo), contract }));
+      else console.log(`✅ ${id} · ${opts.undo ? 'old rows are back' : 'new rows written'}\n  edge: ${contract.edges[0]?.case ?? '-'}\n  event: ${contract.universe?.[0]?.event ?? '-'}`);
     });
   withContext(checklist.command('retitle <id> <title>').description('칸 제목 수정')).option('--strict', '대상 경로·완료 경계 경고가 있으면 저장 전 거부').action(async (id: string, title: string, opts: { strict?: boolean }, cmd: Command) => {
     const { version, json } = context(cmd);

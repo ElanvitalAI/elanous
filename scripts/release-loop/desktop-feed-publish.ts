@@ -538,7 +538,7 @@ export async function runDesktopFeedGraphNode({
     await executeFeedPublish(plan, upload => gcloudUpload(policy, upload, run, principal));
     const expected = { pointer: plan.pointer, manifests: plan.manifests };
     return finish(node, '', { outcome: 'ok', verdict: 'pass', expected, approvalId: plan.approvalId,
-      ...(plan.notesErrors ? { notesErrors: plan.notesErrors } : {}), summary: 'Desktop feed pointer uploaded' });
+      ...(plan.notesErrors ? { notesErrors: plan.notesErrors } : {}), summary: ['Desktop feed pointer uploaded', ...(plan.notesErrors?.length ? [`Update text: ${plan.notesErrors.join('; ')}`] : [])].join(' · ') });
   } catch (error) {
     const failureClass = error instanceof FeedFailure ? error.reason : 'feed-operation-error';
     return finish(node, '', { outcome: 'fail', verdict: 'fail', failureClass, ...(identity ? identityReceipt(identity) : {}),

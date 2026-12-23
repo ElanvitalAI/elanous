@@ -1,0 +1,15 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: PLACE-MANY-ONE-CONNECTION
+    module: src/ux-sim/sim-world/fleet/PLACE-MANY-IN-ONE-PASS.ts
+  - id: PLACE-MANY-CUT-PROMPT
+    module: src/ux-sim/sim-world/fleet/PLACE-MANY-IN-ONE-PASS.ts
+  - id: PLACE-MANY-HOST-AWAY
+    module: src/ux-sim/sim-world/fleet/PLACE-MANY-IN-ONE-PASS.ts
+  - id: PLACE-MANY-LINE-LOST
+    module: src/ux-sim/sim-world/fleet/PLACE-MANY-IN-ONE-PASS.ts
+  - id: PLACE-MANY-LEDGER-READ-ONCE
+    module: src/ux-sim/sim-world/fleet/PLACE-MANY-IN-ONE-PASS.ts
+  - id: PLACE-MANY-MAIN-READ-ONCE
+    module: src/ux-sim/sim-world/fleet/PLACE-MANY-IN-ONE-PASS.ts

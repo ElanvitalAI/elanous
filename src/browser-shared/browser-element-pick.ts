@@ -220,7 +220,7 @@ export const PICK_DATA_EL_FUNCTION = `function () {
  * Runs in the page; the caller treats any error or non-false answer as "refuse".
  */
 export const SELECTION_PASSWORD_EXPRESSION = `(() => {
-  const pw = 'input[type="password" i], input[autocomplete~="current-password"], input[autocomplete~="new-password"]';
+  const pw = 'input[type="password" i], input[autocomplete~="current-password"], input[autocomplete~="new-password"], input[autocomplete~="one-time-code" i]';
   const inShadow = (root, depth) => {
     if (depth > 5) return true;
     if (root.querySelector(pw)) return true;

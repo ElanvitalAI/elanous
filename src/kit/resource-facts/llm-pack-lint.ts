@@ -15,7 +15,7 @@ import { HAND_FALLBACK_STEPS, lintPack } from './llm-accounts.js';
 import { composeAuthoring, composeClaudeHands, composeLlmAccounts, composeReviewMix, difficultyRulesOf, pausedKinds, runtimeRouteOf, type LlmPackRaw } from './llm-pack.js';
 import { parseAuthoringPolicy } from '../authoring-llm/index.js';
 import { parseClaudeHandsPolicy } from '../claude-hands/index.js';
-import { parseReviewMixPolicy, REVIEWERS } from '../review-mix/index.js';
+import { parseReviewMixPolicy } from '../review-mix/index.js';
 import { derivedHandTiers, derivedImplementFallback, derivedReview, lintRoles, modelForIn, PHASES, phasePolicyOf, roleShowLines, type PhaseNow, type SubscriptionPhase } from './llm-roles.js';
 
 type Obj = Record<string, unknown>;
@@ -292,7 +292,9 @@ export function lintLlmPack(p: LlmPackRaw, input: LlmPackLintInput = {}): string
     const sum = Object.values(review.mix).reduce<number>((a, w) => a + (typeof w === 'number' ? w : 0), 0);
     if (sum !== 100) at('uses', 'uses.review.mix', `weights must sum to 100 (got ${sum})`);
   } else if (review.primary === 'mix') at('uses', 'uses.review.mix', 'primary mix needs mix weights');
-  for (const r of strs(review.fallback)) if (!(REVIEWERS as readonly string[]).includes(r)) at('uses', 'uses.review.fallback', `unknown reviewer ${r}`);
+  // REVIEW-NO-HARDCODED-REVIEWERS B3a: «known» = a key of review.reviewers (no name list)
+  const knownReviewers = isObj(review.reviewers) ? Object.keys(review.reviewers) : [];
+  for (const r of strs(review.fallback)) if (!knownReviewers.includes(r)) at('uses', 'uses.review.fallback', `unknown reviewer ${r}`);
   const banned = (s: string) => forbid.some(f => s.toLowerCase().includes(f));
   const reviewText = [...Object.keys(isObj(review.mix) ? review.mix : {}), ...strs(review.fallback), JSON.stringify(review.reviewers ?? {}), String((isObj(review.claude_pool) ? review.claude_pool : {}).probe_model ?? '')];
   for (const s of reviewText) if (banned(s)) at('uses', 'uses.review', `GLM is never a reviewer (CEO 11-01) — ${s.slice(0, 60)}`);

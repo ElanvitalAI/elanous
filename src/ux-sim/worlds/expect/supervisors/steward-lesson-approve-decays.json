@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/STEWARD-LESSON-APPROVE-DECAYS": {
+      "expect": "green",
+      "greenSince": "2026-12-12",
+      "reason": "Explicit OP approval survives a full steward-mail lesson ledger, while rejecting a candidate still persists rejected."
+    }
+  }
+}

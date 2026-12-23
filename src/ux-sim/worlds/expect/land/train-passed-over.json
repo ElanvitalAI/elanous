@@ -1,0 +1,55 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/TRAIN-PASSED-OVER-TWO-FILES": {
+      "expect": "green",
+      "reason": "A PR of two files that a newcomer keeps passing gets its files at the fourth pick and rides at the fifth",
+      "greenSince": "2026-12-23 TRAIN-PASSED-OVER-GOES-FIRST"
+    },
+    "land/TRAIN-PASSED-OVER-OTHERS-RIDE": {
+      "expect": "green",
+      "reason": "While it waits for its files, every PR that shares none of them still boards at its first pick",
+      "greenSince": "2026-12-23 TRAIN-PASSED-OVER-GOES-FIRST"
+    },
+    "land/TRAIN-PASSED-OVER-MUST-GOES-ON": {
+      "expect": "green",
+      "reason": "A PR of the first rank does not wait for it",
+      "greenSince": "2026-12-23 TRAIN-PASSED-OVER-GOES-FIRST"
+    },
+    "land/TRAIN-PASSED-OVER-NEW-HEAD": {
+      "expect": "green",
+      "reason": "A new head is another change and starts to count again",
+      "greenSince": "2026-12-23 TRAIN-PASSED-OVER-GOES-FIRST"
+    },
+    "land/TRAIN-PASSED-OVER-TIE": {
+      "expect": "green",
+      "reason": "Two PRs put back as often: the earlier one keeps its files, the other one does not take them",
+      "greenSince": "2026-12-23 TRAIN-PASSED-OVER-GOES-FIRST"
+    },
+    "land/TRAIN-PASSED-OVER-NEXT-WINDOW": {
+      "expect": "green",
+      "reason": "The PR waits in the first window with nothing to board there: a PR of the next window does not take its files, and one that shares none boards",
+      "greenSince": "2026-12-23 TRAIN-PASSED-OVER-GOES-FIRST"
+    },
+    "land/TRAIN-PASSED-OVER-TOP-BY-VALUE": {
+      "expect": "green",
+      "reason": "A PR that is of the first rank by its value, not by its queue line, does not wait and is not moved back",
+      "greenSince": "2026-12-23 TRAIN-PASSED-OVER-GOES-FIRST"
+    },
+    "land/TRAIN-PASSED-OVER-STACKED-CHILD": {
+      "expect": "green",
+      "reason": "A stacked child that loses its place three times leads the next train, right behind its parent",
+      "greenSince": "2026-12-23 TRAIN-PASSED-OVER-GOES-FIRST"
+    },
+    "land/TRAIN-PASSED-OVER-OFF-AND-ON": {
+      "expect": "green",
+      "reason": "The rule is turned off and on again: it starts to count again",
+      "greenSince": "2026-12-23 TRAIN-PASSED-OVER-GOES-FIRST"
+    },
+    "land/TRAIN-PASSED-OVER-SAME-TRAIN": {
+      "expect": "green",
+      "reason": "A PR that loses its place in the train to PRs of a higher score leads the train at the fourth pick",
+      "greenSince": "2026-12-23 TRAIN-PASSED-OVER-GOES-FIRST"
+    }
+  }
+}

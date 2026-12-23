@@ -1,5 +1,0 @@
-schema: 1
-world: enterprise
-scenarios:
-  - id: MARKET-ACCESS-TIERS
-    module: src/ux-sim/sim-world/enterprise/market-access-tiers.ts

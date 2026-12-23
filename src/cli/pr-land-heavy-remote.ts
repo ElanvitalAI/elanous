@@ -332,9 +332,12 @@ export function ensurePrLandHeavyRemote(input: HeavyRemoteInput, deps: HeavyRemo
   const fallback = settings.host && ledgerHosts.includes(settings.host)
     ? [settings.host, ...ledgerHosts.filter((host) => host !== settings.host)]
     : ledgerHosts;
+  const oomHosts = new Set<string>();
+  let lastOom: { host: string; outcome: Extract<RemoteRunOutcome, { kind: 'ran' }> } | undefined;
   wait: for (;;) {
     const hosts = gatePlacement(now())({ kind: 'heavy-remote', purpose: 'full-gate', candidates: fallback.map(host => ({ host })) });
     for (const host of hosts) {
+      if (oomHosts.has(host)) continue;
       selectedHost = host;
       try {
         outcome = (deps.runRemote ?? runOnRemote)({
@@ -350,15 +353,29 @@ export function ensurePrLandHeavyRemote(input: HeavyRemoteInput, deps: HeavyRemo
       } catch (error) {
         outcome = { kind: 'infra', reason: `exception: ${error instanceof Error ? error.message : String(error)}` };
       }
-      // A completed run or infrastructure failure is a verdict. Only a full host slot asks for another host.
+      // Only an authenticated, failed delta run's exact marker is retryable; never retry a diagnostic verdict.
+      if (outcome.kind === 'ran' && outcome.rc !== 0 && outcome.host === host && outcome.commit === input.head
+        && /^error: TSC_MAIN_DELTA_OOM label=(baseline|integration) \(infra unmeasured; retry another host\)$/m.test(outcome.stderr.toString('utf8'))) {
+        lastOom = { host, outcome };
+        oomHosts.add(host);
+        (deps.observe ?? ((event, data) => debug.log('pr.land', event, data)))('heavy-remote', {
+          pr: input.pr, head: input.head, main: input.main, attemptedHost: host, outcome: 'unmeasured', reason: 'tsc-main-delta-oom',
+        });
+        continue;
+      }
       if (outcome.kind !== 'busy') break wait;
     }
-    // Every allowlisted host was busy. Wait the same slotWaitSeconds window as self gate, then retry.
-    debug.log('pr.land', 'host-busy', { host: selectedHost, occupied: outcome.occupied ?? null, slotWaitSeconds: settings.slotWaitSeconds });
+    if (oomHosts.size > 0 && hosts.every((host) => oomHosts.has(host))) break;
+    // Every remaining allowlisted host was busy. Wait the same slotWaitSeconds window as self gate, then retry.
+    debug.log('pr.land', 'host-busy', { host: selectedHost, occupied: outcome.kind === 'busy' ? outcome.occupied ?? null : null, slotWaitSeconds: settings.slotWaitSeconds });
     const left = deadline - now();
     if (left <= 0) break;
     sleep(Math.min(15_000, left));
     if (now() >= deadline) break;
+  }
+  if (lastOom && (outcome.kind === 'busy' || (outcome.kind === 'ran' && oomHosts.has(selectedHost ?? '')))) {
+    selectedHost = lastOom.host;
+    outcome = lastOom.outcome;
   }
   const elapsedMs = Math.max(0, now() - started);
   if (!selectedHost) return { ok: false, source: 'unmeasured', reason: 'gate-host-busy', elapsedMs, evidencePath: path };
@@ -378,9 +395,11 @@ export function ensurePrLandHeavyRemote(input: HeavyRemoteInput, deps: HeavyRemo
     const reason = outcome.kind === 'ran'
       ? outcome.host !== selectedHost
         ? `gate-host-mismatch (${outcome.host})${failureLogPath ? ` · remote-log: ${failureLogPath}` : ''}`
-        : `gate-rc-${outcome.rc}${outcome.commit !== input.head ? '-head-mismatch' : ''}${files ? ` · ${files}` : ''}${summary ? ` · remote: ${summary}` : ''}${failureLogPath ? ` · remote-log: ${failureLogPath}` : ' · remote-log: unavailable'}`
+        : oomHosts.has(selectedHost) && outcome.commit === input.head
+          ? `tsc-main-delta-oom (infra unmeasured; retry exhausted)${failureLogPath ? ` · remote-log: ${failureLogPath}` : ''}`
+          : `gate-rc-${outcome.rc}${outcome.commit !== input.head ? '-head-mismatch' : ''}${files ? ` · ${files}` : ''}${summary ? ` · remote: ${summary}` : ''}${failureLogPath ? ` · remote-log: ${failureLogPath}` : ' · remote-log: unavailable'}`
       : outcome.kind === 'busy' ? 'gate-host-busy' : outcome.reason;
-    observe('heavy-remote', { ...base, outcome: outcome.kind === 'ran' ? 'fail' : 'unmeasured', reason, failureLogPath: failureLogPath ?? null });
+    observe('heavy-remote', { ...base, outcome: outcome.kind === 'ran' && !oomHosts.has(selectedHost) ? 'fail' : 'unmeasured', reason, failureLogPath: failureLogPath ?? null });
     return { ok: false, ...(actualHost ? { host: actualHost } : {}), attemptedHost: selectedHost, source: 'unmeasured', reason, elapsedMs, evidencePath: path,
       ...(typecheckDrift ? { typecheckDrift } : {}), ...(failureLogPath ? { failureLogPath } : {}) };
   }

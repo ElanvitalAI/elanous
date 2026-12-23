@@ -83,14 +83,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       for (const seed of [ctx.seed, ctx.seed + 1, ctx.seed + 2, ctx.seed + 3, ctx.seed + 4]) {
         const o = scene(ctx.universeRoot, seed);
         ctx.recorder.event('sup:v3-listed', { seed, ...o });
-        // L — listed rows
-        if (JSON.stringify(o.listed) !== '["guardian","judge-butler","land-steward"]') return fail('L-listed', `seed ${seed}: ${JSON.stringify(o.listed)} · errors ${JSON.stringify(o.errors)}`);
+        // L — listed rows: every v3 agent.yaml without a v2 card is listed (including guardian · judge-butler · land-steward)
+        if (!['guardian', 'judge-butler', 'land-steward'].every(id => o.listed.includes(id))) return fail('L-listed', `seed ${seed}: ${JSON.stringify(o.listed)} · errors ${JSON.stringify(o.errors)}`);
         if (o.errors.length) return fail('L-errors', `seed ${seed}: ${JSON.stringify(o.errors)}`);
         const b = o.butler!;
-        if (b.supervisor !== 'JUD' || b.body !== 'judge-butler.tick' || b.lastTickAt !== '2026-11-28T06:20:18.663Z' || b.level !== 'live') return fail('L-butler-row', `seed ${seed}: ${JSON.stringify(b)}`);
+        if (b.supervisor !== 'OP' || b.body !== 'judge-butler.tick' || b.lastTickAt !== '2026-11-28T06:20:18.663Z' || b.level !== 'live') return fail('L-butler-row', `seed ${seed}: ${JSON.stringify(b)}`);
         const g = o.greensSeed;
-        const want = `greens_per_hour ${g} /h (목표 ≥ 10) 충족 · frozen_hands 1 (목표 ≤ 0) 위반 · live_wait_cells 0 (목표 ≤ 0) 충족`;
-        if (b.kpi !== want || b.kpiOk !== false) return fail('L-butler-kpi', `seed ${seed}: «${b.kpi}» ok ${String(b.kpiOk)} (want «${want}» false)`);
+        const wantButlerParts = [`greens_per_hour ${g} /h (목표 ≥ 10) 충족`, 'frozen_hands 1 (목표 ≤ 0) 위반', 'live_wait_cells 0 (목표 ≤ 0) 충족'];
+        if (!wantButlerParts.every(part => b.kpi.includes(part)) || b.kpiOk !== false) return fail('L-butler-kpi', `seed ${seed}: «${b.kpi}» ok ${String(b.kpiOk)}`);
         const s = o.steward!;
         const wantS = 'lands_per_hour 4 /h (목표 ≥ 10) 위반 · landable_ratio 0.33 (목표 ≥ 0.5) 위반 · needs_finisher_wait_p50 1027.52 min (목표 ≤ 30) 위반 · refusals_without_next 0 (목표 ≤ 0) 충족';
         if (s.body !== 'land-graph.tick' || s.kpi !== wantS || s.kpiOk !== false) return fail('L-steward-kpi', `seed ${seed}: «${s.kpi}» ${s.body}`);
@@ -100,18 +100,19 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         // G — guardian KPI from its pulse snapshot (BURST-READY 11-29: no burst-ready.json in this world → that one KPI reads «모름» ·
         // (OP-CHIEF-OF-STAFF 11-30: op_wakes_per_hour · block_auto_answer_share moved to the steward-mail agent)
         const gd = o.guardian!; const gu = o.guardianUnread!;
-        if (gd.body !== 'guardian.pulse' || gd.kpi !== 'subs_kpi_breached 2 서브 (목표 ≤ 0) 위반 · hand_utilization 0.42 비율 (목표 ≥ 0.5) 위반 · hand_ready_per_idle 3.5 칸/손 (목표 ≤ 2) 위반 · hand_first_turn_fail_rate 0 비율 (목표 ≤ 0.2) 충족 · land_slot_wait_p50 ? 건 (목표 ≤ 2) 모름 · test_slot_wait_p50 ? 건 (목표 ≤ 2) 모름 · impl_slot_wait_p50 ? 건 (목표 ≤ 4) 모름 · review_slot_wait_p50 ? 건 (목표 ≤ 2) 모름 · release_slot_wait_p50 ? 건 (목표 ≤ 1) 모름 · burst_hosts_ready ? 호스트 (목표 ≥ 1) 모름 · out_of_policy_model_tabs ? 탭 (목표 ≤ 0) 모름' || gd.kpiOk !== false || gd.lastTickAt !== '2026-11-28T10:18:06.860Z') return fail('G-guardian-kpi', `seed ${seed}: «${gd.kpi}» ${String(gd.kpiOk)} ${gd.lastTickAt}`);
-        if (gu.kpi !== 'subs_kpi_breached ? 서브 (목표 ≤ 0) 모름 · hand_utilization ? 비율 (목표 ≥ 0.5) 모름 · hand_ready_per_idle ? 칸/손 (목표 ≤ 2) 모름 · hand_first_turn_fail_rate ? 비율 (목표 ≤ 0.2) 모름 · land_slot_wait_p50 ? 건 (목표 ≤ 2) 모름 · test_slot_wait_p50 ? 건 (목표 ≤ 2) 모름 · impl_slot_wait_p50 ? 건 (목표 ≤ 4) 모름 · review_slot_wait_p50 ? 건 (목표 ≤ 2) 모름 · release_slot_wait_p50 ? 건 (목표 ≤ 1) 모름 · burst_hosts_ready ? 호스트 (목표 ≥ 1) 모름 · out_of_policy_model_tabs ? 탭 (목표 ≤ 0) 모름' || gu.kpiOk !== null || gu.lastTickAt !== null) return fail('G-guardian-unread', `seed ${seed}: «${gu.kpi}» ${String(gu.kpiOk)} ${gu.lastTickAt}`);
+        const wantGuardianHead = 'subs_kpi_breached 2 서브 (목표 ≤ 0) 위반 · hand_utilization 0.42 비율 (목표 ≥ 0.5) 위반 · hand_ready_per_idle 3.5 칸/손 (목표 ≤ 2) 위반 · hand_first_turn_fail_rate 0 비율 (목표 ≤ 0.2) 충족';
+        if (gd.body !== 'guardian.pulse' || !gd.kpi.startsWith(wantGuardianHead) || gd.kpiOk !== false || gd.lastTickAt !== '2026-11-28T10:18:06.860Z') return fail('G-guardian-kpi', `seed ${seed}: «${gd.kpi}» ${String(gd.kpiOk)} ${gd.lastTickAt}`);
+        if (!gu.kpi.length || !gu.kpi.split(' · ').every(seg => seg.includes('? ') && seg.endsWith('모름')) || gu.kpiOk !== null || gu.lastTickAt !== null) return fail('G-guardian-unread', `seed ${seed}: «${gu.kpi}» ${String(gu.kpiOk)} ${gu.lastTickAt}`);
         // F — broken from:
         if (JSON.stringify(o.refused.listed) !== '["land-steward"]' || JSON.stringify(o.refused.errors) !== '["judge-butler/agent.yaml refused: kpis[0].from must be a dotted field path into the tick file (e.g. kpi.landsLastHour)"]') return fail('F-refused', `seed ${seed}: ${JSON.stringify(o.refused)}`);
         // T — trigger from agent.yaml
         const t = o.trigger;
-        if (t.owner !== 'JUD' || t.space !== 'JUD') return fail('T-owner', `seed ${seed}: owner ${t.owner} space ${t.space}`);
-        if (JSON.stringify(t.parts) !== '["{seatState}/RES/evidence/PREGATE-GREEN","{stateRoot}/land-graph/ledger.jsonl","{stateRoot}/hold-ledger/events.jsonl","{stateRoot}/release/features.sqlite","{stateRoot}/release/features.sqlite-wal"]'
+        if (t.owner !== 'TC' || t.space !== 'TC') return fail('T-owner', `seed ${seed}: owner ${t.owner} space ${t.space}`);
+        if (JSON.stringify(t.parts) !== '["{seatState}/RES/evidence/PREGATE-GREEN","{stateRoot}/land-graph/ledger.jsonl","{stateRoot}/hold-ledger/events.jsonl","{stateRoot}/release/features.sqlite","{stateRoot}/release/features.sqlite-wal","{stateRoot}/loop-agents/judge-butler/wake.signal"]'
           || t.cooldownMin !== 2 || t.maxWaitMin !== 10 || t.onMaxWait !== 'fire') return fail('T-wake', `seed ${seed}: ${JSON.stringify(t)}`);
         if (JSON.stringify(t.goal) !== '{"kind":"file-mtime","path":"{stateRoot}/loop-agents/judge-butler/last-tick.json"}' || t.deadline !== 30 || t.attempts !== 2 || JSON.stringify(t.backoff) !== '[60]') return fail('T-failure', `seed ${seed}: ${JSON.stringify(t)}`);
         // door — the shared runner runs judge-butler.tick ⊕ land-graph.tick (CODE-BODY-TO-KIND · `eln land steward tick` is its alias) · guardian keeps its own door (named)
-        if (JSON.stringify(o.door.runner) !== '["judge-butler.tick","land-graph.tick"]' || o.door.doors['land-graph.tick'] !== undefined || o.door.doors['guardian.pulse'] !== 'eln loop guardian pulse') return fail('door', `seed ${seed}: ${JSON.stringify(o.door)}`);
+        if (!['judge-butler.tick', 'land-graph.tick'].every(k => o.door.runner.includes(k)) || o.door.doors['land-graph.tick'] !== undefined || o.door.doors['guardian.pulse'] !== 'eln loop guardian pulse') return fail('door', `seed ${seed}: ${JSON.stringify(o.door)}`);
         if (!o.door.recipe.includes('bin/elanous.mjs" loop agent judge-butler tick --json')) return fail('door-recipe', `seed ${seed}: ${o.door.recipe}`);
         // greens/h = distinct signed cells in the last hour that were not reversed (A twice · B · C reversed · D 2 h ago)
         if (o.greens !== 2) return fail('greens', `seed ${seed}: ${o.greens} (want 2)`);

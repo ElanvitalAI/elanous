@@ -698,3 +698,22 @@ describe('terminal do destructive-command gate', () => {
     }
   });
 });
+
+test('an agent turn run through simCli leaves no timer that ends the test process', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'elanous-agent-borrowed-'));
+  writeFileSync(join(home, 'config.json'), JSON.stringify({ onboarding: { completed: true }, llm: { provider: 'auto', model: '', memoryJudge: { enabled: false } } }));
+  const exit = process.exit, codes: unknown[] = [];
+  try {
+    setCliRunTurnForTesting(async ({ sessionId }) => ({ text: 'done', provider: 'test', model: 'test',
+      meta: { id: sessionId } as RunTurnResult['meta'], usedTokens: 0, droppedMessages: 0, memoryIds: [] }));
+    const result = await simCli(['agent', '--json', 'hello'], { cwd: home, configRoot: home, allowPaths: [['agent']], env: { HOME: home, NODE_ENV: 'test' } });
+    expect(result.exitCode, result.stderr).toBe(0);
+    process.exit = ((code?: number) => { codes.push(code); }) as typeof process.exit;
+    await Bun.sleep(1_300); // the safety net waits one second
+    expect(codes).toEqual([]);
+  } finally {
+    process.exit = exit;
+    setCliRunTurnForTesting(undefined);
+    rmSync(home, { recursive: true, force: true });
+  }
+});

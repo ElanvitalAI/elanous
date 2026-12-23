@@ -12,7 +12,6 @@ async function runSignInWaitCase(mode: 'cancel-and-retry' | 'browser-closed') {
   let stops = 0;
   let opened = 0;
   const emitters: Array<(line: string) => void> = [];
-  const closers: Array<(code: number | null) => void> = [];
 
   const setup = new FirstRunSetup({
     platform: 'win32', uid: 0, resolveBin: () => 'elanous.cmd', isRegistered: () => true,
@@ -24,7 +23,6 @@ async function runSignInWaitCase(mode: 'cancel-and-retry' | 'browser-closed') {
       emitters.push(emit);
       let close!: (code: number | null) => void;
       const done = new Promise<number | null>((resolve) => { close = resolve; });
-      closers.push(close);
       queueMicrotask(() => emit('{"t":"choose","id":"q1","nothingFound":true,"options":[{"vendor":"codex","label":"Codex","ready":false}]}'));
       return {
         done,
@@ -118,6 +116,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'GOAL-WIN-SIGNIN-WAIT-NO-CANCEL-PROOF',
   title: 'C1 E1 U1 — Windows browser sign-in cancel returns provider list, ignores double-cancel and late done, and shows one Show log on pause',
   async run(ctx) {
+    // This scene must not retain the unused process-close callback collection.
+    const source = readFileSync(new URL(import.meta.url), 'utf8');
+    assert.doesNotMatch(source, /const\s+closers\s*:/, 'unused close callback collection returned');
     const cancelAndRetry = await runSignInWaitCase('cancel-and-retry');
     const browserClosed = await runSignInWaitCase('browser-closed');
     ctx.recorder.event('win.signin.wait.cancel', { cancelAndRetry, browserClosed });

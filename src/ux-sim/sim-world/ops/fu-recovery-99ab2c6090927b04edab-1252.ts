@@ -65,13 +65,17 @@ export function exerciseTabClose(root: string) {
     assert.equal(core.closeTab(crashed.tabId).exitCode, 0);
     const crashedPatrol = patrol();
     assert.equal(crashedPatrol.row.observed, 2);
-    // On main (PR #50394), runBodyCaptains only hands off live stalled bodies to failure-inbox.jsonl;
-    // terminal failed outcomes (code 17 exit) are recorded in WorkerRegistryStore (workers.sqlite)
-    // and surfaced in buildWorkerCensus census.profiles, with the patrol snapshot in immune/body-captains.json.
-    assert.deepEqual(crashedPatrol.row.failures, []);
+    // Since BODY-CAPTAIN-CRASHED-HAND-ONCE (#51090), a newly crashed hand tab (code 17 exit) is
+    // reported once to RUN-DOCTOR via failure-inbox.jsonl; the intentional close above stays silent.
+    const inbox = failures(root);
+    assert.deepEqual(inbox.map(f => [f.line, f.by, f.ref]),
+      [['Body hand-tab: failed', 'RUN-DOCTOR', 'worker:worker-' + crashed.id]]);
+    assert.deepEqual(crashedPatrol.row.failures, [inbox[0]!.id]);
     const captainSnapshot = JSON.parse(readFileSync(bodyCaptainsPath(root), 'utf8')).find((r: { kind: string }) => r.kind === 'hand-tab');
     assert.deepEqual(captainSnapshot, crashedPatrol.row);
-    assert.deepEqual(failures(root), []);
+    // A second patrol does not report the same crash again.
+    assert.deepEqual(patrol().row.failures, []);
+    assert.equal(failures(root).length, 1);
     const failedAfterCrash = crashedPatrol.census.profiles.filter(p => p.state === 'failed');
     assert.deepEqual(failedAfterCrash.map(p => p.id), ['worker-' + crashed.id]);
     assert.equal(store.getWorker('worker-' + crashed.id)?.actualState, 'failed');

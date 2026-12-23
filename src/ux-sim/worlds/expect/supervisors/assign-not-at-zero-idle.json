@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ASSIGN-NOT-AT-ZERO-IDLE": {
+      "expect": "green",
+      "reason": "Owner-idle requests recheck the live pane before sending.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

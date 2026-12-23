@@ -175,7 +175,7 @@ export function repairWorld(root: string, prs: readonly number[], brainEnv?: Rec
     },
   };
   // This world pushes to its own bare remote, even when the host ships capsules through HQ.
-  const d = createChildHarnessFleetDriver(host, { afterDone: null, shipToHqPolicy: null, recoverySource: host => {
+  const d = createChildHarnessFleetDriver(host, { afterDone: null, shipToHqPolicy: null, env: { ...process.env, ELANOUS_UNIVERSE_HEAD_SHA: undefined }, recoverySource: host => {
     const path = workers.get(host);
     if (!path) throw new Error('Unknown fixture host ' + host);
     return path;

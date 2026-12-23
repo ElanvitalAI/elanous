@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-50402-2": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Failed, rejected, and SHA-mismatched hosts still print their web screen (known commit or 모름) and 노랑."
+    }
+  }
+}

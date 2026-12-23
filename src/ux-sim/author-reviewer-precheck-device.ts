@@ -31,6 +31,18 @@ export function reviewerPrecheckFixtureDocument(): string {
     '', '## 답하지 못하는 것', '- No unresolved questions.',
     '', '## 불변식', '- The original ask remains verbatim.',
     '', '## 판정 신호', '- Condition: the authoring result is reviewed', '- Observation: revised acceptance is present', '- Expected result: the criterion is measurable.',
+    // CONTRACT-SIM-EDGE-UNIVERSE (#43818): the production linter refuses a goal without sim · edges · universe, so the reviewer fixture carries one.
+    '', '## CONTRACT', '```yaml',
+    'contract: goal-contract@1',
+    'goal: REVIEWER-PRECHECK-FIXTURE',
+    'sim: {device: supervisors, status: exists}',
+    'core:',
+    '  - {id: C1, claim: "The result has a measurable criterion", security4: none, proof: {kind: sim, ref: supervisors/REVIEWER-PRECHECK-FIXTURE, status: new}}',
+    'edges:',
+    '  - {id: E1, case: "The reviewer proposes a fix absent from the original ask", expect: pinned, proof: {kind: sim, ref: supervisors/REVIEWER-PRECHECK-FIXTURE, status: new}}',
+    'universe:',
+    '  - {id: U1, universe: test, event: "Inject a synthetic reviewer response at the real entry point", proof: {kind: sim, ref: supervisors/REVIEWER-PRECHECK-FIXTURE, status: new}}',
+    '```',
   ].join('\n');
 }
 

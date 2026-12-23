@@ -1,7 +1,0 @@
-{
-  "schema": 1,
-  "entries": {
-    "desktop/ATELIER-ENGINE-MESHY": { "expect": "green", "reason": "One authenticated Meshy seat run produces a GLB for measured placement.", "greenSince": "2026-12-14" },
-    "desktop/ATELIER-ENGINE-MESHY-EDGES": { "expect": "green", "reason": "Seat, provider, expiry and personal-key failures retain the photo and display guidance.", "greenSince": "2026-12-14" }
-  }
-}

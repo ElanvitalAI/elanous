@@ -6,14 +6,14 @@
 // ⛔ 토큰 «값»은 어디에도 출력하지 않는다 — accountId 앞 8자만(R-LLM2).
 
 import { decidedAccountOrder, decidedCodexQuotaPolicy, decidedFallbackModel, decidedRotationThresholds } from '../kit/resource-facts/llm-decide.js';
-import { CodexAccountRefusedError, assertCodexAccountAllowed } from '../kit/resource-facts/codex-account-refusal.js';
-import { currentCodexAccountOverride } from './codex-account-override.js';
+import { CodexAccountRefusedError, assertCodexAccountAllowed, codexFleetHost, orderWithoutDefault, ownerMayUseDefault, unnamedDefaultRefusalOf } from '../kit/resource-facts/codex-account-refusal.js';
+import { currentCodexAccountOverride, effectiveCodexAccountName } from './codex-account-override.js';
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { hostname } from 'node:os';
-import { mkdirSync, openSync, closeSync, unlinkSync, readFileSync, writeFileSync, statSync, renameSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
-import { consumeCodexResetCredits, listCodexResetCredits } from '../budget/codex-reset-credits.js';
+import { homedir, hostname } from 'node:os';
+import { appendFileSync, mkdirSync, openSync, closeSync, unlinkSync, readFileSync, realpathSync, writeFileSync, statSync, renameSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
+import { codexAuthFileAccountId, consumeCodexResetCredits, listCodexResetCredits, type CodexResetCredit } from '../budget/codex-reset-credits.js';
 import { codexCredentialRoot, readAvailabilityState, writeAvailabilityState } from '../budget/codex-reset-credit-state.js';
 import {
   DEFAULT_CODEX_ACCOUNT, codexStoreKey, accountNameFromStoreKey, isValidAccountName, isCodexStoreKey,
@@ -25,6 +25,8 @@ import { readFreshAvailabilityState, quotaSignalDir, readQuotaSignalUsedPercent,
 import { creditPaceStatus } from '../budget/codex-credit-pace.js';
 import { noteCodexBillingDecision, type CodexCreditSpendReason } from './codex-billing-route.js';
 import { loadLlmPolicy } from '../policy/llm-policy.js';
+import { loadLlmAccountPack, type ProviderPolicy } from '../kit/resource-facts/llm-accounts.js';
+import { getElanousConfigDir } from '../elanous-config-dir.js';
 import { getUserConfig } from '../user-config/reader.js';
 import {
   decideCodexRotation, observeRotation, applyRotation, readCodexAccountRotationConfig, rotatedChildEnv, creditCandidatesByBalance, CODEX_CREDIT_RESERVE_DEFAULT,
@@ -42,10 +44,11 @@ import {
 import type { ClaudePtyMaturity } from './claude-pty-maturity.js';
 import type { UsageOutcomesDeps } from '../budget/usage-outcomes.js';
 import { resolveGrokCredential } from '../grok/credential.js';
-import { codexAccountReadStorePath, codexOwnerMirrorAuthPath, readCodexOwnerAccessMirror } from './codex-owner-mirror.js';
+import { codexAccountReadStorePath, codexOwnerMirrorAuthPath, isCodexTokenOwnerHost, readCodexOwnerAccessMirror } from './codex-owner-mirror.js';
 import { getOpenRouterApiKey } from '../config.js';
 import { zaiStandsBy } from '../llm/zai-coding-plan.js';
 import { lookupOpenRouterModelSpec } from '../model-tier/llm-tier-map.js';
+import { extractChatGPTClaims } from './jwt.js';
 import { sendOutbound } from '../domains/outbound-alert.js';
 
 type CodexAccountOutboundSender = (text: string, kind?: string) => boolean;
@@ -361,6 +364,9 @@ export function namedEntryWithoutCredential(storeKey: string, stored: { tokens?:
   return !tokens || (typeof tokens.accessToken !== 'string' && typeof tokens.refreshToken !== 'string');
 }
 
+/** MIRROR-REAL-ACCOUNT-NAME: a mirror's bare entry that only repeats a named account: listing it would count that account as `default`. */
+const repeatsNamed = (key: string, path: string): boolean => key === 'openai-codex' && loadTokens(key, path)?.aliasOf !== undefined;
+
 function buildRotationCandidates(path: string, now: number, env: NodeJS.ProcessEnv = process.env,
   quotaRead: QuotaSignalReader = createQuotaSignalDecisionReader(now)): RotationCandidate[] {
   // ⛔⭐ 회전 후보의 단위는 «스토어»가 아니라 «쓸 수 있는 계정»이다 (2026-11-22 · #126554).
@@ -377,7 +383,7 @@ function buildRotationCandidates(path: string, now: number, env: NodeJS.ProcessE
     // them, so an expired third mirror quietly vanishes and the resolver never records it as
     // unhealthy (the quiet 40s pod-died of 12-08 S1). Read the mirror store keys directly so dead
     // rows stay candidates; the mirrorRejected check below marks them unhealthy.
-    for (const key of listProviders(mirrorPath).filter((k) => isCodexStoreKey(k)
+    for (const key of listProviders(mirrorPath).filter((k) => isCodexStoreKey(k) && !repeatsNamed(k, mirrorPath)
       && (k === 'openai-codex' || isValidAccountName(accountNameFromStoreKey(k))))) {
       if (rows.some((r) => r.row.storeKey === key)) continue;
       rows.push({ row: { name: accountNameFromStoreKey(key), storeKey: key }, storePath: mirrorPath });
@@ -774,6 +780,7 @@ export function inspectCodexRotation(
 } {
   const path = deps.storePath ?? codexAccountReadStorePath(authStorePath());
   const now = deps.now ?? Date.now();
+  env = callerCodexLogin(env, path).env;
   // ⛔ 여기도 «같은 심»을 쓴다 — 한 자리만 고치면 표면과 런타임이 «다른 계정»을 말한다
   //   (2026-08-11 72차: 실제로 그랬다 — 런타임은 고쳤는데 status 가 계속 default 를 말했다).
   const current = resolveCodexAccount(env, { storedHome: (key) => loadTokens(key, path)?.codexHome });
@@ -794,7 +801,8 @@ export function inspectCodexRotation(
   const rawThreshold = rotationThresholdFromConfig();
   const thresholdPercentByAccount = rotationThresholdsByAccountFromConfig();
   const creditAccounts = codexCreditAccountsFromConfig();
-  const accountOrder = accountOrderFromConfig();
+  const fleetNamed = effectiveCodexAccountName(env) ? [] : insteadOfDefault(path);
+  const accountOrder = fleetNamed.length ? orderWithoutDefault(accountOrderFromConfig(), fleetNamed) : accountOrderFromConfig();
   const decision = decideCodexRotation({
     current, explicit, enabled, disabledProvenance: rotationConfig.state, currentReached, currentUsedPercent, accountOrder, balanceKey: env.ELANOUS_SUBSTRATE === 'pod' && accountOrder?.length ? undefined : env.ELANOUS_RUN_ID?.trim(), accountWeights: accountWeightsForHost(), resetCreditAvailability: resetCreditAvailability(currentHome, now), thresholdPercent: rawThreshold, thresholdPercentByAccount, creditsAllowed: rotationCreditsGrant(candidates).allowed, creditReserve: codexCreditReserveFromConfig(), creditAccounts: creditAccounts.names, ...currentCredits, candidates, creditPace: rotationCreditPace(candidates, now),
   });
@@ -826,6 +834,90 @@ export function inspectCodexRotation(
   };
 }
 
+/** Codex accounts other than `default` that this fleet host knows, usable or not ([] on an install with no fleet). The owner host
+ *  knows the rows of its own store, dead ones included. A borrower's snapshot can be short, so the policy's accounts count there too. */
+export function fleetNamedCodexAccounts(storePath: string = codexAccountReadStorePath(authStorePath())): string[] {
+  if (!codexFleetHost()) return [];
+  const stored = [storePath, codexOwnerMirrorAuthPath()].flatMap(path => listProviders(path))
+    .filter(key => key !== 'openai-codex' && isCodexStoreKey(key)).map(accountNameFromStoreKey);
+  const declared = isCodexTokenOwnerHost() ? [] : Object.keys(loadLlmAccountPack().pack?.providers['openai-codex']?.accounts ?? {});
+  return [...new Set([...declared, ...stored])].filter(name => name !== 'default' && isValidAccountName(name));
+}
+
+/** The accounts a run that named none must use instead of `default` ([] = `default` is open to it here). Past its own line it is closed
+ *  even when the others are past theirs: a run that goes on there reaches 100 % and is billed to paid credits. */
+function insteadOfDefault(storePath: string): string[] {
+  const others = fleetNamedCodexAccounts(storePath);
+  if (!others.length || !ownerMayUseDefault()) return others;
+  const home = buildRotationCandidates(storePath, Date.now(), {}).find(c => c.name === 'default')?.home;
+  return home && !pinnedAccountExhausted(home, 'default') ? [] : others;
+}
+
+/** Every codex account this host may run on, as measured now, with the line each one stops at (no network, nothing recorded). An account
+ *  the decided order leaves out stops at 0: no new conversation, and one that runs there ends as its window allows. `default` only where
+ *  its login may be used. */
+export function codexAccountsNow(storePath: string = codexAccountReadStorePath(authStorePath()), now = Date.now()) {
+  const order = accountOrderFromConfig() ?? [], pays = codexCreditAccountsFromConfig().names, declared = loadLlmAccountPack().pack?.providers['openai-codex']?.accounts;
+  const lines = { thresholdPercent: rotationThresholdFromConfig(), thresholdPercentByAccount: rotationThresholdsByAccountFromConfig() };
+  return buildRotationCandidates(storePath, now, {})
+    .filter(c => c.name !== 'default' || !fleetNamedCodexAccounts(storePath).length || ownerMayUseDefault())
+    .map(c => ({ name: c.name, usedPercent: c.usedPercent, reached: c.reached, unhealthy: c.unhealthy,
+      capPercent: order.length && !order.includes(c.name) ? 0 : codexAccountThresholdPercent(c.name, lines), mayPay: !!declared?.[c.name]?.credits || codexCreditAccountAllowed(c.name, pays) }));
+}
+
+/** Whose login a CODEX_HOME holds: a known home, or a folder whose auth.json links into one (a hand's own home) · null = nobody's. */
+function codexHomeOwner(codexHome: string, accounts: readonly string[], storePath: string): string | null {
+  const wanted = [resolve(codexHome)];
+  try { wanted.push(dirname(realpathSync(join(codexHome, 'auth.json')))); } catch { /* no readable login: judged by its path */ }
+  const same = (home: string | undefined): boolean => {
+    if (!home) return false;
+    const known = [resolve(home)];
+    try { known.push(realpathSync(home)); } catch { /* absent */ }
+    return known.some(path => wanted.includes(path));
+  };
+  const stores = [storePath, codexOwnerMirrorAuthPath()];
+  const storedHomes = (key: string) => stores.map(path => loadTokens(key, path)?.codexHome);
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { codexAccountOfHome } = require('../agent-mission/codex-cli-home.js') as typeof import('../agent-mission/codex-cli-home.js');
+  const named = accounts.find(name => [...storedHomes(codexStoreKey(name)), join(getElanousConfigDir(), 'codex-seat-homes', name)].some(same))
+    ?? wanted.map(home => codexAccountOfHome(home)).find(Boolean);
+  if (named) return named;
+  // the login snapshot's own folder holds every account, so it names none: judged like no CODEX_HOME at all
+  const shared = [join(homedir(), '.codex'), ...storedHomes('openai-codex'), ...stores.map(dirname)].some(same)
+    || wanted.some(home => basename(home) === 'codex-default');
+  return shared ? 'default' : null;
+}
+
+interface CallerCodexLogin {
+  /** the caller's env, with the account its CODEX_HOME belongs to filled in while that account can run */
+  readonly env: NodeJS.ProcessEnv;
+  /** the account the caller named, or the usable one that owns its folder */
+  readonly name?: string;
+}
+/** Who does the caller run as? A named account binds. A CODEX_HOME only suggests its owner: with a dead or used-up login, or with
+ *  nobody known as its owner, the call named no account and rotates like any other (never to `default`). */
+function callerCodexLogin(env: NodeJS.ProcessEnv, storePath: string): CallerCodexLogin {
+  const name = effectiveCodexAccountName(env);
+  if (name) return { env, name };
+  const home = env.CODEX_HOME?.trim();
+  const accounts = home ? fleetNamedCodexAccounts(storePath) : [];
+  if (!home || !accounts.length) return { env };
+  const owner = codexHomeOwner(home, accounts, storePath);
+  if (!owner || owner === 'default') return { env };
+  const login = buildRotationCandidates(storePath, Date.now(), env).find(c => c.name === owner);
+  return !login || login.unhealthy || pinnedAccountExhausted(login.home, owner) ? { env } : { env: { ...env, ELANOUS_CODEX_ACCOUNT: owner, ELANOUS_CODEX_ACCOUNT_HOME: home }, name: owner };
+}
+
+/** Throw when a run would land on `default` though the caller did not name it (CODEX-UNNAMED-NEVER-DEFAULT). */
+function assertDefaultWasNamed(account: string, name: string | undefined, storePath: string, resetting = false): void {
+  if (account !== 'default' || name === 'default') return;
+  const others = insteadOfDefault(storePath);
+  const why = unnamedDefaultRefusalOf({ account, ...(name ? { name } : {}), fleet: others.length > 0, others, resetting });
+  if (!why) return;
+  debug.log('llm-policy', 'codex-unnamed-default-refused', { account, name: name ?? null, others, resetting }, { level: 'warn' });
+  throw new CodexAccountRefusedError(account, why);
+}
+
 /**
  * The account this run uses. CODEX-PAID-REFUSE-UNREAD: a ban outranks a named account, a pin and the «stay on default» exits —
  * a refused account throws here, so no road runs on it (views read decideCodexAccountForRun and never throw).
@@ -834,8 +926,16 @@ export function resolveCodexAccountForRun(
   env: NodeJS.ProcessEnv = process.env,
   deps: { readonly storePath?: string; readonly counterPath?: string } = {},
 ): CodexAccountResolution {
-  const account = decideCodexAccountForRun(env, deps);
-  if (!isSimUniverseAccountRotationBlocked(env)) assertCodexAccountAllowed(account.name);
+  const blocked = isSimUniverseAccountRotationBlocked(env);
+  const storePath = deps.storePath ?? codexAccountReadStorePath(authStorePath());
+  const login = blocked ? { env } : callerCodexLogin(env, storePath);
+  let reason: string | undefined;
+  const account = decideCodexAccountForRun(login.env, { ...deps, onDecision: (r) => { reason = r; } });
+  if (!blocked) {
+    // A run pinned to `default` started when it was the only login here; it ends on the account it began with.
+    if (reason !== 'pinned') assertDefaultWasNamed(account.name, login.name, storePath, reason === 'reset-credit-available');
+    assertCodexAccountAllowed(account.name);
+  }
   return account;
 }
 
@@ -844,7 +944,7 @@ function decideCodexAccountForRun(
   /** ⛔ 「설정을 우회하는 노브」를 두지 않는다(리뷰 must-fix) — 종전 `rotationEnabled` 는
    *  아무도 안 주면서 «config 를 덮을 수 있는» 인자였다. 그런 인자는 수용 기준을 스스로 깬다.
    *  ⊕ `now` 도 아무도 안 주는 죽은 계약이라 지웠다. 남는 것은 «테스트 격리»뿐이다. */
-  deps: { readonly storePath?: string; readonly counterPath?: string } = {},
+  deps: { readonly storePath?: string; readonly counterPath?: string; readonly onDecision?: (reason: string) => void } = {},
 ): CodexAccountResolution {
   // ⛔ 「이름만 주고 홈을 안 준」 경우를 정본 기록으로 메운다 — 안 그러면 조용히 default 로 떨어지고
   //   관측은 `explicit` 이라 말한다(2026-08-11 72차 실측).
@@ -926,7 +1026,7 @@ function decideCodexAccountForRun(
         && (pinnedRow ? namedEntryWithoutCredential(pinned.resolution.storeKey, pinnedRow)
           : !loadTokens(pinned.resolution.storeKey, codexOwnerMirrorAuthPath()));
       const unauthorized = isCodexUnauthorized(path, pinned.resolution.storeKey, codexHealthCredential(pinnedRow?.tokens ?? {}));
-      if (!exhausted && !mirrorExpired && !credentialGone && !unauthorized) { noteCodexBillingDecision(pinned.creditReason); return pinned.resolution; }
+      if (!exhausted && !mirrorExpired && !credentialGone && !unauthorized) { deps.onDecision?.('pinned'); noteCodexBillingDecision(pinned.creditReason); return pinned.resolution; }
       pinnedByRun.delete(runKey);
       debug.log('oauth.codex-account', 'pin-released',
         { account: pinned.resolution.name, why: credentialGone ? 'credential-missing' : unauthorized ? 'unauthorized' : mirrorExpired ? 'mirror-expiring' : 'threshold-reached' }, { level: 'warn' });
@@ -942,7 +1042,8 @@ function decideCodexAccountForRun(
 
   const creditPace = rotationCreditPace(candidates, now);
   const creditsGrant = rotationCreditsGrant(candidates);
-  const accountOrder = accountOrderFromConfig();
+  const fleetNamed = explicit ? [] : insteadOfDefault(path);
+  const accountOrder = fleetNamed.length ? orderWithoutDefault(accountOrderFromConfig(), fleetNamed) : accountOrderFromConfig();
   const decision = decideCodexRotation({
     current,
     explicit,
@@ -965,6 +1066,7 @@ function decideCodexAccountForRun(
     accountWeights: accountWeightsForHost(),
     creditPace,
   });
+  deps.onDecision?.(decision.reason);
   observeCodexCreditsStep(creditsGrant, decision, current.name);
   debug.log('codex.rotation', 'credit-pace', {
     active: creditPace.active,
@@ -1001,7 +1103,8 @@ function decideCodexAccountForRun(
       }),
       (usageSnapshot) => `🔄 Codex account rotated\nfrom: ${current.name}\nto: ${resolved.name}\nreason: ${decision.reason}\naccountCount: ${usageSnapshot.knownAccountCount}\nusage: ${formatUsageSnapshot(usageSnapshot)}`);
   }
-  if (runKey) {
+  // `default` nobody named is refused by the caller: pinning it would refuse the run after another account recovers.
+  if (runKey && !(fleetNamed.length && resolved.name === 'default')) {
     if (pinnedByRun.size >= PIN_MAX) {
       const oldest = pinnedByRun.keys().next().value;
       if (oldest !== undefined) pinnedByRun.delete(oldest);
@@ -1017,8 +1120,8 @@ function decideCodexAccountForRun(
 
 /** 리셋권 자동 소비 결과 — 소비했거나, 왜 안 했는지(관측 `reset-consume-skipped` 와 같은 이유). */
 export type CodexResetAutoConsumeOutcome =
-  | { readonly consumed: true; readonly account: string; readonly expiresAt: string | null; readonly todayCount: number; readonly redecision?: string }
-  | { readonly consumed: false; readonly reason: 'disabled' | 'daily-cap-reached' | 'test-runtime-guard' | 'mirror-read-only' | 'in-flight' | 'lock-held' | 'no-available-credit' | 'consume-failed' | 'error'; readonly detail?: string };
+  | { readonly consumed: true; readonly account: string; readonly why: string; readonly usedAfter?: number; readonly ticketsLeft?: number; readonly expiresAt: string | null; readonly todayCount: number; readonly redecision?: string }
+  | { readonly consumed: false; readonly reason: 'disabled' | 'daily-cap-reached' | 'test-runtime-guard' | 'mirror-read-only' | 'in-flight' | 'lock-held' | 'no-available-credit' | 'not-due' | 'consume-failed' | 'error'; readonly detail?: string };
 
 export interface CodexResetAutoConsumeDeps {
   readonly storePath?: string;
@@ -1026,6 +1129,10 @@ export interface CodexResetAutoConsumeDeps {
   /** ⛔ 테스트는 «반드시» 가짜를 준다 — 안 주면 실물이고, 테스트 러너 안에서는 실물을 «부르지 않는다». */
   readonly consume?: typeof consumeCodexResetCredits;
   readonly list?: typeof listCodexResetCredits;
+  /** When a ticket is due. Default = accounts.yaml `reset_ticket` (no such rule = never by itself). */
+  readonly rule?: ProviderPolicy['resetTicket'];
+  /** Weekly use of the login in this home. Default = a fresh read (its quota signal in a test). */
+  readonly used?: (home: string) => Promise<number | undefined>;
   /** 일일 카운터 파일(테스트 격리). 기본 = 자격 뿌리 `budget/codex-reset-auto-consume.json`. */
   readonly counterPath?: string;
   readonly env?: NodeJS.ProcessEnv;
@@ -1039,19 +1146,45 @@ function resetAutoConsumePerDayFromConfig(): number {
   } catch { return 1; }
 }
 
-function readAutoConsumeCount(path: string, day: string): number {
-  try {
-    const parsed = JSON.parse(readFileSync(path, 'utf8')) as { day?: unknown; count?: unknown };
-    return parsed.day === day && typeof parsed.count === 'number' && Number.isFinite(parsed.count) ? parsed.count : 0;
-  } catch { return 0; }
+const resetTicketRule = (): ProviderPolicy['resetTicket'] => loadLlmAccountPack().pack?.providers['openai-codex']?.resetTicket;
+
+type AutoConsumeState = { day?: string; accounts?: Record<string, number>; count?: number; lastAccount?: string };
+function readAutoConsumeState(path: string): AutoConsumeState {
+  try { const v: unknown = JSON.parse(readFileSync(path, 'utf8')); return v && typeof v === 'object' ? v as AutoConsumeState : {}; } catch { return {}; }
 }
+/** Tickets this account used today. A file of the older build has one count for all: it counts for the account it names, or for every one. */
+function usedToday(s: AutoConsumeState, day: string, account: string): number {
+  if (s.day !== day) return 0;
+  if (s.accounts) return s.accounts[account] ?? 0;
+  return !s.lastAccount || s.lastAccount === account ? s.count ?? 0 : 0;
+}
+
+/** The home of `account` and its login file — null when that file holds another account's login (`eln usage reset`, the ticket counts and
+ *  the automatic use all go through a file: one that is not this account's would show, or spend, somebody else's ticket). */
+export function codexAccountLoginFile(account: string, home: string, storePath: string = authStorePath()): string | null {
+  const file = join(home, 'auth.json');
+  const token = loadTokens(codexStoreKey(account), storePath)?.tokens?.accessToken;
+  const own = typeof token === 'string' ? extractChatGPTClaims(token)?.accountId : undefined;
+  const held = codexAuthFileAccountId(file);
+  return own && held && own !== held ? null : file;
+}
+
+const weeklyUseNow = async (home: string): Promise<number | undefined> => {
+  if (isUnderTestRunner(process.env)) return readQuotaSignalUsedPercent(Date.now(), home);
+  const { createCodexFetcher } = await import('../budget/fetchers/codex.js');
+  const windows = (await createCodexFetcher({ codexHome: home }).fetch()).windows;
+  return (windows.find(w => w.model === undefined) ?? windows[0])?.used;
+};
+
+const openTickets = (credits: readonly CodexResetCredit[]): CodexResetCredit[] => credits.filter(c => c.status === 'available' && !c.redeemed_at);
 
 let autoConsumeInFlight = false;
 
 /**
  * 순서 ② «리셋권» — 만료가 가장 이른 계정의 리셋권을 «하나» 쓴다. ⛔ 되돌릴 수 없다.
+ * Only a DUE ticket (accounts.yaml `reset_ticket`): that account's week is full enough, or the ticket expires soon.
  * ⛔ 소비는 기존 `consumeCodexResetCredits` 한 연산뿐이다(새 API 경로 없음).
- * ⛔ 하루 상한(UTC 일) — 소비 «전»에 칸을 잡는다(실패해도 그날 칸은 쓴 것으로 센다: 되돌릴 수 없는 일은 덜 하는 쪽).
+ * ⛔ 계정마다 하루 상한(UTC 일) — 소비 «전»에 칸을 잡는다(실패해도 그날 칸은 쓴 것으로 센다: 되돌릴 수 없는 일은 덜 하는 쪽).
  * 성공 → `codex.rotation reset-consumed` ⊕ 소비 알림 ⊕ 판정을 한 번 다시 돈다(조회 전용).
  * 실패·상한 → `codex.rotation reset-consume-skipped { reason }` — 호출부는 종전대로 크레딧 단계로 간다.
  */
@@ -1068,10 +1201,10 @@ export async function autoConsumeCodexResetCredit(deps: CodexResetAutoConsumeDep
   const now = deps.now ?? Date.now();
   const day = new Date(now).toISOString().slice(0, 10);
   const counterPath = deps.counterPath ?? join(codexCredentialRoot(), 'budget', 'codex-reset-auto-consume.json');
-  const before = readAutoConsumeCount(counterPath, day);
-  if (before >= cap) return skip('daily-cap-reached', { cap, todayCount: before });
   // ⛔⭐ 되돌릴 수 없는 실물 소비를 테스트가 «절대» 못 부르게 — 가짜를 안 줬고 테스트 러너면 멈춘다.
   if ((!deps.consume || !deps.list) && isUnderTestRunner(deps.env ?? process.env)) return skip('test-runtime-guard');
+  const due = deps.rule ?? resetTicketRule();
+  if (!due) return skip('disabled', { rule: false });
   const consume = deps.consume ?? consumeCodexResetCredits;
   const list = deps.list ?? listCodexResetCredits;
   if (autoConsumeInFlight) return skip('in-flight');
@@ -1086,41 +1219,81 @@ export async function autoConsumeCodexResetCredit(deps: CodexResetAutoConsumeDep
       if (lockFd === undefined) return skip('lock-held');
     }
     // 다른 프로세스가 방금 썼을 수 있다 — 잠근 «뒤»에 다시 센다.
-    const locked = readAutoConsumeCount(counterPath, day);
-    if (locked >= cap) return skip('daily-cap-reached', { cap, todayCount: locked });
+    const state = readAutoConsumeState(counterPath);
     const path = deps.storePath ?? codexAccountReadStorePath(authStorePath());
-    let earliest: { name: string; home: string; expiresAt: string | null; expiresMs: number } | undefined;
-    for (const candidate of buildRotationCandidates(path, now, deps.env ?? process.env)) {
-      if (!candidate.home) continue;
-      const listed = await list({ authFilePath: join(candidate.home, 'auth.json'), env: { CODEX_HOME: candidate.home } as unknown as NodeJS.ProcessEnv });
+    let earliest: { name: string; home: string; file: string; expiresAt: string | null; expiresMs: number; why: string; used?: number; tickets: number } | undefined;
+    const rows = buildRotationCandidates(path, now, deps.env ?? process.env).filter(c => !!c.home);
+    const files = rows.map(c => codexAccountLoginFile(c.name, c.home!, path));
+    const holds = files.map(f => (f ? codexAuthFileAccountId(f) : null));
+    let capped = 0, waiting = 0;
+    for (const [i, candidate] of rows.entries()) {
+      // Two names on one login: nobody can say whose ticket it would be.
+      if (!files[i] || (holds[i] && holds.indexOf(holds[i]!) !== holds.lastIndexOf(holds[i]!))) {
+        debug.log('codex.rotation', 'reset-ticket-other-login', { account: candidate.name }, { level: 'warn' });
+        continue;
+      }
+      if (usedToday(state, day, candidate.name) >= cap) { capped++; continue; }
+      const listed = await list({ authFilePath: files[i]!, env: { CODEX_HOME: candidate.home } as unknown as NodeJS.ProcessEnv });
       if (!listed.ok) continue;
-      for (const credit of listed.value.credits) {
-        if (credit.status !== 'available' || credit.redeemed_at) continue;
+      const open = openTickets(listed.value.credits);
+      const used = open.length ? await (deps.used ?? weeklyUseNow)(candidate.home!).catch(() => undefined) : undefined;
+      for (const credit of open) {
         const ms = credit.expires_at ? Date.parse(credit.expires_at) : Number.POSITIVE_INFINITY;
         const expiresMs = Number.isFinite(ms) || ms === Number.POSITIVE_INFINITY ? ms : Number.POSITIVE_INFINITY;
-        if (!earliest || expiresMs < earliest.expiresMs) earliest = { name: candidate.name, home: candidate.home, expiresAt: credit.expires_at, expiresMs };
+        const soon = expiresMs > now && expiresMs - now < due.useBeforeExpiryHours * 3_600_000;
+        if (!soon && !(used !== undefined && used >= due.useAtPercent)) { waiting++; continue; }
+        if (!earliest || expiresMs < earliest.expiresMs) earliest = { name: candidate.name, home: candidate.home!, file: files[i]!, expiresAt: credit.expires_at, expiresMs,
+          why: soon ? 'expires-soon' : 'week-full', tickets: open.length, ...(used === undefined ? {} : { used }) };
       }
     }
-    if (!earliest) return skip('no-available-credit');
-    const todayCount = locked + 1;
-    writeFileSync(counterPath, `${JSON.stringify({ day, count: todayCount, lastAccount: earliest.name, at: new Date(now).toISOString() })}\n`, 'utf8');
-    const result = await consume({ authFilePath: join(earliest.home, 'auth.json'), env: { CODEX_HOME: earliest.home } as unknown as NodeJS.ProcessEnv });
+    if (!earliest) return waiting ? skip('not-due', { useAtPercent: due.useAtPercent }) : capped ? skip('daily-cap-reached', { cap }) : skip('no-available-credit');
+    const todayCount = usedToday(state, day, earliest.name) + 1;
+    const counted = Object.fromEntries(rows.map(c => [c.name, usedToday(state, day, c.name)] as const).filter(([, n]) => n > 0));
+    writeFileSync(counterPath, `${JSON.stringify({ day, accounts: { ...counted, [earliest.name]: todayCount }, lastAccount: earliest.name, at: new Date(now).toISOString() })}\n`, 'utf8');
+    const result = await consume({ authFilePath: earliest.file, env: { CODEX_HOME: earliest.home } as unknown as NodeJS.ProcessEnv });
+    // What the account says afterwards, in the ledger beside the counter: the ticket is gone and the week began again — or not.
+    const relisted = await list({ authFilePath: earliest.file, env: { CODEX_HOME: earliest.home } as unknown as NodeJS.ProcessEnv }).catch(() => null);
+    const ticketsLeft = relisted?.ok ? openTickets(relisted.value.credits).length : undefined;
+    const usedAfter = await (deps.used ?? weeklyUseNow)(earliest.home).catch(() => undefined);
+    appendFileSync(join(dirname(counterPath), 'codex-reset-tickets.jsonl'), `${JSON.stringify({ at: new Date(now).toISOString(), account: earliest.name, why: earliest.why, ok: result.ok,
+      expiresAt: earliest.expiresAt, usedBefore: earliest.used ?? null, usedAfter: usedAfter ?? null, ticketsBefore: earliest.tickets, ticketsAfter: ticketsLeft ?? null })}\n`);
     if (!result.ok) return skip('consume-failed', { account: earliest.name, kind: result.kind, detail: result.message.slice(0, 200), todayCount });
     const previous = readAvailabilityState(earliest.home);
-    const remaining = typeof previous === 'number' ? Math.max(0, previous - 1) : undefined;
+    const remaining = ticketsLeft ?? (typeof previous === 'number' ? Math.max(0, previous - 1) : undefined);
     if (remaining !== undefined) { try { writeAvailabilityState(remaining, earliest.home); } catch { /* 관측 갱신 실패는 소비를 되돌리지 않는다 */ } }
-    debug.log('codex.rotation', 'reset-consumed', { account: earliest.name, expiresAt: earliest.expiresAt, todayCount });
+    debug.log('codex.rotation', 'reset-consumed', { account: earliest.name, why: earliest.why, expiresAt: earliest.expiresAt, todayCount, usedAfter, ticketsLeft });
     notifyCodexResetCreditConsumed({ name: earliest.name }, remaining, { storePath: path, now });
     // 판정을 한 번 다시 돈다 — 조회 전용(관측·고정 없음). 다음 런 판정이 그 계정을 구독으로 고른다.
     let redecision: string | undefined;
     try { redecision = inspectCodexRotation(deps.env ?? process.env, { storePath: path }).reason; } catch { /* 재판정 실패는 소비 결과를 바꾸지 않는다 */ }
-    return { consumed: true, account: earliest.name, expiresAt: earliest.expiresAt, todayCount, ...(redecision ? { redecision } : {}) };
+    return { consumed: true, account: earliest.name, why: earliest.why, ...(usedAfter === undefined ? {} : { usedAfter }), ...(ticketsLeft === undefined ? {} : { ticketsLeft }), expiresAt: earliest.expiresAt, todayCount, ...(redecision ? { redecision } : {}) };
   } catch (error) {
     return skip('error', { detail: error instanceof Error ? error.message.slice(0, 200) : String(error).slice(0, 200) });
   } finally {
     if (lockFd !== undefined) { try { closeSync(lockFd); } catch { /* */ } try { unlinkSync(lockPath); } catch { /* */ } }
     autoConsumeInFlight = false;
   }
+}
+
+/** The owner host's look at the tickets, once per `reset_ticket.check_every_min` (hooked on `eln usage status-cache`). Every account that is
+ *  due uses one; the login that `CODEX_HOME` points at names nobody here. Null = not this host's turn. */
+export async function checkCodexResetTickets(deps: CodexResetAutoConsumeDeps & { readonly owner?: boolean } = {}): Promise<readonly CodexResetAutoConsumeOutcome[] | null> {
+  const every = (deps.rule ?? resetTicketRule())?.checkEveryMin;
+  if (every === undefined || !(deps.owner ?? isCodexTokenOwnerHost())) return null;
+  const world = deps.env ?? process.env;
+  if (isSimUniverseAccountRotationBlocked(world) || ((!deps.consume || !deps.list) && isUnderTestRunner(world))) return null;
+  const now = deps.now ?? Date.now();
+  // Its own file: the counter of used tickets is written under a lock by the automatic use, and a second writer could wipe today's count.
+  const checkedPath = join(deps.counterPath ? dirname(deps.counterPath) : join(codexCredentialRoot(), 'budget'), 'codex-reset-checked.json');
+  let checked: unknown;
+  try { checked = (JSON.parse(readFileSync(checkedPath, 'utf8')) as { atMs?: unknown }).atMs; } catch { /* never looked */ }
+  if (typeof checked === 'number' && now >= checked && now - checked < every * 60_000) return null;
+  mkdirSync(dirname(checkedPath), { recursive: true });
+  writeFileSync(checkedPath, `${JSON.stringify({ atMs: now })}\n`, 'utf8');
+  const { CODEX_HOME: _home, ...env } = world;
+  const out: CodexResetAutoConsumeOutcome[] = [];
+  for (let last: CodexResetAutoConsumeOutcome | undefined; !last || last.consumed;) { last = await autoConsumeCodexResetCredit({ ...deps, env: env as NodeJS.ProcessEnv }); out.push(last); }
+  return out;
 }
 
 /**
@@ -1148,18 +1321,28 @@ export function rotatedCodexChild(
   deps: { readonly storePath?: string } = {},
 ): { readonly env: Record<string, string>; /** the account the child runs on · null = unknown */ readonly account: string | null } {
   try {
+    const storePath = deps.storePath ?? codexAccountReadStorePath(authStorePath());
     const account = resolveCodexAccountForRun(env, deps);
-    const home = effectiveCodexHome(account, loadTokens(account.storeKey, deps.storePath ?? codexAccountReadStorePath(authStorePath())), env).home;
+    // a named account's own folder stays: a hand's home links to that login and carries its own daemon
+    const callerHome = !isSimUniverseAccountRotationBlocked(env) && account.name !== 'default' && !effectiveCodexAccountName(env)
+      && callerCodexLogin(env, storePath).name === account.name ? env.CODEX_HOME?.trim() : undefined;
+    const home = callerHome ?? effectiveCodexHome(account, loadTokens(account.storeKey, storePath), env).home;
     const patch = rotatedChildEnv(account.source, home);
     // No home here = the child runs on the CLI's own ~/.codex, whichever account was chosen.
-    if (!patch.CODEX_HOME && !env.CODEX_HOME?.trim() && account.name !== 'default') assertCodexAccountAllowed('default');
+    if (!patch.CODEX_HOME && !env.CODEX_HOME?.trim() && account.name !== 'default') { assertDefaultWasNamed('default', undefined, storePath); assertCodexAccountAllowed('default'); }
     return { env: patch, account: account.name };
   } catch (error) {
     if (error instanceof CodexAccountRefusedError) throw error;
     debug.log('oauth.codex-account', 'child-env-failed', {
       reason: error instanceof Error ? error.message.slice(0, 120) : String(error).slice(0, 120),
     }, { level: 'warn' });
-    if (!env.CODEX_HOME?.trim() && !isSimUniverseAccountRotationBlocked(env)) assertCodexAccountAllowed('default');
+    if (!isSimUniverseAccountRotationBlocked(env)) {
+      const storePath = deps.storePath ?? codexAccountReadStorePath(authStorePath());
+      let name: string | undefined;
+      try { name = callerCodexLogin(env, storePath).name; } catch { name = effectiveCodexAccountName(env); }
+      if (!env.CODEX_HOME?.trim() || !name) assertDefaultWasNamed('default', name, storePath);
+      if (!env.CODEX_HOME?.trim()) assertCodexAccountAllowed('default');
+    }
     return { env: {}, account: null };
   }
 }
@@ -1183,7 +1366,7 @@ export interface StoredCodexAccount { name: string; storeKey: string; authMode?:
 export function listCodexAccountsInStore(storePath?: string, now = Date.now()): StoredCodexAccount[] {
   const path = storePath ?? codexAccountReadStorePath(authStorePath());
   return listProviders(path)
-    .filter((key) => isCodexStoreKey(key)
+    .filter((key) => isCodexStoreKey(key) && !repeatsNamed(key, path)
       && (key === 'openai-codex' || isValidAccountName(accountNameFromStoreKey(key))))
     .map((key) => {
       const s = loadTokens(key, path);

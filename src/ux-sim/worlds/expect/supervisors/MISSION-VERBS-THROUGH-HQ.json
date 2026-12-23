@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MISSION-VERBS-THROUGH-HQ": {
+      "expect": "red",
+      "reason": "The HQ verb execution door and verified handoff are not yet wired; the scene records the missing seven-receipt goal.",
+      "redReason": "HQ verb door is missing"
+    }
+  }
+}

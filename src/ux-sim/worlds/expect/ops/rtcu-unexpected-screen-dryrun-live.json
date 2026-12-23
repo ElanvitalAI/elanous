@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/RTCU-UNEXPECTED-SCREEN-DRYRUN-LIVE": {
+      "expect": "green",
+      "greenSince": "2026-12-22 RTCU-UNEXPECTED-SCREEN-DRYRUN-LIVE",
+      "reason": "Synthetic device events traverse one live runner invocation with host failover: one persisted unapproved dry-run plan row, zero recovery execution, and an unchanged FAIL receipt digest."
+    }
+  }
+}

@@ -12,7 +12,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { hqLaneHead, repairPushRight } from './foreign-pr.js';
-import { loadFleetConductorPolicy, missionLaunchScript, missionPushGuardLines, nodeHarvest, nodePlace, readLedger, type ConductorPorts, type GoalRow, type PushGuard } from './graph-nodes.js';
+import { listsBeforeTurn, loadFleetConductorPolicy, missionLaunchScript, missionPushGuardLines, nodeHarvest, nodePlace, readLedger, type ConductorPorts, type GoalRow, type PushGuard } from './graph-nodes.js';
 import { fleetMissionCheckoutScript } from './index.js';
 import { conductorTestDir } from './conductor-test-dir.js';
 import type { MissionLaunch } from './mission-door.js';
@@ -232,6 +232,20 @@ test('conductor: another seat\'s PR → proposal mission under the push guard ·
   } finally { w.done(); }
 });
 
+test('conductor: while GitHub refuses single questions a waiting repair starts from the list read before the turn, and one missing there waits', () => {
+  for (const listed of [true, false]) {
+    const w = world({ lane: '' });
+    let asked = 0;
+    const row = { number: 45880, state: 'OPEN', isDraft: false, headRefOid: HEAD, headRefName: OWNER_BRANCH, baseRefName: 'main', title: OWNER_TITLE, labels: [], isCrossRepository: false };
+    try {
+      const d = listsBeforeTurn({ ...w.d, ports: { ...w.d.ports, prView: () => { asked++; return null; }, openPrs: () => listed ? [row] : [] } });
+      nodePlace(d);
+      expect([asked, w.launched.map(m => m.guard?.head)]).toEqual(listed ? [0, [HEAD]] : [1, []]);
+      if (!listed) expect(w.events()).toContainEqual(expect.objectContaining({ kind: 'foreign-pr-unread', pr: 45880 }));
+    } finally { w.done(); }
+  }
+});
+
 test('conductor: a head that moved during a proposal is reported, never hidden', () => {
   const w = world({ lane: '' });
   try {
@@ -302,5 +316,25 @@ test('conductor: a returned PR that is not the named proposal (wrong branch or b
       readMission: () => ({ status: 'done', summary: `CHILD_RESULT LAND-REPAIR-45880 pr=46001 head=${'b'.repeat(40)}` }) } });
     expect(readLedger(w.d).goals['LAND-REPAIR-45880']!.status).not.toBe('done');
     expect(w.comments).toEqual([]);
+  } finally { w.done(); }
+});
+
+test('two repairs of the same PR on different files reserve the PR after the first launch in one tick', () => {
+  const w = world({ lane: '', branch: 'fleet/repair' });
+  try {
+    const original = goalOf(45880, w.d.now.toISOString());
+    const other = { ...original, id: 'ALT-REPAIR-45880', files: ['other.ts'] };
+    original.files = ['first.ts'];
+    writeFileSync(join(w.dir, 'ledger.json'), JSON.stringify({ goals: { [original.id]: original, [other.id]: other }, batches: {} }));
+    const policy = { ...w.d.policy, board: { ...w.d.policy.board, kinds: [
+      { ...w.d.policy.board.kinds.find(k => k.prefix === 'LAND-REPAIR-')!, prefix: 'ALT-REPAIR-' }, ...w.d.policy.board.kinds,
+    ] } };
+    const d = { ...w.d, policy, ports: { ...w.d.ports, hosts: () => ['fleet-worker', 'fleet-worker-2'] } };
+    nodePlace(d);
+    expect(w.launched).toHaveLength(1);
+    expect(w.events()).toContainEqual(expect.objectContaining({ kind: 'file-lane-wait', cell: other.id, why: expect.stringContaining('PR #45880') }));
+    const goals = Object.values(readLedger(d).goals);
+    expect(goals.filter(g => g.status === 'placed')).toHaveLength(1);
+    expect(goals.filter(g => g.status === 'verified')).toHaveLength(1);
   } finally { w.done(); }
 });

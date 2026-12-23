@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/LANDED-RECEIPT-NO-REVIEW-HOLD": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A landed PR's receipt measures tests; its open review is asked at signing"
+    }
+  }
+}

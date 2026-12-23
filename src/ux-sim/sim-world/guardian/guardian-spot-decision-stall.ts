@@ -44,7 +44,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         return { status: 'done', runId };
       } });
       deepStrictEqual(op, [], 'No second OP decision (#429007 or #429221)');
-      deepStrictEqual(paths, [['facts', 'guard', 'launch', 'join', 'onboard', 'report', 'done']]);
+      deepStrictEqual(paths, [['facts', 'guard', 'launch', 'report', 'done', 'prepare', 'done']]);
       // Seven workers in the first wave, then two more to cover 26 slots at three per worker.
       equal(world.fleet().workers.filter(w => w.state === 'ready').length, 7);
       world.tick(3);

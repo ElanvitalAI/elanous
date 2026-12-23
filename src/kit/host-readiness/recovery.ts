@@ -7,6 +7,7 @@ import { remeasureHost } from '../job-overrun/node.js';
 import { unmeasuredHosts, writeJsonAtomic } from '../job-overrun/live.js';
 import { stageSlotsNodeTick } from '../stage-slots/node.js';
 import { liveReadinessGate, loadReadinessPolicy, readinessRemedy } from './index.js';
+import { liveServerAddresses } from './server-address.js';
 import { originTipEpoch, liveWriteRows, rowFor, sweepHostSync, sweepTargets } from './live.js';
 
 export interface RecoveryPorts {
@@ -33,6 +34,7 @@ export function recoverWorkers(root: string, hosts: string[], now: Date, ledgerP
     let evaluated = false;
     const facts = resourceFacts({ ledgerPath, fresh: true });
     const tipEpoch = originTipEpoch(policy);
+    const addresses = ledgerPath ? undefined : liveServerAddresses();
     // A fresh reaper hold removes pregate room even if the previous recovery just succeeded.
     const held = unmeasuredHosts(root, now.getTime());
     for (const h of sweepTargets(facts.hosts.filter(f => hosts.includes(f.host)))) {
@@ -43,7 +45,7 @@ export function recoverWorkers(root: string, hosts: string[], now: Date, ledgerP
         continue;
       }
       const readiness = attempt(() => {
-        const result = sweepHostSync({ policy, tipEpoch, done: liveReadinessGate().done, now: () => new Date() }, h, ports?.ssh);
+        const result = sweepHostSync({ policy, tipEpoch, addresses, done: liveReadinessGate().done, now: () => new Date() }, h, ports?.ssh);
         const row = rowFor(result, h, policy);
         if (row) {
           const measured = h.registryHealthRevision === undefined ? row : { ...row, probeHealthRevision: h.registryHealthRevision };

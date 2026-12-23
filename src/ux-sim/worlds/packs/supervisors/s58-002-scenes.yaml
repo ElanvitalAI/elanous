@@ -1,0 +1,9 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: member-session-swap, module: src/ux-sim/sim-world/supervisors/s58-002-scenes.ts }
+  - { id: credential-grow-during-read, module: src/ux-sim/sim-world/supervisors/s58-002-scenes.ts }
+  - { id: posix-raw-root-symlink, module: src/ux-sim/sim-world/supervisors/s58-002-scenes.ts }
+  - { id: mac-ax-unknown-first-enable, module: src/ux-sim/sim-world/supervisors/s58-002-scenes.ts }
+  - { id: gcp-keyless-stop-guard-wired-or-removed, module: src/ux-sim/sim-world/supervisors/s58-002-scenes.ts }
+  - { id: S58-002-SCENES, module: src/ux-sim/sim-world/supervisors/s58-002-scenes.ts }

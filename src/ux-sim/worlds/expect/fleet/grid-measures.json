@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GRID-CAPTAIN-MEASURES": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Finished pieces survive a lost lease and come back on one branch; what does not fit is named."
+    }
+  }
+}

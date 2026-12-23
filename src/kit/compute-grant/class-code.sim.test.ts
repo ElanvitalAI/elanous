@@ -6,6 +6,9 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, wri
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { classToolsSeat, endClassSession, releaseClassSeat, undoClaudeCodeOnDevice } from './cli.js';
+import { resetCodexClassSession } from '../../onboarding/session-reset.js';
+import { inspectClassSession } from '../../onboarding/class-session-inspection.js';
+import { buildOnboardingReport } from '../../cli/doctor-onboarding.js';
 import { applyClaudeCode, claudeSettingsPath } from './tool-connect.js';
 import { readSeats, redeemCode, releaseSeat, seatBadge } from './client.js';
 import { applyClassLlm, codexConfigPath, codexEnvPath, codexConfigWithClass, codexConfigWithoutClass, undoClassLlm, type CodexSetupDeps } from './codex-setup.js';
@@ -105,6 +108,33 @@ function world(opts: { budget?: number; perSeat?: number; validFrom?: string; ke
     ...who.map((w) => (existsSync(codexConfigPath(deps(w).home)) ? readFileSync(codexConfigPath(deps(w).home), 'utf8') : '')),
   ].join('\n');
   return { store, relay, audit, responses, or, client, grant, code, join: join_, keyOf, deps, seatsPath, leakSurfaces, tick: (ms: number) => { clock += ms; } };
+}
+
+for (const platform of ['win32', 'linux'] as const) {
+  test(`${platform}: redeem and use then partial reset releases the seat and doctor sees tracked state clear`, async () => {
+    const w = world();
+    const deps = { ...w.deps('kim'), platform, protect: () => {} };
+    const result = await redeemCode(`${RELAY}/g/${w.code}`, {
+      install: 'install-kim-0000', name: 'kim', seatsPath: w.seatsPath('kim'),
+      fetch: (url, init) => w.relay.handle(new Request(url, init)),
+      onLlm: (llm, ctx) => applyClassLlm(llm, deps, ctx.grant),
+    });
+    expect(result.ok).toBe(true);
+    expect(w.or.chat(w.keyOf('kim'), 0.05)).toBe('ok');
+    expect(readSeats(w.seatsPath('kim'))).toHaveLength(1);
+    const doctor = () => buildOnboardingReport({
+      platform, home: deps.home, env: platform === 'linux' ? { WSL_DISTRO_NAME: 'fixture' } : {},
+      exists: existsSync, run: () => null,
+      classSession: () => inspectClassSession(deps, join(deps.home, 'instance-seats.json'), [w.seatsPath('kim')]),
+    }, { tools: [], pathDirs: [] }).env.find(row => row.id === 'class-session');
+    expect(doctor()).toMatchObject({ status: 'human', value: 'Tracked class seat or managed class key remains on this side.' });
+    expect(await resetCodexClassSession(deps, { out: () => {}, confirm: async () => true }, {
+      seatsPath: join(deps.home, 'instance-seats.json'), additionalSeatsPaths: [w.seatsPath('kim')], fetch: (url, init) => w.relay.handle(new Request(url, init)),
+    })).toBe('partial');
+    expect(w.keyOf('kim')).toBe('');
+    expect(readSeats(w.seatsPath('kim'))).toHaveLength(0);
+    expect(doctor()).toMatchObject({ status: 'ok', value: 'No tracked class seats or managed class keys on this side; other session data was not checked.' });
+  });
 }
 
 describe('CLASS CODE — one official same-day key per seat (COMPUTE-GRANT §9)', () => {

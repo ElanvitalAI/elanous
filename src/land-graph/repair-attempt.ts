@@ -11,6 +11,7 @@
 //    host · branch · commit · failing gate) · done · failed · timeout · stopped · running (no final JSON yet).
 // 세 얼굴: 관측 = the attempt kind ⊕ host ⊕ detail per launch dir / 판단 근거 = the batch door's envelope (state · summary) — never a
 //          guess from the log's prose around it / 수복과 인계 = review-reject-owner decides (relaunch · retry · hand off) on it.
+import { launchElsewhere } from '../worker/launch-door.js';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { failedLaunch } from './repair-launch-verification.js';
@@ -91,7 +92,7 @@ export function repairAttemptOf(batch: string, text: string): RepairAttempt {
   const state = typeof env.state === 'string' ? env.state : '';
   // nothing ran: a placement wait / refusal · a refused spawn (e.g. a PR the host cannot read) · a lost claim · a dry «placed»
   if (state === 'refused' || state === 'placed' || state === 'planned') {
-    const roomRefused = env.refusal === 'slot-timeout' || env.refusal === 'no-slot' || summary.includes('waiting for room');
+    const roomRefused = launchElsewhere(env.refusal) || summary.includes('waiting for room');
     return { batch, at, kind: 'refused', host, detail, ...(roomRefused ? { roomRefused } : {}) };
   }
   const s = STRANDED.exec(summary);

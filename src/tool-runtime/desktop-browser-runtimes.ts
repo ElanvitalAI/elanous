@@ -10,6 +10,7 @@ import { vaultEvent, type VaultEventSink } from '../nexus/config/secrets/vault/e
 import { pageResult, webOrigin } from '../browser-shared/page-trust.js';
 import { randomUUID } from 'node:crypto';
 import { ENV_EVENT_PANE } from '../agent-events/protocol.js';
+import { debug } from '../debug/log.js';
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -156,9 +157,12 @@ function readBridges(): Candidate[] {
 
 // Recipes can address the vault bridge before capture_secret is in the local tool catalog.
 // The catalog's own mapping takes precedence when installed.
-const ACTION = Object.assign({ desktop_browser_device_auth: 'deviceauth', desktop_browser_capture_secret: 'capture' }, {
+const ACTION = Object.assign({ desktop_browser_device_auth: 'deviceauth', desktop_browser_capture_secret: 'capture', desktop_browser_design_window: 'designwindow' }, {
   desktop_browser_recipe: 'recipe',
   desktop_browser_open: 'open',
+  desktop_browser_close_tab: 'closetab',
+  desktop_browser_back: 'back', desktop_browser_forward: 'forward', desktop_browser_reload: 'reload', desktop_browser_tabs: 'tabs',
+  desktop_browser_downloads: 'downloads',
   desktop_browser_state: 'state',
   desktop_browser_snapshot: 'snapshot',
   desktop_browser_screenshot: 'screenshot',
@@ -167,6 +171,7 @@ const ACTION = Object.assign({ desktop_browser_device_auth: 'deviceauth', deskto
   desktop_browser_press_key: 'presskey',
   desktop_browser_hover: 'hover',
   desktop_browser_select_option: 'selectoption',
+  desktop_browser_upload: 'upload',
   desktop_browser_wait: 'wait',
   desktop_browser_type: 'type',
   desktop_browser_scroll: 'scroll',
@@ -231,11 +236,23 @@ async function useSharedSession(origin: string): Promise<Record<string, unknown>
   return { ok: true, via: 'companion', tabId, origin, imported: 0 };
 }
 
+/** The page already changed when this runs: a failed audit write is reported beside the result, never as a failed action. */
+function recordAudit(body: Record<string, unknown>, event: Parameters<VaultEventSink>[0]): void {
+  try { deps.audit(event); } catch {
+    // The store's own message can hold row values; name only the event.
+    debug.log('browser.vault', 'audit-write-failed', { event: event.event });
+    body.auditFailed = true;
+  }
+}
+const auditSentence = (body: Record<string, unknown>, recipe = false) => body.auditFailed !== true ? ''
+  : recipe ? '\nThe fill and capture steps already done went through, but an audit record could not be saved. Do not run the recipe again or repeat those steps; tell the person the record is missing.'
+  : '\nThis step succeeded, but its audit record could not be saved. Do not repeat the step; tell the person the record is missing.';
+
 async function sendBrowserAction(bridge: BridgeFile, name: DesktopBrowserToolName, actionArgs: Record<string, unknown>): Promise<Record<string, unknown>> {
   // An import waits for the person (consent + the macOS keychain question): its own, longer wait.
   const policy = agentPolicy();
   // So does a verification code (the consent question + waiting for the text to arrive).
-  const requestTimeoutMs = name === 'desktop_browser_import_session' ? policy.importTimeoutMs
+  const requestTimeoutMs = name === 'desktop_browser_import_session' || name === 'desktop_browser_design_window' ? policy.importTimeoutMs
     : name === 'desktop_browser_fill_otp' ? policy.otpTimeoutMs
     : name === 'desktop_browser_device_auth' ? 2 * (await import('../auth/device.js')).deviceTimeout() + policy.requestTimeoutMs
     : name === 'desktop_browser_oauth' ? policy.oauthTimeoutMs
@@ -260,7 +277,7 @@ async function sendBrowserAction(bridge: BridgeFile, name: DesktopBrowserToolNam
       delete body.fingerprint;
       if (body.ok === true && typeof fingerprint === 'string' && /^[0-9a-f]{8}$/.test(fingerprint) &&
           typeof site === 'string' && typeof secretRef === 'string') {
-        deps.audit(vaultEvent(name === 'desktop_browser_capture_secret' ? 'browser.capture' : 'browser.fill', {
+        recordAudit(body, vaultEvent(name === 'desktop_browser_capture_secret' ? 'browser.capture' : 'browser.fill', {
           itemId: secretRef, site, fingerprint, actor: typeof actorSession === 'string' ? actorSession : undefined,
         }, deps.now()));
       }
@@ -268,7 +285,7 @@ async function sendBrowserAction(bridge: BridgeFile, name: DesktopBrowserToolNam
     // TOTP audit carries identifiers only: never hash or log the low-entropy code or its seed.
     if (name === 'desktop_browser_fill_otp' && body.ok === true && body.filled === true && body.source === 'TOTP' &&
         typeof body.site === 'string' && typeof body.secretRef === 'string') {
-      deps.audit(vaultEvent('browser.totp', {
+      recordAudit(body, vaultEvent('browser.totp', {
         itemId: body.secretRef, site: body.site,
         actor: typeof body.actorSession === 'string' ? body.actorSession : undefined,
       }, deps.now()));
@@ -319,11 +336,13 @@ function summarize(name: CatalogToolName, body: Record<string, unknown>): string
   const confirmation = body.confirmation as { text?: unknown } | undefined;
   if (typeof confirmation?.text === 'string') return confirmation.text;
   switch (name) {
+    case 'desktop_browser_downloads': return `Downloads: ${JSON.stringify(body.downloads)}`;
     case 'desktop_browser_scroll':
       return `scrolled to ${String(body.scrolled)}${where}`;
     case 'desktop_browser_press_key': return `pressed ${String(body.key)}${where}`;
     case 'desktop_browser_hover': return `hovered ${String(body.hovered)}${where}`;
     case 'desktop_browser_select_option': return `selected ${String(body.selected)}${where}`;
+    case 'desktop_browser_upload': return `selected file ${String(body.uploaded)} (${String(body.bytes)} bytes)${where}; form not submitted`;
     case 'desktop_browser_wait': return `matched ${String(body.matched)}${where}`;
     case 'desktop_browser_click':
       return `clicked ${String(body.clicked)}${where}`;
@@ -363,6 +382,14 @@ function summarize(name: CatalogToolName, body: Record<string, unknown>): string
       const h = body.handoff as { mode?: unknown } | undefined;
       return `${body.open === false ? 'browser pane closed' : 'browser pane open'}${body.agentTab === false ? ' · no agent tab yet' : where}${h?.mode ? ` · agent tab: ${String(h.mode)}` : ''}`;
     }
+    case 'desktop_browser_tabs': {
+      if (body.closed) return `closed agent tab ${String(body.tabId ?? '')}`;
+      if (body.selected !== undefined) return `selected agent tab ${String(body.selected)}${where}`;
+      const tabs = Array.isArray(body.tabs) ? body.tabs as Record<string, unknown>[] : [];
+      return tabs.length ? tabs.map((t) => `${t.active ? '*' : '-'} tab ${String(t.tabId)}${t.title ? ` «${String(t.title)}»` : ''}${t.url ? ` ${String(t.url)}` : ''} (${String(t.mode)})`).join('\n') : 'no agent tab yet';
+    }
+    case 'desktop_browser_close_tab':
+      return `closed agent tab ${String(body.tabId ?? '')}`.trim();
     default:
       return `${body.open === false ? 'browser pane closed' : 'browser pane open'}${where}${body.note ? ` (${String(body.note)})` : ''}`;
   }
@@ -372,13 +399,13 @@ async function run(name: CatalogToolName, args: Record<string, unknown>): Promis
   if (name === 'desktop_browser_credential_recipe') {
     const { runCredentialRecipe } = await import('./credential-recipe.js');
     const result = await runCredentialRecipe(args);
-    return { ...result, output: JSON.stringify(result) };
+    return { ...result, output: JSON.stringify(result) + auditSentence(result, true) };
   }
   const body = await callDesktopBrowser(name, args);
   // Only the internal login relay consumes callback URLs. Agent tools get a status.
   if (name === 'desktop_browser_oauth') {
     const kind = body.kind === 'callback' ? 'callback' : 'human';
-    return { ok: body.ok === true, kind, output: kind === 'callback' ? 'Approval received' : 'Check the Elanous browser' };
+    return { ok: body.ok === true, kind, ...(body.ok !== true && body.code === 'refused' ? { code: 'refused' } : {}), output: kind === 'callback' ? 'Approval received' : 'Check the Elanous browser' };
   }
   if (body.ok !== true || name === 'desktop_browser_snapshot' || name === 'desktop_browser_evaluate') return body;
   if (name === 'desktop_browser_recipe') return { ...body, ok: body.outcome === 'done', output: JSON.stringify(body) };
@@ -397,6 +424,7 @@ async function run(name: CatalogToolName, args: Record<string, unknown>): Promis
       return { ok: false, code: 'write-error', output: `Could not save PDF: ${error instanceof Error ? error.message : String(error)}` };
     }
   }
+  if (name === 'desktop_browser_downloads' && !Array.isArray(body.downloads)) return { ok: false, code: 'bad-response', output: 'The browser did not return a download list.' };
   if (name === 'desktop_browser_screenshot' && typeof body.dataB64 === 'string') {
     const dir = deps.screenshotDir();
     mkdirSync(dir, { recursive: true });
@@ -404,16 +432,22 @@ async function run(name: CatalogToolName, args: Record<string, unknown>): Promis
     writeFileSync(path, Buffer.from(body.dataB64, 'base64'));
     return { ...body, path, output: `screenshot saved to ${path}${typeof body.url === 'string' ? ` · ${body.url}` : ''}` };
   }
-  return { ...body, output: summarize(name, body) + handoffSentence(body.handoff) + signInSentence(body.signIn) + otpSentence(body.otpCode) };
+  return { ...body, output: summarize(name, body) + handoffSentence(body.handoff) + signInSentence(body.signIn) + otpSentence(body.otpCode) + auditSentence(body) };
 }
 
 const obj = (properties: Record<string, unknown>, required: string[] = []) => ({ type: 'object', properties: { ...properties,
+  tabId: { type: 'number', description: 'Agent tab id returned by desktop_browser_open or desktop_browser_state.' },
   spaceMember: { type: 'string', description: 'Named agent workspace. Reuses the same tab; a verified member takes precedence.' },
   runId: { type: 'string', description: 'Browser run ID, paired with actorId for step receipts.' },
   actorId: { type: 'string', description: 'Browser actor ID for the run.' },
   instance: { type: 'string', description: 'Desktop discovery file name. Required when multiple desktop instances are running; use the names returned by desktop-ambiguous.' } }, required });
 
 const SPECS: Record<CatalogToolName, LLMToolSpec> = {
+  desktop_browser_downloads: { name: 'desktop_browser_downloads', description: 'List files received by this browser drive, with their path, size and state.', parameters: obj({}) },
+  desktop_browser_back: { name: 'desktop_browser_back', description: 'Go to the previous page in an agent tab.', parameters: obj({}) },
+  desktop_browser_forward: { name: 'desktop_browser_forward', description: 'Go to the next page in an agent tab.', parameters: obj({}) },
+  desktop_browser_reload: { name: 'desktop_browser_reload', description: 'Reload an agent tab.', parameters: obj({}) },
+  desktop_browser_tabs: { name: 'desktop_browser_tabs', description: 'List, select, or close your agent tabs. Person tabs cannot be controlled.', parameters: obj({ operation: { type: 'string', enum: ['list', 'select', 'close'] } }) },
   desktop_browser_recipe: {
     name: 'desktop_browser_recipe',
     description: 'Replay an approved signed DOM recipe without planning. Returns revision and model calls. On a missing step, request a signed correction; never repeat completed steps or supply secrets.',
@@ -427,12 +461,18 @@ const SPECS: Record<CatalogToolName, LLMToolSpec> = {
   },
   desktop_browser_open: {
     name: 'desktop_browser_open',
-    description: "Open a URL in the agent's own tab of the Elanous desktop app browser (their own tab is never touched). The side browser stays closed while the agent works (the chat's browser widget shows the work) unless show is true. http/https only. Returns the final url and title. A sign-in, CAPTCHA or 2FA page hands the tab to the person — the result then says STOP.",
+    description: "Open a URL in the agent's own tab of the Elanous desktop app browser (their own tab is never touched). Pass newTab: true to open another agent tab (up to the space limit) and return its tabId; pass tabId to navigate an existing agent tab. The side browser stays closed while the agent works (the chat's browser widget shows the work) unless show is true. http/https only. Returns the final url, title and tabId. A sign-in, CAPTCHA or 2FA page hands the tab to the person — the result then says STOP.",
     parameters: obj({
       url: { type: 'string', description: 'Address, e.g. https://example.com or example.com' },
+      newTab: { type: 'boolean', description: 'Open a new agent tab instead of reusing the current one.' },
       // DESKTOP-OPEN-SITE-SIDE-BROWSER
       show: { type: 'boolean', description: 'true on the ONE page the person asked to open or see («애플 홈페이지 보여줘» → the Apple page you found; not your search steps): the side browser opens beside the chat. Leave it out for your own lookups.' },
     }, ['url']),
+  },
+  desktop_browser_close_tab: {
+    name: 'desktop_browser_close_tab',
+    description: 'Close an agent-owned browser tab by tabId (or the default agent tab). Human tabs are never touched.',
+    parameters: obj({}),
   },
   desktop_browser_state: {
     name: 'desktop_browser_state',
@@ -462,6 +502,7 @@ const SPECS: Record<CatalogToolName, LLMToolSpec> = {
   desktop_browser_press_key: { name: 'desktop_browser_press_key', description: 'Press a supported navigation key in the agent tab.', parameters: obj({ key: { type: 'string', enum: ['Tab','Escape','Backspace','Delete','ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Home','End','PageUp','PageDown'] } }, ['key']) },
   desktop_browser_hover: { name: 'desktop_browser_hover', description: 'Move the pointer over a matching element.', parameters: obj({ selector: { type: 'string' } }, ['selector']) },
   desktop_browser_select_option: { name: 'desktop_browser_select_option', description: 'Select an enabled option by value.', parameters: obj({ selector: { type: 'string' }, value: { type: 'string' } }, ['selector', 'value']) },
+  desktop_browser_upload: { name: 'desktop_browser_upload', description: 'Choose a local file from an allowed folder for a file input. The person is asked about every file. Does not submit the form.', parameters: obj({ selector: { type: 'string' }, path: { type: 'string' } }, ['selector', 'path']) },
   desktop_browser_wait: { name: 'desktop_browser_wait', description: 'Wait for a selector and/or text, bounded by the desktop action timeout and 30 seconds.', parameters: obj({ selector: { type: 'string' }, text: { type: 'string' }, timeoutMs: { type: 'number', minimum: 0, maximum: 30000 } }) },
   desktop_browser_scroll: {
     name: 'desktop_browser_scroll',

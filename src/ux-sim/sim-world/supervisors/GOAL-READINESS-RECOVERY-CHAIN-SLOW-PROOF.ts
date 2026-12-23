@@ -40,7 +40,7 @@ export function scene(root: string, flapDuringProbe = false) {
       const ms = Date.now();
       return { status: 0, startMs: ms, endMs: ms, stderr: '', stdout: [
         'os=Linux', 'arch=aarch64', 'bun=1.3.4', 'node=v26.0.0', 'git=git version 2.43.0', 'tailnet=ok',
-        'repo=/srv/w/r', 'modules=/srv/w/r', 'native=ok', 'disk_free_kb=209715200', 'mem_total_kb=33554432',
+        'repo=/srv/w/r', 'modules=/srv/w/r', 'native=ok', 'pty_spawn=ok', 'disk_free_kb=209715200', 'mem_total_kb=33554432',
         'epoch=' + Math.round(ms / 1000), 'head_epoch=' + Math.round(ms / 1000),
       ].join('\n') };
     },
@@ -51,30 +51,30 @@ export function scene(root: string, flapDuringProbe = false) {
     stage(mode) { calls.push(mode + ' admitted=' + admitted()); return { outcome: 'ok' }; },
   };
   function tick(s: number, ok: boolean) {
-    const rows = (ok ? [s - 2, s - 1] : [s - 3, s - 2, s - 1]).flatMap(t =>
+    const rows = (ok ? [s - 2, s - 1] : [s - 21, s - 11, s - 1]).flatMap(t =>
       (ok ? ['tailnet', 'ssh'] as const : ['ssh'] as const).map(signal =>
         hostObservation({ host, signal, ok, source: 'sim', at: at(t).toISOString(), ...(!ok ? { rc: 255 } : {}) })));
     if (!recordHostObservations(rows, ledgerPath)) throw new Error('sim observation write failed');
     return liveHostHealthTick(at(s), { ledgerPath, stateRoot: root, probe: () => [], recoveryPorts });
   }
-  const down = tick(5, false);
+  const down = tick(25, false);
   const voidBefore = !!fact().readiness && !readinessCurrent(fact());
-  const first = tick(10, true);
+  const first = tick(30, true);
   const ready = admitted();
   const afterProbe = fact();
   const measured = !unmeasuredHosts(root).has(host);
-  const bounceDown = tick(15, false);
-  const bounce = tick(20, true);
+  const bounceDown = tick(55, false);
+  const bounce = tick(60, true);
   const transitions = [down, first, bounceDown, bounce].map(r => r.applied.find(t => t.host === host)?.to);
   const ordinaryFlap = transitions.join() === [health.downHealth, health.readyHealth, health.downHealth, health.readyHealth].join()
     && voidBefore && ready && measured && unmeasuredHosts(root).has(peer)
     && calls.join() === ['ssh ' + host, 'ps ' + host, 'live admitted=true'].join()
     && bounce.recoverySteps?.includes(host + ' debounced');
   // A periodic reaper pass can put the worker back on hold during the debounce window.
-  const heldDown = tick(25, false);
+  const heldDown = tick(85, false);
   writeJsonAtomic(unmeasuredPath(root), { [host]: mark, [peer]: mark });
   const beforeReturn = calls.length;
-  const retry = tick(30, true);
+  const retry = tick(90, true);
   const retryCalls = calls.slice(beforeReturn);
   const ok = ordinaryFlap && heldDown.applied.some(t => t.host === host && t.to === health.downHealth)
     && retry.applied.some(t => t.host === host && t.to === health.readyHealth)

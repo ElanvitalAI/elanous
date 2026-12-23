@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ONE-50505-PROOF": {
+      "expect": "green",
+      "greenSince": "COEVO-CHAT-CARD-THREE-DOORS-LIVE",
+      "reason": "A delayed older door response cannot replace the latest destination, and a failed request remains visible."
+    }
+  }
+}

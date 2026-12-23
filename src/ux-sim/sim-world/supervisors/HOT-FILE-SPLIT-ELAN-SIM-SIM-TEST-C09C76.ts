@@ -6,23 +6,35 @@
 // behavior rows + mails + OP cards out. The disabling mutation: re-apply the card's own control_kpi on top of the scene overlay (agentPatch) —
 // every scene must then go red. Fakes: situation numbers · the LLM (stub brain in the scene). No ssh · no live LLM · No shadow mode.
 import { join } from 'node:path';
-import { mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { parse as parseYaml } from 'yaml';
 import { defaultScenes, runElanSimFile } from '../../elan-sim/run.js';
 import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
 
 const REPO = join(import.meta.dir, '../../../..');
+const ELAN_SIM_DIR = join(REPO, 'src/ux-sim/elan-sim');
+const SPLIT_MODULES = ['elan-sim.sim.test.ts', 'elan-sim.cli.test.ts', 'elan-sim.detectors.test.ts', 'elan-sim.negative.test.ts'] as const;
+const BEFORE_LINES = 200;
 const AGENT = 'brd';
+const expectedRows: Readonly<Record<string, string>> = {
+  'BRD-KPI-OK-QUIET': 'kpi-ok-quiet',
+  'BRD-FLOW-MISS-ACTS': 'flow-miss-acts',
+  'BRD-DENY-LIST-CARD': 'deny-list-card',
+};
 const universe = (ctx: SimWorldScenarioContext, name: string): string => { const dir = join(ctx.universeRoot, name); mkdirSync(dir, { recursive: true }); return dir; };
 const fail = (reason: string, diff: unknown): SimWorldScenarioOutcome => ({ ok: false, reason, diff: typeof diff === 'string' ? diff : JSON.stringify(diff) });
+
+const EXPECTED_SCENES = ['BRD-KPI-OK-QUIET', 'BRD-FLOW-MISS-ACTS', 'BRD-DENY-LIST-CARD'] as const;
 
 async function scene(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome> {
   const card = (parseYaml(readFileSync(join(REPO, 'graphs/loop-agents', AGENT, 'agent.yaml'), 'utf8')) as { card?: { control_kpi?: string; simulation?: { scenes?: string[] } } }).card;
   const cardKpi = card?.control_kpi;
   if (!cardKpi) return fail('the shipped brd card must name its own control_kpi', card);
   const files = defaultScenes(AGENT);
-  if (files.length !== 3) return fail('the brd card must declare exactly the three split scenes', files);
   const names = files.map(f => f.split('/').pop()!.replace(/\.ya?ml$/u, ''));
+  if (names.length !== EXPECTED_SCENES.length || new Set(names).size !== 3 || names.some(name => !(name in expectedRows))) {
+    return fail('the brd card must declare the expected split scenes', { names, expected: EXPECTED_SCENES });
+  }
 
   const real: Record<string, string> = {}; const mutated: Record<string, string> = {};
   const failedRows: Record<string, string> = {};
@@ -33,6 +45,7 @@ async function scene(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutc
     real[id] = ok.receipt.verdict;
     if (ok.receipt.verdict !== 'pass') return fail(`${id}: the scene must pass on the real tick door`, { verdict: ok.receipt.verdict, expect: ok.receipt.expect.filter(e => !e.pass), kpi: ok.receipt.ticks.map(t => t.kpi) });
     const row = ok.receipt.expect.find(e => e.expect.kind === 'behavior')?.expect.row;
+    if (row !== expectedRows[id]) return fail(`${id}: the scene must assert its expected behavior row`, { row, expected: expectedRows[id] });
     // the scene overlay pins the flow KPI — the tick must report ready_to_claim_per_hour, not the card's control_kpi
     const kpi = ok.receipt.ticks[0]?.kpi.name;
     if (kpi === cardKpi || kpi !== 'ready_to_claim_per_hour') return fail(`${id}: the overlay must pin the flow KPI`, { kpi, cardKpi });
@@ -51,7 +64,45 @@ async function scene(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutc
 
   if (new Set(Object.values(failedRows)).size !== 3) return fail('each scene must assert its own behavior row', failedRows);
 
-  ctx.recorder.event('hot-file-split-brd-scenes', { engine: ctx.engine, real, mutated, failedRows });
+  const missing = SPLIT_MODULES.filter(name => !existsSync(join(ELAN_SIM_DIR, name)));
+  if (missing.length) return fail('the split elan-sim test modules must exist', missing);
+  const lines = Object.fromEntries(SPLIT_MODULES.map(name => [name, readFileSync(join(ELAN_SIM_DIR, name), 'utf8').split('\n').length - 1]));
+  if (lines['elan-sim.sim.test.ts']! >= BEFORE_LINES) return fail('elan-sim.sim.test.ts must be shorter after split', lines);
+
+  const graph = Object.fromEntries(SPLIT_MODULES.map(file => {
+    const imports = [...readFileSync(join(ELAN_SIM_DIR, file), 'utf8').matchAll(/(?:from|import)\s+'\.\/([^']+)\.js'/gu)]
+      .map(m => `${m[1]!}.ts`).filter(target => (SPLIT_MODULES as readonly string[]).includes(target));
+    return [file, imports];
+  }));
+  const cycles: string[] = [];
+  const seen = new Set<string>(); const stack = new Set<string>();
+  const walk = (node: string, trail: string[]): void => {
+    if (stack.has(node)) { cycles.push([...trail, node].join(' -> ')); return; }
+    if (seen.has(node)) return;
+    seen.add(node); stack.add(node);
+    for (const next of graph[node] ?? []) walk(next, [...trail, node]);
+    stack.delete(node);
+  };
+  for (const node of Object.keys(graph)) walk(node, []);
+  if (cycles.length) return fail('elan-sim module reference graph must have 0 cycles', { cycles, graph });
+
+  // These two passing split modules are only partial evidence: the other two
+  // modules currently fail on main, so this is not an all-behavior claim.
+  const splitTests: Record<string, number> = {};
+  for (const [file, minimum] of [['elan-sim.cli.test.ts', 2], ['elan-sim.detectors.test.ts', 5]] as const) {
+    const child = Bun.spawn([process.execPath, 'test', join(ELAN_SIM_DIR, file)], {
+      cwd: REPO,
+      env: { ...process.env, ELANOUS_STATE_DIR: universe(ctx, `tests-${file}`), ELANOUS_STATE_DIR_SOURCE: 'explicit' },
+      stdout: 'pipe', stderr: 'pipe',
+    });
+    const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+    const output = `${stdout}\n${stderr}`;
+    const count = Number(output.match(/(?:^|\n)\s*(\d+) pass\b/u)?.[1] ?? 0);
+    if (code !== 0 || count < minimum) return fail(`${file}: split tests must run and pass`, { code, count, minimum, output });
+    splitTests[file] = count;
+  }
+
+  ctx.recorder.event('hot-file-split-brd-scenes', { engine: ctx.engine, real, mutated, failedRows, lines, cycles: cycles.length, graph, splitTests });
   return { ok: true };
 }
 

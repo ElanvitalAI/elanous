@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/LAND-PARKED-READS-BOUNDED-CAP-REACHED": {
+      "expect": "green",
+      "reason": "12-23: 357 put-off PRs read receipts for 400 s after a budget of 180 s was spent.",
+      "greenSince": "2026-12-23 LAND-PARKED-READS-BOUNDED"
+    },
+    "land/LAND-PARKED-READS-BOUNDED-SLOW-READS": {
+      "expect": "green",
+      "reason": "With room under the cap the tail is still served, for one work share.",
+      "greenSince": "2026-12-23 LAND-PARKED-READS-BOUNDED"
+    },
+    "land/LAND-PARKED-READS-BOUNDED-ALREADY-ASKED": {
+      "expect": "green",
+      "reason": "A PR whose pregate already runs reads nothing.",
+      "greenSince": "2026-12-23 LAND-PARKED-READS-BOUNDED"
+    },
+    "land/LAND-PARKED-READS-BOUNDED-RED-IS-AN-ANSWER": {
+      "expect": "green",
+      "reason": "A RED that stands for the head asks for no new pregate.",
+      "greenSince": "2026-12-23 LAND-PARKED-READS-BOUNDED"
+    },
+    "land/LAND-PARKED-READS-BOUNDED-SLOW-REDS-IN-FRONT": {
+      "expect": "green",
+      "reason": "Slow reads at the front of the put-off tail never keep the PRs behind them from their turn: the next tick goes on where the last one stopped.",
+      "greenSince": "2026-12-23 LAND-PARKED-READS-BOUNDED"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FAIL-STRUCT-394A80C709F297416E5F-1902-PROOF": {
+      "expect": "green",
+      "reason": "Spot gate host satisfies B-PREGATE via root_disk and root_scratch without repeating data_disk capability gap across sweeps",
+      "greenSince": "FAIL-STRUCT-394A80C709F297416E5F-1902"
+    }
+  }
+}

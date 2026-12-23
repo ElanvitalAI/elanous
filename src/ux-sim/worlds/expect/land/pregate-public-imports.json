@@ -1,0 +1,55 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/PREGATE-PUBLIC-IMPORTS-NEW-IMPORT": {
+      "expect": "green",
+      "reason": "12-22 #51064 and #51065: a published file imports one the public copy leaves out. The light pregate names the pair and stops.",
+      "greenSince": "2026-12-23 PREGATE-PUBLIC-IMPORTS"
+    },
+    "land/PREGATE-PUBLIC-IMPORTS-UNPUBLISHED-TARGET": {
+      "expect": "green",
+      "reason": "The importer is not touched: the PR takes the imported file off the public list.",
+      "greenSince": "2026-12-23 PREGATE-PUBLIC-IMPORTS"
+    },
+    "land/PREGATE-PUBLIC-IMPORTS-MAIN-HAS-IT": {
+      "expect": "green",
+      "reason": "Main already has that import. It never stops a PR that did not add it.",
+      "greenSince": "2026-12-23 PREGATE-PUBLIC-IMPORTS"
+    },
+    "land/PREGATE-PUBLIC-IMPORTS-MAIN-MOVED-TARGET": {
+      "expect": "green",
+      "reason": "Main took the file off the list after the PR branched. Head alone looks clean; main with the PR does not.",
+      "greenSince": "2026-12-23 PREGATE-PUBLIC-IMPORTS"
+    },
+    "land/PREGATE-PUBLIC-IMPORTS-TYPES-ONLY": {
+      "expect": "green",
+      "reason": "The public copy is type-checked too: a type from a file that is not there breaks it, as the changed-files check already says.",
+      "greenSince": "2026-12-23 PREGATE-PUBLIC-IMPORTS"
+    },
+    "land/PREGATE-PUBLIC-IMPORTS-GATE-REMOVED": {
+      "expect": "green",
+      "reason": "A PR that takes the check away does not pass it.",
+      "greenSince": "2026-12-23 PREGATE-PUBLIC-IMPORTS"
+    },
+    "land/PREGATE-PUBLIC-IMPORTS-LIST-BROKEN": {
+      "expect": "green",
+      "reason": "A list the PR broke is the PR's red, not a sick host.",
+      "greenSince": "2026-12-23 PREGATE-PUBLIC-IMPORTS"
+    },
+    "land/PREGATE-PUBLIC-IMPORTS-TYPE-TARGET-LEFT": {
+      "expect": "green",
+      "reason": "The PR only takes a file off the list. A file nobody touched imports its type.",
+      "greenSince": "2026-12-23 PREGATE-PUBLIC-IMPORTS"
+    },
+    "land/PREGATE-PUBLIC-IMPORTS-REPLACEMENT": {
+      "expect": "green",
+      "reason": "The file that ships at a replaced path is read, not the private original.",
+      "greenSince": "2026-12-23 PREGATE-PUBLIC-IMPORTS"
+    },
+    "land/PREGATE-PUBLIC-IMPORTS-UNREADABLE": {
+      "expect": "green",
+      "reason": "A shipped file that cannot be read is not measured. Never GREEN.",
+      "greenSince": "2026-12-23 PREGATE-PUBLIC-IMPORTS"
+    }
+  }
+}

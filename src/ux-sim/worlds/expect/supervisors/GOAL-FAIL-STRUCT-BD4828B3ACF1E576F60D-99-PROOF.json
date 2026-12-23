@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FAIL-STRUCT-BD4828B3ACF1E576F60D-99-PROOF": {
+      "expect": "green",
+      "greenSince": "GOAL-FAIL-STRUCT-BD4828B3ACF1E576F60D-99-PROOF",
+      "reason": "The injected fleet placement failure is reproduced without repair and eliminated with the real repair."
+    }
+  }
+}

@@ -1,5 +1,0 @@
-schema: 1
-world: desktop
-scenarios:
-  - id: ATELIER-STUDIO-MCP-SHARED-SEATS
-    module: src/ux-sim/sim-world/desktop/atelier-studio-mcp-shared-seats.ts

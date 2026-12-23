@@ -796,6 +796,10 @@ function signingInput(context: GraphContext, deps: DesktopWinSignDeps) {
   const wsPolicy = deps.policy ? clampWindowsSignPolicy(deps.policy) : windowsSignPolicy();
   const manifest = desktopReleaseManifest(context, releasePolicy);
   const prior = context.outputs['desktop-build'];
+  if (prior?.outcome === 'fail' || prior?.causeKind === 'source-links' ||
+      (typeof prior?.summary === 'string' && /symbolic link/i.test(prior.summary))) {
+    throw new Error(`Desktop build refused before Windows signing: ${typeof prior.summary === 'string' ? prior.summary : String(prior.outcome)}`);
+  }
   const build = prior?.outcome === 'ok' ? prior : undefined;
   if (build && (build.version !== manifest.version || build.commit !== manifest.sourceCommit ||
       typeof build.assetsDir !== 'string' || !isAbsolute(build.assetsDir) || !Array.isArray(build.assets))) {

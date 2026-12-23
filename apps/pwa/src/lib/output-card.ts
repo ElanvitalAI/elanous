@@ -3,7 +3,12 @@
 import type { OutputCard } from '../../../../src/rtcu/output-card-types';
 
 export type { OutputCard };
-export type OutputCardEvent = { door: OutputCard['buttons'][number]['door']; runId: string } | { correction: string };
+export type OutputCardEvent =
+  | { door: OutputCard['buttons'][number]['door']; runId: string }
+  | { correction: string }
+  | { undo: true; runId: string }
+  | { replay: true; runId: string }
+  | { recapture: true; runId: string };
 
 const KIND: OutputCard['kind'] = 'rtcu.output-card@1';
 export const OUTPUT_CARD_ACTION_PATH = '/v1/rtcu/output-card/action';

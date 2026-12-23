@@ -1,0 +1,4 @@
+# Exact adapter protocol mappings. Host identity, version and permission come from the Windows lane.
+save:
+  word: Word.Document.Save
+  excel: Excel.Workbook.Save

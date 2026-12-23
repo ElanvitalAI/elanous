@@ -62,17 +62,46 @@ export const TURN_ROUTE_PINS: readonly TurnRoutePin[] = [
   { pluginId: APP_BUILD_PLUGIN_ID, toolName: APP_BUILD_TOOL_NAME, reason: 'app-build-intent', mode: appBuildRouteMode },
 ];
 
+/** Tokens shaped like a work-cell id. Only a candidate: whether it IS a cell is the ledger's answer (`registeredCellIds`). */
+const CELL_ID_CANDIDATE = /\b[A-Z][A-Z0-9]*(?:[-_][A-Z0-9]+)+\b/g;
+
+/** Remove the tokens the cell ledger knows («APP-BUILD-TOOLS-IN-DAEMON-TURN» names a ticket, not an app request). A
+ *  person's own noun («WEB-APP 만들어줘») is not a registered cell and stays. Ledger unreadable (null) → line unchanged. */
+export function stripRegisteredCellIds(line: string, registered: (ids: readonly string[]) => ReadonlySet<string> | null): string {
+  const candidates = [...new Set(line.match(CELL_ID_CANDIDATE) ?? [])];
+  if (!candidates.length) return line;
+  let known: ReadonlySet<string> | null;
+  try { known = registered(candidates); } catch { known = null; }
+  if (!known?.size) return line;
+  return line.replace(CELL_ID_CANDIDATE, (token) => (known.has(token) ? ' ' : token));
+}
+
+export interface TurnRoutePinContext {
+  /** The seat this turn runs in (OP · TC · …), null/undefined = no seat (member web chat, desktop chat).
+   *  A seat turn carries org text — mail, scheduled notices, crown orders to delegate («TC 에게 … 만들라고 해») — so a
+   *  pin there only exposes its route: forcing it handed the DIRECTOR a turn whose one tool was app_build
+   *  (DIR-ROUTE-PIN-COORD · 12-19 live: a scheduled auto-turn naming cell APP-BUILD-TOOLS-IN-DAEMON-TURN). */
+  seat?: string | null;
+  /** Cell-ledger membership for id-shaped tokens (DIR-ROUTE-PIN-COORD). Omitted = no stripping (old behaviour). */
+  registeredCellIds?: (ids: readonly string[]) => ReadonlySet<string> | null;
+}
+
 /** First matching pin whose exact plugin route tool is in `tools`; undefined leaves the turn unchanged. */
 export function resolveTurnRoutePin(
   userText: string | undefined,
   tools: readonly LLMToolSpec[],
   pins: readonly TurnRoutePin[] = TURN_ROUTE_PINS,
+  context: TurnRoutePinContext = {},
 ): TurnRoutePinDecision | undefined {
-  const line = userText?.trim();
+  const raw = userText?.trim();
+  if (!raw) return undefined;
+  const line = context.registeredCellIds ? stripRegisteredCellIds(raw, context.registeredCellIds).trim() : raw;
   if (!line) return undefined;
+  const seatTurn = !!context.seat?.trim();
   for (const pin of pins) {
     const tool = tools.find((candidate) => candidate.name === pin.toolName && candidate.pluginId === pin.pluginId);
-    const mode = tool ? pin.mode(line) : undefined;
+    const verdict = tool ? pin.mode(line) : undefined;
+    const mode = verdict === 'force' && seatTurn ? 'expose' : verdict;
     if (tool && mode) return { tool, pluginId: pin.pluginId, reason: pin.reason, mode };
   }
   return undefined;

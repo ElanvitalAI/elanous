@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/BURST-DOORS-PREGATE-LAND-WIRE": {
+      "expect": "green",
+      "greenSince": "2026-12-11",
+      "reason": "The live burst pulse queues a same-head pregate job and wakes the existing land graph under measured backlog. Drafts, moved heads, measured RED and quiet queues produce no work in an isolated instance."
+    }
+  }
+}

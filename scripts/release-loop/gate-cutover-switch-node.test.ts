@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { runGraph } from '../../src/graph-runner/runner.js';
+import { decideGraphApproval, runGraph } from '../../src/graph-runner/runner.js';
 import { runGateCutoverSwitch } from './gate-cutover-switch-node.js';
 import { buildReleaseRunInput } from './unattended-release.js';
 
@@ -74,15 +74,20 @@ test('same cut takes the declared legacy or audited route', async () => {
         graphCutoverEvidenceId: 'OP-shadow-and-hard-rehearsal' } } }));
       const input = buildReleaseRunInput('9.9.9', { ledgerRoot: root, configPath });
       expect(input).toMatchObject({ graphCutover: mode, graphCutoverEvidenceId: 'OP-shadow-and-hard-rehearsal' });
-      const state = await runGraph(graph, { runId: `cutover-${mode}`, input, deps: { root,
-        runBash: async (command, options) => {
+      const deps = { root,
+        runBash: async (command: string, options: { env?: NodeJS.ProcessEnv }) => {
           const context = JSON.parse(readFileSync(options.env!.ELANOUS_GRAPH_CONTEXT!, 'utf8')) as { nodeId: string };
           if (context.nodeId !== 'gate-cutover-switch')
             return { exitCode: 0, stdout: `${JSON.stringify({ outcome: 'ok', verdict: 'pass', summary: 'fixture' })}\n`, stderr: '' };
           const result = spawnSync('/bin/bash', ['-c', command],
             { cwd: root, env: { ...process.env, ...options.env }, encoding: 'utf8' });
           return { exitCode: result.status ?? 2, stdout: result.stdout, stderr: result.stderr };
-        } } });
+        } };
+      let state = await runGraph(graph, { runId: `cutover-${mode}`, input, deps });
+      // WIN-AUTO-UPDATE-CHAIN-1218 (#46899): the release graph ends with an owner approval for the signed Windows upload.
+      expect(state.pending?.nodeId).toBe('approve-win-signed-upload');
+      decideGraphApproval(state.graphId, state.runId, 'approved', 'OP', root);
+      state = await runGraph(graph, { resumeRunId: state.runId, deps });
       expect(state.status).toBe('done');
       expect(state.path).toContain('gate-cutover-switch');
       expect(state.path.includes('receipt-audit')).toBe(mode === 'audit');
@@ -95,4 +100,4 @@ test('same cut takes the declared legacy or audited route', async () => {
       expect(logs).toContain(`"mode":"${mode}"`);
     } finally { rmSync(root, { recursive: true, force: true }); }
   }
-});
+}, 60_000);

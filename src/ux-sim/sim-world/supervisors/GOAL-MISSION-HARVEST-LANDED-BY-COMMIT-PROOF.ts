@@ -20,6 +20,7 @@
 //            call it the same patch) ships · a mission of two commits of which main carries one ships (missing 1)
 //   E1       a mission registered under a cell whose goal differs → its PR names the goal, its body names both, and every harvest
 //            event names goal and cell
+import { nodeShipRound } from '../../../kit/fleet-conductor/ship-round.js';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -145,7 +146,7 @@ export async function landedByCommitScene(root: string) {
       mail: (key: string, from: string, to: string, body: string) => { mails.push({ key, from, to, body }); return true; },
     } as unknown as ConductorPorts;
     const deps = (now: number, run: string): ConductorDeps => ({ now: new Date(now), dir, runId: run, policy, ports, missionHarvest: mp, pregateClock: () => 0 });
-    for (let i = 0; i <= policy.ship.retryMax; i++) nodeHarvest(deps(t0 + (10 + i) * 60_000, `sim-hlc-${i + 1}`));
+    for (let i = 0; i <= policy.ship.retryMax; i++) { nodeHarvest(deps(t0 + (10 + i) * 60_000, `sim-hlc-${i + 1}`)); await nodeShipRound(deps(t0 + (10 + i) * 60_000, `sim-hlc-${i + 1}`)); }
 
     // U1 second half: the shipped commit lands as a squash (#951001) while main moves on — the same commit read again is landed
     const before951001 = liveMissionInMain({ host: 'worker-a', checkout: `~/${checkout(CELL)}`, branch: branch(CELL), head: heads[CELL]!, batch: `mission-${MID[CELL]}`, scan: mp.landedScan }, policy, hq);

@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: RX-VERIFIED-REQUIRES-EXECUTION
+    module: src/ux-sim/sim-world/supervisors/rx-verified-requires-execution.ts

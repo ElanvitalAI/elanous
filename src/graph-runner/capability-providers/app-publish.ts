@@ -1,10 +1,11 @@
+import { actionKey } from './action-receipt.js';
 import { registerGraphCapabilityContract, registerGraphCapabilityProviderDeclaration, type GraphCapabilityRegistry } from '../capabilities.js';
 import { getElanousConfigDir } from '../../elanous-config-dir.js';
 import { readTuiMemberSession, tuiMemberSessionPath, type TuiMemberSession } from '../../tui/member-session-contract.js';
 import type { GeneratedPublishRequest } from '../../nexus/apps/generated-app-publish.js';
 
 export interface AppPublishTransport {
-  (appSlug: string, request: GeneratedPublishRequest, signal?: AbortSignal): Promise<Record<string, unknown>>;
+  (appSlug: string, request: GeneratedPublishRequest, signal?: AbortSignal, idempotencyKey?: string): Promise<Record<string, unknown>>;
 }
 function row(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -15,13 +16,16 @@ export function createAppPublishTransport(
     tuiMemberSessionPath(getElanousConfigDir(), process.env.ELANOUS_MEMBER_SESSION_FILE)),
   fetcher: typeof fetch = fetch,
 ): AppPublishTransport {
-  return async (slug, request, signal) => {
+  return async (slug, request, signal, idempotencyKey) => {
     const session = getSession();
     if (!session) throw new Error('member app session unavailable');
     const endpoint = new URL('/v1/apps/' + encodeURIComponent(slug) + '/generated-deployment', session.nexusUrl);
     const response = await fetcher(endpoint, {
       method: 'POST', credentials: 'omit', redirect: 'manual',
-      headers: { authorization: 'Bearer ' + session.sessionToken, 'content-type': 'application/json' },
+      headers: {
+        authorization: 'Bearer ' + session.sessionToken, 'content-type': 'application/json',
+        ...(idempotencyKey ? { 'idempotency-key': idempotencyKey } : {}),
+      },
       body: JSON.stringify(request),
       signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(20000)]) : AbortSignal.timeout(20000),
     });
@@ -111,10 +115,16 @@ export function registerAppPublishProvider(registry: GraphCapabilityRegistry,
           ...(input.receipt !== undefined ? { receipt: input.receipt } : {}),
           ...(input.deploymentId !== undefined ? { deploymentId: input.deploymentId } : {}),
         };
-        const value = withPersonNotice(action as GeneratedPublishRequest['action'], await transport(slug, request, context.signal));
+        // Nexus binds the approved artifact to this owner, slug and build run.
+        // A lost response can retry that same deployment instead of creating a new one.
+        const idempotencyKey = actionKey('app-publish', {
+          owner, slug, action, runId: request.runId, receipt: request.receipt, deploymentId: request.deploymentId,
+        });
+        const value = withPersonNotice(request.action, await transport(slug, request, context.signal, idempotencyKey));
         return { ok: true, outcome: 'done', result: value, evidence: {
           ...(value.receipt ? { receipt: value.receipt } : {}),
           ...(value.deploymentId ? { deploymentId: value.deploymentId } : {}),
+          idempotencyKey, effectId: value.deploymentId ?? value.receipt,
           runId: request.runId, scope: value.scope,
         } };
       } catch { return { ok: false, outcome: 'failed', error: 'member app publication unavailable or refused' }; }

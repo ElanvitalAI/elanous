@@ -1,3 +1,5 @@
+import { debug } from '../debug/log.js';
+import { relayWindowOf } from '../llm/brain-relay/policy.js';
 import { resolveModelContextWindow } from '../models/context-window.js';
 import { estimateMessagesTokens, type MessageLike } from '../tokens.js';
 import type { ChatAutoCompactConfig } from '../user-config/chat.js';
@@ -14,9 +16,20 @@ export interface AutoCompactDecision {
   partial: boolean;
 }
 
+const guessed = new Set<string>();
+/** A brain nobody knows gets the smallest window: its body then forgets what it read again and again (12-22: 14 times in 6 minutes). The log
+ *  says so once per name and reason. */
+function defaultWindow(modelId: string | undefined, why?: string): number {
+  const name = modelId?.trim() || '(none)';
+  const said = `${name}\n${why ?? ''}`;
+  if (!guessed.has(said)) { guessed.add(said); debug.log('compact.window', 'unknown-brain-default-window', { model: name, contextWindow: 32_000, ...(why ? { why } : {}) }, { level: 'warn' }); }
+  return 32_000;
+}
+
 function inferContextWindow(modelId: string | undefined): number {
+  const relay = relayWindowOf(modelId?.trim());
+  if (relay && relay.tokens === null) return defaultWindow(modelId, relay.why);   // hq:<unknown>-claude is no claude
   const m = (modelId ?? '').toLowerCase();
-  if (!m) return 32_000;
   if (m.includes('claude')) return 200_000;
   if (m.includes('gemini')) return 1_000_000;
   if (m.includes('gpt-4') || m.includes('gpt-5') || m.startsWith('o1') || m.startsWith('o3') || m.startsWith('o4')) {
@@ -24,7 +37,7 @@ function inferContextWindow(modelId: string | undefined): number {
   }
   if (m.includes('grok')) return 128_000;
   if (m.startsWith('local:')) return 32_000;
-  return 32_000;
+  return defaultWindow(modelId);
 }
 
 /** The window shouldAutoCompact measures against — catalog first, then the family table. */

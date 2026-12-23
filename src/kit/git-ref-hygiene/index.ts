@@ -19,8 +19,12 @@ export function loadGitHygienePolicy(): GitHygienePolicy {
   if (!policy.fetch.base_refs.length || !policy.fetch.base_refs.every(ref => /^refs\/heads\/[\w./-]+$/u.test(ref))
     || policy.fetch.prune !== true || policy.fetch.tag_opt !== '--no-tags'
     || !policy.fetch.open_pr_prefix.startsWith('refs/elanous/') || !policy.gate_refs.prefix.startsWith('refs/elanous/')
+    || !policy.cut_turn_refs?.prefix?.startsWith('refs/elanous/')
     || policy.fetch.open_pr_prefix === policy.gate_refs.prefix
-    || !positive(policy.gate_refs.ttl_days) || !Object.values(policy.transport).every(positive)
+    || policy.cut_turn_refs.prefix === policy.fetch.open_pr_prefix || policy.cut_turn_refs.prefix === policy.gate_refs.prefix
+    || !positive(policy.gate_refs.ttl_days) || !positive(policy.cut_turn_refs.ttl_days) || typeof policy.cut_turn_refs.delete !== 'boolean'
+    || !positive(policy.deletion?.min_age_days) || !positive(policy.deletion.max_per_run)
+    || !policy.deletion.keep_prefixes?.length || !/^refs\/pull\//u.test(policy.deletion.permanent_refs) || !Object.values(policy.transport).every(positive)
     || !Object.values(policy.repos).every(spec => positive(spec.ref_budget) && typeof spec.open_prs === 'boolean'
       && (!spec.forge_repo || /^[\w.-]+\/[\w.-]+$/u.test(spec.forge_repo))
       && spec.paths.every(path => path.length > 0 && !path.startsWith('/') && !path.split('/').some(segment => segment === '..' || segment === '.')))) {
@@ -85,7 +89,7 @@ export async function liveGitHygiene() {
   const rows = results.flat();
   const directory = join(stateRoot, 'loop-agents', 'guardian');
   mkdirSync(directory, { recursive: true });
-  if (rows.length) appendFileSync(join(directory, 'git-ref-hygiene.jsonl'), rows.map(row => JSON.stringify(row) + '\n').join(''));
+  if (rows.length) appendFileSync(join(directory, 'git-ref-hygiene.jsonl'), rows.map(row => JSON.stringify('deleted' in row && row.deleted ? { ...row, deleted: row.deleted.length } : row) + '\n').join(''));
   const summary = {
     hosts: hosts.length,
     repositories: rows.filter(row => 'repo' in row).length,

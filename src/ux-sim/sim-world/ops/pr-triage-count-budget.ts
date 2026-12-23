@@ -6,9 +6,10 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { pickLandPregateReceipt, triageCountOnce } from '../../../cli/land-graph-cli.js';
+import { pickLandPregateReceipt, triageCountOnce, triageInputs, triageRunOnce } from '../../../cli/land-graph-cli.js';
 import { livePrTriagePolicy, prAgingPolicyPath } from '../../../kit/pr-aging/index.js';
-import { keptReview, parseTriageAnswersPolicy, rulesVersion, TriageAnswers, TriagePaused } from '../../../kit/pr-aging/triage-answers.js';
+import { keptReview, parseTriageAnswersPolicy, rulesVersion, TriageAnswers } from '../../../kit/pr-aging/triage-answers.js';
+import { triageRows } from '../../../kit/pr-aging/index.js';
 import { pregateLaneDir } from '../../../kit/receipt/index.js';
 import type { PrInfo, Receipt } from '../../../land-graph/land-graph.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
@@ -20,7 +21,7 @@ const sha = (n: number, salt: string): string => `${salt}${String(n).padStart(5,
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'PR-TRIAGE-COUNT-BUDGET',
-  title: 'the PR triage count asks only about PRs that changed, stops when its time is used up and goes on from there next time',
+  title: 'the PR triage count asks only about PRs that changed, and with its time used up takes the older answers and asks the oldest next time',
   async run(ctx) {
     const triagePol = livePrTriagePolicy();
     if (!triagePol) return simWorldFailure('pr-aging.yaml triage unreadable');
@@ -41,27 +42,29 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const count = async (o: { rules?: string; at?: number; stopAfter?: number; free?: boolean } = {}) => {
       asked = [];
       const at = o.at ?? NOW;
-      const answers = new TriageAnswers(kept, { rules: o.rules ?? 'rules-1', now: at, maxAgeHours: pol.maxAgeHours, ...(o.free ? {} : { spent: () => asked.length >= (o.stopAfter ?? Infinity) }) });
+      const answers = new TriageAnswers(kept, { rules: o.rules ?? 'rules-1', now: at, maxAgeHours: pol.maxAgeHours, ...(o.free ? { acts: true } : { spent: () => asked.length >= (o.stopAfter ?? Infinity) }) });
       const gate = (p: PrInfo) => (unread.has(p.number) || (unreadable && p.number === 5) ? null : fails.has(p.number));
       const review = keptReview<PrInfo>({ rests: p => [p.head, p.title], must: () => null, fail: p => { const a = `review ${p.number}`; if (!asked.includes(a)) asked.push(a); return gate(p); } }, answers);
       const prs = [...heads].map(([number, head]): PrInfo => ({ number, head, base: 'main', draft: false, state: 'OPEN', title: `PR ${number}`, author: 'HAND-1', files: [`src/f${number}.ts`], createdAt: new Date(NOW - H).toISOString() }));
       const receipt = (pr: number, head: string): Receipt | null => { asked.push(`receipt ${pr}`);
         return { dir: 'carried', head, host: HOST, focused: [], rawDir: '', reusedFrom: sha(3, 'b'), red: { failed: [{ name: carriedStep, exit: 1 }] } }; };
-      try {
-        const r = await triageCountOnce({ stateRoot, now: () => new Date(at), listPrs: async () => prs, headTimes: () => new Map(prs.map(p => [p.head, NOW - 5 * H] as const)), receipt }, triagePol,
-          { seatRoot, cellOf: () => null, ...review, answers });
-        return { open: r.kpi.open_prs, untouched: r.inventory?.red_fail_untouched_4h ?? null };
-      } catch (e) { if (e instanceof TriagePaused) return { done: e.done, total: e.total }; throw e; }
+      const r = await triageCountOnce({ stateRoot, now: () => new Date(at), listPrs: async () => prs, headTimes: () => new Map(prs.map(p => [p.head, NOW - 5 * H] as const)), receipt }, triagePol,
+        { seatRoot, cellOf: () => null, ...review, answers });
+      const left = file().unanswered;
+      return { open: r.kpi.open_prs, untouched: r.inventory?.red_fail_untouched_4h ?? null, ...(left ? { left, outcome: r.outcome } : {}) };
     };
-    const file = () => JSON.parse(readFileSync(counted, 'utf8')) as { at: string; kpi: { open_prs: number }; counting?: { done: number; total: number } };
+    const file = () => JSON.parse(readFileSync(counted, 'utf8')) as { unanswered?: number; short_in_a_row?: number };
     const is = (got: unknown, want: unknown): boolean => JSON.stringify(got) === JSON.stringify(want);
 
-    // the very first count is cut off: no numbers yet, and how far it got is on disk
+    // the very first counts are cut off: they say how many they did not reach, that there is work, and how often in a row
     let r: unknown = await count({ stopAfter: 4 });
-    if (!is(r, { done: 3, total: 12 }) || 'kpi' in file() || !is([file().counting?.done, file().counting?.total], [3, 12])) return simWorldFailure(`first pause ${JSON.stringify([r, existsSync(counted) && file()])}`);
+    if (!is(r, { open: 12, untouched: null, left: 9, outcome: 'due' }) || file().short_in_a_row !== 1) return simWorldFailure(`first cut count ${JSON.stringify([r, file()])}`);
+    r = await count({ stopAfter: 4 });
+    if (!is(r, { open: 12, untouched: null, left: 5, outcome: 'due' }) || file().short_in_a_row !== 2) return simWorldFailure(`second cut count ${JSON.stringify([r, file()])}`);
     rmSync(counted); rmSync(kept);
     // first count: every PR once · an unreadable gate leaves the number unmeasured, never 0
     r = await count();
+    if (file().short_in_a_row !== undefined) return simWorldFailure('a whole count still says it was cut short');
     if (asked.length !== 13 || !is(r, { open: 12, untouched: null })) return simWorldFailure(`first count ${asked.length} asks · ${JSON.stringify(r)}`);
     // nothing changed: only the unreadable one is asked again; readable now → measured
     unreadable = false;
@@ -75,41 +78,36 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     if (!is(asked, ['review 8']) || !is(r, { open: 12, untouched: 2 })) return simWorldFailure(`new head asked ${asked.join()} · ${JSON.stringify(r)}`);
     ctx.recorder.event('triage-count:changed-only', { asked });
 
-    // the rules changed → every kept answer is dropped · 4 answers fit in one run → it stops, keeps them and goes on
-    const at0 = file().at;
-    const steps: unknown[] = [];
-    for (let i = 0; i < 6 && !(steps.at(-1) as { open?: number } | undefined)?.open; i++) {
-      steps.push(await count({ rules: 'rules-2', at: NOW + (i + 1) * 60_000, stopAfter: 4 }));
-      const f = file();
-      if (i === 0 && (f.at !== at0 || f.kpi.open_prs !== 12 || !is([f.counting?.done, f.counting?.total], [3, 12]))) return simWorldFailure(`a paused count replaced the last whole one ${JSON.stringify(f)}`);
-    }
-    if (!is(steps, [{ done: 3, total: 12 }, { done: 7, total: 12 }, { done: 11, total: 12 }, { open: 12, untouched: 2 }])) return simWorldFailure(`paused runs ${JSON.stringify(steps)}`);
-    if (file().counting) return simWorldFailure('a whole count still says it is counting');
-    ctx.recorder.event('triage-count:resumed', { steps });
-    // PRs 1 to 4 stay unreadable and use up the time of every run: the count still reaches PR 12, says «unmeasured», and asks them again next time
+    // the rules changed and 4 answers fit in one run: every run still sees all 12, and asks the oldest answers first until none is old
+    const steps: unknown[] = [], turns: string[] = [];
+    for (let i = 0; i < 4; i++) { steps.push(await count({ rules: 'rules-2', at: NOW + (i + 1) * 60_000, stopAfter: 4 })); turns.push(asked.map(a => a.split(' ')[1]).join()); }
+    if (steps.some(x => !is(x, { open: 12, untouched: 2 }))) return simWorldFailure(`runs after a rule change ${JSON.stringify(steps)}`);
+    if (!is(turns, ['1,2,3,3', '4,5,6,7', '8,9,10,11', '12'])) return simWorldFailure(`turns ${JSON.stringify(turns)}`);
+    ctx.recorder.event('triage-count:oldest-first', { turns });
+    // PRs 1 to 4 stay unreadable and use up the time of a run: the number is unmeasured, and the next runs still get to the others
     for (const n of [1, 2, 3, 4]) unread.add(n);
-    const past: unknown[] = [];
-    for (let i = 0; i < 6 && !(past.at(-1) as { open?: number } | undefined)?.open; i++) past.push(await count({ rules: 'rules-4', stopAfter: 4 }));
-    if (!is(past, [{ done: 3, total: 12 }, { done: 7, total: 12 }, { done: 11, total: 12 }, { open: 12, untouched: null }])) return simWorldFailure(`unreadable PRs in front: ${JSON.stringify(past)}`);
+    const past: string[] = [];
+    for (let i = 0; i < 4; i++) { r = await count({ rules: 'rules-4', at: NOW + (i + 10) * 60_000, stopAfter: 4 }); past.push(asked.map(a => a.split(' ')[1]).join()); if ((r as { untouched: number | null }).untouched !== null) return simWorldFailure(`unreadable read as measured ${JSON.stringify(r)}`); }
+    if (!['5', '8', '12'].every(n => past.join().split(',').includes(n))) return simWorldFailure(`unreadable PRs in front: ${JSON.stringify(past)}`);
     // the run that acts has no time limit: it never takes over «unreadable» from a count that was cut off
-    await count({ rules: 'rules-4', stopAfter: 2 });
+    await count({ rules: 'rules-6', at: NOW + 20 * 60_000, stopAfter: 2 });
     unread.clear();
-    await count({ rules: 'rules-4', free: true });
+    await count({ rules: 'rules-6', at: NOW + 20 * 60_000, free: true });
     if (!['review 1', 'review 2'].every(x => asked.includes(x))) return simWorldFailure(`the acting run took over an unreadable gate: asked ${asked.join()}`);
     for (const n of [1, 2, 3, 4]) unread.add(n);
-    await count({ rules: 'rules-5' });
+    await count({ rules: 'rules-5', at: NOW + 30 * 60_000 });
     unread.clear();
-    r = await count({ rules: 'rules-5' });
+    r = await count({ rules: 'rules-5', at: NOW + 30 * 60_000 });
     if (!is(asked, ['review 1', 'review 2', 'review 3', 'review 4']) || !is(r, { open: 12, untouched: 2 })) return simWorldFailure(`readable again: ${asked.join()} · ${JSON.stringify(r)}`);
     // the receipt is rewritten in place (the folder's own time does not move) → it is judged again
     const receiptFile = join(redDir, 'receipt.json'), folderTime = statSync(redDir).mtimeMs;
     writeFileSync(receiptFile, readFileSync(receiptFile, 'utf8').replace('changed-tsc', 'isolation')); carriedStep = 'isolation';
-    await count({ rules: 'rules-5' });
+    await count({ rules: 'rules-5', at: NOW + 30 * 60_000 });
     if (statSync(redDir).mtimeMs !== folderTime || !is(asked, ['receipt 3'])) return simWorldFailure(`rewritten receipt asked ${asked.join()}`);
     ctx.recorder.event('triage-count:past-unreadable', { past });
     // even with no time at all a run gives one new answer
-    r = await count({ rules: 'rules-3', stopAfter: 0 });
-    if (!is(r, { done: 1, total: 12 })) return simWorldFailure(`no-time run ${JSON.stringify(r)}`);
+    r = await count({ rules: 'rules-3', at: NOW + 40 * 60_000, stopAfter: 0 });
+    if (asked.length !== 1 || !is(r, { open: 12, untouched: 2 })) return simWorldFailure(`no-time run asked ${asked.join()} · ${JSON.stringify(r)}`);
 
     // too old, or dated in the future → asked again · a closed PR's answer goes · a broken file is an empty one
     await count({ rules: 'rules-2' });
@@ -138,6 +136,41 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     if (c1 !== cli('1', '2') || c1 === cli('2', '1')) return simWorldFailure('a rule inside a file does not follow what it reaches');
     try { rulesVersion(tree, ['carry/cli.ts#gone']); return simWorldFailure('a missing rule name went unseen'); } catch { /* refused */ }
     try { rulesVersion(tree, ['gone']); return simWorldFailure('a missing rule path went unseen'); } catch { /* refused */ }
+    return { ok: true };
+  },
+}, {
+  id: 'PR-TRIAGE-COUNT-FINISHES',
+  title: 'a finished draft among many PRs nobody has read yet is readied by the first run that has time for only a few',
+  async run(ctx) {
+    const pol = livePrTriagePolicy();
+    if (!pol) return simWorldFailure('pr-aging.yaml triage unreadable');
+    const stateRoot = join(ctx.universeRoot, 'state'), seatRoot = join(ctx.universeRoot, 'seat');
+    // 40 PRs: #39 is a draft with a GREEN gate · #40 a draft no gate has looked at for 30 h · #38 a green draft with an open review must
+    const head = (n: number) => sha(n, 'd'), old = new Map([[head(40), NOW - 30 * H]]);
+    for (const n of [38, 39]) {
+      const dir = join(pregateLaneDir('PREGATE-GREEN', seatRoot), `${n}-${head(n).slice(0, 12)}-${HOST}`); mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'receipt.json'), JSON.stringify({ pr: n, head: head(n), host: HOST })); writeFileSync(join(dir, 'SUMMARY.json'), JSON.stringify({ status: 'LIGHT_PASS_NOT_FULL_GATE', head: head(n), pr: n, host: HOST }));
+    }
+    const prs = Array.from({ length: 40 }, (_, i): PrInfo => ({ number: i + 1, head: head(i + 1), base: 'main', draft: i > 36 && i < 40, state: 'OPEN', title: `PR ${i + 1}`, author: 'HAND-1', files: [`src/f${i}.ts`], createdAt: new Date(NOW - 40 * H).toISOString() }));
+    let asks = 0;
+    const answers = new TriageAnswers(join(stateRoot, 'land-graph', 'pr-triage-answers.json'), { rules: 'r', now: NOW, maxAgeHours: 6, acts: true, spent: () => asks >= 5 });
+    const review = keptReview<PrInfo>({ rests: p => [p.head], must: p => { asks++; return p.number === 38 ? 'core finding' : null; }, fail: () => false }, answers);
+    const { inputs, unanswered, complete } = await triageInputs({ stateRoot, listPrs: async () => prs, headTimes: () => new Map(prs.map(p => [p.head, old.get(p.head) ?? NOW - 3 * H] as const)) }, { seatRoot, cellOf: () => null, ...review, answers });
+    const got = Object.fromEntries(triageRows(inputs, pol, NOW).filter(row => row.pr > 37).map(row => [row.pr, row.cls]));
+    ctx.recorder.event('triage-run:part', { got, unanswered, asks });
+    if (JSON.stringify(got) !== JSON.stringify({ 38: 'keep', 39: 'ready', 40: 'pregate' })) return simWorldFailure(`drafts ${JSON.stringify(got)}`);
+    if (unanswered !== 35 || complete) return simWorldFailure(`${unanswered} left unread, complete ${complete}`);
+    // the same through the run itself, down to the doors: #39 is readied, #38 is not, and the count of this run and its cut are one cut run
+    asks = 0; const readied: number[] = [], file = join(stateRoot, 'land-graph', 'pr-triage.json');
+    writeFileSync(file, JSON.stringify({ at: '', phase: 'count', unanswered: 35, short_in_a_row: 1 }));
+    const kept = new TriageAnswers(join(stateRoot, 'land-graph', 'run-answers.json'), { rules: 'r', now: NOW, maxAgeHours: 6, acts: true, spent: () => asks >= 5 });
+    await triageRunOnce({ stateRoot, listPrs: async () => prs, headTimes: () => new Map(prs.map(p => [p.head, old.get(p.head) ?? NOW - 3 * H] as const)) }, pol, new Date(NOW),
+      { enabled: true, force: false, started: Date.now() }, () => ({ close: () => ({ ok: false }), ready(n) { readied.push(n); return { ok: true }; }, alive: () => false, incidents: () => null, notifySuperseded: () => ({ ok: true }) }),
+      { board: [], queue: join(stateRoot, 'queue'), decide: () => ({ choice: 'keep', rationale: 'fixture', confidence: 1 }), facts: new Map() },
+      { seatRoot, cellOf: () => null, answers: kept, ...keptReview<PrInfo>({ rests: p => [p.head], must: p => { asks++; return p.number === 38 ? 'core finding' : null; }, fail: () => false }, kept) });
+    const wrote = JSON.parse(readFileSync(file, 'utf8')) as { phase: string; unanswered?: number; short_in_a_row?: number };
+    ctx.recorder.event('triage-run:doors', { readied, wrote: { phase: wrote.phase, unanswered: wrote.unanswered, short: wrote.short_in_a_row } });
+    if (readied.join() !== '39' || wrote.phase !== 'run' || wrote.unanswered !== 35 || wrote.short_in_a_row !== 1) return simWorldFailure(`doors ${readied.join()} · ${JSON.stringify(wrote).slice(0, 200)}`);
     return { ok: true };
   },
 }, {

@@ -23,7 +23,7 @@ export interface OpDecidePolicy extends OpRanges {
   readonly cover_retry_max: number;
   readonly worktree_sweep: { readonly enabled: number; readonly unused_min: number; readonly per_tick_max: number; readonly read_budget_sec: number; readonly act_budget_sec: number; readonly remove_min_sec: number };
   /** OP-CEO-TICK-TIMEOUT-1218: one deadline for every blocking call of an op-ceo-tick (op-mandate/live tickCalls) */
-  readonly tick: { readonly budget_sec: number; readonly min_call_sec: number; readonly act_reserve_sec: number };
+  readonly tick: { readonly budget_sec: number; readonly min_call_sec: number; readonly act_reserve_sec: number; readonly read_keep_min: number };
   readonly digest: { readonly every_min: number; readonly max_rows: number };
   readonly paths: { readonly inbox: string; readonly ledger: string; readonly digest: string; readonly cursor: string };
   readonly doors: Readonly<Record<string, readonly string[]>>;
@@ -39,7 +39,7 @@ export function loadOpDecide(path = OP_DECIDE_PATH, rows: readonly KnobRow[] = [
   for (const [k, kinds] of Object.entries(p?.cases ?? {})) for (const kind of kinds) if (!p.acts?.[kind]) errors.push(`cases.${k}: ${kind} not in acts`);
   for (const d of ['director-card', 'digest']) if (!p?.doors?.[d]) errors.push(`doors.${d}`);
   if (!(p?.per_tick_max > 0) || !(p?.digest?.every_min > 0) || !(p?.worktree_sweep?.unused_min > 0) || !(p?.card_repeat_min > 0) || !(p?.cover_retry_max > 0)) errors.push('per_tick_max · card_repeat_min · cover_retry_max · digest.every_min · worktree_sweep.unused_min > 0');
-  if (!(p?.worktree_sweep?.read_budget_sec > 0) || !(p?.worktree_sweep?.act_budget_sec > 0) || !(p?.worktree_sweep?.remove_min_sec > 0) || !(p?.tick?.budget_sec > 0) || !(p?.tick?.min_call_sec > 0) || !(p?.tick?.act_reserve_sec > 0 && p.tick.act_reserve_sec < p.tick.budget_sec)) errors.push('worktree_sweep.read_budget_sec · act_budget_sec · remove_min_sec · tick.budget_sec · tick.min_call_sec · tick.act_reserve_sec > 0 (OP-CEO-TICK-TIMEOUT-1218 — the tick must end inside the recipe timeout)');
+  if (!(p?.worktree_sweep?.read_budget_sec > 0) || !(p?.worktree_sweep?.act_budget_sec > 0) || !(p?.worktree_sweep?.remove_min_sec > 0) || !(p?.tick?.budget_sec > 0) || !(p?.tick?.min_call_sec > 0) || !(p?.tick?.read_keep_min > 0) || !(p?.tick?.act_reserve_sec > 0 && p.tick.act_reserve_sec < p.tick.budget_sec)) errors.push('worktree_sweep.read_budget_sec · act_budget_sec · remove_min_sec · tick.budget_sec · tick.min_call_sec · tick.act_reserve_sec > 0 (OP-CEO-TICK-TIMEOUT-1218 — the tick must end inside the recipe timeout)');
   if (errors.length) throw new Error(`op-decide.yaml: ${errors.join(' · ')}`);
   applyOpKnobs('op-decide', p, rows);
   return p;
@@ -142,7 +142,9 @@ export function decisionsFromInbox(r: InboxRow, p: OpDecidePolicy, deputyOf: (a:
 }
 
 /** a seat worktree as the live reader sees it */
-export interface WorktreeFact { readonly path: string; readonly branch: string | null; readonly clean: boolean | null; readonly lastUsedMs: number | null; readonly cwdInside: boolean; readonly primary: boolean }
+export interface WorktreeFact { readonly path: string; readonly branch: string | null; readonly clean: boolean | null; readonly lastUsedMs: number | null; readonly cwdInside: boolean; readonly primary: boolean;
+  /** the work is on main or its PR is closed, and nothing in the tree would be lost · null = unread */
+  readonly settled: boolean | null }
 /** the sweep: every condition must hold — an unreadable fact (null) keeps the worktree (fail closed) · oldest first · per_tick_max. */
 export function planWorktreeSweep(wts: readonly WorktreeFact[], p: OpDecidePolicy, nowMs: number): { remove: WorktreeFact[]; keep: Record<string, number> } {
   const keep: Record<string, number> = {};
@@ -153,6 +155,7 @@ export function planWorktreeSweep(wts: readonly WorktreeFact[], p: OpDecidePolic
     if (w.clean !== true) return k(w.clean === null ? 'status-unreadable' : 'dirty'), false;
     if (w.cwdInside) return k('process-cwd'), false;
     if (w.lastUsedMs === null || nowMs - w.lastUsedMs < p.worktree_sweep.unused_min * 60_000) return k('recent'), false; // not-policy: unit conversion
+    if (w.settled !== true) return k(w.settled === null ? 'settled-unreadable' : 'not-landed'), false;
     return true;
   }).sort((a, b) => a.lastUsedMs! - b.lastUsedMs!);
   if (ok.length > p.worktree_sweep.per_tick_max) keep['per-tick-cap'] = ok.length - p.worktree_sweep.per_tick_max;

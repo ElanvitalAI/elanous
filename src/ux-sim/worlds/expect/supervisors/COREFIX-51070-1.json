@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-51070-1": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A retry failure is counted using its own batch outcome."
+    }
+  }
+}

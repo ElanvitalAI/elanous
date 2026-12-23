@@ -33,7 +33,8 @@ const doors: Record<string, (host: string, ssh: SshRunner) => void> = {
   'codex accounts': (host, ssh) => installRemoteCodexAccessBatch({ host, cwd: '/x' }, [mirror], ssh),
   'codex cli': (host, ssh) => installRemoteCodexCliMirror({ host, cwd: '/x' }, [mirror], ssh),
   grok: (host, ssh) => installRemoteGrokAccess({ host, cwd: '/x' }, { key: 'made-up', expiresAt: new Date(until).toISOString() }, ssh),
-  'grok and claude': (host, ssh) => installRemoteProviderAccessMirrors({ host, cwd: '/x' }, [{ provider: 'claude', access: 'made-up', expiresAt: until }] as Parameters<typeof installRemoteProviderAccessMirrors>[1], ssh),
+  // the policy keeps Claude home (mirror-push-choose.sim.test.ts), so the login this door may carry is the one asked about
+  'provider mirrors': (host, ssh) => installRemoteProviderAccessMirrors({ host, cwd: '/x' }, [{ provider: 'grok', access: 'made-up', expiresAt: until }] as Parameters<typeof installRemoteProviderAccessMirrors>[1], ssh),
 };
 const REFUSED = /a spot host receives no subscription login/;
 

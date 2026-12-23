@@ -43,6 +43,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     };
     // Promotion only reads runId in dry-run. Touching execution dependencies is a failure.
     const windows = new Proxy({ runId: ctx.scenarioId }, { get(target, key) {
+      if (key === 'office') return undefined; // asked while proposing a card; no input
       assert.equal(key, 'runId', 'dry-run must not touch the live Windows hand');
       return target.runId;
     } }) as NonNullable<RecipeRunDeps['windows']>;
@@ -85,7 +86,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     blocked = false;
     const file = join(dir, `${recipeKey(request.goal, request.target_app)}.json`);
     const recipe = JSON.parse(readFileSync(file, 'utf8'));
-    writeFileSync(file, JSON.stringify({ ...recipe, sig: 'invalid' }));
+    writeFileSync(file, JSON.stringify({ schema: 'recipe@1', kind: 'screen', ...recipe, sig: 'invalid' }));
     assert.equal(store.load(recipe.key), null);
     const refused = await run();
     assert.equal(refused.path, 'model');

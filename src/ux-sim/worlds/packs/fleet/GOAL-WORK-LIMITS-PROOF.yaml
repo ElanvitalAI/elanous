@@ -11,3 +11,5 @@ scenarios:
     module: src/ux-sim/sim-world/fleet/GOAL-WORK-LIMITS-PROOF.ts
   - id: GOAL-WORK-LIMITS-PROOF-COMMAND
     module: src/ux-sim/sim-world/fleet/GOAL-WORK-LIMITS-PROOF.ts
+  - id: GOAL-WORK-LIMITS-PROOF-HANDED-ON
+    module: src/ux-sim/sim-world/fleet/GOAL-WORK-LIMITS-PROOF.ts

@@ -1,5 +1,0 @@
-schema: 1
-world: ops
-scenarios:
-  - id: CLASS-CODEX-OPEN-APP
-    module: src/ux-sim/sim-world/ops/class-codex-open-app.ts

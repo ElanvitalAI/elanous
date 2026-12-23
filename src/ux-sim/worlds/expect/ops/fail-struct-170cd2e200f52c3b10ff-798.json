@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FAIL-STRUCT-170CD2E200F52C3B10FF-798": {
+      "expect": "green",
+      "greenSince": "2026-12-22 FAIL-STRUCT-170CD2E200F52C3B10FF-798",
+      "reason": "Review B-REVIEW informational canary preserves capacity, keeps count=1, clears when B-REVIEW is restored, and never promotes to FAIL-STRUCT."
+    }
+  }
+}

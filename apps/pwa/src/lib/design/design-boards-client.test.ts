@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { createDesignBoard, designBoardHref, getDesignBoard, listDesignBoards, saveDesignBoard, type DesignBoard } from './design-boards-client';
+import { createDesignBoard, designBoardHref, getDesignBoard, listDesignBoards, requestDesignApply, saveDesignBoard, type DesignBoard } from './design-boards-client';
 import { withProject } from './design-project';
 
 type Call = { path: string; init?: RequestInit };
@@ -30,6 +30,19 @@ test('get / create / save hit the right method and path · refusals carry reason
   expect(await saveDesignBoard(f.client, board)).toEqual({ ok: false, reason: 'invalid-board', errors: ['x'], status: 400 });
   expect(f.calls[2]!.path).toBe('/v1/design/boards/b1');
   expect(designBoardHref('a b')).toBe('/design/board?id=a%20b');
+});
+
+test('apply requests use the project selected on the page', async () => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'location');
+  Object.defineProperty(globalThis, 'location', { configurable: true, value: { search: '?project=project%201' } });
+  try {
+    const f = fake(() => json({ ok: true, status: 'ready', id: 'r', file: 'x.css', diff: 'diff' }));
+    await requestDesignApply(f.client, 'b 1', { action: 'preview', dataEl: 'button', properties: { color: 'red' } });
+    expect(f.calls[0]!.path).toBe('/v1/design/boards/b%201/apply-to-code?project=project%201');
+  } finally {
+    if (previous) Object.defineProperty(globalThis, 'location', previous);
+    else Reflect.deleteProperty(globalThis, 'location');
+  }
 });
 
 test('the page project rides on every Design call and link (?project=) · none → unchanged', async () => {

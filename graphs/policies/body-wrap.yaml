@@ -2,18 +2,29 @@
 # Not repairs, whatever the reason: skipping a check (tests, types, review, security), wider rights, more budget or money, a merge.
 schema: 1
 live: 0                 # 1 = a refused push walks this graph · 0 = the loop in fleet-child-harness.ts (ops-value)
-only_goal: none         # with live 1: the one goal id that walks it · all = every goal (ops-value)
+only_goal: none         # with live 1: next = when no named goal waits or runs, the first goal in rank that a subagent may do walks it, up to next_at_once of them · or the goal ids that walk it, with a comma between them; they go to a child harness, never to a mission; CELL:subagent = in a subagent · CELL@<commit> = on that installed version or a later one, else only on the one HQ installed last · all = every goal that is no mission (ops-value)
+next_at_once: 1         # with only_goal next: how many goals walk at one time (ops-value)
 max_same: 2             # the same repair for the same reason; the second one is told what the first one changed
 max_repairs: 4          # all repairs of one goal
 repair_wall_min: 15     # one repair by a body
 repairs_wall_min: 30    # from the first refusal, pushes and checks included: a seat is not held longer for repairs
 repairs_turns: 4        # body turns all repairs of one goal may use; the turns of the work itself are counted elsewhere
+author_wall_min: 3      # writing the conditions of a goal; past it the work starts with the ones there are
+author_big_files: 6     # a goal that declares this many files gets a second look at its conditions
+check_run_min: 8        # one run of the scene in the check node; it runs once whole and once per cut line
 # act: body = the same session repairs the same folder · retry = ask the step once more, nothing else · seat = another host or a
 # lighter body · prepare = repair the folder or the host set-up · continue = go on in the same session · evidence = one node that
-# collects the missing facts · collect = HQ fetches the branch the host kept · up = a person.
+# collects the missing facts · author = the condition is wrong, not the work: it changes once · collect = HQ fetches the branch the host kept · up = a person.
 # First match wins, so what a body must not touch comes first. `step` limits a row to those steps.
 reasons:
   - { code: security, act: up, match: '^(security-result-refused|code-push-refused|workspace-requires-child-harness)' }
+  # The words of the one judge of a blocked end (src/worker/blocked-claim.ts): proven = a person or another PR is needed · else the work goes on.
+  - { code: blocked-proven, act: up, step: [work], match: 'blocked on (access|decision|other-pr|server): ' }
+  - { code: work-left, act: continue, step: [work], match: 'gave up with work left|the body ended blocked: ' }
+  - { code: no-change, act: continue, step: [work], match: '^no new commit' }
+  - { code: condition-wrong, act: author, step: [check], max_same: 1, match: '^condition-wrong: ' }
+  - { code: line-open, act: continue, step: [check], match: '^conditions: ' }
+  - { code: self-check, act: continue, step: [check], match: '^self-check: ' }
   - { code: peer-unknown, act: collect, step: [push, pr], match: 'shipment-peer-mismatch' }
   - { code: no-base, act: retry, step: [push], match: '^main-base-unresolved' }
   - { code: outside-scope, act: body, step: [push], match: '^repair-diff-refused' }
@@ -21,7 +32,7 @@ reasons:
   - { code: type-error, act: body, step: [push], match: 'error TS\d+' }
   - { code: test-red, act: body, step: [push], match: '^\(fail\)|timed out after \d+' }
   - { code: base-not-on-origin, act: prepare, step: [pr], match: 'draft PR .*base ' }
-  - { code: no-evidence, act: evidence, step: [pick, work], match: '(details|record|evidence)[^\n]{0,120}(missing|not present|absent)' }
+  - { code: no-evidence, act: evidence, step: [pick, work], max_same: 1, match: '(details|record|evidence)[^\n]{0,120}(missing|not present|absent)' }
   - { code: no-seat, act: seat, step: [place], match: 'no room|no (remote )?slot|saturated' }
   - { code: brain-unfit, act: seat, step: [place, start], match: 'incompatible-provider|fake-llm|no brain' }
   - { code: folder, act: prepare, step: [prepare], match: 'File exists|must be run in a work tree|could not move to origin/main|unrelated histories|could not lock' }

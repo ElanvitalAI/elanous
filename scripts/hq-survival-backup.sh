@@ -99,18 +99,97 @@ STANDBY_TOOL_EX=(
   --exclude='*.key' --exclude='*.pem' --exclude='*.env' --exclude='*.log'
 )
 
+# Hold one kernel lock over both recovery and the copy. Never unlink this file: all
+# processes must lock the same inode. flock(2) works on both macOS and Linux.
+# Keep the lock descriptor FD_CLOEXEC in Python so children of bash (e.g. SSH ControlMaster)
+# cannot inherit it and keep the lock held after the backup exits.
+if [[ "$CMD" =~ ^(t1|t2|full)$ ]] && [ "${HQ_BACKUP_KERNEL_LOCKED:-0}" != 1 ]; then
+  mkdir -p "$STATE" || exit 1
+  exec python3 -c '
+import errno, fcntl, os, signal, subprocess, sys, time
+path, cmd, script, event = sys.argv[1:]
+try:
+    fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+    deadline = time.monotonic() + 600
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except OSError as e:
+            if e.errno not in (errno.EACCES, errno.EAGAIN):
+                raise
+            if cmd != "t2":
+                sys.exit(75)
+            if time.monotonic() >= deadline:
+                print("copy lock wait timed out after 600 seconds", file=sys.stderr)
+                sys.exit(75)
+            time.sleep(1)
+    env = dict(os.environ, HQ_BACKUP_KERNEL_LOCKED="1")
+    proc = subprocess.Popen(["bash", script, cmd, "--event", event], env=env)
+    def forward(signum, _frame):
+        try:
+            proc.send_signal(signum)
+        except ProcessLookupError:
+            pass
+    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(sig, forward)
+    rc = proc.wait()
+    sys.exit(128 - rc if rc < 0 else rc)
+except OSError as e:
+    print("copy lock unavailable: " + str(e), file=sys.stderr)
+    sys.exit(1)
+' "$STATE/copy.advisory.lock" "$CMD" "$0" "$EVENT"
+fi
+unset HQ_BACKUP_KERNEL_LOCKED
+
 TS="${HQ_BACKUP_TAG:-$(TZ=Asia/Seoul date +%Y%m%d-%H%M%S)-$$}"
 NOW=$(date +%s)
+if ! [[ "$NOW" =~ ^[0-9]+$ ]]; then echo "backup clock unavailable" >&2; exit 1; fi
 T0=$NOW
-# One writer across scheduled and recovery copies; a killed copier leaves resumable data.
+
+# The kernel lock proves no other current recovery owner exists, even if the
+# previous process died before writing its PID. Old directories are debris.
+reap_stale_dir() {
+  local dir="$1" gc="$STATE/copy.reap.gc"
+  [ -d "$dir" ] || return 0
+  rmdir "$gc" 2>/dev/null || [ ! -e "$gc" ] || return 1
+  mkdir "$gc" 2>/dev/null || return 1
+  rm -rf "$dir" || return 1
+  rmdir "$gc" 2>/dev/null || return 1
+  [ ! -d "$dir" ]
+}
 if [[ "$CMD" =~ ^(t1|t2|full)$ ]]; then
   mkdir -p "$STATE"
-  if ! mkdir "$STATE/copy.lock" 2>/dev/null; then
+  while ! mkdir "$STATE/copy.lock" 2>/dev/null; do
     owner=$(cat "$STATE/copy.lock/pid" 2>/dev/null)
-    [ -n "$owner" ] && ! kill -0 "$owner" 2>/dev/null || exit 75
-    rm -rf "$STATE/copy.lock"
-    mkdir "$STATE/copy.lock" 2>/dev/null || exit 75
-  fi
+    if [[ "$owner" =~ ^[1-9][0-9]*$ ]]; then
+      # Only ESRCH proves death: EPERM and unknown errors must not remove a live lock.
+      probe=$(LC_ALL=C kill -0 "$owner" 2>&1) && probe=""
+      if [[ "$probe" == *"No such process"* ]]; then
+        if mkdir "$STATE/copy.reap" 2>/dev/null || (reap_stale_dir "$STATE/copy.reap" && mkdir "$STATE/copy.reap" 2>/dev/null); then
+          trap 'rm -f "$STATE/copy.reap/pid"; rmdir "$STATE/copy.reap" 2>/dev/null || true' EXIT
+          echo $$ > "$STATE/copy.reap/pid"
+          reclaimed=0
+          current=$(cat "$STATE/copy.lock/pid" 2>/dev/null)
+          probe=$(LC_ALL=C kill -0 "$owner" 2>&1) && probe=""
+          if [ "$current" = "$owner" ] && [[ "$probe" == *"No such process"* ]] && rm -rf "$STATE/copy.lock"; then
+            reclaimed=1
+          fi
+          rm -f "$STATE/copy.reap/pid" && rmdir "$STATE/copy.reap" || { echo "copy lock recovery cleanup failed" >&2; exit 1; }
+          trap - EXIT
+          if [ "$reclaimed" = 1 ]; then continue; fi
+        fi
+      fi
+    fi
+    if [ "$CMD" != t2 ]; then exit 75; fi
+    now=$(date +%s)
+    if ! [[ "$now" =~ ^[0-9]+$ ]]; then echo "backup clock unavailable while waiting for copy lock" >&2; exit 1; fi
+    if [ $(( now - NOW )) -ge 600 ]; then
+      echo "copy lock wait timed out after 600 seconds" >&2
+      exit 75
+    fi
+    sleep 1
+  done
   echo $$ > "$STATE/copy.lock/pid"
   trap 'rm -rf "$STATE/copy.lock"' EXIT
 fi
@@ -254,34 +333,87 @@ push_tier_remote() {
   $SSH "$PEER" "cd -- $remote_tier && mv .incoming $(remote_quote "$TS") && ln -sfn -- $(remote_quote "$TS") latest && ln -sfn -- $(remote_quote "$tier/$TS") '../latest-$tier'"
 }
 
+# MIRROR-KEEPS-ITS-BASE (12-23): t1 runs every few minutes with about a thousand files, and each run copied the whole t2 base
+# (110,000 files) again. On a busy standby that took over 15 minutes, so 6 of 7 runs were cut and the mirror fell behind. Two complete
+# generations take turns: the replaced mirror is the next working copy. It keeps its base while t2 is the same generation, and only what
+# t1 brings or drops is written. rsync writes a new file and renames it, and nothing here is a link: no copy shares a file with t1 or t2.
+mirror_db_names() { { cat "$1/dbs"; sed 's/\.zst$//' "$1/t1" | grep -E '\.(db|sqlite)$' || true; } | sort -u; }
+# Is database $2 under $1 sound? A host without zstd holds it packed: then only its first bytes can be read. With zstd it must unpack to a sound one.
+mirror_db_sound() {
+  local held rc=0
+  if [ -f "$1/$2" ]; then sqlite_quick_check "$1/$2" </dev/null; return; fi
+  if [ ! -f "$1/$2.zst" ]; then return 1; fi
+  if ! command -v zstd >/dev/null 2>&1; then [ "$(head -c 4 "$1/$2.zst" | od -An -tx1 | tr -d ' \n')" = 28b52ffd ]; return; fi
+  held=$(mktemp) || return 1
+  { zstd -d -q -f "$1/$2.zst" -o "$held" </dev/null && sqlite_quick_check "$held" </dev/null; } || rc=1
+  rm -f "$held"
+  return "$rc"
+}
+# Are the databases of the mirror in place sound? One without its lists was made before they existed and is copied again.
+mirror_sound_body() {
+  local f
+  if [ ! -f "$1/.mirror-applied" ] || [ ! -f "$1/.mirror-parts/dbs" ] || [ ! -f "$1/.mirror-parts/t1" ]; then return 1; fi
+  while IFS= read -r f; do
+    if ! mirror_db_sound "$1" "$f"; then echo "damaged or missing database: $f" >&2; return 1; fi
+  done < <(mirror_db_names "$1/.mirror-parts")
+}
 apply_mirror_body() {
   local tag="$1" base_root="$2" mirror_dir="$3" standby_seat_state="${4:-}"
-  local next_dir="${mirror_dir}.incoming"
-  mkdir -p "$next_dir"
+  local next_dir="${mirror_dir}.incoming" t1="$2/t1/latest/elanous" t2="$2/t2/latest/elanous"
+  local parts="$next_dir/.mirror-parts" base="" held="" rel real f stale ok=0 n=0
+  mkdir -p "$parts" || return 1
+  rm -rf "$next_dir/.mirror-applied" "$next_dir/seat-state-tools"
+  if [ -L "$base_root/t2/latest" ]; then base=$(readlink "$base_root/t2/latest") || return 1; fi
+  if [ -f "$parts/base" ]; then held=$(cat "$parts/base"); fi
   # Skip symlinks entirely: the promotion mirror must contain only real files and directories.
-  if [ -d "$base_root/t2/latest/elanous" ]; then
-    rsync -a --no-links "$base_root/t2/latest/elanous/" "$next_dir/" || return 1
+  if [ -z "$base" ] || [ "$base" != "$held" ]; then
+    rm -f "$parts/base" "$parts/t1"
+    if [ -d "$t2" ]; then rsync -a --no-links "$t2/" "$next_dir/" || return 1; fi
+    # An interrupted generation may contain files since removed from both source tiers.
+    while IFS= read -r -d '' stale; do
+      rel="${stale#"$next_dir/"}"
+      [ -f "$t2/$rel" ] || rm -f "$stale"
+    done < <(find "$next_dir" -path "$parts" -prune -o -type f -print0)
+    if command -v zstd >/dev/null 2>&1; then
+      find "$next_dir" -name '*.zst' -exec zstd -d -q -f --rm {} \; || return 1
+    fi
+    (cd "$next_dir" && find . \( -name '*.db' -o -name '*.sqlite' \) -type f) > "$parts/dbs" || return 1
+    if [ -n "$base" ]; then printf '%s\n' "$base" > "$parts/base" || return 1; fi
+  elif [ -f "$parts/t1" ]; then
+    # What the last t1 laid over the base and this one no longer has goes back to the base.
+    while IFS= read -r rel; do
+      if [ -f "$t1/$rel" ]; then continue; fi
+      real="${rel%.zst}"
+      rm -f "$next_dir/$rel" "$next_dir/$real"
+      for f in "$real" "$real.zst"; do
+        if [ ! -f "$t2/$f" ]; then continue; fi
+        rsync -a --no-links "$t2/$f" "$next_dir/$f" </dev/null || return 1
+        case "$f" in *.zst) if command -v zstd >/dev/null 2>&1; then zstd -d -q -f --rm "$next_dir/$f" </dev/null || return 1; fi ;; esac
+      done
+    done < "$parts/t1"
   fi
-  if [ -d "$base_root/t1/latest/elanous" ]; then
-    rsync -a --no-links "$base_root/t1/latest/elanous/" "$next_dir/" || return 1
+  if [ -d "$t1" ]; then
+    # Until this t1 is laid down whole, the list names the files of both: after a cut run, what the older one brought still goes back.
+    (cd "$t1" && find . -type f) > "$parts/t1.next" || return 1
+    { cat "$parts/t1.next"; if [ -f "$parts/t1" ]; then cat "$parts/t1"; fi; } | sort -u > "$parts/t1.both" || return 1
+    mv "$parts/t1.both" "$parts/t1" || return 1
+    rsync -a --no-links "$t1/" "$next_dir/" </dev/null || return 1
+    while IFS= read -r rel; do
+      case "$rel" in *.zst) if command -v zstd >/dev/null 2>&1; then zstd -d -q -f --rm "$next_dir/$rel" </dev/null || return 1; fi ;; esac
+    done < "$parts/t1.next"
+    mv "$parts/t1.next" "$parts/t1" || return 1
+  else
+    : > "$parts/t1"
   fi
-  # An interrupted generation may contain files since removed from both source tiers.
-  while IFS= read -r -d '' stale; do
-    rel="${stale#"$next_dir/"}"
-    [ -f "$base_root/t1/latest/elanous/$rel" ] || [ -f "$base_root/t2/latest/elanous/$rel" ] || rm -f "$stale"
-  done < <(find "$next_dir" -type f -print0)
-  if command -v zstd >/dev/null 2>&1; then
-    find "$next_dir" -name '*.zst' -exec zstd -d -q -f --rm {} \;
-  fi
-  local ok=0 n=0 f
-  for f in $(cd "$next_dir" && find . \( -name '*.db' -o -name '*.sqlite' \) | sort); do
+  while IFS= read -r f; do
     n=$((n + 1))
-    if sqlite_quick_check "$next_dir/$f"; then
+    if mirror_db_sound "$next_dir" "$f"; then
       ok=$((ok + 1))
     else
-      echo "damaged database: $f" >&2
+      echo "damaged or missing database: $f" >&2
+      rm -f "$next_dir/$f" "$next_dir/$f.zst" "$parts/base"
     fi
-  done
+  done < <(mirror_db_names "$parts")
   if [ "$ok" -eq "$n" ]; then
     if [ -d "$base_root/t2/latest/seat-state" ]; then
       mkdir -p "$next_dir/seat-state-tools"
@@ -291,13 +423,17 @@ apply_mirror_body() {
         rsync -a --backup --suffix=.pre-hqmove "${STANDBY_TOOL_EX[@]}" "$base_root/t2/latest/seat-state/" "$standby_seat_state/"
       fi
     fi
-    if [ -d "$mirror_dir" ]; then mv "$mirror_dir" "${mirror_dir}.old-${tag}" || return 1; fi
     printf '%s %s\n' "$(date +%s)" "$tag" > "$next_dir/.mirror-applied"
-    mv "$next_dir" "$mirror_dir" || return 1
-    # Keep the previous complete mirror; interrupted copies never replace it.
+    if [ -d "$mirror_dir" ]; then mv "$mirror_dir" "${mirror_dir}.old-${tag}" || return 1; fi
+    if ! mv "$next_dir" "$mirror_dir"; then
+      if [ -d "${mirror_dir}.old-${tag}" ]; then mv "${mirror_dir}.old-${tag}" "$mirror_dir"; fi
+      return 1
+    fi
+    # The replaced mirror is the next working copy; interrupted copies never replace a complete one.
+    if [ -d "${mirror_dir}.old-${tag}" ]; then mv "${mirror_dir}.old-${tag}" "$next_dir" || return 1; fi
     echo "mirror=applied dbs=$ok/$n"
   else
-    rm -rf "$next_dir"
+    # The damaged file is gone and the base is read again in full next time; the rest of the working copy is kept.
     echo "mirror=REFUSED dbs=$ok/$n"
     return 1
   fi
@@ -309,7 +445,7 @@ apply_mirror() {
   else
     [ -n "$PEER" ] || { echo "mirror=REFUSED(no-peer)"; return 1; }
     {
-      declare -f bun_sqlite sqlite_quick_check rsync apply_mirror_body
+      declare -f bun_sqlite sqlite_quick_check rsync mirror_db_names mirror_db_sound apply_mirror_body
       declare -p STANDBY_TOOL_EX COPY_NICE COPY_IDLE
       cat <<'AM'
 set -eu
@@ -318,6 +454,13 @@ apply_mirror_body "$@"
 AM
     } | $SSH "$PEER" "bash -s -- $(remote_quote "$TS") $(remote_quote "$RROOT") $(remote_quote "$MIRROR") $(remote_quote "${HQ_BACKUP_STANDBY_SEAT_STATE:-}")"
   fi
+}
+
+mirror_sound() {
+  if [ "$LOCAL_MODE" = "1" ]; then mirror_sound_body "$MIRROR"; return; fi
+  { declare -f bun_sqlite sqlite_quick_check mirror_db_names mirror_db_sound mirror_sound_body
+    printf '%s\n' 'export PATH="$PATH:$HOME/.bun/bin:$HOME/.local/share/elanous/bin"' 'mirror_sound_body "$1"'
+  } | $SSH "$PEER" "bash -s -- $(remote_quote "$MIRROR")"
 }
 
 run_t2() {
@@ -385,7 +528,7 @@ run_t1() {
     return 1
   fi
   lasth=$(getst t1.hash "")
-  if [ "$h" = "$lasth" ] && [ "$fail" -eq 0 ] && [ "$FORCE_APPLY_MIRROR" != "1" ] && [ "$(getst mirror.peer)" = "$PEER" ]; then
+  if [ "$h" = "$lasth" ] && [ "$fail" -eq 0 ] && [ "$FORCE_APPLY_MIRROR" != "1" ] && [ "$(getst mirror.peer)" = "$PEER" ] && mirror_sound; then
     ledger t1 SAME-CONTENT "-" "event=${EVENT:--} hash=$h$vault_note"
     rm -rf "$st"
     echo "t1 SAME-CONTENT$vault_note"

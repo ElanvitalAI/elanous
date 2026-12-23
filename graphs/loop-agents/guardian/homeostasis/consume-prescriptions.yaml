@@ -2,6 +2,9 @@
 # The diagnosis elan FED-AUDITOR writes prescription rows (graphs/policies/homeostasis.yaml prescriptions.file); GUARDIAN executes each through
 # the playbook its hygiene class maps to and writes ONE consumption row (executed / unsupported + trail). It never grades the outcome
 # — the auditor verifies on its next cycle. An unmapped class is consumed as `unsupported` (the auditor sees it and re-routes).
+# GUARDIAN-HOMEOSTASIS-RELEASE: every tick the consume node is also the release duty of each load (move-heavy-work) / disk hold
+# homeostasis placed — a held host measured back under its class playbook's include line is released (no relief door) and a
+# `hold-release` row is left in the homeostasis ledger; a hold no class owns gets a `hold-unowned` row and a card.
 playbook_id: guardian-consume-prescriptions
 duty: consume-prescriptions
 owner: guardian

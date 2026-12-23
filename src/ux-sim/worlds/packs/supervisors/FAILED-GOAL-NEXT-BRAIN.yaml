@@ -1,0 +1,7 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: FAILED-GOAL-NEXT-BRAIN
+    module: src/ux-sim/sim-world/supervisors/FAILED-GOAL-NEXT-BRAIN.ts
+fixture:
+  hosts: [worker-a, worker-b]

@@ -27,7 +27,7 @@ export interface GrantRow {
   model?: string | null;
 }
 export interface CodeRow { code: string; grant_id: string; seats: number; expires_at: string | null; created_at: string; revoked_at: string | null }
-export interface SeatRow { id: string; grant_id: string; code: string; install_hash: string; name: string; token_sha256: string; redeemed_at: string; revoked_at: string | null; redeem_key_sha256: string | null; released_at?: string | null }
+export interface SeatRow { id: string; grant_id: string; code: string; install_hash: string; name: string; token_sha256: string; redeemed_at: string; revoked_at: string | null; redeem_key_sha256: string | null; released_at?: string | null; first_used_at?: string | null }
 
 export type RefusalCode =
   | 'unknown-code' | 'code-revoked' | 'code-expired' | 'seats-full' | 'already-redeemed'
@@ -64,6 +64,9 @@ export class GrantStore {
       CREATE TABLE IF NOT EXISTS compute_grant_desktop_seen (
         "grant" TEXT NOT NULL, seat TEXT NOT NULL, version TEXT NOT NULL, platform TEXT NOT NULL,
         update_outcome TEXT NOT NULL, seen_at TEXT NOT NULL, PRIMARY KEY ("grant", seat));
+      CREATE TABLE IF NOT EXISTS compute_grant_limit_changes (
+        id TEXT PRIMARY KEY, grant_id TEXT NOT NULL, created_at TEXT NOT NULL,
+        old_per_seat INTEGER NOT NULL, old_budget INTEGER NOT NULL, new_per_seat INTEGER NOT NULL, new_budget INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS compute_grant_ledger (
         entry_id TEXT PRIMARY KEY, grant_id TEXT NOT NULL, seat_id TEXT NOT NULL, job_ref TEXT NOT NULL, job TEXT NOT NULL,
         kind TEXT NOT NULL CHECK (kind IN ('hold','settle','release')), delta_micros INTEGER NOT NULL, seconds REAL,
@@ -95,6 +98,13 @@ export class GrantStore {
     try { this.db.exec('ALTER TABLE compute_grant_seats ADD COLUMN released_at TEXT'); } catch { /* already there */ }
     // the redeemer's retry key (sha256) — a lost redeem answer can be asked again by the same device, never by another
     try { this.db.exec('ALTER TABLE compute_grant_seats ADD COLUMN redeem_key_sha256 TEXT'); } catch { /* already there */ }
+    // CLASS-REDEEM-REBIND-UNUSED — when the seat's token or key was first presented. Seats made before this column count as used.
+    this.db.transaction(() => {
+      const seats = this.db.query<{ name: string }, []>('PRAGMA table_info(compute_grant_seats)').all();
+      if (seats.some(c => c.name === 'first_used_at')) return;
+      this.db.exec('ALTER TABLE compute_grant_seats ADD COLUMN first_used_at TEXT');
+      this.db.exec('UPDATE compute_grant_seats SET first_used_at = redeemed_at');
+    }).immediate();
     this.db.transaction(() => {
       const columns = new Set(this.db.query<{ name: string }, []>('PRAGMA table_info(compute_grant_ledger)').all().map(c => c.name));
       for (const field of ['request_id TEXT', 'recover_state TEXT', 'recover_attempts INTEGER', 'recover_until INTEGER', 'recover_output TEXT']) {
@@ -157,14 +167,44 @@ export class GrantStore {
     return this.db.query('UPDATE compute_grant_seats SET revoked_at = COALESCE(revoked_at, ?), released_at = ? WHERE id = ? AND released_at IS NULL').run(iso, iso, seatId).changes > 0;
   }
   seats(grantId: string): SeatRow[] { return this.db.query<SeatRow, [string]>('SELECT * FROM compute_grant_seats WHERE grant_id = ? ORDER BY redeemed_at').all(grantId); }
+  /** The seat's credential was presented: from now on nobody takes it over without the retry key (one write per seat). */
+  private used(seat: SeatRow | null): SeatRow | null {
+    if (!seat || seat.first_used_at) return seat;
+    const at = this.iso();
+    // the token is checked again: a rebind that landed in between has already replaced it, and that new seat is still unused
+    this.db.query('UPDATE compute_grant_seats SET first_used_at = ? WHERE id = ? AND token_sha256 = ? AND first_used_at IS NULL').run(at, seat.id, seat.token_sha256);
+    return { ...seat, first_used_at: at };
+  }
   /** Direct-delivery Codex can present only a live key issued here. Never mint from this lookup. */
   seatByLiveKey(key: string): SeatRow | null {
-    return this.db.query<SeatRow, [string, string]>(`SELECT s.* FROM compute_grant_seats s
+    return this.used(this.db.query<SeatRow, [string, string]>(`SELECT s.* FROM compute_grant_seats s
       JOIN compute_grant_keys k ON k.seat_id = s.id AND k.grant_id = s.grant_id
       WHERE k.key_sha256 = ? AND k.disabled_at IS NULL AND k.waiting_until IS NULL AND k.expires_at > ?`)
-      .get(sha256(key), this.iso()) ?? null;
+      .get(sha256(key), this.iso()) ?? null);
   }
-  seatByToken(token: string): SeatRow | null { return this.db.query<SeatRow, [string]>('SELECT * FROM compute_grant_seats WHERE token_sha256 = ?').get(sha256(token)) ?? null; }
+  seatByToken(token: string): SeatRow | null { return this.used(this.db.query<SeatRow, [string]>('SELECT * FROM compute_grant_seats WHERE token_sha256 = ?').get(sha256(token)) ?? null); }
+
+  /** At relay start: what happened to a seat before now is unknown (an older relay may have served it) → every seat counts as used. */
+  closeRebinds(): number { return this.db.query('UPDATE compute_grant_seats SET first_used_at = redeemed_at WHERE first_used_at IS NULL').run().changes; }
+  /** The seat a device has on the grant behind a code (any state). */
+  seatOfDevice(code: string, installId: string): SeatRow | null {
+    const c = this.code(code);
+    return c ? this.db.query<SeatRow, [string, string]>('SELECT * FROM compute_grant_seats WHERE grant_id = ? AND install_hash = ?').get(c.grant_id, sha256(`install:${installId}`)) ?? null : null;
+  }
+  holdsRetryKey(seat: SeatRow, redeemKey: string): boolean { return seat.redeem_key_sha256 === sha256(`redeem:${redeemKey}`); }
+
+  /** CLASS-REDEEM-REBIND-UNUSED — the seat this device may take back without its retry key: same code ⊕ device id · a one-seat code ·
+   *  inside the window · token and keys never presented · nothing run or billed · not stopped or given back. null = no such seat. */
+  rebindable(code: string, installId: string, windowMs: number): SeatRow | null {
+    const c = this.code(code);
+    if (!(windowMs > 0) || c?.seats !== 1) return null;
+    const seat = this.db.query<SeatRow, [string, string, string]>('SELECT * FROM compute_grant_seats WHERE grant_id = ? AND install_hash = ? AND code = ?').get(c.grant_id, sha256(`install:${installId}`), code);
+    if (!seat || seat.first_used_at || seat.revoked_at || seat.released_at) return null;
+    const age = this.now().getTime() - Date.parse(seat.redeemed_at);
+    if (!(age >= 0 && age <= windowMs)) return null;
+    if (this.db.query('SELECT 1 FROM compute_grant_ledger WHERE seat_id = ?').get(seat.id)) return null;
+    return seat;
+  }
 
   recordDesktop(seat: SeatRow, report: DesktopReport, intervalMs: number) {
     const now = this.now();
@@ -202,15 +242,18 @@ export class GrantStore {
 
   /** One seat for one install · returns the seat token (only its hash is kept). Atomic against the last free seat.
    *  The same install asking again with the same retry key (its answer was lost) gets the same seat with a fresh token. */
-  redeem(code: string, installId: string, name: string, redeemKey?: string): { ok: true; seat: SeatRow; token: string; retried: boolean } | { ok: false; refusal: RefusalCode } {
+  redeem(code: string, installId: string, name: string, redeemKey?: string, rebindMs = 0): { ok: true; seat: SeatRow; token: string; retried: boolean; rebound?: boolean } | { ok: false; refusal: RefusalCode } {
     return this.db.transaction(() => {
       const c = this.code(code);
       if (!c) return { ok: false as const, refusal: 'unknown-code' as const };
-      // Organization tickets stay consumed even after release; retries cannot mint a second benefit.
-      if (this.db.query('SELECT 1 FROM org_code_assignments WHERE code=?').get(code) &&
-          this.db.query('SELECT 1 FROM compute_grant_seats WHERE code=?').get(code))
-        return { ok: false as const, refusal: 'already-redeemed' as const };
       const installHash = sha256(`install:${installId}`);
+      // Organization tickets remain consumed after release, but a live seat can recover a lost response.
+      if (this.db.query('SELECT 1 FROM org_code_assignments WHERE code=?').get(code)) {
+        const existing = this.db.query<SeatRow, [string]>('SELECT * FROM compute_grant_seats WHERE code=?').get(code);
+        if (existing && (existing.revoked_at || existing.released_at || existing.install_hash !== installHash ||
+            !redeemKey || existing.redeem_key_sha256 !== sha256(`redeem:${redeemKey}`)))
+          return { ok: false as const, refusal: 'already-redeemed' as const };
+      }
       const mine = this.db.query<SeatRow, [string, string]>('SELECT * FROM compute_grant_seats WHERE grant_id = ? AND install_hash = ?').get(c.grant_id, installHash);
       const refusal = this.codeRefusal(code);
       if (mine) {
@@ -222,11 +265,14 @@ export class GrantStore {
           this.db.query('UPDATE compute_grant_seats SET token_sha256 = ?, revoked_at = NULL, released_at = NULL WHERE id = ?').run(sha256(token), mine.id);
           return { ok: true as const, seat: this.db.query<SeatRow, [string]>('SELECT * FROM compute_grant_seats WHERE id = ?').get(mine.id)!, token, retried: true };
         }
-        const retry = sameKey && !mine.revoked_at && (refusal === null || refusal === 'seats-full');
+        // checked again inside the write lock: a first use that landed meanwhile keeps the seat where it is
+        const rebind = !sameKey && !!redeemKey && rebindMs > 0 && (refusal === null || refusal === 'seats-full') && this.rebindable(code, installId, rebindMs)?.id === mine.id;
+        const retry = rebind || (sameKey && !mine.revoked_at && (refusal === null || refusal === 'seats-full'));
         if (!retry) return { ok: false as const, refusal: refusal && refusal !== 'seats-full' ? refusal : 'already-redeemed' as const };
         const token = newSeatToken();
         this.db.query('UPDATE compute_grant_seats SET token_sha256 = ? WHERE id = ?').run(sha256(token), mine.id);
-        return { ok: true as const, seat: this.db.query<SeatRow, [string]>('SELECT * FROM compute_grant_seats WHERE id = ?').get(mine.id)!, token, retried: true };
+        if (rebind) this.db.query('UPDATE compute_grant_seats SET redeem_key_sha256 = ? WHERE id = ?').run(sha256(`redeem:${redeemKey}`), mine.id);
+        return { ok: true as const, seat: this.db.query<SeatRow, [string]>('SELECT * FROM compute_grant_seats WHERE id = ?').get(mine.id)!, token, retried: true, ...(rebind ? { rebound: true } : {}) };
       }
       if (refusal) return { ok: false as const, refusal };
       const token = newSeatToken();
@@ -237,6 +283,24 @@ export class GrantStore {
     }).immediate();
   }
 
+  /** Serialize the change and its undo values with job holds and key reservations. */
+  setSeatLimit(id: string, perSeat: number, budget?: number) {
+    return this.db.transaction(() => {
+      const grant = this.grant(id);
+      if (!grant) throw new Error('Unknown grant');
+      if (grant.status === 'revoked' || Date.parse(grant.expires_at) <= this.now().getTime())
+        throw new Error('Cannot change a revoked or expired grant');
+      const total = budget ?? grant.budget_micros;
+      if (![perSeat, total].every(n => Number.isSafeInteger(n) && n > 0)) throw new Error('Use a positive amount in USD or KRW');
+      if (perSeat > total) throw new Error('Amount exceeds the grant budget');
+      if (total < this.committed(id)) throw new Error('Budget is below committed spending');
+      const change = newId('limit');
+      this.db.query('UPDATE compute_grants SET per_seat_micros = ?, budget_micros = ? WHERE id = ?').run(perSeat, total, id);
+      this.db.query('INSERT INTO compute_grant_limit_changes VALUES (?,?,?,?,?,?,?)')
+        .run(change, id, this.iso(), grant.per_seat_micros, grant.budget_micros, perSeat, total);
+      return { change, total, previous: grant };
+    }).immediate();
+  }
   revokeGrant(id: string): boolean { return this.db.query(`UPDATE compute_grants SET status='revoked', revoked_at=? WHERE id=? AND status IN ('active','paused')`).run(this.iso(), id).changes > 0; }
   /** No new run until `resume` (a run could not confirm its GPU stopped). */
   pauseGrant(id: string): boolean { return this.db.query(`UPDATE compute_grants SET status='paused' WHERE id=? AND status='active'`).run(id).changes > 0; }
@@ -416,6 +480,8 @@ export class GrantStore {
       // names never repeat a live number: the next number is past the highest ever reserved in this grant
       const seq = this.db.query<{ m: number }, [string]>('SELECT COALESCE(MAX(seq), 0) m FROM compute_grant_keys WHERE grant_id = ?').get(grantId)!.m + 1;
       if (n >= maxKeys || this.committed(grantId) + limitMicros > g.budget_micros) return { ok: false as const, refusal: 'budget-exhausted' as const };
+      // The owner may have lowered the limit while the issuer was awaiting the provider.
+      if (this.committed(grantId, seatId) + limitMicros > g.per_seat_micros) return { ok: false as const, refusal: 'seat-cap-reached' as const };
       const id = newId('key');
       // class-001-<grant>, class-002-<grant> … (대표 «키 이름 <prefix>-<n>») — the grant id makes it unique across grants on the same
       // provider account (a lost mint is looked up by this name: it must never match another grant's key · Terra #44400 ⓕ)

@@ -14,8 +14,7 @@ import { shellQuote } from '../../../kit/fleet-conductor/index.js';
 import { resourceFacts } from '../../../kit/resource-facts/index.js';
 import { issueBrainReceipt, loadSupplyContract } from '../../../kit/brain-supply/index.js';
 import { liveBrainSupplyPort } from '../../../kit/brain-supply/live.js';
-import { FREEZE_KEY } from '../../../kit/work-pull/claim-freeze-live.js';
-import { setOpsValue } from '../../../kit/ops-values/live.js';
+import { spawnElanousSync } from '../../../instance/spawn-elanous.js';
 import { ACP_LLM_BACKENDS } from '../../../llm/acp-llm/backends.js';
 import { liveRelayPolicy, HQ_RELAY_REF_PREFIX } from '../../../llm/brain-relay/policy.js';
 import { TSC_HEAP_MB } from '../../../typecheck-ratchet.js';
@@ -27,7 +26,7 @@ const cases = {
   shell: ['S2','host/shell-env-missing',''], repo: ['S2','host/workrepo-missing',''],
   entrance: ['S3','launch/entrance-missing','L'], relay: ['S4','brain/relay-unreachable',''],
   heap: ['S6','verify/tsc-crash','LAV'], unchanged: ['S5','implement/tool-budget-no-change','LAA'],
-  killed: ['S10','harvest/connection-closed',''], freeze: ['S1','place/claim-freeze',''],
+  killed: ['S10','harvest/connection-closed',''],
   unknown: ['S1','place/brain-unresolved',''], pty: ['S10','ok','LAVC'],
 } as const;
 export type SceneCase = keyof typeof cases;
@@ -60,12 +59,31 @@ export async function capsule(root: string, name: SceneCase, shell = 'bash', mut
     assert.deepEqual([code.stage, code.reason, read('trace')], [...expected], name + ' observed ' + code.stage + ' ' + code.reason + ' trace=' + read('trace') + ' ' + summary + ' ' + read('gate.log').slice(-600));
     return code.reason;
   };
-  if (name === 'freeze') {
-    assert((await setOpsValue({ key: FREEZE_KEY.enabled, value: mutation === 'D' ? 'false' : 'true', by: 'OP', why: id }, { stateRoot: home })).ok);
-    await nodeRead(d); nodePlace(d);
-    assert.equal(r.launches.length, 0, 'freeze violated');
-    const detail = JSON.parse(read('loop-agents/fleet-conductor/candidates.json')).claimFreeze;
-    return check(classifyCapsuleStage(detail ?? ''), detail);
+  // The real `fleet batch` entry as the conductor starts it: a goals file in FLEET_BATCH_WORK, the HQ state root, the envelopes on stdout.
+  const viaBatch = (goalText: string, brainName?: string) => {
+    const work = path('batch-work'); mkdirSync(work, { recursive: true });
+    writeFileSync(join(work, 'goals.json'), JSON.stringify([{ id, goal: goalText, cell: id, ...(brainName ? { brain: brainName } : {}) }]));
+    const out = spawnElanousSync(['--config-dir', home, 'fleet', 'batch',
+      '--goals-file', join(work, 'goals.json'), '--json', '--kind', 'child-harness', '--repo', hq],
+      { bin: join(import.meta.dir, '../../../../bin/elanous.mjs'), stateDir: home, encoding: 'utf8', timeout: 40000, env: { ...process.env, ELANOUS_STATE_DIR: home, FLEET_BATCH_WORK: work, ELANOUS_LLM_MODE: 'real' } });
+    const line = String(out.stdout).trim().split('\n').filter(l => l.startsWith('{')).at(-1);
+    assert(line, 'batch printed no envelopes: ' + String(out.stdout).slice(-300) + String(out.stderr).slice(-300));
+    return { text: line, envelope: JSON.parse(line).envelopes[0] as { state: string; stage?: string; reason?: string; owner?: string; summary: string } };
+  };
+  // The refusal reaches the conductor's harvest through the batch answer; the ledger row is what autopsy and cards read.
+  const refusedAtBatch = (bd: typeof d, text: string, envelope: { state: string; stage?: string; reason?: string; summary: string }) => {
+    assert.equal(envelope.state, 'refused', envelope.summary);
+    batch = text;
+    nodeHarvest(bd);
+    const row = readLedger(bd).goals[id]!;
+    assert.deepEqual([envelope.stage, envelope.reason], [row.stage, row.reason], envelope.summary);
+    return check({ stage: row.stage!, reason: row.reason!, owner: row.owner! }, envelope.summary);
+  };
+  if (name === 'unknown' && mutation !== 'C') {
+    nodePlace(d);
+    assert.equal(r.launches.length, 1, readLedger(d).goals[id]?.why);
+    const { text, envelope } = viaBatch(r.launches[0]!.goals[0]!.goal, id);
+    return refusedAtBatch(d, text, envelope);
   }
   const backend = Object.values(ACP_LLM_BACKENDS)[0]!;
   const brain = name === 'unknown' && mutation !== 'C' ? id : backend.id + ':' + loadSupplyContract().shapes.code!.ladder[0];

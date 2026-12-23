@@ -20,7 +20,7 @@ export function liveCodexCreditSources(now: Date, maxAgeMin: number): Record<str
       const data = JSON.parse(row.data ?? '{}');
       if ((data.billingProvider ?? data.provider) !== 'openai-codex' || typeof data.account !== 'string') continue;
       const id = data.account.startsWith('openai-codex:') ? data.account : `openai-codex:${data.account}`;
-      const source = row.session_id?.startsWith('relay:') ? 'relay' : 'HQ hands (usage)';
+      const source = row.session_id?.startsWith('relay:') ? 'relay' : `HQ ${data.seat ?? data.sessionId ?? row.session_id ?? 'hands'} (usage)`;
       out[id] = [...new Set([...(out[id] ?? []), source])];
     }
     const seen = new Set<string>();

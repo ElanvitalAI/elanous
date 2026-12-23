@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/CLOSED-CELLS-COME-BACK": {
+      "expect": "green",
+      "reason": "Closed board cells return only after a newer installation and safe evidence.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

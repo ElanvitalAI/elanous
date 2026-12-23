@@ -45,7 +45,7 @@ export interface OverlapPolicy {
 }
 export interface HotFileSplitPolicy {
   readonly windowDays: number; readonly levels: readonly Level[]; readonly minWeightSum: number; readonly minDays: number; readonly minPairs: number;
-  readonly owner: string; readonly priority: 'P0' | 'P1' | 'P2'; readonly maxCellsPerTick: number;
+  readonly owner: string; readonly priority: 'P0' | 'P1' | 'P2'; readonly maxCellsPerTick: number; readonly maxPairs?: number;
 }
 export const OVERLAP_POLICY_PATH = join(import.meta.dir, 'policy.yaml');
 
@@ -83,6 +83,7 @@ function parseHotFileSplit(v: unknown, pos: (v: unknown, k: string) => number, w
     windowDays: int(h.window_days, k('window_days')), levels: [...new Set(levels as Level[])], minWeightSum: pos(h.min_weight_sum, k('min_weight_sum')),
     minDays: int(h.min_days, k('min_days')), minPairs: int(h.min_pairs, k('min_pairs')), owner: word(h.owner, k('owner')), priority,
     maxCellsPerTick: int(h.max_cells_per_tick, k('max_cells_per_tick')),
+    ...(h.max_pairs === undefined ? {} : { maxPairs: int(h.max_pairs, k('max_pairs')) }),
   };
 }
 export function loadOverlapPolicy(path = OVERLAP_POLICY_PATH): OverlapPolicy { return parseOverlapPolicy(readFileSync(path, 'utf8')); }

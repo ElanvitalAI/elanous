@@ -16,8 +16,9 @@ export function pulseProbeHosts(facts: readonly ProbeFact[], opts: { readiness?:
 
 /** Pure: every active registry host needs a sanitize and hand-disk pass, including paid VMs and reserved hosts.
  *  The caller uses resourceFacts().hosts, which excludes retired rows. */
-export function sanitizeHosts(facts: ReadonlyArray<Pick<HostFact, 'host' | 'paid' | 'hq'>>): string[] {
-  return [...new Set(facts.map(f => f.host))];
+export function sanitizeHosts(facts: ReadonlyArray<Pick<HostFact, 'host' | 'paid' | 'hq' | 'registryHealth'>>): string[] {
+  // `standby` in the registry = switched off on purpose: nothing answers there, and each question waits for ssh to give up.
+  return [...new Set(facts.filter(f => f.registryHealth !== 'standby').map(f => f.host))];
 }
 
 /** GUARDIAN-PULSE-BUDGET (12-06 13:2x · the pulse timed out 6× in a row): pure — the hosts a per-host ssh sweep (reap ps ⊕ registry ·

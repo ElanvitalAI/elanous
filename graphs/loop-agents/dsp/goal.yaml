@@ -35,6 +35,7 @@ rights:
     - recover-stalled-hand
     - recover-stopped-hand
     - spawn-hand
+    - seat-goals
     - risk-report-answer
   never_auto:
     - 칸 주인 강제 변경(claim --force)
@@ -75,6 +76,14 @@ policies:
   ready_to_claim_per_hour_min: 50
   blocked_hands_max: 0
   blocked_hands_incident_min: 30
+  seat_and_goal_max_min: 5
+  seat_late_min: 20
+  seat_window_min: 60
+  seat_gap_min: 30
+  seat_settle_min: 30
+  seat_repairs_max: 2
+  seat_first_max: 4
+  seat_rest_min: 360
   hand_switch_p50_max_min: 3
   hand_switch_window_h: 24
   hand_switch_incident_min: 10
@@ -125,6 +134,7 @@ authority:
     - recover-stalled-hand
     - recover-stopped-hand
     - spawn-hand
+    - seat-goals
     - risk-report-answer
   undo:
     assign: unassign
@@ -135,6 +145,7 @@ authority:
     recover-stalled-hand: unclaim
     recover-stopped-hand: unassign
     spawn-hand: observe-only
+    seat-goals: observe-only
     risk-report-answer: observe-only
   limits:
     - claim_after_hint_min

@@ -21,6 +21,7 @@ async function scene(mutate: boolean) {
     root: repo, timeouts: { ...loadRunTimeoutPolicy(), reserve: undefined, startRate: undefined }, alive: () => true, stop: () => 'stopped',
     async start() { return { pid: ++pid, pidStartedAt: now.toISOString() }; },
   } }, repo, root);
+  deps.tickShort = undefined; // these loops stand for long runs: one queue
   deps.vars.seatState = root;
   // Mutation: remove the configured share, leaving the real admission path unchanged.
   if (mutate) deps.tickStages = new Map();

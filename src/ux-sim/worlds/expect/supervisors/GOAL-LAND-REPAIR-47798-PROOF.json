@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-47798-PROOF": {
+      "expect": "green",
+      "greenSince": "GOAL-LAND-REPAIR-47798-PROOF",
+      "reason": "PR #47798 landing proof: runs OP-ORGAN-ORDER-ORPHAN-ADDRESS — recoverOrders delivers orders beyond the 50th while the first 50 copies remain unacknowledged."
+    }
+  }
+}

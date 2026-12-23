@@ -17,7 +17,7 @@
 
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, closeSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, constants, ftruncateSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 
 export interface WorktreeFact {
@@ -72,11 +72,11 @@ export function listWorktrees(repoGit: string): Array<Pick<WorktreeFact, 'path' 
 /** Pure: the absolute paths named on `ps` command lines — a process that runs a file of a tree uses that tree wherever its cwd is. */
 export const commandPaths = (ps: string): string[] => [...new Set(ps.split(/[\s="']+/u).filter(t => t.startsWith('/') && t.length > 1))];
 /** Every place a process of this host stands in or has a file open (lsof), or runs from (ps command line) · null = unknown (then nothing is reclaimed). */
-export function processCwds(strict = false): string[] | null {
+export function processCwds(_strict = false): string[] | null {
   const ps = spawnSync('ps', ['-axww', '-o', 'command='], { encoding: 'utf8', timeout: 30_000, maxBuffer: 64 * 1024 * 1024 });
   if (ps.status !== 0 || !ps.stdout) return null;
   const r = spawnSync('lsof', ['-nP', '-Fn'], { encoding: 'utf8', timeout: 30_000, maxBuffer: 64 * 1024 * 1024 });
-  if (r.status !== 0 && (strict || !r.stdout)) return null;
+  if (r.status !== 0 || r.error) return null;
   return [...String(r.stdout ?? '').split('\n').filter(l => l.startsWith('n/')).map(l => l.slice(1)), ...commandPaths(ps.stdout)];
 }
 /** Is the tree's work already in origin/main? An ancestor — or (squash landing) every file the branch changed since its merge base
@@ -130,6 +130,8 @@ export function ignoredWork(tree: string, statusIgnored: string): string[] | nul
 /** Pure: the run removed nothing because no process cwd could be read — it never judged a tree. */
 export const reclaimBlind = (r: Pick<ReclaimRun, 'removed' | 'kept'>): boolean => r.removed.length === 0 && (r.kept['process cwd unknown'] ?? 0) > 0;
 export interface ReclaimWorktreesInput {
+  /** LISTED-BEFORE-DELETED: a tree goes only when an earlier list named it. */
+  readonly list?: import('./listed-first.js').DeletionList;
   readonly repoGit: string;
   readonly originMain: string;
   readonly stateRoot: string;
@@ -206,8 +208,39 @@ function salvageHead(tree: string, head: string, dir: string, timeoutMs: number)
   }
 }
 
+let reclaimFlock: ((fd: number, op: number) => number) | undefined;
+// Keep this inode for the life of the repository. Removing it would allow two holders on different inodes.
+function reclaimLock(repoGit: string): () => void {
+  if (process.platform === 'win32') throw new Error('worktree reclaim lock unavailable on Windows');
+  const common = git(repoGit, ['rev-parse', '--path-format=absolute', '--git-common-dir'], 20_000, true);
+  if (!common.ok || !common.out.trim()) throw new Error('worktree reclaim lock: git common directory unavailable');
+  const { dlopen, FFIType } = require('bun:ffi') as typeof import('bun:ffi');
+  const arch = process.arch === 'arm64' ? 'aarch64' : process.arch === 'x64' ? 'x86_64' : process.arch;
+  const libraries = process.platform === 'darwin' ? ['/usr/lib/libSystem.B.dylib'] : ['libc.so.6', `libc.musl-${arch}.so.1`, `/lib/ld-musl-${arch}.so.1`];
+  if (!reclaimFlock) for (const library of libraries) {
+    try { reclaimFlock = dlopen(library, { flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 } }).symbols.flock; break; } catch { /* try next libc */ }
+  }
+  if (!reclaimFlock) throw new Error('worktree reclaim lock: flock unavailable');
+  const path = join(realpathSync(common.out.trim()), 'elanous-worktree-reclaim.lock');
+  const fd = openSync(path, constants.O_CREAT | constants.O_RDWR | constants.O_NOFOLLOW, 0o600);
+  try {
+    if (reclaimFlock(fd, 2 | 4) !== 0) {
+      const owner = readFileSync(path, 'utf8').trim() || 'unknown owner';
+      throw new Error(`worktree reclaim already running or lock unavailable: ${owner}`);
+    }
+    ftruncateSync(fd, 0);
+    writeSync(fd, `pid ${process.pid}\n`);
+    return () => closeSync(fd);
+  } catch (error) { closeSync(fd); throw error; }
+}
+
 /** Judge the oldest trees (≤ max_per_run removals) and, with apply, `git worktree remove` each one that may go. One ledger row per run. */
 export function reclaimWorktrees(i: ReclaimWorktreesInput): ReclaimRun {
+  const release = reclaimLock(i.repoGit);
+  try { return reclaimWorktreesLocked(i); } finally { release(); }
+}
+
+function reclaimWorktreesLocked(i: ReclaimWorktreesInput): ReclaimRun {
   const trees = listWorktrees(i.repoGit);
   const source = i.source;
   const home = source ? canonicalPath(source.home) : '';
@@ -272,7 +305,9 @@ export function reclaimWorktrees(i: ReclaimWorktreesInput): ReclaimRun {
       const now = judgeWorktree({ ...t, inUse: cur === null ? null : cwdInside(cur.map(canonicalPath), t.path), dirty: false, merged: true }, i.nowMs, policy);
       if (!now.reclaim) { kept[now.why] = (kept[now.why] ?? 0) + 1; continue; }
     }
+    const listed = !i.list || i.list.named(t.path);
     if (!i.apply) { removed.push(`(dry) ${t.path}`); continue; }
+    if (!listed) { kept['not listed before'] = (kept['not listed before'] ?? 0) + 1; continue; }
     if (i.source) {
       const bundle = salvageHead(t.path, t.head!, join(i.stateRoot, i.source.salvageDir), i.source.gitTimeoutMs);
       if (!bundle) { kept['bundle failed'] = (kept['bundle failed'] ?? 0) + 1; continue; }

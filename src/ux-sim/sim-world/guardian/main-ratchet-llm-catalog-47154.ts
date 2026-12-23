@@ -12,8 +12,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     if (ratchet.exitCode !== 0) return simWorldFailure(`Expected exit 0, got ${ratchet.exitCode}: ${ratchet.stderr}`);
 
     // Replay the judge's fake reviewers and isolated ledger, including missing and mismatched responders.
-    const review = judge.find(scene => scene.id === 'REVIEW-ROUTE-ENGINE-ARGS');
-    if (!review) return simWorldFailure('Missing REVIEW-ROUTE-ENGINE-ARGS');
+    const review = judge.find(scene => scene.id === 'REVIEW-ROUTE-ENGINE-ARGS-JUDGE');
+    if (!review) return simWorldFailure('Missing REVIEW-ROUTE-ENGINE-ARGS-JUDGE');
     return review.run(ctx);
   },
 }];

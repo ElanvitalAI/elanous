@@ -3,17 +3,17 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse } from 'yaml';
 import { captainCodeStart } from '../../../kit/elan-organ/captain-code.js';
-import { runUnionImplementation } from '../../../kit/elan-organ/union-impl.js';
-import { acceptUnion } from '../../../kit/elan-organ/union-accept.js';
+import { unionImplPolicy, type UnionImplPorts } from '../../../kit/elan-organ/union-impl.js';
+import { liveUnionImplementation } from '../../../kit/elan-organ/union-impl-live.js';
 import type { ElanBrain } from '../../../kit/elan-organ/brain.js';
 import { loadSimWorldPack } from '../pack-loader.js';
 import { DEFAULT_SIM_WORLD_PACK_ROOT } from '../world-registry.js';
 import { simWorldScenarios as placementScenes } from './capsule-spot-union.js';
 import type { SimWorldScenario } from '../types.js';
 
-const modes = ['PROOF', 'RECLAIM', 'VERIFY', 'QUEUE', 'CHEAP-RED', 'STALE-HEAD', 'BAD-RECEIPT', 'PR-ONLY'] as const;
+const modes = ['PROOF', 'RECLAIM', 'VERIFY', 'QUEUE', 'CHEAP-RED', 'STALE-HEAD', 'BAD-RECEIPT', 'PR-ONLY', 'LIVE-WIRING'] as const;
 export const simWorldScenarios: readonly SimWorldScenario[] = modes.map(mode => ({
-  id: `GOAL-CAPSULE-UNION-LIVE-ACCEPT-AND-PACK-${mode}`, title: `Spot union acceptance: ${mode}`,
+  id: mode === 'LIVE-WIRING' ? 'UNION-PR-ONLY-LIVE-WIRING' : `GOAL-CAPSULE-UNION-LIVE-ACCEPT-AND-PACK-${mode}`, title: `Spot union acceptance: ${mode}`,
   async run(ctx) {
     const owners = new Map<string, string>();
     loadSimWorldPack('supervisors', DEFAULT_SIM_WORLD_PACK_ROOT, (id, source) => owners.set(id, source));
@@ -58,7 +58,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = modes.map(mode => 
             tests: { head: sha, command: 'bun test change.test.ts', exitCode: 0, receipt: 'PASS' } } } };
       } },
     });
-    const result = await runUnionImplementation(join(ctx.universeRoot, mode), 'fixture-cell', 'Union change', {
+    const runnerPorts: Omit<UnionImplPorts, 'accept'> = {
       git, start, hosts: () => world.hosts, clock: { now: () => clock, wait: async ms => { clock += ms; await Bun.sleep(0); } },
       decompose: async () => ['research', 'make', 'make', 'verify', 'review'].map((role, i) => ({ id: `u${i}`, role, goal: `${role} ${i}` })),
       brain: (_role, _i, level = 0) => ({ family: world.bodies[level], model: `${world.brain}-${level}`, route: world.brain } as ElanBrain),
@@ -66,24 +66,32 @@ export const simWorldScenarios: readonly SimWorldScenario[] = modes.map(mode => 
         return 'refused' in handle ? handle : { body: handle.elan, host: handle.host, handle }; },
         release(_organ, lease) { leases.delete(lease); } },
       pr: async () => { prs++; return 42; }, autopsy: async () => 'retry',
-      accept: (pr, pin) => acceptUnion(pr, pin, {
-        owns: () => mode !== 'PR-ONLY',
-        now: () => checks, wait: async () => {},
-        view: async () => ({ number: pr, headRefOid: mode === 'STALE-HEAD' ? world.base : pin,
-          url: world.prUrl, state: lands ? 'MERGED' : 'OPEN', mergeCommit: lands ? { oid: head } : null }),
-        cheap: async () => { checks++; return { verdict: mode === 'CHEAP-RED' ? 'red' : checks === 1 ? 'unmeasured' : 'green', detail: 'synthetic cheap-check receipt' }; },
-        land: async () => { lands++; return { landed: [{ pr, head: pin, mergeSha: mode === 'BAD-RECEIPT' ? world.base : head }] }; },
-      }, 10),
-    }, `accept-${mode}`);
-    const success = ['PROOF', 'RECLAIM', 'VERIFY', 'PR-ONLY'].includes(mode);
+    };
+    for (const [landOption, share] of (mode === 'PR-ONLY' || mode === 'LIVE-WIRING') ? [[undefined, 0], [true, 0], [true, 42], [true, 43]] as const : [[true, 43]] as const) {
+    head = world.base; serial = prs = lands = checks = attempts = 0; faulted = fenced = false; clock = 0; lost = ''; deliveries.clear(); heads.clear(); heads.add(world.base); calls.length = 0; hosts.clear(); brains.length = 0; leases.clear();
+    const result = await liveUnionImplementation(ctx.universeRoot, `accept-${mode}`, 'Synthetic', '',
+      { units: ['research', 'make', 'make', 'verify', 'review'].map((role, i) => ({ id: `u${i}`, role, goal: `${role} ${i}` })), land: landOption },
+      () => ({ policy: { ...unionImplPolicy(), live_enabled: true }, hosts: ["sim-host"] }), {
+        share: () => share,
+        ports: {
+          now: () => checks, wait: async () => {},
+          view: async () => ({ number: 42, headRefOid: mode === 'STALE-HEAD' ? world.base : head,
+            url: world.prUrl, state: lands ? 'MERGED' : 'OPEN', mergeCommit: lands ? { oid: head } : null }),
+          cheap: async () => { checks++; return { verdict: mode === 'CHEAP-RED' ? 'red' : checks === 1 ? 'unmeasured' : 'green', detail: 'synthetic cheap-check receipt' }; },
+          land: async () => { lands++; return { landed: [{ pr: 42, head, mergeSha: mode === 'BAD-RECEIPT' ? world.base : head }] }; },
+        }, runnerPorts, branch: `accept-${mode}`,
+      });
+    assert.ok('verbs' in result, 'Live union must return an implementation receipt, not a dry-run or pre-dispatch queue');
+    const success = ['PROOF', 'RECLAIM', 'VERIFY', 'PR-ONLY', 'LIVE-WIRING'].includes(mode);
     assert.equal(result.ok, success, JSON.stringify(result)); assert.equal(leases.size, 0);
     assert.equal(prs, mode === 'QUEUE' ? 0 : 1);
-    assert.equal(lands, mode !== 'PR-ONLY' && (success || mode === 'BAD-RECEIPT') ? 1 : 0);
-    assert.equal(result.acceptance?.landed, success ? mode !== 'PR-ONLY' : undefined);
+    const shouldLand = (mode === 'PR-ONLY' || mode === 'LIVE-WIRING') ? share === 43 : (success || mode === 'BAD-RECEIPT');
+    assert.equal(lands, shouldLand ? 1 : 0);
+    assert.equal(result.acceptance?.landed, success ? shouldLand : undefined);
     if (success) {
       assert.equal(result.prUrl, world.prUrl); assert.equal(result.acceptance?.head, head);
       assert.equal(result.hosts, mode === 'RECLAIM' ? 2 : 3);
-      assert.equal(result.members.length, 5); assert.equal(checks, mode === 'PR-ONLY' ? 1 : 2);
+      assert.equal(result.members.length, 5); assert.equal(checks, shouldLand ? 2 : 1);
       for (const row of result.members) { assert.equal(row.gbHours, 1); assert.ok(row.brain); assert.ok(row.body); assert.ok(row.host); }
     }
     if (mode === 'QUEUE') { assert.equal(result.status, 'QUEUED'); assert.equal(result.next, 'queue'); assert.equal(attempts, 0); }
@@ -91,6 +99,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = modes.map(mode => 
     if (mode === 'RECLAIM') assert.ok(fenced);
     assert.equal(calls.filter(c => c[0] === 'merge').length, mode === 'QUEUE' ? 0 : 5);
     ctx.recorder.event('union.acceptance', { mode, prs, lands, status: result.status, members: result.members });
+    }
     return { ok: true };
   },
 }));

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SPOT-FILLED-WITH-SUBAGENTS": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "SPOT-FILLED-WITH-SUBAGENTS: an 8-core spot runs five subagents while work waits, a seat gets its next goal when its own goal ends, low memory and a full subscription send the goal elsewhere, a dead subagent costs only its own goal, two goals on one file never run together, and type checks go to the check server."
+    }
+  }
+}

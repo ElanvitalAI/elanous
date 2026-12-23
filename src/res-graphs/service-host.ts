@@ -20,6 +20,10 @@ import { parse as parseYaml } from 'yaml';
 import { writeServiceHost } from '../resource-ledger/host-registry.js';
 import { resourceLedgerPath } from '../resource-ledger/resource-ledger.js';
 import { receipt, withLeaseLock } from './burst.js';
+import { effectiveInstanceRoot } from '../instance/resolve.js';
+import { raise, readIncidents, tick } from '../kit/incident/index.js';
+import { liveIncidentIo, postIncidentMail } from '../kit/incident/live.js';
+import { openMsgStore } from '../msg/msg-store.js';
 
 const REPO = resolve(import.meta.dir, '../..');
 export const SERVICE_POLICY_PATH = join(REPO, 'graphs', 'policies', 'res-service-hosts.yaml');
@@ -94,6 +98,7 @@ export interface ServiceLease {
   billingFrom?: string;
   /** Older active rows are backfilled on their next reconcile. */
   hostRegistryActivated?: boolean;
+  guardianHandedOff?: boolean;
 }
 export const servicesPath = (root: string) => join(root, 'service-leases.json');
 const reconcileLockPath = (root: string) => join(root, 'service-reconcile.lock');
@@ -118,6 +123,12 @@ function mutate<T>(root: string, fn: (rows: ServiceLease[]) => T): T {
 }
 const LIVE: ServiceState[] = ['requested', 'provisioning', 'active', 'stopping', 'failed'];
 export const isServiceLive = (l: ServiceLease) => LIVE.includes(l.state);
+
+export function dueServices(root: string, policy: ServicePolicy): ServiceLease[] {
+  return loadServices(root).filter(l => isServiceLive(l)
+    && (l.state !== 'active' || !!l.stopRequestedAt)
+    && (l.state !== 'failed' || l.attempts < policy.caps.maxAttempts || !l.guardianHandedOff));
+}
 
 /** Resource names — all derived from the service name so stop deletes exactly what request made. */
 export function serviceNames(name: string, project: string) {
@@ -165,6 +176,7 @@ export function requestServiceRetry(root: string, idOrName: string, now: Date): 
     const l = rows.find((r) => r.state === 'failed' && (r.id === idOrName || r.name === idOrName));
     if (!l) return null;
     l.attempts = 0;
+    delete l.guardianHandedOff;
     receipt(root, { kind: 'service', event: 'retry', id: l.id, name: l.name, step: l.step ?? null }, now);
     return { ...l };
   });
@@ -177,6 +189,7 @@ export function requestServiceStop(root: string, idOrName: string, now: Date): S
     if (!l) return null;
     l.stopRequestedAt ??= now.toISOString();
     l.attempts = 0;
+    delete l.guardianHandedOff;
     receipt(root, { kind: 'service', event: 'stop-requested', id: l.id, name: l.name }, now);
     return { ...l };
   });
@@ -219,6 +232,8 @@ export interface ReconcileDeps {
   /** the tailnet join key (eln secret) — null = skip the tailnet step (sim · or no key configured) */
   tailnetKey?: () => string | null;
   log?: (line: string) => void;
+  /** Instance root for the incident ledger and guardian inbox; defaults to the current instance. */
+  stateRoot?: string;
 }
 export interface ReconcileRow { id: string; name: string; from: ServiceState; to: ServiceState; step?: string; error?: string }
 
@@ -246,21 +261,63 @@ export function reconcileServices(root: string, deps: ReconcileDeps): ReconcileR
   const now = deps.now ?? (() => new Date());
   const log = deps.log ?? (() => {});
   const ledgerPath = deps.ledgerPath ?? resourceLedgerPath(root);
+  function handoff(l: ServiceLease) {
+    try {
+      const stateRoot = deps.stateRoot ?? effectiveInstanceRoot();
+      const guardian = parseYaml(readFileSync(join(REPO, 'graphs', 'loop-agents', 'guardian', 'agent.yaml'), 'utf8')) as { identity?: { address?: string } };
+      const owner = guardian.identity?.address;
+      if (!owner) throw new Error('guardian identity address missing');
+      const io = liveIncidentIo(stateRoot, (key, to, body, meta) => {
+        const store = openMsgStore(join(stateRoot, 'msg', 'messages.db'));
+        try { return postIncidentMail(store, { from: owner, key, to, body, meta }).id; }
+        finally { store.close(); }
+      });
+      if (!io) throw new Error('incident policy unavailable');
+      const incident = raise(io, { key: `service-lease:${l.id}`, owner, by: owner, actionRequired: true,
+        detail: `Service ${l.name} failed ${l.attempts}/${deps.policy.caps.maxAttempts}: ${l.failReason}. Fix the cause, then retry or request stop.` }, now());
+      if (incident.outcome === 'refused') throw new Error(incident.error ?? 'incident refused');
+      // An opened incident can still have undelivered mail. A merged detection sends nothing.
+      const key = incident.incident?.key;
+      if (!key) throw new Error('incident missing');
+      if (incident.outcome === 'merged' && incident.incident?.meta.pendingNotices?.length) {
+        tick({ ...io, facts: undefined }, now(), { only: i => i.key === key });
+      }
+      const current = readIncidents(io).find(i => i.key === key);
+      if (!current || current.meta.pendingNotices?.length) throw new Error('incident delivery pending');
+      mutate(root, rows => {
+        const row = rows.find(r => r.id === l.id);
+        if (row?.state === 'failed' && row.attempts === l.attempts) row.guardianHandedOff = true;
+      });
+      receipt(root, { kind: 'service', event: 'guardian-handoff', id: l.id, outcome: incident.outcome, owner }, now());
+      log(`${l.id} guardian incident ${incident.outcome}`);
+    } catch (error) {
+      const reason = String((error as Error)?.message ?? error);
+      receipt(root, { kind: 'service', event: 'guardian-handoff-failed', id: l.id, reason }, now());
+      log(`${l.id} guardian incident failed: ${reason}`);
+    }
+  }
   return lockRun(root, deps.policy.caps.reconcileLockStaleMin, () => {
     const moved: ReconcileRow[] = [];
     for (const snap of loadServices(root)) {
       if (!isServiceLive(snap)) continue;
       if (!snap.stopRequestedAt && snap.state === 'active' && snap.hostRegistryActivated) continue;
-      if (snap.state === 'failed' && snap.attempts >= deps.policy.caps.maxAttempts) continue;
+      if (snap.state === 'failed' && snap.attempts >= deps.policy.caps.maxAttempts) {
+        if (!snap.guardianHandedOff) handoff(snap);
+        continue;
+      }
       const from = snap.state;
       const l: ServiceLease = JSON.parse(JSON.stringify(snap));
       const t: ServiceTarget = { lease: l, shape: shapeOf(l, deps.policy), names: serviceNames(l.name, l.project) };
       // a stop written by another process while this run walks up is never overwritten — and it ends the walk up
       const save = () => mutate(root, (rows) => {
         const i = rows.findIndex((r) => r.id === l.id); if (i < 0) return;
-        if (rows[i]!.stopRequestedAt && !l.stopRequestedAt) l.stopRequestedAt = rows[i]!.stopRequestedAt;
+        if (rows[i]!.stopRequestedAt && !l.stopRequestedAt) {
+          l.stopRequestedAt = rows[i]!.stopRequestedAt;
+          l.attempts = rows[i]!.attempts;
+        }
         rows[i] = { ...l, resources: { ...l.resources } };
       });
+      delete l.guardianHandedOff;
       let down = !!l.stopRequestedAt;
       l.state = down ? 'stopping' : 'provisioning'; save();
       try {
@@ -291,6 +348,9 @@ export function reconcileServices(root: string, deps: ReconcileDeps): ReconcileR
       } catch (e) {
         l.state = 'failed'; l.attempts += 1; l.failReason = `${l.step}: ${String((e as Error)?.message ?? e).slice(0, 300)}`; save();
         receipt(root, { kind: 'service', event: 'failed', id: l.id, name: l.name, step: l.step, attempt: l.attempts, reason: l.failReason }, now());
+        if (l.attempts >= deps.policy.caps.maxAttempts) {
+          handoff(l);
+        }
         moved.push({ id: l.id, name: l.name, from, to: 'failed', step: l.step, error: l.failReason });
       }
     }

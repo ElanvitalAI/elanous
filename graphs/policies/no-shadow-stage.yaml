@@ -10,7 +10,6 @@
 schema: 1
 exceptions:
   - { path: graphs/ops/guardian.yaml, expires: 2026-12-13, reason: "live 미구현 — GUARD-ONE-a manual executor (guardian-cli throws on live · live would run every cron job instead of crontab) · the guardian loop agent is live · 삭제 후보" }
-  - { path: graphs/ops/placement.yaml, expires: 2026-12-13, reason: "돈 — host placement judge (phase 1 shadow · extending it = cloudAction start/stop) · never ran" }
   - { path: graphs/release-rocket/release-rocket.yaml, expires: 2026-12-13, reason: "발행 — release.graph.mode/version decide execution (cutover_after held out of reach on purpose)" }
   - { path: graphs/triggers/land-graph.yaml, expires: 2026-12-13, reason: "설정 손잡이 — land.graph.mode is operator config (운영 live); the description documents the non-live mode" }
   - { path: graphs/triggers/release-traffic.yaml, expires: 2026-12-13, reason: "발행 — release traffic control (registry row already live; the declared cutover_after is moot)" }

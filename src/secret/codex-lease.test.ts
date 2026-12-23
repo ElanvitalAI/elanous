@@ -28,7 +28,6 @@ let root: string;
 let ownerStore: string;
 let stateRoot: string;
 let events: Array<{ event: string; data: Record<string, unknown> }>;
-let savedHome: string | undefined;
 
 function writeOwnerStore(entries: Record<string, unknown>): void {
   mkdirSync(join(ownerStore, '..'), { recursive: true });
@@ -49,6 +48,8 @@ function fakeDeps(clock: { t: number }, over: Partial<CodexLeaseDeps> = {}): Cod
     stateRoot: () => stateRoot,
     allowedRoots: () => [join(root, 'universes')],
     allowedHosts: () => ['msb1', 'minih'],
+    // Synthetic remote hosts are non-spot; never consult the real fleet ledger in these tests.
+    spotHost: () => false,
     refreshOwnerAccount: async () => { throw new Error('unexpected refresh'); },
     ssh: () => { throw new Error('unexpected ssh'); },
     newLeaseId: () => `lease-fake-${++n}`,
@@ -67,13 +68,10 @@ beforeEach(() => {
   stateRoot = join(root, 'owner-state');
   events = [];
   _setCodexLeaseObserverForTesting((event, data) => { events.push({ event, data }); });
-  savedHome = process.env.HOME;
-  process.env.HOME = join(root, 'home'); // the provider's default-root probe must never see a real home
 });
 
 afterEach(() => {
   _setCodexLeaseObserverForTesting(null);
-  if (savedHome === undefined) delete process.env.HOME; else process.env.HOME = savedHome;
   rmSync(root, { recursive: true, force: true });
 });
 
@@ -306,6 +304,16 @@ describe('consumer guard', () => {
 });
 
 describe('remote host seam (fake ssh)', () => {
+  test('spot hosts and an unreadable spot ledger are refused before ssh', async () => {
+    const clock = { t: 1_800_000_000_000 };
+    let sshCalls = 0;
+    const ssh: LeaseSshRunner = () => { sshCalls++; return { status: 0, stdout: '', stderr: '' }; };
+    for (const spotHost of [() => true, () => { throw new Error('unreadable'); }]) {
+      await expect(issueCodexLease({ to: 'msb1' }, fakeDeps(clock, { ssh, spotHost }))).rejects.toMatchObject({ reason: 'spot-host' });
+    }
+    expect(sshCalls).toBe(0);
+  });
+
   test('the lease travels on stdin only; argv carries no value; refresh never travels', async () => {
     const clock = { t: 1_800_000_000_000 };
     writeOwnerStore({ 'openai-codex': ownerEntry(clock.t + 8 * HOUR) });
@@ -346,7 +354,7 @@ describe('remote host seam (fake ssh)', () => {
     const deps = fakeDeps(clock, { ssh });
     const lease = await issueCodexLease({ to: 'msb1' }, deps);
     const remoteFile = join(fakeHome, '.elanous', 'remote-parent-credentials', 'cli-mirror', 'auth.json');
-    expect(statSync(remoteFile).mode & 0o777).toBe(0o600);
+    expect(statSync(remoteFile).mode & 0o777).toBe(0o400);
     expect(readFileSync(remoteFile, 'utf8')).not.toContain(REFRESH);
     expect((await issueCodexLease({ to: 'msb1', renew: true }, deps)).action).toBe('fresh');
     unlinkSync(remoteFile);
@@ -354,6 +362,7 @@ describe('remote host seam (fake ssh)', () => {
     expect(repaired.action).toBe('renewed');
     expect(JSON.parse(readFileSync(remoteFile, 'utf8')).providers['openai-codex'].lease.leaseId).toBe(repaired.leaseId);
     revokeCodexLease({ leaseId: repaired.leaseId }, deps);
+    expect(statSync(remoteFile).mode & 0o777).toBe(0o400);
     const after = JSON.parse(readFileSync(remoteFile, 'utf8')) as { providers: Record<string, any> };
     expect(after.providers['openai-codex'].lease.revokedAt).toBe(clock.t);
     expect(after.providers['openai-codex'].tokens.accessToken).toBe('');

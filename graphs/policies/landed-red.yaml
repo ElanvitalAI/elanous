@@ -1,0 +1,9 @@
+# SYSTEM-LANDING-TAKES-ITSELF-BACK (DIRECTOR 2026-12-23): what the system landed without a hand and what made main red is repaired or taken back
+# without a hand (src/land-graph/train/landed-red.ts). What a person landed is never touched.
+every_sec: 60           # one pass at most this often
+window_h: 12            # a landing answers for a new red this long
+candidates_max: 5       # landings asked per red test, the newest before it first
+repair_wait_min: 20     # a repair goal has this long to be green before the revert
+revert_max: 2           # more reverts than this among the last `revert_of` system landings: the system's share goes to 0
+revert_of: 20
+ledger_tail_mb: 24      # the end of the train ledger that holds the last landings

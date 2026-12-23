@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-PRE-PUSH-HOOK-MAIN-REF-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-PRE-PUSH-HOOK-MAIN-REF-PROOF.ts }

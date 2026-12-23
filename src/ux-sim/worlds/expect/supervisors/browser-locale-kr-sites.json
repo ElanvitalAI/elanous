@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-BROWSER-LOCALE-KR-SITES-PROOF": {
+      "expect": "green",
+      "reason": "Three coded friction rows link to manual cards without raw page data.",
+      "greenSince": "2026-12-21 BROWSER-LOCALE-KR-SITES"
+    },
+    "supervisors/BROWSER-LOCALE-KR-SITES-EMPTY": {
+      "expect": "green",
+      "reason": "Empty report persists a refusal and creates no card.",
+      "greenSince": "2026-12-21 BROWSER-LOCALE-KR-SITES"
+    },
+    "supervisors/BROWSER-LOCALE-KR-SITES-UNSAFE-URL": {
+      "expect": "green",
+      "reason": "Credential-bearing URL is omitted from the refusal and creates no card.",
+      "greenSince": "2026-12-21 BROWSER-LOCALE-KR-SITES"
+    }
+  }
+}

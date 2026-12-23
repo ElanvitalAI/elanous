@@ -1,5 +1,0 @@
-schema: 1
-world: desktop
-scenarios:
-  - id: CLASS-SEAT-ONE-PER-DEVICE
-    module: src/ux-sim/sim-world/desktop/CLASS-SEAT-ONE-PER-DEVICE.ts

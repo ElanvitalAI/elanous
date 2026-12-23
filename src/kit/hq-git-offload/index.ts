@@ -4,7 +4,7 @@
  *  ② git memo: a pure git read (whitelisted shape, every revision a SHA) answered from a small on-disk cache. */
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { debug } from '../../debug/log.js';
@@ -135,11 +135,70 @@ function splitRev(positional: string): { neg: string; sep: string; parts: string
   return parts.length >= 1 && parts.every(Boolean) ? { neg, sep, parts } : null;
 }
 
-const defaultResolve: Resolve = (cwd, revs) => {
+const gitResolve: Resolve = (cwd, revs) => {
   const r = spawnSync('git', ['-C', cwd, 'rev-parse', ...revs.map((x) => `${x}^{commit}`)], { encoding: 'utf8', timeout: 20_000 });
   if (r.status !== 0) return null;
   const out = String(r.stdout).split('\n').map((l) => l.trim()).filter(Boolean);
   return out.length === revs.length && out.every((s) => SHA40.test(s)) ? out : null;
+};
+
+// GIT-MEMO-FREE-PIN: pinning started one git for EVERY remembered read, hit or miss (12-23: ~125 a minute from the land train alone).
+// What a pin needs is on disk: the ref files say where a branch is, and a commit git has shown once stays until the file that holds it goes.
+/** `packs` only ever grows inside one epoch: a fetch adds a pack, a gc / prune / repack takes one away and starts a new epoch. */
+interface Shown { sig: string; packs: Set<string>; epoch: number; commits: Map<string, { epoch: number; loose: boolean }>; packed: { sig: string; text: string } }
+const shown = new Map<string, Shown>();
+const loosePath = (common: string, sha: string): string => join(common, 'objects', sha.slice(0, 2), sha.slice(2));
+
+function shownIn(common: string): Shown | null {
+  // Objects borrowed from another repository can go without a trace here.
+  if (existsSync(join(common, 'objects', 'info', 'alternates'))) return null;
+  const st = statSync(join(common, 'objects', 'pack'), { bigint: true });
+  const sig = `${st.ino}:${st.mtimeNs}`;
+  let s = shown.get(common);
+  if (!s) shown.set(common, s = { sig: '', packs: new Set(), epoch: 0, commits: new Map(), packed: { sig: '', text: '' } });
+  if (s.sig !== sig) {
+    const now = new Set(readdirSync(join(common, 'objects', 'pack')).filter((f) => f.endsWith('.pack')));
+    for (const f of s.packs) if (!now.has(f)) { s.epoch++; s.commits.clear(); break; }
+    s.sig = sig; s.packs = now;
+  }
+  return s;
+}
+
+/** A full sha, or a remote branch read from the ref files (`origin/x` only while no other ref answers to that name) · null = ask git. */
+function shaOnDisk(common: string, s: Shown, rev: string): string | null {
+  if (SHA40.test(rev)) return rev;
+  const m = /^(refs\/remotes\/|(?=origin\/))([\w][\w./-]*)$/u.exec(rev);
+  if (!m || existsSync(join(common, 'reftable'))) return null;
+  const file = join(common, 'packed-refs');
+  let sig = '-';
+  try { const st = statSync(file, { bigint: true }); sig = `${st.ino}:${st.size}:${st.mtimeNs}`; } catch { /* no packed refs */ }
+  if (s.packed.sig !== sig) s.packed = { sig, text: sig === '-' ? '' : readFileSync(file, 'utf8') };
+  const packed = (ref: string): string | null => {
+    const at = s.packed.text.indexOf(` ${ref}\n`);
+    return at < 40 ? null : s.packed.text.slice(at - 40, at);
+  };
+  if (!m[1] && [rev, `refs/${rev}`, `refs/tags/${rev}`, `refs/heads/${rev}`].some((r) => existsSync(join(common, r)) || packed(r) !== null)) return null;
+  const ref = m[1] ? rev : `refs/remotes/${rev}`;
+  let sha: string | null;
+  try { sha = readFileSync(join(common, ref), 'utf8').trim(); } catch { sha = packed(ref); }
+  return sha && SHA40.test(sha) ? sha : null;
+}
+
+const defaultResolve: Resolve = (cwd, revs) => {
+  let common: string | null = null; let s: Shown | null = null;
+  try { common = gitCommonDir(cwd); s = common ? shownIn(common) : null; } catch { s = null; }
+  if (!common || !s) return gitResolve(cwd, revs);
+  let shas: (string | null)[];
+  try { shas = revs.map((r) => shaOnDisk(common!, s!, r)); } catch { return gitResolve(cwd, revs); }
+  const there = (sha: string): boolean => {
+    const c = s!.commits.get(sha);
+    return !!c && c.epoch === s!.epoch && (!c.loose || existsSync(loosePath(common!, sha)));
+  };
+  if (shas.every((x) => x !== null && there(x))) return shas as string[];
+  // The files were read before git answers: a pack that goes in between is seen at the next call.
+  const out = gitResolve(cwd, revs);
+  for (const sha of out ?? []) s.commits.set(sha, { epoch: s.epoch, loose: existsSync(loosePath(common, sha)) });
+  return out;
 };
 
 /** Everything besides the SHAs that can change a history / diff answer, as one token · null = do not cache:
@@ -164,7 +223,7 @@ const defaultContext: ContextToken = (cwd) => {
   return createHash('sha1').update(JSON.stringify([boundary, files.map(statSig)])).digest('hex');
 };
 
-const PATH_LEVEL_DIFF = new Set(['--name-only', '--name-status', '--no-color', '--no-ext-diff']);
+const PATH_LEVEL_DIFF = new Set(['--name-only', '--name-status', '--no-color', '--no-ext-diff', '--no-renames', '-z']);
 const isBareRoot = (cwd: string): boolean => gitCommonDir(cwd) === cwd;
 
 /** Repository / object overrides in the environment: the wrapped runner may or may not strip them — never cache then. */
@@ -214,7 +273,11 @@ export function memoKey(cwd: string, args: readonly string[], policy: HqGitOfflo
 /** Drop shared-cache entries older than the pure-read TTL (the longest TTL of the cache · a SHA answer never changes). */
 function sweep(dir: string, ttlMs: number, now: number): void {
   try {
-    const d = join(dir, 'shared');
+    const d = join(dir, 'shared'), stamp = join(dir, 'shared.swept');
+    // Every process counted its own writes, so a tick that writes a lot looked at every file of the cache again and again (16 s of one decide pass).
+    // A file lives for ttlMs: one look in a twentieth of that is enough for all processes together.
+    try { if (Math.abs(now - statSync(stamp).mtimeMs) < ttlMs / 20) return; } catch { /* never swept */ }
+    writeFileSync(stamp, ''); utimesSync(stamp, now / 1000, now / 1000);
     for (const f of readdirSync(d)) { const p = join(d, f); try { if (now - statSync(p).mtimeMs > ttlMs) rmSync(p, { force: true }); } catch { /* raced */ } }
   } catch { /* nothing to sweep */ }
 }

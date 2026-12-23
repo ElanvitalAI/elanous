@@ -1,8 +1,0 @@
-{
-  "schema": 1,
-  "entries": {
-    "desktop/GOAL-RTCU-WIN-KOREAN-IME-INPUT-PROOF": { "expect": "green", "greenSince": "2026-12-22", "reason": "Synthetic carrier: ten Korean sentences verified exactly at the Windows backend seam; real carrier pending." },
-    "desktop/RTCU-WIN-IME-ASCII-RESTORE": { "expect": "green", "greenSince": "2026-12-22", "reason": "Active Hangul IME closes before Unicode ASCII input and restores afterwards." },
-    "desktop/RTCU-WIN-IME-REJECT-FALLBACK": { "expect": "green", "greenSince": "2026-12-22", "reason": "Rejected Unicode yields a human fallback row without replay or paste." }
-  }
-}

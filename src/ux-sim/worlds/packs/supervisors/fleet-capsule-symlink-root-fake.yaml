@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: FLEET-CAPSULE-SYMLINK-ROOT-FAKE
+    module: src/ux-sim/sim-world/supervisors/FLEET-CAPSULE-SYMLINK-ROOT-FAKE.ts

@@ -5,6 +5,7 @@ import { healMeasurements } from '../../../kit/host-readiness/capability.js';
 import { fleetResourceRoom, gatePlacement } from '../../../kit/gate-desk/placement.js';
 import { loadFleetConductorPolicy, hostBatchRoom, nodePlace, type ConductorDeps, type ConductorPorts } from '../../../kit/fleet-conductor/graph-nodes.js';
 import { missionPad } from '../../../kit/fleet-conductor/mission-pad.js';
+import { proofRequestPath } from '../../../kit/fleet-conductor/spot-proof.js';
 import type { HostFact } from '../../../kit/resource-facts/types.js';
 import type { SimWorldScenario } from '../types.js';
 
@@ -16,7 +17,8 @@ export function resourceScene(root: string, edge: 'ready' | 'withdraw' | 'stale'
       'gh', 'gh_auth', 'mission_launch', 'impl_role', 'worker_identity', 'root_disk',
       'root_scratch', 'repo_fresh', 'relay_status', 'pty_spawn'] };
   const fact: HostFact = { host: crypto.randomUUID(), roles: ['hand'], paid: true, paidApproved: true, preemptible: true,
-    hq: false, health: 'healthy', priority: 0, ncpu: 16, load1: 0, loadAt: at, memAvailGb: 30,
+    // 1ed4417f02 reserves RAM for type checks; leave enough to distinguish all three body costs.
+    hq: false, health: 'healthy', priority: 0, ncpu: 16, load1: 0, loadAt: at, memAvailGb: 54,
     diskFreeMb: 65536, note: null, source: 'ledger', readiness, capability: healMeasurements(readiness, null) };
   let current = fact;
   const room = (body: 'child-harness' | 'codex-mission' | 'ta-pod') => fleetResourceRoom(current.host, 0, body, now, root,
@@ -54,8 +56,45 @@ export function resourceScene(root: string, edge: 'ready' | 'withdraw' | 'stale'
   assert.equal(launches, edge === 'ready' ? 1 : 0, 'the next fleet tick obeys guardian evidence');
   if (edge === 'withdraw') assert.equal(missionPad(current, true, 'http://synthetic-relay', now).door, 'none');
 }
-export const simWorldScenarios: readonly SimWorldScenario[] = (['ready', 'withdraw', 'stale'] as const).map(edge => ({
+/** 12-23 17:51: the request stood, and the room question refused the spot for the role it was about to prove. */
+function firstProof(root: string, door: boolean) {
+  const now = Date.now(), at = new Date(now).toISOString(), asked = 'spot-asked', peer = 'spot-peer', dir = join(root, 'proof');
+  const readiness = { verdict: 'ready' as const, at, failed: [], repoLagH: 0,
+    passed: ['base', 'work_tree', 'eln_version', 'git_identity', 'codex', 'codex_mirror', 'gh', 'gh_auth', 'mission_launch', 'impl_role',
+      'worker_identity', 'root_disk', 'root_scratch', 'repo_fresh', 'relay_status', 'pty_spawn'] };
+  const fact = (host: string): HostFact => ({ host, roles: ['gate', 'test'], paid: true, paidApproved: true, preemptible: true, hq: false, health: 'healthy',
+    priority: 0, ncpu: 16, load1: 0, loadAt: at, memAvailGb: 60, diskFreeMb: 65536, note: null, source: 'ledger', readiness, capability: healMeasurements(readiness, null) });
+  const facts = [asked, peer].map(fact), inputs = { facts, evidence: facts, slots: null };
+  mkdirSync(dir, { recursive: true });
+  const goal = { id: 'SYNTHETIC-CELL', version: 'v', kind: 'implement', world: 'ops', priority: 'P0', title: 'Synthetic',
+    done: 'Synthetic proof', route: 'goal', why: '', status: 'verified', attempts: 0, at, triedHosts: [], goal: 'Synthetic work' };
+  // 12-23 19:24: the goal given to the first proof had stopped before and asked to be split in four, so the image got no proof.
+  const claims = (n: number) => ({ contract: { contract: 'goal-contract@1', goal: 'Synthetic', core: Array.from({ length: n }, (_, i) => ({ id: `C${i + 1}`, claim: 'Synthetic' })) } });
+  const goals = [{ ...goal, id: 'STOPPED-BEFORE', ...claims(1), failureHistory: ['incomplete blocked'], cls: 'needs-decompose' }, { ...goal, id: 'MUCH-TO-PROVE', ...claims(6) }, { ...goal, ...claims(1) }];
+  writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals: Object.fromEntries(goals.map(g => [g.id, g])), batches: {}, pregates: {} }));
+  const launched: string[] = [], given: string[] = [];
+  const ports: Partial<ConductorPorts> = {
+    hosts: (_purpose, request) => request ? gatePlacement(now, { event() {} }, root, inputs)({ ...request, purpose: 'ta-launch', kind: 'fleet-batch', action: request.body === 'codex-mission' ? 'mission' : 'fleet-goal', body: request.body ?? 'child-harness' }) : [],
+    resourceRoom: (host, inflight, body, bodies, checksTypes, proof) => fleetResourceRoom(host, inflight, body, now, root, inputs, { event() {} }, bodies, checksTypes, proof),
+    preemptible: () => true, proofAllowed: () => true, accountPin: () => ({ account: null, why: 'synthetic' }),
+    launch: (host, _batch, rows) => { launched.push(host); given.push(...rows.map(r => r.id)); return { ok: true, detail: 'synthetic launch' }; },
+    // As HQ has it: a mission may be started somewhere, so a host is asked for a mission's room unless the pass says otherwise (12-23 19:06).
+    ...(door ? { launchMission: () => { throw new Error('a proof runs in a child harness'); }, missionAvailable: () => ({ door: 'native' as const, why: 'synthetic' }) } : {}),
+  };
+  const deps = (runId: string): ConductorDeps => ({ dir, ports: ports as ConductorPorts, policy: loadFleetConductorPolicy(), now: new Date(now), runId });
+  nodePlace(deps('before'));
+  assert.deepEqual(launched, [], 'a spot nobody asked to prove its image takes no work');
+  writeFileSync(proofRequestPath(dir), JSON.stringify({ host: asked, launchedAt: at, at, expires: new Date(now + 60_000).toISOString() }));
+  nodePlace(deps('asked'));
+  assert.deepEqual(launched, [asked], 'the asked spot runs the first capsule of its image');
+  assert.deepEqual(given, [goal.id], 'the proof takes the untried goal with the least to prove');
+}
+export const simWorldScenarios: readonly SimWorldScenario[] = [...(['ready', 'withdraw', 'stale'] as const).map((edge): SimWorldScenario => ({
   id: edge === 'ready' ? 'GOAL-FLEET-COMMON-RESOURCE-CHECK-PROOF' : `FLEET-COMMON-RESOURCE-${edge.toUpperCase()}`,
   title: `Guardian common fleet placement: ${edge}`,
   async run(ctx) { resourceScene(ctx.universeRoot, edge); return { ok: true }; },
-}));
+})), {
+  id: 'FLEET-COMMON-RESOURCE-FIRST-PROOF',
+  title: 'The real room question lets a spot without the hand role run its image\'s first capsule, and only that spot',
+  async run(ctx) { for (const door of [false, true]) firstProof(join(ctx.universeRoot, String(door)), door); return { ok: true }; },
+}];

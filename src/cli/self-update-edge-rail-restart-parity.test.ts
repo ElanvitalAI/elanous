@@ -2,7 +2,7 @@
 // judgement (railRestartBlocked): `allowLiveRestart: false` refuses BEFORE the install (no half-applied rail: `current` switched and then
 // the restart refused) · `allowLiveRestart: true` is not refused up front when the restart itself would run.
 import { expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { railRestartBlocked, restartEdgeRail, runEdgeRailUpdate, type SelfUpdateDeps } from './self-update.js';
@@ -68,4 +68,27 @@ test('allowLiveRestart false: refused before the install (never a half-applied r
 test('allowLiveRestart true in a test env: not refused up front — it reaches the installer like the restart would', async () => {
   expect(await run(true)).toEqual({ reason: 'sim installer stop', installs: 1 });
   expect(await run(undefined)).toEqual({ reason: 'live restart blocked', installs: 0 });   // the test env still blocks by default
+});
+
+test('the automatic rail compiles the version it installed, once, and only when that version is up (ELN-COMPILED-AUTO-RAIL)', async () => {
+  for (const up of [true, false]) {
+    const f = fixture(), compiled: string[] = [];
+    try {
+      const next = '0.4.18-bbbbbbbbbbbb';
+      const r = await runEdgeRailUpdate({ auto: true, seat: 'OP', quietWindow: true, from: f.checkout, json: true } as never, {
+        installRoot: f.root, stateDir: f.state, git: f.git, out: { log: () => {}, error: () => {} }, edgeRailConfig: () => ({}),
+        compileCli: (root: string) => { compiled.push(root); }, restartEdgeRail: async () => true, triggerRegisterRunner: () => ({ status: 0, stdout: '', stderr: '' }),
+        verifyRestart: async () => ({ ok: up, daemonSha: up ? MAIN : null }),
+        installEdgeRail: async () => {
+          mkdirSync(join(f.root, 'versions', next, 'node_modules', 'elanous', 'bin'), { recursive: true });
+          writeFileSync(join(f.root, 'versions', next, 'node_modules', 'elanous', 'bin', 'elanous.mjs'), '');
+          unlinkSync(join(f.root, 'current')); symlinkSync(`versions/${next}`, join(f.root, 'current'));
+          writeFileSync(join(f.root, 'install.json'), JSON.stringify({ version: '0.4.18', versionDir: `versions/${next}`, commit: MAIN, source: f.checkout }));
+          return { exitCode: 0, installedVersion: next, decision: null, restarted: false, reason: 'installed' };
+        },
+      } as unknown as SelfUpdateDeps);
+      expect(r.exitCode).toBe(up ? 0 : 1);
+      expect(compiled).toEqual(up ? [f.root] : []);
+    } finally { rmSync(f.dir, { recursive: true, force: true }); }
+  }
 });

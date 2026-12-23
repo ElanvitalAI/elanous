@@ -16,7 +16,7 @@ import { dirname, join } from 'node:path';
 import { debug } from '../debug/log.js';
 import { refuseProductionLedgerWriteInTest } from '../harness/ledger-write-guard.js';
 import { parseResourceLedgerEvents, resourceLedgerPath, type ResourceLedgerEvent } from './resource-ledger.js';
-import { emptyWorldFold, foldWorldInto, worldFoldFromJson, worldFoldToJson, type WorldFold } from './world-registry.js';
+import { emptyWorldFold, finishWorld, foldWorldInto, worldFoldFromJson, worldFoldToJson, type WorldFold, type WorldView } from './world-registry.js';
 
 export interface RoomLedgerView {
   /** The world fold up to `size` — judge it with finishWorld(fold, now); never mutate it. */
@@ -131,4 +131,10 @@ export function readRoomLedgerView(path = resourceLedgerPath()): RoomLedgerView 
     if (source === 'full') { try { debug.log('resource-ledger', 'room-view-full-fold', { why, bytes: whole }); } catch { /* observe only */ } }
     return { worldFold: h.fold, slotEvents: h.slotEvents };
   } finally { closeSync(fd); }
+}
+
+/** WORLD-READERS-USE-VIEW — the world judged at `now`, for a program that needs no other ledger row. It gives the answer of
+ *  `foldWorld(readResourceLedger(path), now)` without parsing and holding the whole ledger. */
+export function readWorldView(path: string | undefined, now: Date): WorldView {
+  return finishWorld(readRoomLedgerView(path).worldFold, now);
 }

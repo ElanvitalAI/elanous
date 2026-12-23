@@ -25,7 +25,7 @@ export interface HandsCleaned { readonly report: Awaited<ReturnType<NonNullable<
 export type HandsReply =
   | { t: 'done'; id: number; value?: unknown; error?: string }
   | { t: 'emit'; run: number; event: WorkerOwnEvent } | { t: 'pid'; run: number; pid: number } | { t: 'abort'; run: number }
-  | { t: 'body'; run: number; body: Pick<CapsuleBodyInput, 'goal' | 'workdir' | 'cwd' | 'continues' | 'repair'>; asks: boolean };
+  | { t: 'body'; run: number; body: Pick<CapsuleBodyInput, 'goal' | 'goalId' | 'workdir' | 'cwd' | 'continues' | 'most' | 'repair'>; asks: boolean };
 
 const reason = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 interface Run { readonly emit: (event: WorkerOwnEvent) => void; readonly onPid?: (pid: number) => void; readonly inContext: <T>(call: () => T) => T; readonly abort: AbortController; readonly at: number }

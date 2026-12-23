@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: FLEET-LAUNCH-OUTSIDE-THE-TURN
+    module: src/ux-sim/sim-world/fleet/FLEET-LAUNCH-OUTSIDE-THE-TURN.ts

@@ -206,7 +206,7 @@ async function bothBlockedScene(ctx: SimWorldScenarioContext): Promise<SimWorldS
   ctx.recorder.event('sup:review-both-blocked', obs);
   const want = {
     remaining: { picks: ['agy-claude'], settled: ['clear'], glm: 0 },
-    none: { spawned: 0, mails: ['OP:request:true:true'], kpi: [1, 1], acted: [[`waiver-card:${pr}@${headOf(pr).slice(0, 12)}`], []] },
+    none: { spawned: 0, mails: [], kpi: [1, 1], acted: [[], []] },
     reviewTab: 0,
   };
   if (JSON.stringify(obs) !== JSON.stringify(want)) return fail('both-blocked', obs);

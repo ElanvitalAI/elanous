@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/OFFICE-ROLLOUT-RETRY-FROM-STAGE": {
+      "expect": "green",
+      "reason": "Retrying two failed PCs resumes both from their failed stages with zero successful stage reruns, emits one retry-budget-exhausted needs-human card from policy, handles mid-install reboot and already-redeemed idempotency, and refuses concurrent retry while live.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

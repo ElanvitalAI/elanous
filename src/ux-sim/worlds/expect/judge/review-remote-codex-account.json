@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/REVIEW-REMOTE-CODEX-ACCOUNT": {
+      "expect": "green",
+      "reason": "The real mirror probe and account picker reject default and select a mirrored account on msb1.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

@@ -1,13 +1,13 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { classifyFinding, loadReviewTriagePolicy, parseReviewTriagePolicy, parseShortstat, recheckTargets, REVIEW_TRIAGE_POLICY_FILE, triageFindings, triageRationale, triageRepairReasons } from './review-finding-triage.js';
-import { classifyFindings, loadReviewWaiverPolicy, runTriageRecheck } from './review-waiver.js';
+import { classifyFinding, loadReviewTriagePolicy, parseReviewTriagePolicy, parseShortstat, REVIEW_TRIAGE_POLICY_FILE, triageFindings, triageRationale, triageRepairReasons } from './review-finding-triage.js';
+import { classifyFindings, loadReviewWaiverPolicy } from './review-waiver.js';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadInterRoundPolicy, sameFinding } from '../kit/review-loop/inter-round.js';
 import { SAMPLES_1212, SECURITY_ONLY } from '../ux-sim/sim-world/supervisors/review-fail-auto-classify.js';
-import { EDGE_ONLY, fakeBrain, FULL_REREVIEW_45735, PRIOR_45735, RECHECK_EDGE_42908, SAMPLES_1214, UNMATCHED_46166 } from '../ux-sim/sim-world/supervisors/review-triage-default-not-edge.js';
+import { EDGE_ONLY, FULL_REREVIEW_45735, PRIOR_45735, SAMPLES_1214, UNMATCHED_46166 } from '../ux-sim/sim-world/supervisors/review-triage-default-not-edge.js';
 import { CLAIM_47446, MUST_47446 } from '../ux-sim/sim-world/supervisors/GOAL-REVIEW-TRIAGE-CORE-LABEL-NOT-LOWERED-PROOF.js';
 
 const policy = loadReviewTriagePolicy();
@@ -161,66 +161,10 @@ describe('REVIEW-TRIAGE-DEFAULT-NOT-EDGE — the triage never delegates a findin
   });
 });
 
-describe('REVIEW-TRIAGE-DEFAULT-NOT-EDGE ① — an unmatched finding is judged once more (independent brain · fail-closed)', () => {
-  const RULE = loadReviewWaiverPolicy().security4Rule!;
-  const o = () => ({ root: mkdtempSync(join(tmpdir(), 'triage-recheck-')), now: new Date('2026-12-14T06:00:00Z') });
-
-  test('REVIEW-WAIVER-NO-CORE-DEMOTION: the second judgment is off · even switched on, a second model\'s edge never lowers a reviewer core must', () => {
-    // shipped: off (OP 12-15) — nothing is re-judged
-    expect(policy.recheck.enabled).toBe(false);
-    const u = triageFindings({ findings: RECHECK_EDGE_42908.findings }, policy);
-    expect(recheckTargets(u.findings, policy)).toEqual([]);
-    expect(triageFindings({ findings: RECHECK_EDGE_42908.findings, recheck: ['edge'] }, policy)).toMatchObject({ verdict: 'repair' });
-    // switched on: the unmatched must is re-judged, but «edge» keeps it blocking (named on the rule) · «core» → core · none → blocks
-    const on = { ...policy, recheck: { ...policy.recheck, enabled: true } };
-    expect(recheckTargets(triageFindings({ findings: RECHECK_EDGE_42908.findings }, on).findings, on)).toEqual([0]);
-    expect(triageFindings({ findings: RECHECK_EDGE_42908.findings, recheck: ['edge'] }, on)).toMatchObject({ verdict: 'repair' });
-    expect(triageFindings({ findings: RECHECK_EDGE_42908.findings, recheck: ['edge'] }, on).findings[0]).toMatchObject({ cls: 'unclassified', rule: 'default+recheck-edge-not-lowered' });
-    expect(triageFindings({ findings: RECHECK_EDGE_42908.findings, recheck: ['core'] }, on).findings[0]).toMatchObject({ cls: 'core', rule: 'recheck-core' });
-    expect(triageFindings({ findings: RECHECK_EDGE_42908.findings, recheck: [null] }, on).verdict).toBe('repair');
-    // another blocking finding (a core family · a carried must) → no second judgment at all, and a verdict handed in is ignored.
-    const mixed = [...RECHECK_EDGE_42908.findings, SAMPLES_1214[1]!.findings[0]!];
-    expect(recheckTargets(triageFindings({ findings: mixed }, on).findings, on)).toEqual([]);
-    expect(triageFindings({ findings: mixed, recheck: ['edge', 'edge'] }, on).verdict).toBe('repair');
-    const carried = [`앞 지적(직전 head must #1): ${UNMATCHED_46166.findings[0]}`];
-    expect(triageFindings({ findings: carried, recheck: ['edge'] }, on).verdict).toBe('repair');
-    // the loader keeps the second judgment honest.
-    const text = readFileSync(REVIEW_TRIAGE_POLICY_FILE, 'utf8');
-    expect(() => parseReviewTriagePolicy(text.replace('  edge_class: edge\n  core_class: core', '  edge_class: core\n  core_class: core'))).toThrow(/recheck.edge_class/);
-    expect(() => parseReviewTriagePolicy(text.replace('  classes: [unclassified]', '  classes: [edge]'))).toThrow(/recheck.classes/);
-    // #46224 terra r1 #3: no blocking class is left to a seat rationale (an unclassified finding the recheck could not clear blocks).
-    expect(policy.personMayAnswer).toEqual([]);
-    expect(() => parseReviewTriagePolicy(text.replace('person_may_answer: []', 'person_may_answer: [core]'))).toThrow(/person_may_answer/);
-  });
-
-  test('the recheck answer counts only from another, allowed family with one verdict ⊕ reason per finding — else every verdict null', async () => {
-    const i = { pr: 42908, title: 't', files: ['src/x.ts'], reviewer: 'terra', findings: ['a', 'b', 'c'], targets: [0, 2], routes: policy.recheck.brainByReviewerFamily };
-    // 대표 12-13: the shipped routes are agy / codex — never the Claude subscription route.
-    expect(Object.values(policy.recheck.brainByReviewerFamily)).not.toContain('claude-acp');
-    expect(() => parseReviewTriagePolicy(readFileSync(REVIEW_TRIAGE_POLICY_FILE, 'utf8').replace('codex: gemini-neon-acp', 'codex: claude-acp'))).toThrow(/claude-acp/);
-    expect((await runTriageRecheck(i, null, fakeBrain('edge', 2), o())).refused).toContain('no independent brain policy');
-    expect((await runTriageRecheck(i, RULE, null, o())).refused).toContain('independent LLM unavailable');
-    expect((await runTriageRecheck({ ...i, reviewer: 'mystery-model' }, RULE, fakeBrain('edge', 2), o())).refused).toContain('reviewer family unknown');
-    expect((await runTriageRecheck(i, RULE, fakeBrain('edge', 2, 'openai-codex/terra'), o())).refused).toContain("reviewer's own family");
-    expect((await runTriageRecheck(i, RULE, fakeBrain('edge', 2, 'openrouter/z-ai/glm'), o())).refused).toContain('forbidden family');
-    expect((await runTriageRecheck(i, RULE, fakeBrain('edge', 1), o())).refused).toContain('1 verdicts for 2 findings');
-    const noReason = () => async () => ({ model: 'claude/opus', text: JSON.stringify({ verdicts: 'edge,core', reasons: 'only one', outcome: 'ok' }) });
-    expect((await runTriageRecheck(i, RULE, noReason, o())).refused).toContain('no reason');
-    const mixed = () => async () => ({ model: 'claude/opus', text: JSON.stringify({ verdicts: 'edge,core', reasons: 'gap || defect', outcome: 'ok' }) });
-    const ok = await runTriageRecheck(i, RULE, mixed, o());
-    expect(ok).toMatchObject({ refused: null, route: 'gemini-neon-acp', model: 'claude/opus', verdicts: ['edge', null, 'core'] });
-    expect(ok.reasons).toEqual(['gap', '', 'defect']);
-    // #46224 terra r1 #2: one malformed verdict refuses the whole batch.
-    const odd = () => async () => ({ model: 'claude/opus', text: JSON.stringify({ verdicts: 'edge,maybe', reasons: 'gap || hm', outcome: 'ok' }) });
-    const r = await runTriageRecheck(i, RULE, odd, o());
-    expect(r.verdicts).toEqual([null, null, null]);
-    expect(r.refused).toContain('«maybe»');
-    // #46224 terra r2 #2: an empty item is malformed too («edge,,edge» for two findings is never two edges).
-    const gap = () => async () => ({ model: 'claude/opus', text: JSON.stringify({ verdicts: 'edge,,edge', reasons: 'a || b || c', outcome: 'ok' }) });
-    expect((await runTriageRecheck({ ...i, findings: ['a', 'b'], targets: [0, 1] }, RULE, gap, o())).verdicts).toEqual([null, null]);
-    const trailing = () => async () => ({ model: 'claude/opus', text: JSON.stringify({ verdicts: 'edge,core,', reasons: 'a || b', outcome: 'ok' }) });
-    expect((await runTriageRecheck(i, RULE, trailing, o())).refused).not.toBeNull();
-  }, 60000);
+test('blocking triage classes cannot be answered by a seat rationale', () => {
+  const text = readFileSync(REVIEW_TRIAGE_POLICY_FILE, 'utf8');
+  expect(policy.personMayAnswer).toEqual([]);
+  expect(() => parseReviewTriagePolicy(text.replace('person_may_answer: []', 'person_may_answer: [core]'))).toThrow(/person_may_answer/);
 });
 
 describe('REVIEW-WAIVER-TICK-RESERVE (#45944 · absorbed) — the PR own evidence failing is not a core defect (12-13 10:4x sample)', () => {

@@ -11,7 +11,7 @@ import { clampOpsNumber, withOpsValuesText } from '../ops-values/reader.js';
 
 /** Role checks measured beside the base probe (never part of the base verdict — a lane asks for them by name). */
 export const ROLE_CHECKS = ['mission_launch', 'codex_mirror', 'work_tree', 'git_identity', 'eln_version', 'gate_runtime', 'gh', 'codex',
-  'userns', 'build_smoke', 'tsc_slot', 'gh_auth', 'hq_harvest', 'brain_login', 'root_disk', 'root_scratch', 'data_disk', 'gate_mirror', 'pty_spawn', 'gate_role', 'impl_role', 'unheld', 'pod_capacity', 'relay_status', 'desktop', 'tailnet_name', 'worker_identity'] as const;
+  'userns', 'bwrap', 'build_smoke', 'tsc_slot', 'gh_auth', 'hq_harvest', 'brain_login', 'root_disk', 'root_scratch', 'data_disk', 'gate_mirror', 'pty_spawn', 'gate_role', 'impl_role', 'unheld', 'pod_capacity', 'relay_status', 'desktop', 'tailnet_name', 'worker_identity'] as const;
 export type RoleCheckId = typeof ROLE_CHECKS[number];
 
 /** `0.4.22-dev.0 261221_0718 <sha>` → [0, 4, 22] · null = no version. Pure. */
@@ -25,7 +25,9 @@ export interface RoleJudgeCtx { readonly hqVersion: string | null; readonly maxP
 export interface RoleCheck { readonly id: RoleCheckId; readonly ok: boolean; readonly value: string }
 
 function probeWorkTree(p: Record<string, string>): RoleCheck {
-  return { id: 'work_tree', ok: p.work_tree === 'true', value: p.work_tree === 'true' ? 'work tree' : `not a work tree (${p.work_tree || 'no checkout'})` };
+  if (p.work_tree !== 'true') return { id: 'work_tree', ok: false, value: `not a work tree (${p.work_tree || 'no checkout'})` };
+  if (!p.origin_url || p.origin_url.toLowerCase() === 'unknown') return { id: 'work_tree', ok: false, value: 'missing or unmeasured origin remote' };
+  return { id: 'work_tree', ok: true, value: `work tree (${p.origin_url})` };
 }
 function probeGitIdentity(p: Record<string, string>): RoleCheck {
   // One tree's own setting in the shared config: every worktree of the repository stops working.
@@ -56,6 +58,7 @@ export const PROBES: Readonly<Record<string, ((p: Record<string, string>, c: Rol
   probeMissionLaunch: measured('mission_launch'),
   probeCodexMirror: p => ({ id: 'codex_mirror', ok: p.brain_mirror === 'ready', value: p.brain_mirror === 'ready' ? 'ready' : 'unavailable' }),
   probeUserns: measured('userns'),
+  probeBwrap: measured('bwrap'),
   probeBuildSmoke: measured('build_smoke'),
   probeTscSlot: measured('tsc_slot'),
   probeGhAuth: measured('gh_auth'),
@@ -97,6 +100,8 @@ export type HostKind = typeof HOST_KINDS[number];
 export type PlacementProfile = {
   bundle?: string; owner_cell?: string;
   body_gib?: Record<string, number>;
+  /** Memory (GiB) of one type check inside a body, where bodies hold memory seats. */
+  check_gib?: number;
   /** Free disk (GiB) each new body needs above the disk floor. */
   body_disk_gib?: Record<string, number>;
   /** CPU one running body needs. */
@@ -113,6 +118,7 @@ export interface BodyRules { readonly signedInPassesUntilMs: number; readonly gr
 export interface ReadinessContract {
   readonly bodies?: BodyRules;
   readonly spotSubstitutions?: ReadonlyMap<string, string[]>;
+  readonly localSubstitutions?: ReadonlyMap<string, string[]>;
   /** What one body may use instead of a check on any host, and the disk each one keeps free for it. */
   readonly bodySubstitutions?: ReadonlyMap<string, ReadonlyMap<string, string[]>>;
   readonly bundles?: Map<string, CapabilityBundle>;
@@ -124,7 +130,7 @@ export interface ReadinessContract {
   readonly hostChecks?: ReadonlyMap<string, string[]>;
   readonly podMinGb?: number;
   readonly roles: Record<string, string[]>;
-  readonly placement?: { fixed_fallback: { pad: 'hand'; gate: 'gate' }; fixed_pads_max?: number; max_lead: number; actions: Record<string, PlacementProfile> };
+  readonly placement?: { fixed_fallback: { pad: 'hand'; gate: 'gate' }; fixed_pads_max?: number; fixed_gates_max?: number; max_lead: number; actions: Record<string, PlacementProfile> };
   readonly checks: ReadonlyMap<string, string>;      // check id → probe function name
   readonly lanes: ReadonlyMap<string, ReadonlySet<string>>;   // lane → required check ids (union over enforced kinds)
   readonly maxPatchLag: number;
@@ -159,6 +165,7 @@ export function parseReadinessContract(text: string): { contract: ReadinessContr
     return out;
   };
   const spotSubstitutions = substitutions(j.spot_substitutions, 'spot');
+  const localSubstitutions = substitutions(j.local_substitutions, 'local');
   const bodySubstitutions = new Map(Object.entries(isObj(j.body_substitutions) ? j.body_substitutions : {}).map(([body, raw]) => [body, substitutions(raw, body)]));
   const bundles = new Map<string, CapabilityBundle>();
   const capabilityAge = new Map<string, number>();
@@ -236,8 +243,8 @@ export function parseReadinessContract(text: string): { contract: ReadinessContr
       errors.push('placement: positive max_lead and actions required');
     else if (!isObj(placement.fixed_fallback) || placement.fixed_fallback.pad !== 'hand' || placement.fixed_fallback.gate !== 'gate')
       errors.push('placement.fixed_fallback: hand pad and gate required');
-    else if (placement.fixed_pads_max !== undefined && (!Number.isSafeInteger(placement.fixed_pads_max) || Number(placement.fixed_pads_max) < 1))
-      errors.push('placement.fixed_pads_max: positive integer required');
+    else for (const key of ['fixed_pads_max', 'fixed_gates_max'] as const)
+      if (placement[key] !== undefined && (!Number.isSafeInteger(placement[key]) || Number(placement[key]) < 1)) errors.push(`placement.${key}: positive integer required`);
     else for (const [name, a] of Object.entries(placement.actions)) {
       if (isObj(a) && (a.bundle !== undefined || a.owner_cell !== undefined)
         && (typeof a.bundle !== 'string' || !bundles.get(a.bundle)?.enforced
@@ -248,6 +255,7 @@ export function parseReadinessContract(text: string): { contract: ReadinessContr
       if (name === 'fleet-goal' && isObj(a) && a.spot_gib_per_batch !== undefined && (!Number.isSafeInteger(a.spot_gib_per_batch) || Number(a.spot_gib_per_batch) < 1))
         errors.push('placement.actions.fleet-goal: spot_gib_per_batch must be a positive integer');
       if (isObj(a) && a.body_cores !== undefined && !(typeof a.body_cores === 'number' && a.body_cores > 0)) errors.push('placement.actions: body_cores must be a positive number');
+      if (isObj(a) && a.check_gib !== undefined && !(typeof a.check_gib === 'number' && a.check_gib > 0)) errors.push('placement.actions: check_gib must be a positive number');
       for (const key of ['body_gib', 'body_disk_gib'] as const) if (isObj(a) && a[key] !== undefined && (!isObj(a[key]) || Object.values(a[key]).some(n => typeof n !== 'number' || !Number.isFinite(n) || n <= 0)))
         errors.push(`placement.actions: ${key} must contain positive numbers`);
       if (name === 'fleet-goal' && isObj(a) && a.gate_reserve_cores !== undefined && (!Number.isSafeInteger(a.gate_reserve_cores) || Number(a.gate_reserve_cores) < 0))
@@ -261,7 +269,7 @@ export function parseReadinessContract(text: string): { contract: ReadinessContr
   if (checks.has('pod_capacity') && (!Number.isSafeInteger(podMinGb) || podMinGb < 1)) errors.push('pod_min_gb: positive integer');
   const lag = isObj(j.eln_version) ? j.eln_version.max_patch_lag : undefined;
   if (typeof lag !== 'number' || !Number.isInteger(lag) || lag < 0) errors.push('eln_version.max_patch_lag: integer ≥ 0');
-  return errors.length ? { contract: null, errors } : { contract: { ...(bodies && { bodies }), spotSubstitutions, bodySubstitutions, established, hostLanes, checks, bundles, capabilityAge, roles, registryChecks, hostChecks, podMinGb, lanes, placement: placement as ReadinessContract['placement'], maxPatchLag: lag as number, lifecycle }, errors };
+  return errors.length ? { contract: null, errors } : { contract: { ...(bodies && { bodies }), spotSubstitutions, localSubstitutions, bodySubstitutions, established, hostLanes, checks, bundles, capabilityAge, roles, registryChecks, hostChecks, podMinGb, lanes, placement: placement as ReadinessContract['placement'], maxPatchLag: lag as number, lifecycle }, errors };
 }
 
 /** Pure: the resource kind of a host fact — relay (onboard.done relay_host_when · the disposable spot) = spot-vm · a paid permanent
@@ -320,8 +328,8 @@ export function loadReadinessContract(path = process.env.ELANOUS_RESOURCE_READIN
   const placement = contract.placement;
   if (placement) {
     placement.max_lead = clampOpsNumber('resource-readiness.yaml#placement.max_lead', placement.max_lead);
-    if (placement.fixed_pads_max !== undefined)
-      placement.fixed_pads_max = clampOpsNumber('resource-readiness.yaml#placement.fixed_pads_max', placement.fixed_pads_max);
+    for (const key of ['fixed_pads_max', 'fixed_gates_max'] as const)
+      if (placement[key] !== undefined) placement[key] = clampOpsNumber('resource-readiness.yaml#placement.' + key, placement[key]);
     const fleet = placement.actions['fleet-goal'];
     if (fleet) for (const key of ['batches_max', 'cores_per_batch'] as const)
       fleet[key] = clampOpsNumber('resource-readiness.yaml#placement.actions.fleet-goal.' + key, fleet[key]!);
@@ -329,6 +337,8 @@ export function loadReadinessContract(path = process.env.ELANOUS_RESOURCE_READIN
       fleet![key]![body] = clampOpsNumber(`resource-readiness.yaml#placement.actions.fleet-goal.${key}.*`, gib);
     if (fleet?.spot_gib_per_batch !== undefined)
       fleet.spot_gib_per_batch = clampOpsNumber('resource-readiness.yaml#placement.actions.fleet-goal.spot_gib_per_batch', fleet.spot_gib_per_batch);
+    if (fleet?.check_gib !== undefined)
+      fleet.check_gib = clampOpsNumber('resource-readiness.yaml#placement.actions.fleet-goal.check_gib', fleet.check_gib);
     if (fleet?.body_cores !== undefined)
       fleet.body_cores = clampOpsNumber('resource-readiness.yaml#placement.actions.fleet-goal.body_cores', fleet.body_cores);
     if (fleet?.gate_reserve_cores !== undefined)
@@ -338,7 +348,9 @@ export function loadReadinessContract(path = process.env.ELANOUS_RESOURCE_READIN
 }
 
 /** A substitution is an AND of fresh checks, scoped to the ledger market or to one body, never a hostname. */
-export function missingCapabilities(ids: readonly string[], passed: readonly string[], spot: boolean, c?: ReadinessContract | null, body?: string): string[] {
+export function missingCapabilities(ids: readonly string[], passed: readonly string[], market: boolean | 'local' | 'spot' | 'fixed', c?: ReadinessContract | null, body?: string): string[] {
+  const tier = market === true ? 'spot' : market === false ? 'fixed' : market;
+  const subs = tier === 'spot' ? c?.spotSubstitutions : tier === 'local' ? c?.localSubstitutions : undefined;
   const met = (alt?: readonly string[]) => alt?.every(v => passed.includes(v)) ?? false;
-  return ids.filter(id => !passed.includes(id) && !(spot && met(c?.spotSubstitutions?.get(id))) && !(body && met(c?.bodySubstitutions?.get(body)?.get(id))));
+  return ids.filter(id => !passed.includes(id) && !met(subs?.get(id)) && !(body && met(c?.bodySubstitutions?.get(body)?.get(id))));
 }

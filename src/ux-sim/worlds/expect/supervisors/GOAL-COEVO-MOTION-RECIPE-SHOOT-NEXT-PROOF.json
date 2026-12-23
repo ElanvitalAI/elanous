@@ -1,1 +1,0 @@
-{"schema": 1, "entries": {"supervisors/GOAL-COEVO-MOTION-RECIPE-SHOOT-NEXT-PROOF": {"expect": "green", "greenSince": "2026-12-21", "reason": "Two masked reshoots have identical frame hashes and subtitles; visible changes differ; mismatch stops with zero model calls."}}}

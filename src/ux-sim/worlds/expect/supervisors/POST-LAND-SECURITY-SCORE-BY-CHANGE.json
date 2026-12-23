@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/POST-LAND-SECURITY-SCORE-BY-CHANGE": {
+      "expect": "green",
+      "greenSince": "0.4.25 MAIN-RED-WAVE-527",
+      "reason": "Same-class post-land security reviews are ordered by changed lines and change kind: unmeasured first as 미측정, larger product-code changes before smaller ones, and rename-only last."
+    }
+  }
+}

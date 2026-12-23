@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/POST-LAND-FAIL-OPENS-REPAIR": {
+      "expect": "green",
+      "reason": "A PR that landed without a ledger row and is then reviewed FAIL gets one repair cell with its findings, no owner. A ruled head, a passed head and an older failed head get none.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

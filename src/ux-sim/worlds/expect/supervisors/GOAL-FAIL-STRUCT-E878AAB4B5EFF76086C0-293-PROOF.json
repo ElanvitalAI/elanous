@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FAIL-STRUCT-E878AAB4B5EFF76086C0-293-PROOF": {
+      "expect": "green",
+      "greenSince": "GOAL-FAIL-STRUCT-E878AAB4B5EFF76086C0-293-PROOF",
+      "reason": "Stale-base receipts cannot trigger a false host environment failure; real same-base disagreements still do."
+    }
+  }
+}

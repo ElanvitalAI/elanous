@@ -338,10 +338,7 @@ export function XtermView({ sessionId, terminalId, cwd, startLine, clearRequest 
       const env = parseElanousTermEnvelope(text);
       if (!env) return;
       if (env.method === 'terminalOutput' && env.payload.terminalId === terminalId) {
-        debugLog('webterm.ws.frame.in', {
-          terminalId,
-          bytes: env.payload.data.length,
-        });
+        // No log line per output chunk: each line is posted back to the daemon (5 MB in 4 panes: 7-10 s → 0.7 s).
         term.write(env.payload.data);
         if (waitingFirstOutput) { waitingFirstOutput = false; openShell('first-output'); }
       } else if (env.method === 'terminalExit' && env.payload.terminalId === terminalId) {

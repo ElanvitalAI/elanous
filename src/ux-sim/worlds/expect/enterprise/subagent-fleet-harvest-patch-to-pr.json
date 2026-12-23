@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "enterprise/SUBAGENT-FLEET-HARVEST-PATCH-TO-PR": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Real shared completion and harvest paths produce one harvest and one PR with child/subagent envelope parity; no commits yields no-change and PR refusal retains a salvage patch."
+    }
+  }
+}

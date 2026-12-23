@@ -1,0 +1,10 @@
+schema: 1
+world: browser
+scenarios:
+  - { id: BROWSER-BOOKMARK-HISTORY-MEMORY, module: src/ux-sim/sim-world/browser/BROWSER-BOOKMARK-HISTORY-MEMORY.ts }
+fixtures:
+  firstTask: 'Quarterly report'
+  secondTask: 'Trip planning'
+  missingTask: 'Unknown work'
+  firstSite: 'https://report.invalid'
+  secondSite: 'https://travel.invalid'

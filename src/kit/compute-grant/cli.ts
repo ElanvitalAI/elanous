@@ -89,7 +89,7 @@ export async function adoptOnDevice(input: string, deps: { seatsPath: string; br
   if (!seat || typeof seat.grant !== 'string' || typeof seat.seat !== 'string' || typeof seat.token !== 'string' || typeof seat.relay !== 'string') return { ok: false, message: 'adopt: no seat' };
   await adoptSeat(seat, deps.seatsPath);
   if (!doc.llm || typeof doc.llm.key !== 'string') return { ok: true, message: 'seat kept here · this code gives no AI key' };
-  const brain = await applyClassBrain(doc.llm, seat.grant, deps.brain ?? liveBrainDeps(deps.seatsPath)).catch((e) => ({ ok: false as const, detail: String((e as Error)?.message ?? e).replaceAll(doc.llm!.key, '[key]') }));
+  const brain = await applyClassBrain(doc.llm, seat.grant, deps.brain ?? liveBrainDeps(deps.seatsPath), seat).catch((e) => ({ ok: false as const, detail: String((e as Error)?.message ?? e).replaceAll(doc.llm!.key, '[key]') }));
   return { ok: brain.ok, brain, message: brainLine(brain) };
 }
 
@@ -223,7 +223,8 @@ export async function redeemOnDevice(input: string, opts: { relay?: string; name
   let brain: BrainResult | undefined;
   const llmGiven = given as (ClassLlmSetup & { via?: string }) | null;
   if (llmGiven && codex) {
-    brain = await applyClassBrain(llmGiven, done.seat ? (readSeats(path).find((x) => x.seat === done.seat)?.grant ?? '') : '', opts.brain ?? liveBrainDeps(path))
+    const brainSeat = readSeats(path).find((x) => x.seat === done.seat);
+    brain = await applyClassBrain(llmGiven, brainSeat?.grant ?? '', opts.brain ?? liveBrainDeps(path), brainSeat)
       .catch((e) => ({ ok: false as const, detail: String((e as Error)?.message ?? e).replaceAll(llmGiven.key, '[key]') }));
     opts.out(brainLine(brain));
   }
@@ -718,6 +719,29 @@ export function registerGrantCommands(program: Command): void {
     store.close();
   });
 
+  g.command('seat-limit').description('Manage per-seat spending limits')
+    .command('set <grant> <amount> [budget]')
+    .description('Set the limit for future runs and new keys and optionally the grant budget (USD or KRW)')
+    .action((grantId: string, amount: string, budget?: string) => {
+      const policy = loadGrantPolicy();
+      const store = openStore();
+      try {
+        const grant = store.grant(grantId);
+        if (!grant) throw new Error('Unknown grant');
+        const per = parseMoney(amount, policy.display.krwPerUsd);
+        const spec = policy.llmKeys[grant.provider];
+        if (spec && per > spec.maxPerSeatMicros) throw new Error('Amount exceeds the provider seat limit');
+        const { change, total, previous } = store.setSeatLimit(grantId, per,
+          budget === undefined ? undefined : parseMoney(budget, policy.display.krwPerUsd));
+        out(`change ${change} · per seat ${usd(per)} · budget ${usd(total)} · existing keys keep their limits`);
+        out(`Undo: eln grant seat-limit set ${grantId} ${previous.per_seat_micros / 1e6} ${previous.budget_micros / 1e6}`);
+      } catch (error) {
+        store.close();
+        return fail((error as Error).message);
+      }
+      store.close();
+    });
+
   g.command('usage <grant>').description('Who used how much (per seat) · codes · what is left').option('--json').action((grantId: string, o) => {
     const store = openStore();
     const grant = store.grant(grantId) ?? fail(`no grant ${grantId}`);
@@ -959,6 +983,14 @@ export function registerGrantCommands(program: Command): void {
       try { new OrgCodeBatches(store, () => { throw new Error('Not needed for server binding'); }).bind(grant, org); }
       finally { store.close(); }
     });
+  g.command('serve-office').description('Run only the door for enrolled office PCs (loopback; closed until its operating values open it)')
+    .action(async () => {
+      const { officeDoorPolicy, serveOfficeDoor } = await import('./office-door.js');
+      if (!officeDoorPolicy().enabled) fail('The office PC door is closed (office_door in compute-grant.yaml · eln ops-value).');
+      const server = serveOfficeDoor({ store: openStore(), grant: loadGrantPolicy, door: officeDoorPolicy,
+        record: (row) => { appendAuditSafe(grantAuditPath(), 'compute-grant.audit.v1', row as unknown as Record<string, unknown>, { mode: 0o600 }); } });
+      out(`office PC door on http://${server.hostname}:${server.port} · ${officeDoorPolicy().pcs.length} PC(s)`);
+    });
   g.command('serve').description('Run the relay on this machine (holds the key · runs jobs for seat holders)')
     .option('--bind <addr>').option('--port <n>')
     .action(async (o) => {
@@ -1030,8 +1062,8 @@ export function registerGrantCommands(program: Command): void {
       if (done.llm) out(done.llm.applied ? 'Codex desktop is set up for this credit — restart Codex (sign in with your ChatGPT account as usual).' : `Codex setup: ${done.llm.detail}`);
       const llmGiven = given as (ClassLlmSetup & { via?: string }) | null;
       if (llmGiven && done.llm?.applied) {
-        const grant = readSeats(seatsPath()).find((x) => x.seat === done.seat)?.grant ?? '';
-        out(brainLine(await applyClassBrain(llmGiven, grant, liveBrainDeps(seatsPath())).catch((e) => ({ ok: false as const, detail: String((e as Error)?.message ?? e).replaceAll(llmGiven.key, '[key]') }))));
+        const brainSeat = readSeats(seatsPath()).find((x) => x.seat === done.seat);
+        out(brainLine(await applyClassBrain(llmGiven, brainSeat?.grant ?? '', liveBrainDeps(seatsPath()), brainSeat).catch((e) => ({ ok: false as const, detail: String((e as Error)?.message ?? e).replaceAll(llmGiven.key, '[key]') }))));
       }
       process.exit(0);
     });

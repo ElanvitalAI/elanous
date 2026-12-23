@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import { rollout } from './rollout.js';
 import { readFileSync } from 'node:fs';
 import { laneBlocks, laneRequires, parseReadinessContract, PROBES, readinessContractPath, semver } from './contract.js';
 import { judgeReadiness, loadReadinessPolicy, readinessBlocks, readinessRemedy, readinessReplaceOf, type ReadinessHostFact } from './index.js';
@@ -19,6 +20,21 @@ describe('RESOURCE-READINESS-CONTRACT', () => {
       'release-prepare', policy, null, shipped.contract) ?? '';
     expect(of({ git_shared_stray: '' })).not.toContain('git_identity');
     expect(of({ git_shared_stray: 'core.worktree,core.bare' })).toContain('git_identity');
+  });
+
+  test('a missing origin remote in the implementation checkout fails work_tree', () => {
+    const of = (extra: Record<string, string>) => readinessBlocks(host({ ...baseLines, work_tree: 'true', git_name: 'w', git_email: 'w@x', eln_version: '0.4.22', ...extra }),
+      'ta-launch', policy, null, shipped.contract);
+    expect(of({ origin_url: '' })).toContain('work_tree');
+    expect(of({ origin_url: 'https://github.com/joosung80/elanous-agent.git' })).toBeNull();
+  });
+
+  test('an unmeasured or unknown origin cannot admit an implementation checkout', () => {
+    for (const origin_url of [undefined, '', 'unknown']) {
+      const lines: Record<string, string> = { ...baseLines, work_tree: 'true', git_name: 'w', git_email: 'w@x', eln_version: '0.4.22' };
+      if (origin_url === undefined) delete lines.origin_url; else lines.origin_url = origin_url;
+      expect(readinessBlocks(host(lines), 'ta-launch', policy, null, shipped.contract)).toContain('work_tree');
+    }
   });
 
   test('missing gh closes only the roles that require it, even with no lane contract supplied', () => {
@@ -51,7 +67,7 @@ describe('RESOURCE-READINESS-CONTRACT', () => {
   });
 
   const policy = loadReadinessPolicy();
-  const baseLines = { root_free_kb: '209715200', tailnet_name: 'ok', unheld: 'ok', gate_role: 'ok', gate_mirror: 'ok',
+  const baseLines = { origin_url: 'https://example.invalid/repo.git', root_free_kb: '209715200', tailnet_name: 'ok', unheld: 'ok', gate_role: 'ok', gate_mirror: 'ok',
     impl_role: 'ok', worker_identity: 'ok', pty_spawn: 'ok', gh_auth: 'ok', brain_login: 'ok', gate_runtime: 'ok', gh: 'ok', codex: 'ok', epoch: '1', tailnet: 'ok', bun: '1.3', node: 'v26.1.0', git: 'git 2', repo: '/r', head_epoch: '1', modules: '/r', native: 'ok', disk_free_kb: String(200 * 1048576), mem_total_kb: String(32 * 1048576) };
   const role = { hqVersion: '0.4.22-dev.0', maxPatchLag: shipped.contract!.maxPatchLag };
   const host = (lines: Record<string, string>): ReadinessHostFact => {
@@ -66,6 +82,14 @@ describe('RESOURCE-READINESS-CONTRACT', () => {
     expect(block(f, 'release-prepare')).toContain('git_identity');
     expect(block(f, 'ta-launch')).toContain('git_identity');
     expect(block(f, 'pregate')).toBeNull();
+  });
+
+  test('mirrorless gate hosts cannot enter any gate lane even with zero canary evidence', () => {
+    const gate = rollout(policy, shipped.contract!, null, [], Date.now());
+    const f = host({ ...baseLines, gate_mirror: 'missing', work_tree: 'true', git_name: 'w', git_email: 'w@x', eln_version: '0.4.22' });
+    for (const lane of ['cheap-check', 'pregate', 'full-gate', 'tsc', 'test-run', 'spot-shard'])
+      expect(readinessBlocks(f, lane, gate.policy, null, gate.contract)).toContain('gate_mirror');
+    expect(readinessBlocks(f, 'ta-launch', gate.policy, null, gate.contract)).toBeNull();
   });
 
   test('every check passed → candidate in every lane', () => {

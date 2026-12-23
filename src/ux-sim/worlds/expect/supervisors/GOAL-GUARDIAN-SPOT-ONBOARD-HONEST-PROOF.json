@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-GUARDIAN-SPOT-ONBOARD-HONEST-PROOF": {
+      "expect": "green",
+      "greenSince": "GOAL-GUARDIAN-SPOT-ONBOARD-HONEST-PROOF",
+      "reason": "Spot with guardian onboard ok:false is withheld from hand placement until retry ok:true; missing codex on non-relay worker withholds hand role."
+    }
+  }
+}

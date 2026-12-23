@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/UNION-MEMBER-HAND-TAB": {
+      "expect": "green",
+      "greenSince": "UNION-MEMBER-HAND-TAB",
+      "reason": "A hand member returns a code slice on its own branch with receipt and brain, using a fleet-only tab on Mac and a screenless resident on spot/fixed servers, leaving 0 tabs and 0 folders."
+    }
+  }
+}

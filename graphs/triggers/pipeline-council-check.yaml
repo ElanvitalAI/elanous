@@ -1,0 +1,28 @@
+# COUNCIL-ACTS-NOT-WORDS: reads what came of the hourly council's acts 20 minutes later. On 12-22 the check waited for the next meeting (62 to 88 min).
+# 세 얼굴: 관측 = <stateRoot>/cos/council/acts.jsonl · 판단 근거 = pipeline-council.yaml acts · 수복과 인계 = an act without effect is barred at the next meeting.
+graph_id: pipeline-council-check
+version: 1
+supervisors:
+  - { ref: 'loop:tc-super-agent@1', role: primary, scope: run, authority: [repair, hitl] }
+loop:
+  title: TC 파이프라인 회의 확인 — 조치 20분 뒤 결과
+  managed_by: trigger-registry
+  lane: reflex
+  description: "5분마다: 확인 시각이 된 조치만 단계 숫자를 다시 재서 better · no-effect · not-run 을 적는다. 확인할 것이 없으면 재지 않는다. LLM 0"
+  owner: TC
+  trigger:
+    cron: '*/5 * * * *'
+  goal:
+    kind: file-mtime
+    path: '{stateRoot}/cos/council/checked.json'
+  failure:
+    max_attempts: 1
+    backoff_sec: [60]
+entry_node: check
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: check, kind: observe, recipe: 'cmd:pipeline-council-node', input: { operation: check }, max_visits: 1 }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: check, on: outcome, map: { ok: done, fail: failed, error: failed } }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/WEAVE-PLAY-GRID-DEVICES": {
+      "expect": "green",
+      "reason": "Synthetic spot reclaim routes a node through rework to another device, with zero leases and cost. An unknown device is refused.",
+      "greenSince": "WEAVE-PLAY-GRID-DEVICES-CORE"
+    }
+  }
+}

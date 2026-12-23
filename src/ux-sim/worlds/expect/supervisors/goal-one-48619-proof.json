@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ONE-48619-PROOF": {
+      "expect": "green",
+      "reason": "The backup RPO scenario accepts daily schedules and rejects restricted or unreadable schedules.",
+      "greenSince": "2026-12-20"
+    }
+  }
+}

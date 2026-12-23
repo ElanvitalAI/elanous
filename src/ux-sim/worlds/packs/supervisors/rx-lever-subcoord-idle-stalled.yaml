@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: RX-LEVER-SUBCOORD-IDLE-STALLED
+    module: src/ux-sim/sim-world/supervisors/rx-lever-subcoord-idle-stalled.ts

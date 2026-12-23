@@ -10,6 +10,11 @@
       "expect": "green",
       "greenSince": "2026-12-15 WIN-SHELL-ADAPTER",
       "reason": "Configured shells and unprofiled SHELL values take priority, unusable PATH entries are skipped, and argument quoting and policy validation hold."
+    },
+    "desktop/WIN-SHELL-ADAPTER-REPAIR": {
+      "expect": "green",
+      "greenSince": "2026-12-23 SC-665",
+      "reason": "The real webterm backend honors executable POSIX shell overrides and retains the SHELL fallback."
     }
   }
 }

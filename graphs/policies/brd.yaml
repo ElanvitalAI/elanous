@@ -13,7 +13,7 @@
 rights:
   agent: BRD
   # Structured inbox only (never a voice command). One OP or DSP request with refs
-  # needs-contract, version:<version>, cell:<id>. Undo with contract-undo:<receipt>.
+  # needs-contract, version:<version>, cell:<id>, edge:<its own edge case>, event:<its own event>. Without the last two the reply says who adds them. Undo with contract-undo:<receipt>.
   # Missing security4 stays unknown. Explicit security4:none never overrides
   # a protected path in board data, prose or prescription refs.
   contract_intake:

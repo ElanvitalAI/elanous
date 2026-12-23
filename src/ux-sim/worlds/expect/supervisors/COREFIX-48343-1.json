@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-48343-1": {
+      "expect": "green",
+      "greenSince": "2026-12-23 COREFIX-48343",
+      "reason": "Gate decide() before runOnce() does not spend the runner's Windows execution reservation; runner still suppresses duplicate executions."
+    }
+  }
+}

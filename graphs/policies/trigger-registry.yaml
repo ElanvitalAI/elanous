@@ -142,6 +142,11 @@ run_concurrency:
     shed:
       load1_per_core: 3
       max: 6
+      # SHED-KEEPS-ITS-ORDER: with the brake on, these start before everything else and may use any free start; reports, counts and checks
+      # wait behind them, and each pass writes how many waited and why (log `launch-cap`: held, heldSample).
+      # dsp-agent (12-23): its windows of 20:24–21:14 and 21:45–22:14 KST waited here at load 60–70, so nobody looked at free seats and
+      # waiting goals when HQ was busiest.
+      first: [fleet-conductor, fleet-refill, heal-agent, director-catch-watch, tc-super-agent, guardian, run-doctor-agent, guardian-spot-watch, dsp-agent]
     # TRIGGER-ORDINARY-SHARE-STARVATION (OP 12-12 05:0x KST · P0 · cell 0.4.13): the ordinary 6 a minute went to the supervisors' KPI
     # inputs every pass (first in line · ~55 graphs, many on 1–2 min cadences: guardian-spot-* · landing-heal · codex-mirror · vm-roster ·
     # hand-converge · review-waiver …) — a cap-deferred window spends no attempt and coalesces into the next, so nothing aged: 55 of the
@@ -164,7 +169,7 @@ run_concurrency:
       force_max: 2
     # 12-13 15:07–16:47Z: 6 ordinary-share defers in 10 windows → 0 ordinary-share defers with reserve admission.
     # A judge first attempt can use the remaining starts even after the supervisor start share fills.
-    capacity_reserve: [guardian-spot-workers, judge-butler]
+    capacity_reserve: [guardian-spot-workers, guardian-spot-prepare, judge-butler]
     # TRIGGER-START-RATE-DEFERS-GATE-DESK (12-18): gate-desk-agent is a supervisor tick, so it waited in the supervisor
     # start share (supervisor_max) behind the other supervisors and fired once every 6–10 min. Desk and train first
     # attempts take that share first. The share does not grow — the other supervisors stop earlier by this many.
@@ -240,6 +245,12 @@ run_timeout:
     # LATEST-REFRESH-STARVED-WAIVER-HELD: the generic 65 min cron deadline excluded this member as a batch.
     # Allow the Git governor’s 180 s fetch + 200 s retry and overhead within the train’s 600 s resolve bound.
     latest-refresh: 600
+    # AUDIT-OWN-SLOT: these four take turns in one slot (tick-spawn.yaml stage_shares.meter). A run that holds it past 5 min is stopped and its next
+    # window measures again, so one slow reading never keeps the others old. Slowest of the last 40 runs on 12-23: 167, 248, 106 and 304 s.
+    stage-meter: 300
+    four-hour-clear-sweep: 300
+    flow-council: 300
+    fed-observe: 330   # it ends itself at about 300 s and then writes what it has
   # A first-attempt launch later than this after its window is shown «late» in the watchers roll-up (tick beat 60 s + one miss).
   lag_warn_sec: 120
   # A launch whose graph file is missing right now (a rail swap of the install) is deferred, not failed: the window is retried
@@ -295,8 +306,13 @@ memo:
   # Predicate edges carry new work even when the recipe always reports the same result.
   skip_condition_fires: false
   ignore_fields: [at, runId, window, durationMs, ageMs, startedAt, endedAt, pid]
+  # guardian-spot-watch and spot-checkpoint look at machines a cloud can take back: ten calm rounds say nothing about the next minute. On 12-23
+  # the 15:34 and 15:36 KST windows of the watch were left out because two rounds in a row had read the same.
+  # The other watches of what happens outside a loop, for the same reason. Left out on 12-23 from 10:00 to 15:51 KST (left out / run): state of main
+  # 22/24 · mirror age 6/5 · machine list against the cloud 5/64 · health of operations 2/5 · standby HQ 1/34. The backup-ready check (33/34) is not
+  # here: it shares the one urgent slot with the spot watch, and ten minutes more lose nothing.
   # Bypasses include event predicates, manual fires, retries, explicit wake signals, and graph mtime or pinned path changes.
-  exempt: ['director-catch-watch', 'cron-loop-guardian-deadman*', 'hq-unhealthy*', 'rail', 'rail-on-condition', 'rail-watch', 'rail-canary-agent', '*release*cut*', 'cut-*', 'outcome-cut-*', 'silence-watch-agent', 'watchers-check-agent']
+  exempt: ['director-catch-watch', 'guardian-spot-watch', 'spot-checkpoint', 'four-hour-clear-sweep', 'host-registry-reconcile', 'hq-standby', 'cron-mirror-freshness-watch-*', 'cron-ops-health-check-*', 'cron-loop-guardian-deadman*', 'hq-unhealthy*', 'rail', 'rail-on-condition', 'rail-watch', 'rail-canary-agent', '*release*cut*', 'cut-*', 'outcome-cut-*', 'silence-watch-agent', 'watchers-check-agent']
 # LAND-TICK-FAIL-REASON-VISIBLE: a failed tick says why in ONE line — exit code ⊕ the child's last stderr line, secrets masked.
 # The cap holds for the recipe result line (scripts/graph-cmd-outcome.ts → graph run reason → launch error) and for the
 # `· why:` of the repeated-failure alarm card (memoAlarm). Readers: src/graph-runner/failure-reason.ts parseFailureWhyMax.

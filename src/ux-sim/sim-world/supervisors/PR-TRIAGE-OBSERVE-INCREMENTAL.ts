@@ -47,6 +47,15 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       writeFileSync(path, '{');
       assert.equal((await observe())[1]!.olderReceipt, true);
       assert.equal(reads.length, prs.length);
+      // A single incomplete row invalidates the whole persisted cursor.
+      const damaged = JSON.parse(readFileSync(path, 'utf8'));
+      delete damaged.prs[0].updatedAt;
+      writeFileSync(path, JSON.stringify(damaged));
+      const repaired = await observe();
+      assert.deepEqual(reads, prs.map(p => p.number));
+      assert.deepEqual(repaired.map(r => r.pr), prs.map(p => p.number));
+      const persisted = JSON.parse(readFileSync(path, 'utf8'));
+      assert.deepEqual(persisted.prs.map((r: { updatedAt?: string }) => r.updatedAt), prs.map(p => p.updatedAt));
       prs[0]!.state = 'CLOSED';
       assert.deepEqual((await observe()).map(r => r.pr), prs.slice(1).map(p => p.number));
       assert.deepEqual(reads, []);

@@ -215,7 +215,7 @@ export async function runUpgrade(ctx: SimWorldScenarioContext, menu?: MenuDriver
           const program = new Command();
           registerDoctorCommand(program, {
             platform: 'win32', home, env, windowsHost: launch(),
-            queryWslService: async () => installed ? 0 : 1060,
+            queryWslService: async () => installed ? 0 : 1060 & 0xff, // the CLI runs in Bun, which keeps 8 bits of an exit code on Windows
             confirmWindowsMode: async q => typeof consent === 'function' ? consent(q) : true,
             out: { log: (line: string) => { lines.push(line); } }, setExitCode: n => { code = n; },
           });

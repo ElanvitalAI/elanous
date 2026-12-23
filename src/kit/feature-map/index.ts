@@ -150,7 +150,7 @@ const decisionIds = (text: string | undefined): string[] => [...(text ?? '').mat
  *   cells     → release-loop/checklist.ts listChecklist(<current version>) (title · doneCriterion · owner · refs · body/source D-ids)
  *   stages    → fed-state/work-event.ts handWorkEvents(readFacts()) (claimed · pr-opened · done) ⊕ the PR's draft flag
  */
-export function liveFeatureDeps(o: { repoRoot?: string; slug?: string } = {}): FeatureMapDeps {
+export function liveFeatureDeps(o: { repoRoot?: string; slug?: string; /** rows already read (no snapshot refresh) */ openPrs?: () => readonly unknown[] } = {}): FeatureMapDeps {
   /* eslint-disable @typescript-eslint/no-require-imports */
   let prs: OpenPrRow[] | null = null;
   const draft = new Map<number, boolean>();
@@ -160,7 +160,7 @@ export function liveFeatureDeps(o: { repoRoot?: string; slug?: string } = {}): F
     openPrs() {
       if (prs) return prs;
       const pages = require('../work-pull/open-pr-pages.js') as typeof import('../work-pull/open-pr-pages.js');
-      const rows = pages.readAllOpenPrs({ ...(o.repoRoot ? { cwd: o.repoRoot } : {}), args: o.slug ? ['--repo', o.slug] : [] }) as Array<import('../gh-governor/open-pr-snapshot.js').OpenPrRecord>;
+      const rows = (o.openPrs ? o.openPrs() : pages.readAllOpenPrs({ ...(o.repoRoot ? { cwd: o.repoRoot } : {}), args: o.slug ? ['--repo', o.slug] : [] })) as Array<import('../gh-governor/open-pr-snapshot.js').OpenPrRecord>;
       prs = rows.map(r => { draft.set(r.number, !!r.isDraft); return { number: r.number, body: r.body ?? '', title: r.title ?? '', author: r.author?.login ?? null, files: r.files.map(f => f.path), head: r.headRefOid }; });
       return prs;
     },

@@ -34,7 +34,7 @@ const concurrent: SimWorldScenario = {
   },
 };
 const timeout: SimWorldScenario = {
-  id: 'immune-triage-stale-alias-timeout', title: 'An unanswered legacy handoff retries to SUPPLY and closes without another incident',
+  id: 'immune-triage-stale-alias-timeout', title: 'An unanswered legacy handoff retries to fallback body COS and closes without another incident',
   async run({ universeRoot: root }) {
     const now = Date.now();
     const delay = opsNumber('failure-inbox.yaml#failure_structural_min', root) * 60000;
@@ -44,21 +44,23 @@ const timeout: SimWorldScenario = {
     appendFileSync(join(root, 'failure-inbox.jsonl'), JSON.stringify({ ...row, owner: 'HEAL', handoffTo: 'BRD' }) + '\n');
     await sweepFailures(root, now + delay);
     const retried = failures(root)[0]!;
-    assert.equal(retried.owner, 'SUPPLY');
-    assert.equal(retried.handoffTo, 'SUPPLY');
+    // IMMUNE-내부 문서: SUPPLY never acknowledged attempt 1 → attempt 2 goes to fallback level 1.
+    assert.equal(retried.owner, 'COS');
+    assert.equal(retried.handoffTo, 'COS');
     assert.equal(retried.handoffAttempt, 2);
     const store = openMsgStore(join(root, 'msg/messages.db'));
     try {
-      assert.equal(store.list('SUPPLY').length, 1);
       const current = store.findByProvenanceKey(`failure:${row.id}:handoff:2`)!;
-      assert.equal(store.list('SUPPLY')[0]!.id, current.id);
+      assert.equal(current.to, 'COS');
+      assert.ok(store.list('COS').some(m => m.id === current.id));
       await closeFailure(row.id, 'test green synthetic-supply-repair', root, now + delay + 1);
       await sweepFailures(root, now + delay * 2);
       assert.equal(failures(root).length, 1);
       assert.equal(failures(root)[0]!.status, 'closed');
-      assert.equal(failures(root)[0]!.owner, 'SUPPLY');
+      assert.equal(failures(root)[0]!.owner, 'COS');
       assert.equal(failures(root)[0]!.handoffAttempt, 2);
       assert.equal(store.list('SUPPLY').length, 0);
+      assert.equal(store.list('COS').length, 0);
     } finally { store.close(); }
     return { ok: true };
   },

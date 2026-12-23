@@ -103,6 +103,11 @@ function readLines<T>(path: string): T[] {
   return out;
 }
 
+export interface SavedPageRecipe {
+  schema: 'recipe@1'; kind: 'web'; source: 'person'; id: string; at: string; title: string;
+  steps: [{ verb: 'open'; url: string }];
+}
+
 export class StepLedger {
   readonly dir: string;
   private readonly lastRun = new Map<StepSurface, { run: string; atMs: number }>();
@@ -217,6 +222,26 @@ export class StepLedger {
   linkCardReceipt(id: string, receipt: string): void {
     const card = this.card(id);
     if (card) appendFileSync(this.path(this.policy.receipts.cards), `${JSON.stringify({ ...card, receipt })}\n`);
+  }
+
+  /** Explicitly saved navigation steps; no page contents, selection or field values. */
+  savedPageSteps(): SavedPageRecipe[] {
+    return readLines<SavedPageRecipe>(this.path('page-recipes.jsonl'));
+  }
+
+  savePageStep(page: { url: string; title: string }): SavedPageRecipe {
+    const url = new URL(page.url);
+    if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) {
+      throw new Error('Share a web page without embedded credentials before saving a step.');
+    }
+    const now = this.now();
+    const row: SavedPageRecipe = {
+      schema: 'recipe@1', kind: 'web', source: 'person', id: newId('recipe', now),
+      at: now.toISOString(), title: page.title, steps: [{ verb: 'open', url: url.href }],
+    };
+    mkdirSync(this.dir, { recursive: true, mode: 0o700 });
+    appendFileSync(this.path('page-recipes.jsonl'), `${JSON.stringify(row)}\n`, { mode: 0o600 });
+    return row;
   }
 
   /* ── promotion ── */

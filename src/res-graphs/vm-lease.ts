@@ -259,9 +259,9 @@ export function extendVmLease(root: string, policy: VmPolicy, id: string, until:
     return refuse('invalid-until', '--until must be an ISO timestamp with a timezone');
   }
 
-  return lockRun(root, policy.caps.reconcileLockStaleMin, () => withLeaseLock(root, 'vm-extend', () => {
+  return lockRun(root, policy.caps.reconcileLockStaleMin, () => withLeaseLock(root, 'vm-lease', () => {
     const rows = loadVmLeases(root);
-    const lease = rows.find((row) => row.id === id);
+    const lease = rows.find((row) => row.id === id || row.resourceGroup === id);
     if (!lease) return refuse('not-found', `No VM lease ${id}`);
     if (lease.state !== 'active') return refuse(lease.state, `VM lease ${id} is ${lease.state}`);
     if (lease.stopRequestedAt) return refuse('stop-requested', `VM lease ${id} has a pending stop request`);
@@ -290,7 +290,7 @@ export function extendVmLease(root: string, policy: VmPolicy, id: string, until:
     lease.expiresAt = new Date(end).toISOString();
     lease.ttlMin = (end - requested) / 60_000;
     saveVmLeases(root, rows);
-    receipt(root, { kind: 'vm', event: 'extended', id, previousExpiresAt, expiresAt: lease.expiresAt }, now);
+    receipt(root, { kind: 'vm', event: 'extended', id: lease.id, previousExpiresAt, expiresAt: lease.expiresAt }, now);
     return { ok: true, lease } as const;
   })) ?? refuse('busy', 'A VM reconcile is running. Retry the extension after it finishes');
 }

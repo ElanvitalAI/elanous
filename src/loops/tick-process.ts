@@ -1,6 +1,8 @@
 import { once } from 'node:events';
 import { delimiter, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { appendLoopLog } from './loop-log.js';
+import type { OwnGroupDeps } from './tick-own-group.js';
 import { psProcessStartMs, START_TOLERANCE_MS } from '../process/ps-start.js';
 
 // Detached children lead their own session. A leader can exit before its
@@ -52,8 +54,19 @@ export function stopTick(pid: number, started: string) {
 export const withSystemDirs = (path: string | undefined): string =>
   [...new Set([...(path ?? '').split(delimiter).filter(Boolean), '/usr/sbin', '/sbin'])].join(delimiter);
 
-export async function spawnTick(pinned: string, stateRoot: string, args: string[]) {
-  const { spawnElanous } = await import('../instance/spawn-elanous.js');
+/** `ownGroup` — the graph whose run gets a CPU share of its own (tick-spawn.yaml own_cpu_group). It starts the ordinary way where that cannot be had. */
+export async function spawnTick(pinned: string, stateRoot: string, args: string[], ownGroup?: string, groupDeps?: OwnGroupDeps) {
+  const { spawnElanous, elanousInvocation } = await import('../instance/spawn-elanous.js');
+  if (ownGroup) {
+    const { startInOwnGroup } = await import('./tick-own-group.js');
+    const inv = elanousInvocation(['loop', 'trigger', ...args, '--state-root', stateRoot],
+      { bin: join(pinned, 'bin', 'elanous.mjs'), cwd: pinned, stateDir: stateRoot, env: { ...process.env, PATH: withSystemDirs(process.env.PATH) } });
+    const own = await startInOwnGroup(ownGroup, { ...inv, cwd: pinned }, groupDeps);
+    if (typeof own !== 'string') return own;
+// The line is a help to the reader: a log that cannot be written never keeps the round from running.
+    try { appendLoopLog('graph-trigger-tick', `${JSON.stringify({ at: new Date().toISOString(), graph: ownGroup, ownCpuGroup: 'not used', why: own })}\n`, stateRoot); }
+    catch (error) { console.warn(`${ownGroup}: started as a child of this tick (${own})`, error); }
+  }
   const child = spawnElanous(['loop', 'trigger', ...args, '--state-root', stateRoot],
     { bin: join(pinned, 'bin', 'elanous.mjs'), cwd: pinned, stateDir: stateRoot, ...(process.platform === 'win32' ? {} : { env: { ...process.env, PATH: withSystemDirs(process.env.PATH) } }), detached: true, stdio: 'ignore' });
   await once(child, 'spawn'); // rejects on asynchronous spawn error

@@ -70,7 +70,7 @@ test('GUARDIAN withholds readiness until HEAL repair is remeasured; missing iden
         const ok = probes++ > 0 && repaired;
         const data = { epoch: ms / 1000, head_epoch: ms / 1000, node: 'v' + policy.nodeMinMajor + '.0.0',
           bun: 'ok', git: 'ok', tailnet: 'ok', repo: '/synthetic/repo', modules: '/synthetic/repo',
-          native: ok ? 'ok' : 'fail:node-pty', gate_mirror: ok ? 'ok' : 'failed', git_identity: 'missing',
+          native: ok ? 'ok' : 'fail:node-pty', pty_spawn: ok ? 'ok' : 'missing:node-pty', gate_mirror: ok ? 'ok' : 'failed', git_identity: 'missing',
           disk_free_kb: policy.minFreeGb * 1048576, mem_total_kb: policy.minTotalGb * 1048576 };
         return { status: 0, stdout: Object.entries(data).map(([k, v]) => `${k}=${v}`).join('\n'), stderr: '', startMs: ms, endMs: ms };
       }, apply: async action => { actions.push(action); return repaired; }, writeRows: rows => {

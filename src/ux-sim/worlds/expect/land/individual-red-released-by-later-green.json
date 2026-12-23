@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/INDIVIDUAL-RED-RELEASED-BY-LATER-GREEN": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Only a first individual-red drop is released by a newer clean same-head GREEN; older receipts, repeated drops, operator drops and weakened tests stay held."
+    }
+  }
+}

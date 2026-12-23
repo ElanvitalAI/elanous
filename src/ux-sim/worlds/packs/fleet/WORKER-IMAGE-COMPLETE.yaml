@@ -1,0 +1,13 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: WORKER-IMAGE-ONE-BY-HAND
+    module: src/ux-sim/sim-world/fleet/worker-image-complete.ts
+  - id: WORKER-IMAGE-NO-FIXED
+    module: src/ux-sim/sim-world/fleet/worker-image-complete.ts
+  - id: WORKER-IMAGE-NOT-BY-DEMAND
+    module: src/ux-sim/sim-world/fleet/worker-image-complete.ts
+  - id: WORKER-IMAGE-WHAT-IS-IN-IT
+    module: src/ux-sim/sim-world/fleet/worker-image-complete.ts
+  - id: WORKER-IMAGE-DISK-OF-ITS-OWN
+    module: src/ux-sim/sim-world/fleet/worker-image-complete.ts

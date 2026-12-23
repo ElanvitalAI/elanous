@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { runGitCommand } from '../git-fs/runner.js';
 
 export type ObservationMeasurementBasis = 'new-observation-name' | 'existing-observation-fields' | 'no-observation';
@@ -264,17 +265,19 @@ export function classifyObservationMeasurement(diff: string, baselineSource = ''
 
 export function baselineObservationSource(cwd: string, base: string): string | undefined {
   const matching = runGitCommand(cwd, [
-    'grep', '-l', '-I', '-E', '(debug[.]log|observe[A-Za-z0-9_]*)', base, '--',
+    '-c', 'core.quotePath=false', 'grep', '-l', '-I', '-E', '(debug[.]log|observe[A-Za-z0-9_]*)', base, '--',
     '*.ts', '*.tsx', '*.mts', '*.mtsx', '*.cts', '*.ctsx', '*.js', '*.jsx', '*.mjs', '*.cjs',
   ], { encoding: 'utf8' });
   if (matching.status !== 0 && matching.status !== 1) return undefined;
-  const sources: string[] = [];
-  for (const matched of matching.stdout.split(/\r?\n/).filter(Boolean)) {
-    const path = matched.startsWith(`${base}:`) ? matched.slice(base.length + 1) : matched;
-    if (!isRuntimeSourcePath(path)) continue;
-    const shown = runGitCommand(cwd, ['show', `${base}:${path}`], { encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 });
-    if (shown.status !== 0) return undefined;
-    sources.push(shown.stdout);
-  }
-  return sources.join('\n');
+  const paths = matching.stdout.split(/\r?\n/).filter(Boolean)
+    .map((matched) => matched.startsWith(`${base}:`) ? matched.slice(base.length + 1) : matched).filter(isRuntimeSourcePath);
+  if (!paths.length) return '';
+  // OBSERVATION-BASELINE-ONE-READ: one `git show` per file took 7–10 minutes of every goal (thousands of processes). One process reads them all.
+  // The mark is random, so no file can hold it; a missing file prints no mark and is unreadable, as a failed `git show` was.
+  const mark = `--${randomUUID()}--`;
+  const shown = runGitCommand(cwd, ['cat-file', `--batch=${mark}%(objecttype)`],
+    { input: paths.map((path) => `${base}:${path}\n`).join(''), encoding: 'utf8' });
+  const parts = shown.stdout.split(mark).slice(1);
+  if (shown.status !== 0 || parts.length !== paths.length || parts.some((part) => !part.startsWith('blob\n') || !part.endsWith('\n'))) return undefined;
+  return parts.map((part) => part.slice('blob\n'.length, -1)).join('\n');
 }

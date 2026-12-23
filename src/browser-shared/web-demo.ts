@@ -12,9 +12,10 @@ export const startDemo = `(() => {
   globalThis.finishDemo?.();
   const steps = [];
   const controller = new AbortController();
-  const stop = () => { controller.abort(); delete globalThis.finishDemo; };
-  const timer = setTimeout(stop, ${waitMs});
-  globalThis.finishDemo = () => { clearTimeout(timer); stop(); return steps; };
+  let timer;
+  const stop = () => { clearTimeout(timer); controller.abort(); delete globalThis.finishDemo; };
+  timer = setTimeout(stop, ${waitMs});
+  globalThis.finishDemo = () => { stop(); return steps; };
   function observe(event) {
     if (!event.isTrusted) return;
     const el = event.target.closest('button,a,input,textarea,[data-el]');

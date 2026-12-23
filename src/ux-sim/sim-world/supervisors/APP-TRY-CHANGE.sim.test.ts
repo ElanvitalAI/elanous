@@ -50,9 +50,10 @@ describe('APP-TRY-CHANGE sim-world conformance', () => {
     });
   }
 
-  test('the disabling mutation (drift comparison off) makes the proof RED', async () => {
+  test('the disabling mutation (drift comparison off) makes the proof RED through the simulator verdict path', async () => {
     const root = mkdtempSync(join(tmpdir(), 'app-try-change-mutation-'));
-    temps.push(root);
+    const runDir = mkdtempSync(join(tmpdir(), 'sim-mem-try-change-mut-'));
+    temps.push(root, runDir);
     const { seen, expected } = await appTryChangeProof(root, true);
     expect(JSON.stringify(seen)).not.toBe(JSON.stringify(expected));
     // the drifted apply no longer refuses: it silently overwrites and commits before any explicit choice
@@ -64,6 +65,28 @@ describe('APP-TRY-CHANGE sim-world conformance', () => {
     expect(expected.drift.refusal.status).toBe('drift-detected');
     // the rebase step can no longer run: the session was already (silently) applied
     expect(seen.rebase.apply[0]).toBe('already-resolved');
+
+    const prev = process.env.SIM_APP_TRY_CHANGE_MUTATE;
+    process.env.SIM_APP_TRY_CHANGE_MUTATE = '1';
+    try {
+      const out = await runSimWorldPackInProcess({
+        world: 'supervisors',
+        packRoot: PACK_ROOT,
+        only: 'APP-TRY-CHANGE',
+        seed: 1,
+        engine: 'both',
+        expectFile: SHARD_EXPECT,
+        expectBaseFile: null,
+        runDir,
+      });
+      expect(out.rows.map((r) => `${r.engine}:${r.actual}:${r.verdict}`)).toEqual([
+        'legacy:fail:regression',
+        'graph:fail:regression',
+      ]);
+    } finally {
+      if (prev === undefined) delete process.env.SIM_APP_TRY_CHANGE_MUTATE;
+      else process.env.SIM_APP_TRY_CHANGE_MUTATE = prev;
+    }
   }, 60_000);
 
   test('APP-TRY-CHANGE is registered green in standalone pack & expect shard', () => {

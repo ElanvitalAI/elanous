@@ -180,7 +180,7 @@ export async function sceneC(universe: string) {
 export function sceneM(universe: string, seed: number) {
   const GOAL = 'LOOP-CELL'; const FIXED = 'hand-fixed';
   const r = rig(join(universe, 'conductor'), GOAL, h => h.startsWith('spot-'));
-  r.away = (host) => host.startsWith('spot-');
+  r.away = (host) => r.silent.has(host);
   const requeueMax = loadFleetConductorPolicy().infraFailure.requeueMax;
   const placements: string[] = [];
   let end: 'fixed' | 'card' | 'open' = 'open';

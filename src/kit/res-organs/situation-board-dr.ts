@@ -68,6 +68,7 @@ function tailnet(p: BoardPolicy, now: number, readers: DrReaders) {
   if (!s?.Peer || typeof s.Peer !== 'object' || Array.isArray(s.Peer) || (s.BackendState && s.BackendState !== 'Running'))
     throw new Unreachable('tailnet unavailable');
   const names = standbyClaimNames(target, Object.values(s.Peer));
+  if (!names) throw new Unreachable('missing peer name');
   const ok = names.length <= p.maxNameClaims;
   // First sight in the board cache dates contention. A new snapshot must not reset the ladder.
   return { at: iso(now), ok, since: null, why: `${names.length} claims (max ${p.maxNameClaims})` };

@@ -154,7 +154,7 @@ test('a timed-out ELS submission keeps its claim to avoid duplicate injection', 
   cleanup.push(() => rmSync(root, { recursive: true, force: true }));
   let finish!: (result: { exitCode: number; message: string }) => void;
   const stalled = new Promise<{ exitCode: number; message: string }>(resolve => { finish = resolve; });
-  const deps = { seatStateRoot: join(root, 'seats'), stateRoot: root, live: true, timeoutMs: 30,
+  const deps = { seatStateRoot: join(root, 'seats'), stateRoot: root, live: true, timeoutMs: 30, knockLimits: () => ({ knockSeatsMax: 6, personIdleMin: 30 }),
     elsRequest: async (r: { op: string }) => r.op === 'ls' ? { exitCode: 0, message: JSON.stringify({ panes: [{ address: 'w1/t1/p1', pane: 'p1' }] }) }
       : r.op === 'status' ? { exitCode: 0, message: JSON.stringify({ state: 'idle', inputEmpty: true }) } : stalled };
   registerSeatPaneAddress({ address: 'CX5', paneId: 'els:w1/t1/p1', kind: 'els', host: 'local', enableWake: true }, deps);

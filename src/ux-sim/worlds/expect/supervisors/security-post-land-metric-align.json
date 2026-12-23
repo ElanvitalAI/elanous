@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/SECURITY-POST-LAND-METRIC-ALIGN":{"expect":"green","greenSince":"2026-12-23 SECURITY-POST-LAND-METRIC-ALIGN","reason":"Security path review is post-land and security waits are attributed."}}}

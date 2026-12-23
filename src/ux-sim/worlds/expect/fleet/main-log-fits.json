@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/MAIN-LOG-FITS": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "MAIN-LOG-FITS: a main log of over 3 MB is read as its names only and new cells are still offered; when it cannot be read, the queued goals are placed, only new cells wait, a landed or claimed goal is not started twice, and the cause is on record and told by the watch from the second time on."
+    }
+  }
+}

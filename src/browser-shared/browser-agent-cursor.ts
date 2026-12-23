@@ -1,6 +1,7 @@
 import desktopPolicy from '../../graphs/policies/desktop-browser.yaml';
 import type { Cdp } from './browser-agent-actions.js';
 import { cursorColorFor } from './browser-cursor-members.js';
+import { stepCaption } from './browser-step-caption.js';
 
 export type CursorStatus = 'cursor_shown' | 'cursor_failed';
 export interface CursorTarget {
@@ -36,7 +37,7 @@ export function browserCursor(cdp: Cdp, active = () => true) {
       if (current !== generation || !active()) return false;
       context = contextId;
       const color = cursorColorFor(member);
-      const label = [action, target.label].filter(Boolean).join(' · ').slice(0, policy.bubble_length);
+      const label = stepCaption({ action, target: target.label, irreversible: paused }).slice(0, policy.bubble_length);
       // A paused marker has no timer: it waits for the person's decision and goes on handoff, the next action, the person's
       // tab, closing the pane, or navigation (the document it lives in goes away).
       const params = { member: member ?? '', id: current, x: target.x, y: target.y, label, color, paused, dwell: paused ? 0 : policy.dwell_ms };
@@ -92,8 +93,11 @@ export function browserCursor(cdp: Cdp, active = () => true) {
           }
           const timer = dwell > 0 ? setTimeout(remove, dwell) : undefined;
           const removers = globalThis.elanousCursorRemovers ??= {};
+          function onMove(event) { if (event.isTrusted) remove(); }
+          document.addEventListener('mousemove', onMove, true);
           function remove() {
             clearTimeout(timer);
+            document.removeEventListener('mousemove', onMove, true);
             host.remove();
             delete removers[id];
             if (globalThis.removeElanousCursor === remove) delete globalThis.removeElanousCursor;

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/SESSION-RESET-WINDOWS": {
+      "expect": "red",
+      "reason": "Partial Codex cleanup only; grant seats, other tokens, caches, desktop profile, doctor and real-device evidence remain.",
+      "redReason": "Session reset is incomplete"
+    }
+  }
+}

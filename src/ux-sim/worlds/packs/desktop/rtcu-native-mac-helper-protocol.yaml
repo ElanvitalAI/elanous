@@ -1,5 +1,0 @@
-schema: 1
-world: desktop
-scenarios:
-  - id: RTCU-NATIVE-MAC-HELPER-PROTOCOL
-    module: src/ux-sim/sim-world/desktop/rtcu-native-mac-helper-protocol.ts

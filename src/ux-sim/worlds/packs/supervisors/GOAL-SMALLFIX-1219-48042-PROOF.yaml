@@ -1,5 +1,0 @@
-schema: 1
-world: supervisors
-scenarios:
-  - id: GOAL-SMALLFIX-1219-48042-PROOF
-    module: src/ux-sim/sim-world/supervisors/GOAL-SMALLFIX-1219-48042-PROOF.ts

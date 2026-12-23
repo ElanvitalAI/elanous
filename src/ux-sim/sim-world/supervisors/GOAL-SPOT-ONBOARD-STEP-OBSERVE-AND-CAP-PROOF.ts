@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { emptyFleet, liveDeps, nodeFacts, nodeOnboard, nodeReport, nodeStatus, saveFleet, withStepEvents } from '../../../res-graphs/spot-workers.js';
 import { appendSpotEvent, onboardProgress, readStepRows } from '../../../res-graphs/spot-onboard-observe.js';
 import { machineTrigger } from '../../../res-graphs/machine-trigger.js';
+import { justifyExpansion } from './GOAL-MACHINE-LIFECYCLE-SCALE-OUT-PROOF.js';
 import { consumeScale } from '../../../res-graphs/machine-scale.js';
 import { setOpsValue } from '../../../kit/ops-values/door.js';
 import { spotWorld } from '../fleet/guardian-spot-workers.js';
@@ -82,6 +83,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         assert.equal((await setOpsValue({ key: 'machine-lifecycle.yaml#' + key, value: 2, by: 'GUARDIAN', why: 'SimKit' }, { stateRoot: universeRoot })).ok, true);
       let provisioned = false, verified = false, finish!: () => void;
       const verification = new Promise<void>(resolve => { finish = resolve; });
+      justifyExpansion(d, universeRoot, 'test');
       d.machineScale = { stateRoot: universeRoot, world: () => ({ hosts: [] }), doors: () => ({
         async provision() { provisioned = true; return 'fixed-sim'; }, async join() {},
         async verify() { await verification; verified = true; return true; }, live() {},

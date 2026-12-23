@@ -1,4 +1,4 @@
-import { liveUnionImplementation } from '../../../kit/elan-organ/union-impl-live.js';
+import { liveUnionAccept, liveUnionImplementation } from '../../../kit/elan-organ/union-impl-live.js';
 import { unionImplPolicy } from '../../../kit/elan-organ/union-impl.js';
 import { expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
@@ -25,4 +25,22 @@ test('live entry dry-run plans without spawning; policy refuses live dispatch', 
   const result = await liveUnionImplementation('', 'fixture', undefined, '', { dryRun: true, units }, plan);
   expect(result).toMatchObject({ ok: true, dryRun: true, hosts: [], slices: units });
   await expect(liveUnionImplementation('', 'fixture', undefined, '', { units }, plan)).rejects.toThrow('disabled by policy');
+});
+
+test('live acceptance honors opt-in and ownership for every share boundary', async () => {
+  for (const [land, share, pr, expected] of [
+    [undefined, 0, 42, false], [true, 0, 42, false],
+    [undefined, 100, 42, false], [true, 43, 42, true],
+    [true, 42, 42, false], [false, 100, 42, false],
+  ] as const) {
+    let launches = 0;
+    const result = await liveUnionAccept(pr, 'head', { land }, { land_pr: false, timeout_ms: 10 }, () => share, {
+      now: () => 0, wait: async () => {},
+      cheap: async () => ({ verdict: 'green', detail: 'ok' }),
+      view: async () => ({ number: pr, headRefOid: 'head', url: 'https://example.test/pr', state: launches ? 'MERGED' : 'OPEN', mergeCommit: launches ? { oid: 'merge' } : null }),
+      land: async () => { launches++; return { landed: [{ pr, head: 'head', mergeSha: 'merge' }] }; },
+    });
+    expect(result.landed).toBe(expected);
+    expect(launches).toBe(expected ? 1 : 0);
+  }
 });

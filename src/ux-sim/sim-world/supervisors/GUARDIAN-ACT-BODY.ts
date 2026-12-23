@@ -15,13 +15,14 @@
 import { Command } from 'commander';
 import { registerGuardianCommands } from '../../../cli/guardian-cli.js';
 import type { DoorPorts } from '../../../kit/mail-act-door/index.js';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { agentDoors, matchDoor, unmappedRef } from '../../../kit/mail-act-door/index.js';
 import { actsPath, loadActDoors, type ActRow } from '../../../kit/elan-organ/act-doors.js';
-import { GUARDIAN_LEVERS, loadGuardianLeverPolicy, pullGuardianLever, railDowngradeLever, reviewBinLever, type GuardianLeverId } from '../../../kit/elan-organ/guardian-levers.js';
+import { GUARDIAN_LEVERS, liveReviewMixPorts, loadGuardianLeverPolicy, parseBackpressure, podPoolPlan, pullGuardianLever, railDowngradeLever, readAppliedRecord, reviewBinLever, undoGuardianPull, type GuardianLeverId, type ReviewBinApplied, type ReviewMixPorts } from '../../../kit/elan-organ/guardian-levers.js';
 import { podPoolGateLever } from '../../../kit/elan-organ/guardian-pod-pool-gate.js';
 import type { ReviewSwapState } from '../../../kit/elan-organ/rx-levers-bodies.js';
+import { emptyReviewLoopState, reviewLoopStatePath, writeReviewLoopState } from '../../../kit/review-loop/index.js';
 import { MsgStore } from '../../../msg/msg-store.js';
 import { liveOwnInboxPass } from '../../../loop-agent/own-inbox-pass.js';
 import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
@@ -211,6 +212,131 @@ function lever(ctx: SimWorldScenarioContext): SimWorldScenarioOutcome | null {
   return null;
 }
 
+function repairProofs(ctx: SimWorldScenarioContext): SimWorldScenarioOutcome | null {
+  const pol = loadGuardianLeverPolicy();
+
+  // #47535 #3 & #4: durableWrite fsyncs snapshot file, applied file, and every newly created directory's parent chain BEFORE state write
+  const root3 = join(ctx.universeRoot, 'durable-chain');
+  mkdirSync(root3, { recursive: true });
+  const fsMod = require('node:fs') as typeof import('node:fs');
+  const origOpen = fsMod.openSync;
+  const origFsync = fsMod.fsyncSync;
+  const fdPath = new Map<number, string>();
+  const fsyncedPaths: string[] = [];
+  const fsyncedBeforePull: string[] = [];
+  let stateMutated = false;
+  (fsMod as { openSync: typeof origOpen }).openSync = ((p: Parameters<typeof origOpen>[0], ...rest: unknown[]) => {
+    const fd = (origOpen as (...a: unknown[]) => number)(p, ...rest);
+    if (typeof p === 'string') fdPath.set(fd, p);
+    return fd;
+  }) as typeof origOpen;
+  (fsMod as { fsyncSync: typeof origFsync }).fsyncSync = ((fd: number) => {
+    const p = fdPath.get(fd);
+    if (p) {
+      fsyncedPaths.push(p);
+      if (!stateMutated) fsyncedBeforePull.push(p);
+    }
+    return origFsync(fd);
+  }) as typeof origFsync;
+  let undoFile3: string | null = null;
+  try {
+    let mix3: ReviewSwapState = { overload: {}, picks: [] };
+    const ports3: ReviewMixPorts = {
+      reviewers: ['terra', 'grok'], read: () => mix3, policy: () => ({ streakMax: 2, coolMin: 30 }),
+      binaryMissing: () => ({ missing: true, why: 'grok binary-missing' }),
+      update: fn => { const r = fn(mix3); if (r.next) { stateMutated = true; mix3 = r.next; } return { out: r.out }; },
+    };
+    const r3 = pullGuardianLever({ stateRoot: root3, id: 'review-bin-supply', lever: reviewBinLever(ports3, 'grok', T0), now: T0, why: 'msg:3' });
+    if (!r3.ok || !r3.undo) return fail('REPAIR #3/#4: pullGuardianLever must succeed', r3);
+    undoFile3 = r3.undo;
+  } finally {
+    (fsMod as { openSync: typeof origOpen }).openSync = origOpen;
+    (fsMod as { fsyncSync: typeof origFsync }).fsyncSync = origFsync;
+  }
+  if (!fsyncedBeforePull.includes(undoFile3)) return fail('REPAIR #4: snapshot file must be fsynced before state mutation', { undoFile3, fsyncedBeforePull });
+  const undoDir3 = join(root3, 'elan', 'organs', 'guardian', 'undo');
+  const expectedAncestors = [undoDir3, join(root3, 'elan', 'organs', 'guardian'), join(root3, 'elan', 'organs'), join(root3, 'elan'), root3];
+  for (const anc of expectedAncestors) {
+    if (!fsyncedPaths.includes(anc)) return fail(`REPAIR #3: missing parent directory fsync for ${anc}`, fsyncedPaths);
+  }
+
+  // #47535 #5: applied record write failure must abort pull (act 0, state unchanged)
+  let mix5: ReviewSwapState = { overload: {}, picks: [] };
+  const ports5: ReviewMixPorts = {
+    reviewers: ['terra', 'grok'], read: () => mix5, policy: () => ({ streakMax: 2, coolMin: 30 }),
+    binaryMissing: () => ({ missing: true, why: 'grok binary-missing' }),
+    update: fn => { const r = fn(mix5); if (r.next) mix5 = r.next; return { out: r.out }; },
+  };
+  const r5 = pullGuardianLever({ stateRoot: join(ctx.universeRoot, 'record-fail'), id: 'review-bin-supply', lever: reviewBinLever(ports5, 'grok', T0), now: T0, why: 'msg:5', record: () => false });
+  if (r5.ok || Object.keys(mix5.overload).length !== 0) return fail('REPAIR #5: applied record failure must leave state unchanged (act 0)', { r5, mix5 });
+
+  // #47535 #6: coordinator-authority.yaml undo is executable `eln guardian lever-undo` and restores via applied record (even if snapshot is gone)
+  const revDoor = loadActDoors('guardian').find(d => d.id === 'review-bin-supply');
+  if (!revDoor || !revDoor.undo.startsWith('eln guardian lever-undo ')) return fail('REPAIR #6: review-bin-supply undo must be executable eln guardian lever-undo', revDoor);
+  const cliProg = new Command().exitOverride();
+  registerGuardianCommands(cliProg);
+  const guardianCmd = cliProg.commands.find(c => c.name() === 'guardian');
+  if (!guardianCmd?.commands.some(c => c.name() === 'lever-undo')) return fail('REPAIR #6: eln guardian lever-undo command must be registered', null);
+
+  // #47535 #7: in-lock before/wrote recorded; later writer's overload entry is not overwritten by undo; matching wrote restores in-lock before
+  const mid = { streak: 1, lastAt: at(-3).toISOString() };
+  let mix7: ReviewSwapState = { overload: {}, picks: [] };
+  const ports7: ReviewMixPorts = {
+    reviewers: ['terra', 'grok'], read: () => mix7, policy: () => ({ streakMax: 2, coolMin: 30 }),
+    binaryMissing: () => ({ missing: true, why: 'grok binary-missing' }),
+    update: fn => {
+      if (!mix7.overload.grok) mix7 = { ...mix7, overload: { ...mix7.overload, grok: mid } };
+      const r = fn(mix7);
+      if (r.next) mix7 = r.next;
+      return { out: r.out };
+    },
+  };
+  const r7 = pullGuardianLever({ stateRoot: join(ctx.universeRoot, 'inlock-undo'), id: 'review-bin-supply', lever: reviewBinLever(ports7, 'grok', T0), now: T0, why: 'msg:7' });
+  if (!r7.ok || !r7.undo) return fail('REPAIR #7: pull must succeed', r7);
+  const rec7 = readAppliedRecord(r7.undo);
+  if (!rec7.ok || (rec7.applied as ReviewBinApplied).before?.streak !== 1) return fail('REPAIR #7: applied record must capture in-lock before', rec7);
+  const later = { streak: 3, lastAt: at(2).toISOString() };
+  mix7 = { ...mix7, overload: { ...mix7.overload, grok: later } };
+  const u7a = undoGuardianPull(r7.undo, { mix: () => ports7 });
+  if (u7a.ok || mix7.overload.grok?.streak !== 3) return fail('REPAIR #7: undo must not overwrite a later writer entry', { u7a, mix7 });
+  mix7 = { ...mix7, overload: { ...mix7.overload, grok: (rec7.applied as ReviewBinApplied).wrote } };
+  rmSync(r7.undo);
+  const u7b = undoGuardianPull(r7.undo, { mix: () => ports7 });
+  if (!u7b.ok || mix7.overload.grok?.streak !== 1 || mix7.overload.grok?.lastAt !== mid.lastAt) return fail('REPAIR #7: undo must restore in-lock before even without snapshot', { u7b, mix7 });
+
+  // #47535 #8: reviewBinLever reads, checks last-reviewer, and writes under the shared review-loop state lock
+  const cool = at(-1).toISOString();
+  let mix8: ReviewSwapState = { overload: {}, picks: [] };
+  const ports8: ReviewMixPorts = {
+    reviewers: ['terra', 'claude-acp', 'grok'], read: () => mix8, policy: () => ({ streakMax: 2, coolMin: 30 }),
+    binaryMissing: () => ({ missing: true, why: 'grok binary-missing' }),
+    update: fn => {
+      mix8 = { ...mix8, overload: { terra: { streak: 2, lastAt: cool }, 'claude-acp': { streak: 2, lastAt: cool } } };
+      const r = fn(mix8);
+      if (r.next) mix8 = r.next;
+      return { out: r.out };
+    },
+  };
+  const r8 = pullGuardianLever({ stateRoot: join(ctx.universeRoot, 'last-rev-race'), id: 'review-bin-supply', lever: reviewBinLever(ports8, 'grok', T0), now: T0, why: 'msg:8' });
+  if (r8.ok || !r8.why.includes('last reviewer standing') || mix8.overload.grok !== undefined || mix8.overload.terra?.streak !== 2)
+    return fail('REPAIR #8: concurrent exclusion of other reviewers must be caught in-lock and protect last reviewer', { r8, mix8 });
+  const root8 = join(ctx.universeRoot, 'live-mix-lock');
+  const home8 = join(root8, 'loop-agents', 'review-loop');
+  writeReviewLoopState(home8, emptyReviewLoopState());
+  let heldSharedLock = false;
+  liveReviewMixPorts(root8).update(() => { heldSharedLock = existsSync(`${reviewLoopStatePath(home8)}.lock.d`); return { next: null, out: true }; });
+  if (!heldSharedLock) return fail('REPAIR #8: liveReviewMixPorts must hold withReviewLoopStateLock', null);
+
+  // #47535 #9: parseBackpressure rejects missing/invalid reasons and podPoolPlan rejects partial measurement with act 0
+  if (parseBackpressure(JSON.stringify({ launchBudget: 1, signals: { queueDepth: 5 } })) !== null) return fail('REPAIR #9: missing reasons must return null', null);
+  if (parseBackpressure(JSON.stringify({ launchBudget: 1, reasons: [123], signals: { queueDepth: 5 } })) !== null) return fail('REPAIR #9: non-string reasons must return null', null);
+  const partialBp = parseBackpressure(JSON.stringify({ launchBudget: 1, reasons: ['pod-pool:msb1-unreachable'], signals: { queueDepth: 5 } }));
+  if (!partialBp || podPoolPlan('pool-a:2', partialBp, pol.podPool).ok || podPoolPlan('pool-a:2', null, pol.podPool).ok)
+    return fail('REPAIR #9: incomplete pool measurement must refuse (act 0)', partialBp);
+
+  return null;
+}
+
 export async function runGuardianActBody(ctx: SimWorldScenarioContext, opts: GuardianActBodyOpts = {}): Promise<SimWorldScenarioOutcome> {
   const a = replay(); if (a) return a;
   const b = await unknownRef(ctx, opts); if (b) return b;
@@ -218,6 +344,7 @@ export async function runGuardianActBody(ctx: SimWorldScenarioContext, opts: Gua
     const mapped = await mappedRef(ctx, opts, door); if (mapped) return mapped;
   }
   const c = lever(ctx); if (c) return c;
+  const d = repairProofs(ctx); if (d) return d;
   return { ok: true };
 }
 

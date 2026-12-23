@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-BACKUP-BRANCH-SKIPS-TYPECHECK-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-BACKUP-BRANCH-SKIPS-TYPECHECK-PROOF.ts }

@@ -1,0 +1,5 @@
+schema: 1
+world: memory
+scenarios:
+  - id: HQ-MEMORY-PRESSURE-GUARD
+    module: src/ux-sim/sim-world/memory/hq-memory-pressure-guard.ts

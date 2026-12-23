@@ -1,0 +1,13 @@
+schema: 1
+world: land
+scenarios:
+  - id: LAND-DECIDE-READS-ONCE-ASKED-AGAIN
+    module: src/ux-sim/sim-world/land/land-decide-reads-once.ts
+  - id: LAND-DECIDE-READS-ONCE-MAIN-MOVES
+    module: src/ux-sim/sim-world/land/land-decide-reads-once.ts
+  - id: LAND-DECIDE-READS-ONCE-MAIN-TOUCHES-IT
+    module: src/ux-sim/sim-world/land/land-decide-reads-once.ts
+  - id: LAND-DECIDE-READS-ONCE-REPAIR-ON-TOP
+    module: src/ux-sim/sim-world/land/land-decide-reads-once.ts
+  - id: LAND-DECIDE-READS-ONCE-MAIN-TOUCHES-IT-AT-ONCE
+    module: src/ux-sim/sim-world/land/land-decide-reads-once.ts

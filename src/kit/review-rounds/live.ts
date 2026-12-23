@@ -6,6 +6,7 @@
 //   direction  recordReviewDirection — `eln self review-direction <pr> <choice> --reason … --by …`
 // Best effort everywhere: an unreadable fact is «unread» (no rule holds on it), an observation failure never changes a verdict.
 import { dirname, join } from 'node:path';
+import { mergeTreeConflicts, spawnGit, type GitRunner } from '../feature-overlap/git.js';
 import { withReviewLoopStateLock } from '../review-loop/engine.js';
 import {
   COURSE_ROW, DIRECTION_REQUIRED_ROW, PREREQUISITE_ROW, appendRoundsLedger, courseRowOf, directionRequiredRowOf, directionRow, planRound,
@@ -27,6 +28,14 @@ export function liveMergeFact(pr: string, gh: GhPort): MergeFact | null {
     const s = (k: string) => (typeof j[k] === 'string' ? j[k] as string : undefined);
     return { ...(s('mergeable') ? { mergeable: s('mergeable') } : {}), ...(s('mergeStateStatus') ? { mergeStateStatus: s('mergeStateStatus') } : {}), ...(s('state') ? { state: s('state') } : {}) };
   } catch { return null; }
+}
+
+/** Does `head` merge into `base` now, by local git (no GitHub call, no fetch)? null = not measured, never «clean». */
+export function localMergeFact(repo: string, head: string, base: string, git: GitRunner = spawnGit): MergeFact | null {
+  if (!/^[0-9a-f]{40}$/u.test(head) || !/^[\w][\w./-]*$/u.test(base)) return null;
+  const read: GitRunner = (cwd, args, ms, opts) => git(cwd, args, ms, { ...opts, noLazyFetch: true });
+  const conflicts = mergeTreeConflicts(read, repo, `refs/remotes/origin/${base}`, head, 15_000);
+  return conflicts && { mergeable: conflicts.length ? 'CONFLICTING' : 'MERGEABLE' };
 }
 
 /** The board (current board version ⊕ dev version) → each id's status and its predecessors' status · unknown = null. */

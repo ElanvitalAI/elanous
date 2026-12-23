@@ -7,6 +7,7 @@ import type { ElsResult } from '../../../els/core.js';
 import { registerFanoutCommands } from '../../../els/fanout-cli.js';
 import { writeHost } from '../../../resource-ledger/host-registry.js';
 import { resourceLedgerPath } from '../../../resource-ledger/resource-ledger.js';
+import { createFakeFetchDevice } from '../../fake-fetch.js';
 import type { SimWorldScenario } from '../types.js';
 
 const cases = [
@@ -21,16 +22,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = cases.map(({ id, t
   async run(ctx) {
     const root = ctx.universeRoot;
     const names = Array.from({ length: 3 }, () => `sim-${randomUUID()}`);
-    const calls: string[] = [];
-    const servers = names.map(name => Bun.serve({
-      hostname: 'localhost', port: 0,
-      fetch(request) {
-        calls.push(name);
-        assert.equal(request.method, 'GET');
-        assert.equal(new URL(request.url).pathname, '/els/ls');
-        return Response.json({ panes: [{ ws: 'work', tab: 'one', title: 'private' }] });
-      },
-    }));
+    // SimKit's isolated Linux network namespace has no loopback link; fake only HTTP transport.
+    const origins = names.map((_, i) => `http://127.0.0.1:${18001 + i}`);
+    const http = createFakeFetchDevice(origins.map(origin => ({
+      url: `${origin}/els/ls`, method: 'GET',
+      response: () => Response.json({ panes: [{ ws: 'work', tab: 'one', title: 'private' }] }),
+    })));
     try {
       const dir = join(root, 'graphs', 'policies');
       mkdirSync(dir, { recursive: true });
@@ -39,7 +36,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = cases.map(({ id, t
       }));
       mkdirSync(join(root, 'els'), { recursive: true });
       writeFileSync(join(root, 'els', 'hosts.json'), JSON.stringify({
-        hosts: names.map((name, i) => ({ name, baseUrl: servers[i]!.url.origin })),
+        hosts: names.map((name, i) => ({ name, baseUrl: origins[i] })),
       }));
       for (const [i, host] of names.entries()) {
         const member = i < 2 || id === 'RTCU-COMPANY-ROSTER-DRIFT';
@@ -59,6 +56,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = cases.map(({ id, t
       assert.equal(emitted.length, 1);
       const result = emitted[0]!;
       const cards = join(root, 'els', 'device-fanout');
+      const calls = http.calls();
       if (refusal) {
         assert.deepEqual(calls, []);
         assert.equal(result.exitCode, 2);
@@ -66,7 +64,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = cases.map(({ id, t
         assert(!existsSync(cards));
       } else {
         assert.equal(result.exitCode, 0, result.message);
-        assert.deepEqual(calls.sort(), names.slice(0, 2).sort());
+        assert.deepEqual(calls.map(call => `${call.method} ${call.url}`).sort(),
+          origins.slice(0, 2).map(origin => `GET ${origin}/els/ls`).sort());
         const card = JSON.parse(result.message);
         assert.equal(card.group, 'support');
         assert.equal(card.status, 'complete');
@@ -78,7 +77,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = cases.map(({ id, t
       ctx.recorder.event('supervisors.company-command', { requests: calls.length, exitCode: result.exitCode });
       return { ok: true };
     } finally {
-      for (const server of servers) await server.stop(true);
+      http.restore();
     }
   },
 }));

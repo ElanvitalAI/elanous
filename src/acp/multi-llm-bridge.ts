@@ -23,7 +23,8 @@ import type { LLMToolSpec } from '../llm/tool-spec.js';
 
 import type { LLMMessage } from '../llm/types.js';
 import { debug } from '../debug/log.js';
-import { runCoreTurn } from '../core-turn/run-core-turn.js';
+import { coreTurnOriginOfInputSource, runCoreTurn } from '../core-turn/run-core-turn.js';
+import { readInputSourceMeta } from './input-source-meta.js';
 import type { CoreTurnDispatchTool } from '../core-turn/types.js';
 import type { AcpServerOptions, AcpTurnContext } from './server.js';
 import { DEFAULT_BRIDGE_ABORT_POLL_MS } from './core-turn-bridge.js';
@@ -444,9 +445,11 @@ export function bridgeMultiLlmCoreTurnsToAcp(
                 target,
               }),
             );
+            const turnOrigin = coreTurnOriginOfInputSource(readInputSourceMeta(turnCtx.promptMeta as Record<string, unknown> | undefined)?.kind);
             await runCoreTurn({
               sessionId: turnCtx.sessionId,
               userText: turnCtx.userText,
+              ...(turnOrigin ? { turnOrigin } : {}),
               messages,
               tools,
               dispatchTool: deps.dispatchTool,

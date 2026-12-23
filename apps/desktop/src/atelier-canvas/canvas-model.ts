@@ -3,10 +3,37 @@ import studio from '../../../../graphs/policies/studio-mcp.yaml';
 
 export const canvasPanelKinds: readonly string[] = studio.app_bridge.panels;
 
-export type Kind = 'prompt' | 'image' | 'gen3d' | 'placement' | 'panel' | 'render' | 'video';
+export type Kind = 'prompt' | 'image' | 'gen3d' | 'placement' | 'panel' | 'render' | 'video' | 'reference';
 type Edge = [string, string];
 type Template = { id: string; kind: Kind; command?: string; x: number; y: number };
-export type Output = { requestId?: string; path?: string; preview?: string; prompt?: string; left?: string; panelText?: string; panelKind?: string; recovered?: boolean };
+export interface ReferenceStyleRow {
+  readonly property: string;
+  readonly value: string;
+  readonly token: string | null;
+  readonly deltaE?: number;
+}
+export interface ReferenceCapture {
+  readonly selector: string;
+  readonly url: string;
+  readonly title?: string;
+  readonly styleRows: readonly ReferenceStyleRow[];
+  readonly screenshotPath?: string;
+  readonly preview?: string;
+}
+export type Output = {
+  requestId?: string;
+  path?: string;
+  preview?: string;
+  prompt?: string;
+  left?: string;
+  panelText?: string;
+  panelKind?: string;
+  recovered?: boolean;
+  selector?: string;
+  url?: string;
+  title?: string;
+  styleRows?: readonly ReferenceStyleRow[];
+};
 export interface Card extends Template {
   state: 'empty' | 'queued' | 'running' | 'done' | 'failed' | 'recoverable' | 'recovering' | 'expired' | 'exhausted' | 'unsupported' | 'stopped' | 'pending';
   progress: number;
@@ -56,7 +83,7 @@ export function plan(model: Canvas, selectedOnly = false, onRecovery?: (card: Ca
   function visit(card: Card) {
     if (visiting.has(card.id)) throw new Error('Canvas cycle');
     // The full plan also invalidates descendants after an upstream selection runs.
-    if (seen.has(card.id) || card.state === 'pending') return;
+    if (seen.has(card.id) || card.state === 'pending' || card.kind === 'reference') return;
     if (hasRecovery(card)) {
       seen.add(card.id);
       return onRecovery?.(card);
@@ -112,7 +139,7 @@ export function input(model: Canvas, prompt: string, photo?: Output) {
   model.prompt = prompt;
   model.photo = photo;
   for (const card of model.cards) {
-    if (card.state !== 'pending' && !hasRecovery(card)) {
+    if (card.state !== 'pending' && card.kind !== 'reference' && !hasRecovery(card)) {
       Object.assign(card, { state: 'empty', progress: 0, output: undefined, reason: undefined });
     }
   }
@@ -130,7 +157,7 @@ export function panelInput(model: Canvas, next: { text?: string; kind?: string }
     for (const card of plan(model)) {
       if (stale.has(card.id) || model.edges.some(([a, b]) => stale.has(a) && b === card.id)) {
         stale.add(card.id);
-        if (card.state !== 'pending' && !hasRecovery(card)) {
+        if (card.state !== 'pending' && card.kind !== 'reference' && !hasRecovery(card)) {
           Object.assign(card, { state: 'empty', progress: 0, output: undefined, reason: undefined });
         }
       }
@@ -140,4 +167,30 @@ export function panelInput(model: Canvas, next: { text?: string; kind?: string }
 }
 export function ready(model: Canvas) {
   return !model.busy && !!(model.prompt.trim() || model.photo);
+}
+export function captureReference(model: Canvas, capture: ReferenceCapture): Card | null {
+  if (model.busy || !capture.selector.trim() || !capture.url.trim()) return null;
+  const index = model.cards.filter(c => c.kind === 'reference').length;
+  const origin = policy.cards[0] as Template;
+  const tail = policy.cards[policy.cards.length - 1] as Template;
+  const card: Card = {
+    id: `reference-${index + 1}`,
+    kind: 'reference',
+    x: origin.x,
+    y: tail.y + index * (policy.card_height + 24),
+    state: 'done',
+    progress: 1,
+    engine: 'seat',
+    output: {
+      selector: capture.selector,
+      url: capture.url,
+      ...(capture.title ? { title: capture.title } : {}),
+      styleRows: capture.styleRows.map(row => ({ ...row })),
+      ...(capture.screenshotPath ? { path: capture.screenshotPath } : {}),
+      ...(capture.preview ? { preview: capture.preview } : {}),
+    },
+  };
+  model.cards.push(card);
+  model.selected = card.id;
+  return card;
 }

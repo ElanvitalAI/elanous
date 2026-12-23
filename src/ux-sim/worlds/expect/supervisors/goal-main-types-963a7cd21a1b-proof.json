@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-963A7CD21A1B-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Research, browser KPI and authenticated undo records use the real paths."
+    }
+  }
+}

@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-HOST-CHECK-FAILS-ALONE-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-HOST-CHECK-FAILS-ALONE-PROOF.ts }

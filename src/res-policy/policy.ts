@@ -56,6 +56,17 @@ export interface ResPolicy {
     /** Swap used ≥ swapWarnMb while free memory is below swapWarnBelowFreePercent = warn (paging under pressure). */
     readonly swapWarnMb: number;
     readonly swapWarnBelowFreePercent: number;
+    /** Swap used % of swap total at or above these = warn / critical, regardless of free memory % (macOS file cache). */
+    readonly swapWarnUsedPercent: number;
+    readonly swapCriticalUsedPercent: number;
+    /** Minimum age (minutes) for an orphan test holder (ppid 1 · tmp state-root) to be reclaimed on memory pressure. */
+    readonly orphanProbeHolderMinAgeMinutes: number;
+    /** TUI seats running this many days or more are migrated in-place at turn boundary on memory pressure. */
+    readonly tuiSessionMaxAgeDays: number;
+    /** Max concurrent heavy ticks during memory pressure (1 = serialized). */
+    readonly maxConcurrentHeavyTicks: number;
+    /** Max concurrent git operations during memory pressure. */
+    readonly maxConcurrentGitOps: number;
     /** Linux PSI memory `some avg10` at or above these = warn / critical. */
     readonly psiWarnAvg10: number;
     readonly psiCriticalAvg10: number;
@@ -103,6 +114,13 @@ export const DEFAULT_RES_POLICY: ResPolicy = {
     // 11-25 mshq: 94% free with 4.7 GB swap used and pressure level normal — swap alone is not a warning.
     swapWarnMb: 4096,
     swapWarnBelowFreePercent: 50,
+    // 12-13 mshq: 94% swap used with 87% macOS free memory — swap % >= 80/90 fires regardless of free %.
+    swapWarnUsedPercent: 80,
+    swapCriticalUsedPercent: 90,
+    orphanProbeHolderMinAgeMinutes: 30,
+    tuiSessionMaxAgeDays: 4,
+    maxConcurrentHeavyTicks: 1,
+    maxConcurrentGitOps: 2,
     psiWarnAvg10: 20,
     psiCriticalAvg10: 50,
     // 11-25 19:5x false alarm: 343 bun / 61 panes / 85 GB RSS sum at 91% free and 0 chains to end (GUARDIAN-RSS-THRESHOLD).
@@ -169,6 +187,12 @@ export function resolveResPolicy(section: ResConfigSection | undefined): ResPoli
       memoryWarnFreePercent: num(load.memoryWarnFreePercent, base.load.memoryWarnFreePercent),
       swapWarnMb: num(load.swapWarnMb, base.load.swapWarnMb),
       swapWarnBelowFreePercent: num(load.swapWarnBelowFreePercent, base.load.swapWarnBelowFreePercent),
+      swapWarnUsedPercent: num(load.swapWarnUsedPercent, base.load.swapWarnUsedPercent),
+      swapCriticalUsedPercent: num(load.swapCriticalUsedPercent, base.load.swapCriticalUsedPercent),
+      orphanProbeHolderMinAgeMinutes: num(load.orphanProbeHolderMinAgeMinutes, base.load.orphanProbeHolderMinAgeMinutes),
+      tuiSessionMaxAgeDays: num(load.tuiSessionMaxAgeDays, base.load.tuiSessionMaxAgeDays),
+      maxConcurrentHeavyTicks: num(load.maxConcurrentHeavyTicks, base.load.maxConcurrentHeavyTicks),
+      maxConcurrentGitOps: num(load.maxConcurrentGitOps, base.load.maxConcurrentGitOps),
       psiWarnAvg10: num(load.psiWarnAvg10, base.load.psiWarnAvg10),
       psiCriticalAvg10: num(load.psiCriticalAvg10, base.load.psiCriticalAvg10),
       maxBunPerLivePane: num(load.maxBunPerLivePane, base.load.maxBunPerLivePane),

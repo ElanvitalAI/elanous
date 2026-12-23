@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-49968-1": {
+      "expect": "green",
+      "reason": "Auto-update feed timeout aborts and joins in-flight guard and emit work so no poll work or receipt completes after the terminal result.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

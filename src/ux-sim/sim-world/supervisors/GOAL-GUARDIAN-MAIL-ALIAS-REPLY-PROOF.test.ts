@@ -19,7 +19,7 @@ test('alias requests reach the canonical loop voice once, including across resta
     writeFileSync(marker, '');
     const out = await withTestEnv({ [SCENE_CHILD_ROOT_ENV]: inherited }, async () => {
       const result = await withTestEnv({
-        HOME: runDir, TMPDIR: runDir, ELANOUS_STATE_DIR: runDir, [SCENE_CHILD_ROOT_ENV]: join(runDir, 'children'),
+        HOME: runDir, TMPDIR: runDir, ELANOUS_STATE_DIR: runDir, ELANOUS_STATE_DIR_SOURCE: 'explicit', [SCENE_CHILD_ROOT_ENV]: join(runDir, 'children'),
       }, () =>
         runSimWorldPackInProcess({
           world: 'supervisors', packRoot, only, seed: 1, engine: 'both', runDir,

@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-BROWSER-ENTERPRISE-POLICY-PACK-PROOF": {
+      "expect": "green",
+      "reason": "One enterprise space policy pack enforces domain, action, and extension allow/deny rules and audits every attempt.",
+      "greenSince": "2026-12-22"
+    },
+    "supervisors/BROWSER-ENTERPRISE-POLICY-PACK-MALFORMED-OVERSIZED": {
+      "expect": "green",
+      "reason": "Malformed, oversized, and non-admin policy pack writes fail closed without mutating active space policy.",
+      "greenSince": "2026-12-22"
+    },
+    "supervisors/BROWSER-ENTERPRISE-POLICY-PACK-CONCURRENT-REVOKE": {
+      "expect": "green",
+      "reason": "Concurrent policy update revokes in-flight action approval and previously approved extensions.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

@@ -49,7 +49,7 @@ export interface LandRepairFormDeps {
   tried(): ReadonlySet<string>;
   /** Start rows per pr@head (formed.jsonl). With form.body_shift_max, a started unit whose head did not move for
    *  form.repair_progress_min (zero output) forms again — generation n+1 — avoiding the hosts of the earlier bodies. */
-  attempts?(): ReadonlyMap<string, { readonly n: number; readonly lastAt: string; readonly hosts: readonly string[] }>;
+  attempts?(): ReadonlyMap<string, { readonly n: number; readonly lastAt: string; readonly hosts: readonly string[]; readonly hostsKnown?: boolean }>;
   /** An existing board cell or conductor goal that owns this repair. */
   existingRepair?(pr: number, head: string, current: OpenPrFact): string | undefined;
   /** Canonical board cell to cite when an eligible repair has no active owner. */
@@ -84,6 +84,9 @@ export async function formLandRepairUnits(spec: OrganSpec, now: Date, deps: Land
   const units: (LiveUnit & { head: string })[] = [];
   const adopted: { pr: number; why: string }[] = [];
   let agedFail = false;
+  const selected = new Set<string>();
+  const shifted = new Set<string>();
+  const attempts = deps.attempts?.();
   for (const r of [...rows].sort((a, b) => a.at.localeCompare(b.at) || a.pr - b.pr)) {
     const refusedAt = Date.parse(r.at);
     if (!(refusedAt <= now.getTime())) continue;
@@ -91,15 +94,23 @@ export async function formLandRepairUnits(spec: OrganSpec, now: Date, deps: Land
     const aged = reviewFail && spec.form.agedFailMin !== undefined &&
       now.getTime() - Date.parse(r.since ?? r.at) >= spec.form.agedFailMin * 60_000; // not-policy: unit conversion (min → ms)
     const outsideWindow = refusedAt < from;
-    if (outsideWindow && !aged) continue;
     const skip = (why: string): void => { skipped.push({ pr: r.pr, why }); };
     if (!r.head) { skip('the refusal names no head'); continue; }
     if (r.nextOwner === TRAIN_OWN_NEXT) { skip(`the train's own next step (${r.cls ?? 'refused'} → land-graph)`); continue; }
     if (lane.has(r.pr)) { skip('the repair lane holds it (TRAIN-MANAGER)'); continue; }
-    const prior = deps.attempts?.().get(key(r.pr, r.head));
+    const unitKey = key(r.pr, r.head);
+    if (selected.has(unitKey)) {
+      skip(shifted.has(unitKey) ? 'duplicate refusal for the same PR/head' : `the organ already ran on ${r.head.slice(0, 12)}`);
+      continue;
+    }
+    const prior = attempts?.get(unitKey);
     // Progress supervision ⊕ body shift: the head is still the refused head (checked below) = the earlier body produced nothing.
-    const shift = !!prior && prior.n <= (spec.form.bodyShiftMax ?? 0) &&
+    const shift = !!prior && prior.n <= (spec.form.bodyShiftMax ?? 1) &&
       now.getTime() - Date.parse(prior.lastAt) >= (spec.form.repairProgressMin ?? 0) * 60_000; // not-policy: unit conversion (min → ms)
+    if (outsideWindow && !aged && !shift) continue;
+    if (shift && (!prior.hosts.length || prior.hostsKnown === false)) {
+      skip('body shift deferred: previous host unknown — restore placement history before retrying'); continue;
+    }
     if (tried.has(key(r.pr, r.head)) && !shift) { skip(`the organ already ran on ${r.head.slice(0, 12)}`); continue; }
     const green = reviewFail ? null : deps.greenReceipt(r.pr, r.head);
     if (green) { skip(`the same head is already green (${green}) — never re-gated`); continue; }
@@ -113,15 +124,18 @@ export async function formLandRepairUnits(spec: OrganSpec, now: Date, deps: Land
     const idle = deps.idleRepair?.(r.pr);
     if (idle) adopted.push({ pr: r.pr, why: `adopted from idle ${idle}` });
     if (aged) agedFail = true;
-    tried.add(key(r.pr, r.head));
+    selected.add(unitKey);
+    if (shift) shifted.add(unitKey);
     units.push({ id: String(r.pr), head: r.head, goal: landRepairUnitGoal(r.pr, r.head, r.cls ?? '?', r.why ?? ''),
       items: [String(r.pr)], doneWhen: [LAND_REPAIR_DONE_WHEN], ...(shift && prior.hosts.length ? { avoidHosts: prior.hosts } : {}) });
   }
-  const belowFloor = units.length < spec.form.unitsAtLeast;
-  const count = `${units.length} repairable unit(s) in ${spec.form.windowMin}m ${belowFloor ? '<' : '≥'} ${spec.form.unitsAtLeast}`;
-  if (belowFloor && !agedFail) return { form: false, reason: count, units, skipped, adopted };
-  const take = units.slice(0, spec.budget.elanRunsMax);
-  return { form: true, reason: `${count}${belowFloor ? ' · aged-fail override' : ''}${take.length < units.length ? ` · the budget takes ${take.length}` : ''}`, units: take, skipped, adopted };
+  const freshCount = units.filter(u => !shifted.has(key(Number(u.id), u.head))).length;
+  const belowFloor = freshCount < spec.form.unitsAtLeast;
+  const count = `${freshCount} repairable unit(s) in ${spec.form.windowMin}m ${belowFloor ? '<' : '≥'} ${spec.form.unitsAtLeast}`;
+  if (belowFloor && !agedFail && !shifted.size) return { form: false, reason: count, units, skipped, adopted };
+  const eligible = belowFloor && !agedFail ? units.filter(u => shifted.has(key(Number(u.id), u.head))) : units;
+  const take = eligible.slice(0, spec.budget.elanRunsMax);
+  return { form: true, reason: `${count}${belowFloor ? agedFail ? ' · aged-fail override' : ' · body-shift retry' : ''}${take.length < eligible.length ? ` · the budget takes ${take.length}` : ''}`, units: take, skipped, adopted };
 }
 
 /** Each started Elan can wake the driver once without spending a full polling interval.
@@ -147,17 +161,18 @@ export function readTried(stateRoot: string, id: string): Set<string> {
 }
 
 /** pr@head → how many bodies started on it, when the last started, and on which hosts (the next generation avoids them). */
-export function readAttempts(stateRoot: string, id: string): Map<string, { n: number; lastAt: string; hosts: string[] }> {
-  const p = formedPath(stateRoot, id); const out = new Map<string, { n: number; lastAt: string; hosts: string[] }>();
+export function readAttempts(stateRoot: string, id: string): Map<string, { n: number; lastAt: string; hosts: string[]; hostsKnown: boolean }> {
+  const p = formedPath(stateRoot, id); const out = new Map<string, { n: number; lastAt: string; hosts: string[]; hostsKnown: boolean }>();
   if (!existsSync(p)) return out;
   for (const l of readFileSync(p, 'utf8').split('\n')) {
     if (!l) continue;
     try {
       const r = JSON.parse(l) as { pr?: unknown; head?: unknown; at?: unknown; host?: unknown };
       if (typeof r.pr !== 'number' || typeof r.head !== 'string' || typeof r.at !== 'string') continue;
-      const row = out.get(key(r.pr, r.head)) ?? { n: 0, lastAt: r.at, hosts: [] };
+      const row = out.get(key(r.pr, r.head)) ?? { n: 0, lastAt: r.at, hosts: [], hostsKnown: true };
       row.n += 1; if (r.at > row.lastAt) row.lastAt = r.at;
-      if (typeof r.host === 'string' && r.host && !row.hosts.includes(r.host)) row.hosts.push(r.host);
+      if (typeof r.host !== 'string' || !r.host.trim()) row.hostsKnown = false;
+      else if (!row.hosts.includes(r.host)) row.hosts.push(r.host);
       out.set(key(r.pr, r.head), row);
     } catch { /* a torn line is skipped */ }
   }
@@ -170,8 +185,8 @@ export function recordFormed(stateRoot: string, id: string, at: string, units: r
 }
 
 /** Wrap an organ's event sink: a unit is «tried» on its head (formed.jsonl) when its Elan STARTED (node.started) — a door refusal or
- *  a unit the budget never reached is formed again next run; a started one is not re-formed on the same head even if the process
- *  dies mid-run (a new head is a new unit). */
+ *  a unit the budget never reached is formed again next run. A started one needs the bounded, timed body-shift policy
+ *  and complete prior host history to retry on the same head (a new head is a new unit). */
 export function recordStartedUnits<L extends { readonly type: string; readonly at: string; readonly [k: string]: unknown }>(stateRoot: string, id: string, heads: ReadonlyMap<string, string>, emit: (line: L) => void): (line: L) => void {
   const left = new Map(heads);
   return (line: L): void => {

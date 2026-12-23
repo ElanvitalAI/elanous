@@ -33,11 +33,15 @@ export function deviceIdentity(root = workerRunDir(), dpapi = createDpapi()) {
 export function enrollDevice(db: Database, p: Policy, host: string, publicKey: string,
   hosts = resourceFacts().hosts, now = Date.now()) {
   const row = hosts.find(h => h.host === host);
-  if (!row || row.preemptible || !workerPolicy().enrollment_tags.every(t => row.tags?.includes(t)) ||
-    createPublicKey(publicKey).asymmetricKeyType !== 'ed25519') throw Error('Device enrollment refused');
+  if (!row) throw Error('Device enrollment refused: host absent from relay resource facts');
+  if (row.preemptible || !workerPolicy().enrollment_tags.every(t => row.tags?.includes(t)))
+    throw Error('Device enrollment refused: owned Windows registry tags required');
+  if (createPublicKey(publicKey).asymmetricKeyType !== 'ed25519') throw Error('Device enrollment refused: Ed25519 public key required');
   const launch = JSON.stringify({ instanceId: host, kind: workerPolicy().identity_kinds.owned, publicKey,
     roles: row.roles, pool: 'owned', capabilities: [] });
-  db.run('INSERT INTO expected_cells(instance,launch,created,lease) VALUES(?,?,?,?)', [host, launch, now, now + p.lease]);
+  const inserted = db.run('INSERT INTO expected_cells(instance,launch,created,lease) VALUES(?,?,?,?) ON CONFLICT(instance) DO NOTHING',
+    [host, launch, now, now + p.lease]);
+  if (!inserted.changes) throw Error('Device already enrolled; revoke locally before intentional key replacement');
   debug.log('worker.device', 'enrolled', { host });
 }
 export function deviceHello(db: Database, p: Policy, body: Record<string, unknown>, now: number) {

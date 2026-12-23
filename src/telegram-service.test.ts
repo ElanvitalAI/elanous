@@ -47,7 +47,7 @@ describe('telegram service definition (print only)', () => {
       const written: Array<{ path: string; body: string }> = [];
       const commands: Array<{ command: string; args: string[] }> = [];
       const result = installTelegramService(file, 'standalone', 501, {
-        exists: () => false, readFile: () => '',
+        exists: () => false, readFile: () => { throw Object.assign(new Error('missing'), { code: 'ENOENT' }); },
         writeFile: (path, body) => { written.push({ path, body }); },
         mkdir: () => {}, rename: () => {}, chmod: () => {},
         run: (command, args) => { commands.push({ command, args }); return { status: 0, stderr: '' }; },
@@ -155,12 +155,14 @@ test('SEC2: real filesystem — the token-bearing backup ends up 0600 and the ne
     expect(result.ok).toBe(true);
     expect(statSync(result.backup!).mode & 0o777).toBe(0o600);
     expect(readFileSync(file.path, 'utf8')).not.toContain(token);
+    expect(statSync(file.path).mode & 0o777).toBe(0o600);
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 
 test('SEC2: if restricting the old plist fails, nothing is moved and the live plist stays', () => {
   const file = renderTelegramServiceFile({ platform: 'darwin', home: '/h', logDir: '/h/logs', command: telegramRunCommand('/usr/bin/bun', '/x/elanous.mjs'), uid: 501 })!;
-  const files = new Map([[file.path, 'legacy plist']]);
+  const files = new Map([[file.path, file.content.replace('/x/elanous.mjs', '/old/elanous.mjs')]]);
+  const original = files.get(file.path);
   const commands: string[] = [];
   expect(() => installTelegramService(file, 'standalone', 501, {
     exists: (path) => files.has(path), readFile: (path) => files.get(path)!,
@@ -170,6 +172,26 @@ test('SEC2: if restricting the old plist fails, nothing is moved and the live pl
     run: (command) => { commands.push(command); return { status: 0, stderr: '' }; },
   })).toThrow('EPERM');
   expect([...files.keys()]).toEqual([file.path]);
-  expect(files.get(file.path)).toBe('legacy plist');
+  expect(files.get(file.path)).toBe(original);
   expect(commands).toEqual([]);
+});
+
+test('unsupported service definitions are refused before any write or service command', () => {
+  for (const platform of ['darwin', 'linux'] as const) {
+    const file = renderTelegramServiceFile({ platform, home: '/isolated', logDir: '/isolated/logs', command: ['/new/bun', '/new/eln', 'telegram', 'run'] })!;
+    const definitions = platform === 'darwin'
+      ? ['<plist><dict><key>ProgramArguments</key><array>', file.content.replace('<string>telegram</string>', '<integer>1</integer>')]
+      : [file.content.replace('[Install]', 'EnvironmentFile=/some/file\n[Install]'), file.content.replace(' telegram run', ' --config-dir "unterminated telegram run')];
+    for (const original of definitions) {
+      let touches = 0;
+      const result = installTelegramService(file, 'standalone', 1, {
+        exists: () => true, readFile: () => original,
+        writeFile: () => { touches++; }, mkdir: () => { touches++; }, rename: () => { touches++; }, chmod: () => { touches++; },
+        run: () => { touches++; return { status: 0, stderr: '' }; },
+      });
+      expect(result.ok).toBe(false);
+      expect(result.reason).toContain('cannot keep');
+      expect(touches).toBe(0);
+    }
+  }
 });

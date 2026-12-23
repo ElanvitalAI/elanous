@@ -1,5 +1,8 @@
-import { expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { expect, spyOn, test } from 'bun:test';
+import { Command } from 'commander';
+import { registerElanCommands } from '../../../loop-agent/v5/elan-cli.js';
+import { getElanousConfigDirOverride, resetElanousConfigDir, setElanousConfigDir } from '../../../elanous-config-dir.js';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runGraph } from '../../../graph-runner/runner.js';
@@ -56,8 +59,14 @@ test('a visited conditional branch is reported without a decision visit', async 
     expect(explicit.path).toEqual(['choose', 'yes', 'done']);
     expect(explicit.kindDistribution?.counts).toEqual({ llm: 0, code: 1, decision: 1, verify: 1, human: 0 });
     expect(explicit.kindUsage?.hiddenDecision).toEqual({ detected: false, branches: [] });
+    writeFileSync(path, decisionGraph
+      .replace('kind: observe, recipe: "cmd:yes"', 'kind: agent, recipe: "cmd:yes", contract: { inputs: [], tools: none, outputs: [score] }')
+      .replace('  - { from: yes, to: done }', '  - { from: yes, to: done, when: "score >= 50" }\n  - { from: yes, to: failed }'));
+    const mixed = await runGraph(path, { quiet: true, deps: { root, runBash: async () => ({ stdout: '{"score":74}', stderr: '', exitCode: 0 }) } });
+    expect(mixed.path).toEqual(['choose', 'yes', 'done']);
+    expect(mixed.kindUsage?.hiddenDecision).toEqual({ detected: true, branches: [{ from: 'yes', to: 'done' }] });
   } finally { rmSync(root, { recursive: true, force: true }); }
-}, 60_000); // Five persisted graph runs share the light gate test budget.
+}, 60_000); // Six persisted graph runs share the light gate test budget.
 
 test('internal shell branch is detected even with a single graph destination', async () => {
   const root = mkdtempSync(join(tmpdir(), 'graph-kind-shell-'));
@@ -81,3 +90,48 @@ test('internal shell branch is detected even with a single graph destination', a
     expect(run.kindUsage?.hiddenDecision.detected).toBe(true);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+for (const surface of ['Home', 'elan status']) {
+  test(`${surface} bounds graph ledger reads and KPI rows across history`, async () => {
+    const root = mkdtempSync(join(tmpdir(), 'kind-history-'));
+    const previous = getElanousConfigDirOverride();
+    const dir = join(root, 'graph-runs', 'history');
+    const log = spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      setElanousConfigDir(root);
+      mkdirSync(dir, { recursive: true });
+      for (let i = 0; i < 100; i++) {
+        writeFileSync(join(dir, i + '.json'), JSON.stringify({
+          graphId: 'history', runId: String(i), status: 'done', startedAt: new Date().toISOString(),
+          path: ['done'], nodes: [{ nodeId: 'done', ok: true }], executed: 1,
+          kindUsage: { total: 1, hiddenDecision: { detected: false, branches: [] } },
+        }));
+      }
+      async function snapshot() {
+        if (surface === 'Home') {
+          const home = await desktopHomeBody({ stateRoot: root, listOpenDecisions: async () => [] });
+          return { rows: home.graphKindUsage!.runs.length, unreadable: home.graphKindUsage!.unreadable };
+        }
+        log.mockClear();
+        const program = new Command();
+        registerElanCommands(program);
+        await program.parseAsync(['elan', 'status'], { from: 'user' });
+        const lines = log.mock.calls.map(([line]) => String(line));
+        return {
+          rows: lines.filter(line => line.startsWith('graph history/')).length,
+          unreadable: Number(lines.find(line => line.startsWith('graph runs unreadable: '))?.split(': ')[1] ?? 0),
+        };
+      }
+      const valid = await snapshot();
+      // Broken ledgers count attempts even when no KPI row can be returned.
+      for (let i = 0; i < 100; i++) writeFileSync(join(dir, i + '.json'), '{');
+      expect({ valid, broken: await snapshot() }).toEqual({
+        valid: { rows: 10, unreadable: 0 }, broken: { rows: 0, unreadable: 10 },
+      });
+    } finally {
+      log.mockRestore();
+      if (previous) setElanousConfigDir(previous);
+      else resetElanousConfigDir();
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 30_000);
+}

@@ -55,7 +55,7 @@ export async function runSpotCheckpointScene(universe: string, withCheckpoint: b
   const policy = loadFleetConductorPolicy();
   const shipped = loadSpotCheckpointPolicy(spotCheckpointPolicyPath(REPO_ROOT));
   const store = join(universe, 'hq-store', 'spot-checkpoints');
-  const ck: SpotCheckpointPolicy = { ...shipped, hq: { ...shipped.hq, store } };
+  const ck: SpotCheckpointPolicy = { ...shipped, capsule: { ...shipped.capsule, interruption: { ...shipped.capsule.interruption, noticeFile: join(universe, 'no-spot/notice.json') } }, hq: { ...shipped.hq, store } };
   const url = (host: string): string => (host === SPOT ? w.spot : w.next);
 
   // ── the conductor: one goal, first on the spot host ──

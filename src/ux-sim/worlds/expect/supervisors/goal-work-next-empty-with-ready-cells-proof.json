@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-WORK-NEXT-EMPTY-WITH-READY-CELLS-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-20",
+      "reason": "An empty work next names each nearest unclaimed yellow cell with the filter that excluded it. BRD's supply tick turns excluded-but-fixable contractless cells into needs-contract candidates. A security hold and a decision cell are named and never auto-released. A board with no unclaimed yellow cells answers empty plainly."
+    }
+  }
+}

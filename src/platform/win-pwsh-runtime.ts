@@ -20,6 +20,7 @@ import { join, win32 } from 'node:path';
 import profiles from '../../graphs/policies/shell-profiles.yaml';
 import lockYaml from '../../graphs/policies/win-pwsh-runtime.lock.yaml';
 import { legacyPowerShell, refuseBundledPowerShell, spawnWindowsPowerShell } from './win-powershell-child.cjs';
+import { tarPlace } from './tar-place.js';
 
 export const PWSH_RUNTIME_LOCK_PATH = 'graphs/policies/win-pwsh-runtime.lock.yaml';
 /** Marker inside `<root>\<version>\` — written last, after hash and signature checks passed. */
@@ -428,8 +429,9 @@ export function livePwshRuntimeDeps(env: Env = process.env, run: Run = spawnSync
       return r.status === 0;
     },
     extract(zip, dir) {
-      const r = run(win32.join(sys, 'tar.exe'), ['-xf', zip, '-C', dir], { encoding: 'utf8', timeout: 600_000, windowsHide: true });
-      return r.status === 0;
+      const place = tarPlace(zip, dir);
+      try { return run(win32.join(sys, 'tar.exe'), ['-xf', place.archive], { cwd: place.cwd, encoding: 'utf8', timeout: 600_000, windowsHide: true }).status === 0; }
+      finally { place.done(); }
     },
     signatures: liveSignatures(env, run),
   };

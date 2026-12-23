@@ -40,6 +40,9 @@ test('bare handle host 401 keeps status but serves member login guide HTML for d
     expect(doc.headers.get('content-type')).toContain('text/html');
     const html = await doc.text();
     expect(html).toContain('엘라누스 회원 로그인 → 내 엘라누스에서 웹채팅 열기');
+    expect(html).toContain('회원 페이지에서 로그인한 뒤');
+    expect(html).toContain('href="https://elanous.ai/members/"');
+    expect(html).not.toContain('<button>엘라누스 회원 로그인</button>');
     expect(html).toContain('https://elanous.ai/members/');
     expect(doc.headers.get('cache-control')).toBe('no-store');
     // ② API(JSON) 요청: 기존 401 «unauthorized» 본문 그대로.

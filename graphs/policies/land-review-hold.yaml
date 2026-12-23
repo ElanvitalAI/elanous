@@ -22,13 +22,12 @@ require_review:
   # «사후 리뷰로 모두 바꿔 달라» · 원칙 = 효율 > 보안 우려): 21:48 the train held 20 of 20 queued PRs on «security-4 review gave
   # no verdict» and NONE of them touched a security-4 path — every hold came from this heuristic receipt trigger (added-line
   # candidates), while ~54 % of the review runs it asked for ended without a verdict (waiver-needed · no-verdict-line · stalled ·
-  # host busy · ACP session expired). Empty = the heuristic receipt status no longer asks for a pre-land review; only a real
-  # security-4 path contact (below) does. Next slice (goal SEC4-POST-LAND-REVIEW): the path contact moves to post-land review too.
+  # host busy · ACP session expired). Empty = the heuristic receipt status no longer asks for a pre-land review; security-4 path contact (below) is post-land too.
   pregate_status: []
   # Heuristic candidates (added lines) the receipt must list for the status to bind · 0 = every REVIEW_REQUIRED receipt.
   min_candidates: 1
-  # A security-4 path contact (graphs/policies/security4-paths.yaml) always needs the review, whatever the receipt says.
-  security4_path_contact: true
+  # Security path contact is scored before landing; review is post-land (12-07 and 12-09).
+  security4_path_contact: false
   # TRAIN-LANES ① (대표 12-07 21:0x «큰 돌 때문에 작은 돌이 막히지 않도록» · #43837 docs-only parked 1h on «security-4 review gave no
   # verdict»): a PR whose every changed path starts with one of these prefixes and touches no security-4 path is security-4
   # not-applicable — the receipt heuristic above does not bind it (an unreadable receipt still fails closed; a FAIL on file still
@@ -49,7 +48,7 @@ require_review:
   # C: «Renewing = a 대표 decision only» (above) — this is that decision; the row is renewed, not widened.
   # A: the SAME scope as the 11-03 row in a new window [granted_at, expires_at): inside it a PR that none of the rules above asks a review
   #    for lands without one (admission `not-required` · the direct-land waiver node stamps its «OP waiver» with approvedBy read from
-  #    this row's id — src/land-guard/absence-delegation.ts). Unchanged, whatever the window: a security-4 path contact binds as
+  #    this row's id — src/land-guard/absence-delegation.ts). Unchanged, whatever the window: security-4 path contact is reviewed after landing as
   #    security-review.yaml says · a FAIL on file blocks per fail_blocks_head / fail_blocks_security_only · an unknown-count FAIL fails
   #    closed · a held mark never lands · the delegation tick is untouched. It frees ONLY the wait of a PR with no review yet — a core
   #    FAIL already on file is never covered. Outside the window (before granted_at · from expires_at) = review-required as before.
@@ -87,6 +86,19 @@ require_review:
   fail_history_rereview:
     path_sets: [security4, gate_code, review_core]
     clear_scope: own-diff
+  # REVIEW-BUDGET-STOPS-ONE-PR (DIRECTOR 12-23 08:06): a PR that fixed its last FAIL and used up its review rounds lands and is checked
+  # after landing. Security-4 paths and gate code always wait; so do these: money, real input on a PC, and what a customer's PC receives.
+  budget_spent:
+    except_paths:
+      - '^src/rtcu/|skydive'
+      - '^(apps/desktop|native|desktop|release|scripts/release)/'
+      - '(^|/)[^/]*(install(er)?|updater?|update-feed)([-_./]|$)'
+      - '(^|/)[^/]*(spend|billing|budget|cost|payment|wallet|credit|compute-grant)[^/]*(/|$)'
+      - '^src/(kit/)?(delete|retention|cleanup)'
+  # REVIEW-LANDED-HEAD-ONCE-MORE (DIRECTOR 12-23 09:37): a cell waits for a review its landed PR can no longer get: the rounds are used up
+  # and the head has a verdict. HQ may read exactly the head that landed once more, whole (`--full`). The result says why it was read
+  # (capRelease: landed-head-recheck); a second time is refused. It adds a review and replaces none that found an open defect. off = none.
+  landed_recheck: once
   gate_code_paths:
     - '^src/land-guard/'
     - '^src/land-graph/'
@@ -97,6 +109,24 @@ require_review:
     - '^src/judge-butler/done-when\.ts$'
     - '^graphs/land/'
     - '^graphs/policies/(land-[^/]*|review-[^/]*|security4-paths|security-review)\.yaml$'
+  # LAND-REVIEW-FIRST-PATHS (12-22): the product paths the hand landing line sends to review before landing, moved here so that the train
+  # keeps the same gate when it lands. A PR touching one needs a clearing review even inside the absence window. `skip` = files that never
+  # count: a test-only PR waits for no review. Missing = the live load fails closed.
+  review_first:
+    skip:
+      - '\.test\.[cm]?[jt]sx?$|^src/ux-sim/|^test/|^docs/|\.md$'
+      - '^src/land-graph/win-(scenario|office)[^/]*$'   # Windows scenario runners are not gates
+    paths:
+      - '(^|/)(vault|secrets?|credentials?|keychain|keys?|auth|authz|permissions?|approvals?|tokens?)([-_./]|$)'
+      - '(^|/)\.claude/|sec4|security'
+      - '(^|/)(spot[-_a-z]*|brain-supply|subscriptions?|billing|budget|accounts?)([-_./]|$)'
+      - '^scripts/res/|^src/res-graphs/'
+      - '(^|/)(update|updater|auto-update|feed|class-code|classroom|class)([-_./]|$)|^apps/desktop/.*(update|installer|setup)'
+      - '(^|/)(skydive|rtcu|computer-use|input-inject)([-_./]|$)'
+      - '^src/land-graph/|^src/land-steward/|^scripts/land/|^scripts/ratchets/|(^|/)(rail|pregate|install|installer|gate)([-_./]|$)|^graphs/policies/(always-ratchets|land-|rail|install)'
+      - '(^|/)(cleanup|purge|delete|reaper|gc|retention|wipe)([-_./]|$)'
+      - '(^|/)(acp-llm|relay|[a-z-]*mix\.yaml)([-_./]|$)|^src/llm/'
+      - '(^|/)(git-config|gitconfig|git-env|git-identity)([-_./]|$)|^src/git-fs/'
   # DOCS-ONLY-EXEMPT (대표 12-12 07:3x «문서만 바꾼 PR 은 리뷰 예외»): after the expiry above, a PR whose EVERY changed file is under one of
   # `prefixes` AND ends with one of `suffixes` still lands without a review (review not required). One file elsewhere (policy · code ·
   # graphs · scripts · src · apps) or a non-doc under docs/ — e.g. a goal contract docs/goals/*.yaml — needs the review. A security-4

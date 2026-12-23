@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GOAL-RECLAIMED-BODY-GOES-ON-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The work of a server that vanished goes on once, on another server, from the copy HQ took while it worked. It waits while the first server answers and is not started again when its pull request is open.",
+      "redReason": "a server that vanishes without a notice takes the whole work of its mission with it, or a second body works beside the first"
+    }
+  }
+}

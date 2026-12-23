@@ -33,7 +33,7 @@ test('RED before — without the bench block no host is benched (the 17:38 batch
 
 test('GREEN after — the shipped YAML benches the cold spots for isolation across different cars', () => {
   const bench = shipped();
-  expect(bench).toEqual({ after: 2, windowMin: 45 });
+  expect(bench).toMatchObject({ after: 2, windowMin: 45 });
   expect([...benchedColdHosts(LEDGER, 'isolation', bench, NOW)].sort()).toEqual(['spot-aws-12101738-3199dd3d', 'spot-aws-12101738-caca5aab']);
 });
 

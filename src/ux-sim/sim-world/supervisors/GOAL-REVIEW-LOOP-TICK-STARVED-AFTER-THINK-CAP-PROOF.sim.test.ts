@@ -34,6 +34,7 @@ function scene(load1: number) {
         return { pid: ++pid, pidStartedAt: now.toISOString() };
       },
     } }, repo, root);
+  deps.tickShort = undefined; // these loops stand for long runs: one queue
   deps.vars.seatState = root;
   function queue(graphId: string) {
     const source = graphId === decl.graphId ? decl

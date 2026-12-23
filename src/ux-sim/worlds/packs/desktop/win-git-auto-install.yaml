@@ -1,7 +1,0 @@
-schema: 1
-world: desktop
-scenarios:
-  - id: WIN-GIT-AUTO-INSTALL
-    module: src/ux-sim/sim-world/desktop/win-git-auto-install.ts
-  - id: WIN-GIT-AUTO-INSTALL-EDGES
-    module: src/ux-sim/sim-world/desktop/win-git-auto-install.ts

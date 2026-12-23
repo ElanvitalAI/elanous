@@ -164,7 +164,7 @@ export interface CardRunEvidenceDeps {
   incidentStorePath?: string;
 }
 
-async function defaultLoadLedger(): Promise<(runId: string) => RunLedgerEntry[] | null> {
+async function defaultLoadLedger(mirrorFirst = false): Promise<(runId: string) => RunLedgerEntry[] | null> {
   const { loadRunLedger, runLedgerDir, resolveFederatedRunLedgerDirectories } = await import('../self-implement/run-ledger.js');
   let dirs: string[] = [runLedgerDir()];
   // 연합 목록을 못 읽으면 이 우주만 읽되, 여기서 못 찾으면 «없음»이 아니라 실패로 올린다(card-bind-failed).
@@ -173,7 +173,10 @@ async function defaultLoadLedger(): Promise<(runId: string) => RunLedgerEntry[] 
   // HARNESS-PARENT-ON-MSB1: 원격 부모 런의 원장 거울(`tasks show` 가 ssh 로 당긴다) — 이 우주 ⊕ 연합 «뒤»에만 붙는다.
   try {
     const { remoteLedgerMirrorDirs } = await import('./parent-host.js');
-    dirs = [...new Set([...dirs, ...remoteLedgerMirrorDirs(effectiveInstanceRoot())])];
+    const mirrors = remoteLedgerMirrorDirs(effectiveInstanceRoot());
+    // 결함: a remote-parent card has a local pre-launch contract row under the same runId (TA-GRAPH-PILOT-10); read first,
+    // that partial local ledger hid the mirrored remote one and the terminal stop was never seen. Such a card reads its mirror first.
+    dirs = [...new Set(mirrorFirst ? [...mirrors, ...dirs] : [...dirs, ...mirrors])];
   } catch { /* 거울이 없으면 종전 그대로 */ }
   return ledgerLoader(dirs, (runId, dir) => loadRunLedger(runId, dir), federationFailure);
 }
@@ -221,9 +224,9 @@ async function defaultPodFinishes(): Promise<NonNullable<CardRunEvidenceDeps['po
 }
 
 /** 카드 런의 원장 사진을 읽는다 — 읽기 실패는 «없음»(null)이다. */
-export async function readCardRunSnapshot(card: Pick<TaskCard, 'runId' | 'createdAt'>, deps: CardRunEvidenceDeps = {}): Promise<CardRunSnapshot> {
+export async function readCardRunSnapshot(card: Pick<TaskCard, 'runId' | 'createdAt'> & { parentHost?: TaskCard['parentHost'] }, deps: CardRunEvidenceDeps = {}): Promise<CardRunSnapshot> {
   if (!card.runId) return { host: null, children: {} };
-  const load = deps.loadLedger ?? await defaultLoadLedger();
+  const load = deps.loadLedger ?? await defaultLoadLedger(!!card.parentHost);
   const readErrors: string[] = [];
   const reason = (error: unknown) => (error instanceof Error ? error.message : String(error)).slice(0, 300);
   const safe = (runId: string) => { try { return load(runId); } catch (error) { readErrors.push(`ledger ${runId}: ${reason(error)}`); return null; } };

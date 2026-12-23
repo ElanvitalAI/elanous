@@ -27,9 +27,8 @@
 #    snapshot · two trains across the expiry boundary → both «closer to E1 than to C1»); #46186 · #46188 · #46158 · #46166 went the
 #    same way. A core defect was waived because it was worded in no listed way, or because the cell's E line named the same words.
 # Q: which finding may the triage delegate without a person?
-# A: only one an explicit non-blocking rule names — or one the independent brain judged `edge` once more. ① No rule = `unclassified`
-#    — a blocking class (the loader refuses a default that does not block); a FAIL blocked by unclassified findings alone is judged
-#    once more (`recheck` · edge → delegated · core / unsure / no brain → blocks). ② A must the reviewer carries from an earlier FAIL head (`carry_over`) is core unless its claim is post-landing
+# A: only one an explicit non-blocking rule names. ① No rule = `unclassified` — a blocking class (the loader refuses a default that
+#    does not block). ② A must the reviewer carries from an earlier FAIL head (`carry_over`) is core unless its claim is post-landing
 #    security · beyond this PR · an evidence request. ③ The core families (`family:` · concurrency · data loss · state transition ·
 #    false success · a security effect that breaks the function) are named rules that beat the contract's E / U lines: an E line
 #    lists a case the PR must hold (fixed or pinned) — a claim that the case is broken is the PR breaking its own contract, never an
@@ -237,29 +236,6 @@ rules:
 # default_class that is not in `blocking`. (Was `edge` · the 12-14 13:49 tick delegated #45735's five core findings by it.)
 default_class: unclassified
 
-# REVIEW-TRIAGE-DEFAULT-NOT-EDGE ① second judgment (OP 12-14 «즉시 차단 대신 판정 한 번 더» · 30/h 착지 보호): when every blocking
-# finding of a FAIL is one of `classes` decided by no rule (`default`), those findings are judged once more by an independent brain
-# through graphs/land/review-triage-recheck.yaml — the route `brain_by_reviewer_family` names for the reviewer's family; the family
-# rules, forbidden families (GLM), timeout and cache window are those of the security-4 check (review-waiver-delegation.yaml
-# security4_rule.check · read only). `edge` with a reason → `edge_class` (delegated) · `core` → `core_class` · unsure, a missing / late /
-# malformed / same- or forbidden-family answer, or no brain → unchanged (blocks · fail-closed). A carried must or a core family is
-# never re-judged (it is core already).
-# REVIEW-WAIVER-NO-CORE-DEMOTION (OP 12-15 · #45922): off — every finding the recheck could see is a must the reviewer tagged core,
-# and a second model never lowers a reviewer's core must (an «edge» answer is kept on the row, the finding still blocks · the code
-# enforces it whatever this switch says). The unmatched must goes to repair; the over-strict delegation covers rule-decided classes.
-recheck:
-  enabled: false
-  classes: [unclassified]
-  edge_class: edge
-  core_class: core
-  # agy subscription routes (대표 12-13: no Claude subscription outside the Claude OP seat — never claude-acp · 대표 12-10 «리뷰는 neon
-  # medium») · a gemini reviewer is re-judged by codex. 12-14 15:3x review-loop: «claude-acp no Claude account».
-  brain_by_reviewer_family:
-    codex: gemini-neon-acp
-    claude: gemini-neon-acp
-    grok: gemini-neon-acp
-    gemini: terra-default
-
 # A finding the contract decides (it names only E / U ids, or shares more words with an E / U line than with every C claim) and that
 # no `beats_contract` rule or carry-over claimed.
 contract_class: edge
@@ -268,8 +244,8 @@ contract_class: edge
 blocking: [core, unclassified]
 
 # #46224 terra r1 #3 ⊕ r2 #1 (carried): the blocking classes a seat's rationale comment may still answer. Empty: a blocking triage
-# finding (a core family · a carried must · a recheck `core` · an `unclassified` one the recheck could not clear — refused, unsure or no
-# brain) goes to repair with or without a comment (OP 12-14 «core·판정 불확실만 repair · 두뇌 실패 시 fail-closed»).
+# finding (a core family · a carried must · an `unclassified` one) goes to repair with or without a comment (OP 12-14 «core·판정
+# 불확실만 repair · 두뇌 실패 시 fail-closed»).
 person_may_answer: []
 
 # «골이 크면 쪼개기»: core work above any of these (or a repeated FAIL round) → the repair names «core fix only in this PR · the rest as new cells».

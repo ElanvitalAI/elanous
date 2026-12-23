@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/ACTION-NODES-IDEMPOTENT": {
+      "expect": "green",
+      "greenSince": "2026-12-12",
+      "reason": "Two graph executions share one effect for notify, store, PDF and app-publish, including a lost publish response after commit."
+    }
+  }
+}

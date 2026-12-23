@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: IMMUNE-STALE-CLAMP-HEAL
+    module: src/ux-sim/sim-world/ops/immune-stale-clamp-heal.ts

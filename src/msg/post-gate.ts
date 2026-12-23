@@ -105,7 +105,11 @@ export function gatePost(input: PostGateInput, deps: PostGateDeps): PostGateOutc
   }
   // PRESCRIPTION-TO-OWNER-KPI ②: an ask from a prescription sender (OP) is never stored as information — reply duty ⊕ deadline
   // (an explicit «no reply needed» or a sender's own deadline still wins · graphs/policies/prescription-mail.yaml)
-  const duty = requestDuty({ from: env.from, to: env.to, cls: resolved.cls, intent: env.intent ?? null, explicitNeedsReply: input.needsReply ?? env.needsAck ?? null,
+  // A threaded coord answer carries no implicit order. Explicit asks and act refs still go through door validation.
+  const coordAnswer = resolved.cls === 'coord' && !env.intent && !shapeIn.needsReply && !env.deadlineAt && !env.doneWhen
+    && env.replyTo != null && answersReceiverAsk(deps.delegation, { to: env.to, replyTo: env.replyTo })
+    && !orderRef(env.to, env.refs ?? []);
+  const duty = coordAnswer ? null : requestDuty({ from: env.from, to: env.to, cls: resolved.cls, intent: env.intent ?? null, explicitNeedsReply: input.needsReply ?? env.needsAck ?? null,
     deadlineAt: env.deadlineAt ?? null, named: resolved.rule === 'explicit' || resolved.rule === 'intent' }, deps.prescription ?? null, (deps.now ?? (() => new Date()))());
   if (duty) {
     env = { ...env, intent: duty.intent, deadlineAt: duty.deadlineAt };

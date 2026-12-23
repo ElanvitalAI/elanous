@@ -947,7 +947,7 @@ test('release resume validates the adaptive repair return edge after a failed re
     }
     if (command.includes('gate-cutover-switch-node.ts'))
       return { exitCode: 0, stdout: JSON.stringify({ outcome: 'legacy' }), stderr: '' };
-    // This fixture has no signed installer. Follow the unsigned upload path.
+    // This fixture has no signed installer. Skip the Windows approval path.
     if (command.includes('desktop-win-sign-node.ts'))
       return { exitCode: 0, stdout: JSON.stringify({ outcome: 'partial' }), stderr: '' };
     return { exitCode: 0, stdout: JSON.stringify({ outcome: 'ok' }), stderr: '' };
@@ -971,15 +971,11 @@ test('release resume validates the adaptive repair return edge after a failed re
     .rejects.toThrow('saved run path does not follow graph edges');
   writeFileSync(first.statePath, savedState);
 
-  const paused = await runGraph(graph, { resumeRunId: runId, fromNodeId: 'cloud-approval-check', input, deps: { root, runBash } });
-  expect(paused.runId).toBe(runId);
-  expect(paused.status).toBe('awaiting-approval');
-  expect(paused.pending?.nodeId).toBe('approve-win-signed-upload');
-  decideGraphApproval(paused.graphId, runId, 'approved', 'reviewer', root);
-
-  const resumed = await runGraph(graph, { resumeRunId: runId, input, deps: { root, runBash } });
+  const resumed = await runGraph(graph, { resumeRunId: runId, fromNodeId: 'cloud-approval-check', input, deps: { root, runBash } });
   expect(resumed.runId).toBe(runId);
   expect(resumed.status).toBe('done');
+  expect(resumed.path).toContain('desktop-assets-upload');
+  expect(resumed.path).not.toContain('approve-win-signed-upload');
   expect(gateVisits).toBe(3);
   expect(repairVisits).toBe(1);
 }, 30_000); // 출처: #45376 — origin/main 도 이 장면이 4.8–5.4s (12-12 msb1·aws2 실측) · 기본 5s 경계에서 흔들려 pregate RED

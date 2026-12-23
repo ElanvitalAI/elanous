@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVIEW-DELTA-NET-BASIS": {
+      "expect": "green",
+      "greenSince": "2026-12-19 REVIEW-INPUT-SLIM-ROOT (this PR)",
+      "reason": "Delta review judges against main's net change: interdiff deletions absent from the merge-base are announced as a withdrawal (not a regression) and a carried must whose named code left the PR's additions is scope-removed instead of carried"
+    }
+  }
+}

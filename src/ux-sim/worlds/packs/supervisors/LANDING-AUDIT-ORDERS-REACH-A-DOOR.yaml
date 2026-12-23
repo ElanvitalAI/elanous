@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: LANDING-AUDIT-ORDERS-REACH-A-DOOR, module: src/ux-sim/sim-world/supervisors/LANDING-AUDIT-ORDERS-REACH-A-DOOR.ts }

@@ -19,7 +19,8 @@ import { maybeImageBearingResult, inferProviderFromModel, isModelCompatible, res
 import { debug } from '../debug/log.js';
 import * as gb from './graph-body.js';
 import { recoverSubagent, loadRecoveryPolicy, SubagentFailure, type RecoveryBrain } from './recovery.js';
-import { HeavyMake } from './heavy-make.js';
+import { HeavyMake, untilStopped } from './heavy-make.js';
+import { SHELL_KILL_GRACE_MS } from '../tool-runtime/shell-watchdog.js';
 import { createSubagentContext, contextTool, CONTEXT_TOOL } from './context.js';
 import { createRequestSizeGuard } from '../session/request-size-guard.js';
 import { buildUniversalPreamble } from '../prompt-library/universal-preamble.js';
@@ -571,7 +572,7 @@ export async function* runAgent(
   let heavy: HeavyMake | undefined;
   const dispatchTool = (name: string, args: Record<string, unknown>) => heavy
     ? heavy.tool(signal => hostDispatch(name, args, signal))
-    : hostDispatch(name, args);
+    : untilStopped(hostDispatch(name, args, task.controller.signal), task.controller.signal, 2 * SHELL_KILL_GRACE_MS);
 
   // Kick off the LLM call. Callbacks push events to the queue; the
   // promise's resolution/rejection closes the queue.
@@ -663,10 +664,11 @@ export async function* runAgent(
       dispatchTool: async (name, args) => {
         if (name === CONTEXT_TOOL && !opts.exactToolCatalog) return context.dispatch(args);
         const result = await dispatchTool(name, args);
-        return maybeImageBearingResult(result) ? result : context.truncate(result);
+        return maybeImageBearingResult(result) ? result : context.truncate(result, name);
       },
-      onUsage: usage => heavy?.usage(usage),
       refuseToolCall: opts.refuseToolCall,
+      onUsage: usage => heavy?.usage(usage),
+      ...(opts.onUnlistedTool ? { onUnlistedTool: opts.onUnlistedTool } : {}),
       toolBatch,
       // 이 걸음의 새 메시지(도구 호출·결과·답)를 이력에 이어 둔다 — 안에서 이어갈 때 앞 걸음을 잊지 않게.
       onHistoryChanged: (history) => { context.rebind(history); task.messages = history; },
@@ -675,6 +677,7 @@ export async function* runAgent(
     {
       model: pick?.model ?? activeBrain.model,
       onResolvedProvider: (name, model) => { brain = { provider: name, model }; },
+      onUnnamedAnswer: name => { brain = { provider: name, model: null }; },
       // AGENT-STEER — parent corrections join right before the child's next model request.
       drainPendingUserInput: () => drainSteerLogged(task, 'mid-run'),
       tools: tools && !opts.exactToolCatalog ? [...tools.filter(t => t.name !== CONTEXT_TOOL), contextTool] : tools,
@@ -684,6 +687,7 @@ export async function* runAgent(
         : signal ? AbortSignal.any([signal, recoverySignal]) : recoverySignal,
       provider: pick?.provider ?? activeBrain.provider,
       maxTurns: opts.maxTurns ?? recoveryPolicy?.maxTurns,
+      bodyLoop: true,
       // Match the seat turn: spill large tool results and guard serialized Codex requests.
       // OP 11-24 cache audit: a child sent >1.4M chars and consumed >600k uncached tokens.
       toolResultInlineLimitBytes: 50 * 1024,
@@ -708,8 +712,9 @@ export async function* runAgent(
       return text;
     } catch (error) {
       if (receipts.length) task.messages.push({ role: 'user', content: `Completed tool receipts before interruption:\n${receipts}` });
-      // A graph node's own time limit ends that node, not the body: the walk goes on and the finished work stays.
-      if ((signal?.reason as Error | undefined)?.name !== 'TimeoutError' || recoverySignal.aborted) bodyFailure = error;
+      // A graph node's own time limit or internal step cleanup ends that node/step, not the body: the graph result stays.
+      const reasonName = (signal?.reason as Error | undefined)?.name;
+      if ((reasonName !== 'TimeoutError' && reasonName !== 'GraphBodyStopped') || recoverySignal.aborted) bodyFailure = error;
       throw error;
     }
   };
@@ -733,7 +738,13 @@ export async function* runAgent(
     try {
       if (checkpoint?.result !== undefined) return checkpoint.result;
       if (opts.recovery) recoveryPolicy ??= loadRecoveryPolicy();
-      activeBrain = initialBrain = { provider: childProvider ?? resolveDefaultProvider(modelResolution.model), model: modelResolution.model };
+      // A difficulty draw supplies its own provider. Resolve the fallback only if
+      // recovery or an unpinned execution actually needs the initial provider.
+      let fallback = childProvider;
+      activeBrain = initialBrain = {
+        get provider() { return fallback ??= resolveDefaultProvider(modelResolution.model); },
+        model: modelResolution.model,
+      };
       // Inherited and TOX-pinned providers bypass the graph draw. Refuse before the first model call.
       if (grokChild && childProvider && !opts.brainWorld) {
         const { livePayerCurve } = await import('../kit/resource-facts/llm-mix.js');

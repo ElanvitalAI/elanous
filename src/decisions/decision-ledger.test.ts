@@ -902,16 +902,31 @@ test('two processes competing to answer one question cannot overwrite the winner
   const writerPath = resolve('src/ask-user-question/pending-questions.ts');
   const script = `import { DecisionLedger } from ${JSON.stringify(modulePath)};
 import { writePendingQuestionAnswer } from ${JSON.stringify(writerPath)};
+import { existsSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 const [stateDir,id,choice] = process.argv.slice(1);
 const ledger = new DecisionLedger({stateDir, resolveVersion: () => ({released:null,dev:null,codename:null}), pointToBus:()=>{}, postDecisionNotice:()=>1,
- writeAnswer: (answer,deps) => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300); writePendingQuestionAnswer(answer,deps); }});
+ writeAnswer: (answer,deps) => {
+   // Both decisions must pass the initial answer check before either can publish.
+   writeFileSync(join(stateDir, choice + '.ready'), '');
+   const peer = join(stateDir, choice === 'a' ? 'b.ready' : 'a.ready');
+   const deadline = Date.now() + 10000;
+   const wait = new Int32Array(new SharedArrayBuffer(4));
+   while (!existsSync(peer)) {
+     if (Date.now() >= deadline) throw new Error('peer writer did not arrive');
+     Atomics.wait(wait, 0, 0, 10);
+   }
+   writePendingQuestionAnswer(answer,deps);
+ }});
 console.log(JSON.stringify(ledger.decideWithDelivery(id,choice,{kind:'human'}).delivery));`;
   const children = ids.map((decisionId, i) => Bun.spawn([process.execPath, '-e', script, stateDir, decisionId, i ? 'b' : 'a'], { stdout: 'pipe', stderr: 'pipe' }));
   const results = await Promise.all(children.map(async child => ({ code: await child.exited, out: await new Response(child.stdout).text(), err: await new Response(child.stderr).text() })));
   expect(results.map(r => [r.code, r.err])).toEqual([[0, ''], [0, '']]);
   const deliveries = results.map(r => JSON.parse(r.out.trim()));
   expect(deliveries.filter(d => d.ok)).toHaveLength(1);
-  expect(deliveries.filter(d => !d.ok)).toHaveLength(1);
+  expect(deliveries.filter(d => !d.ok)).toEqual([
+    { ok: false, questionId: 'auq:race:abcde', reason: 'pending question already answered differently' },
+  ]);
   const answer = readPendingQuestionAnswer(id, { root: () => stateDir });
   expect(answer.ok && answer.answer?.result.answers.scope).toBe(deliveries[0].ok ? 'a) Publish' : 'b) Hold');
 });

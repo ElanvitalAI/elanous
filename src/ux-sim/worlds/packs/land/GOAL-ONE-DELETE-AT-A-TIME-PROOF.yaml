@@ -1,0 +1,4 @@
+schema: 1
+world: land
+scenarios:
+  - { id: GOAL-ONE-DELETE-AT-A-TIME-PROOF, module: src/ux-sim/sim-world/land/GOAL-ONE-DELETE-AT-A-TIME-PROOF.ts }

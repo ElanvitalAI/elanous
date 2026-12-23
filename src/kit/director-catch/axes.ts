@@ -1,6 +1,8 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { openTriggerRegistry, listTriggers, requestFire } from '../../loops/trigger-registry.js';
+import { landingFreezeFault } from '../../release-loop/landing-freeze.js';
+import { foldedWindows } from '../../loops/trigger-ledger-read.js';
 import { readJson, writeJsonAtomic } from '../homeostasis/ledger.js';
 import { opsNumber } from '../ops-values/reader.js';
 import { readTailRows } from '../pipeline-check/probes.js';
@@ -27,6 +29,9 @@ export function wavePaused(root: string, l: Ledger, now: number) {
   return ratio !== null && ratio > policy(root, 'outcome_fail_ratio_1h');
 }
 
+/** What the triage writes when it did something for a PR: kept, failed and put-off rows are no work done. */
+const SORTED = new Set(['readied', 'closed', 'refreshed', 'launched', 'mailed', 'dispatched', 'judged-keep', 'judged-rework']);
+
 export function observeAxes(root: string, now: number, snapshot: {count:number; prs?:Inventory} | null,
   decrease: number | null, p: (key:string) => number, hit: (line:string, ref:string, evidence:string) => void, missing:string[]) {
   const file = join(home(root), 'numbers.json');
@@ -47,15 +52,25 @@ export function observeAxes(root: string, now: number, snapshot: {count:number; 
       else pending++;
     } finally { db.close(); }
   }
+  const freezeFault = landingFreezeFault();
+  if (freezeFault) hit('Landing freeze unreadable', 'landing-freeze', freezeFault);
   const numbers: Numbers = { open_prs: snapshot?.count ?? null, open_prs_decrease_per_h: decrease,
     idle_2h_prs: null, new_untriaged_prs: null, placed_per_30m: null, outcome_fail_ratio_1h: null,
-    done_1h: null, failed_1h: null, canary_pass_ratio: null, stale_owned_cells: null };
+    done_1h: null, failed_1h: null, canary_pass_ratio: null, stale_owned_cells: null, loop_windows_folded_30m: null };
   const prs = snapshot?.prs;
   if (prs) {
     const path = join(root,'land-graph/pr-triage.jsonl');
-    const seen = new Set((existsSync(path) ? readTailRows(path,p('tail_bytes')) : [])
-      .filter(r => !r.synthetic && Date.parse(String(r.at)) <= now).map(r => r.pr + '@' + r.head));
+    const rows = (existsSync(path) ? readTailRows(path,p('tail_bytes')) : []).filter(r => !r.synthetic && Date.parse(String(r.at)) <= now);
+    const seen = new Set(rows.filter(r => SORTED.has(String(r.state))).map(r => r.pr + '@' + r.head)); // a row that failed or was put off sorted nothing
     numbers.new_untriaged_prs = prs.filter(r => !seen.has(r.number + '@' + r.headRefOid)).length;
+    // PR-TRIAGE-COUNT-FINISHES: 12-22 01:40 to 12-23 12:50 the triage was woken every hour, counted 44 of 1,101 PRs, said «nothing to do» and
+    // acted on none. Waking it again is no answer: either it says it never reads them all, or it has PRs to sort and sorts none.
+    const last = rows.filter(r => SORTED.has(String(r.state))).reduce((at, r) => Math.max(at, Date.parse(String(r.at))), 0), quiet = p('triage_silent_min') * minute;
+    const stuck = prs.filter(r => !seen.has(r.number + '@' + r.headRefOid) && now - Date.parse(r.updatedAt ?? '') >= quiet).length;
+    const triage = readJson<{ unanswered?: number; short_in_a_row?: number }>(join(root, 'land-graph/pr-triage.json'));
+    const short = triage?.short_in_a_row ?? 0, silent = stuck > 0 && now - last >= quiet;
+    if (short >= p('triage_short_runs') || silent) hit('PR triage does not finish', 'pr-triage',
+      `${short} runs in a row left ${triage?.unanswered ?? 0} open PRs unread · ${stuck} waiting to be sorted · last one sorted ${last ? new Date(last).toISOString() : 'never'}`);
     if (prs.every(r => Date.parse(r.updatedAt ?? '') <= now))
       numbers.idle_2h_prs = prs.filter(r => now - Date.parse(r.updatedAt!) >= 2 * hour).length;
   }
@@ -65,9 +80,15 @@ export function observeAxes(root: string, now: number, snapshot: {count:number; 
     if (now - (fired['pr-triage'] ?? -Infinity) >= hour) writeJsonAtomic(join(home(root),'triage.json'), { at: now });
     wake('pr-triage', 'RECOVERY inventory breach', hour);
   }
+  const folded = foldedWindows(root, new Date(now - hour / 2).toISOString());
+  if (folded === null) missing.push('loop windows');
+  else {
+    numbers.loop_windows_folded_30m = folded.windows;
+    if (folded.windows > p('loop_windows_folded_30m')) hit('Loop windows folded', 'loops', `${folded.windows} windows of ${folded.loops} loops found no free place in 30 min · most: ${folded.most}`);
+  }
   const dir = join(root,'loop-agents/fleet-conductor');
   const ledger = readJson<Ledger>(join(dir,'ledger.json'));
-  const cap = readJson<{at:string; capacity:{freeHosts:number}; unowned?: Record<string,string>; supply?:{read:boolean}}>(join(dir,'candidates.json'));
+  const cap = readJson<{at:string; capacity:{freeHosts:number}; unowned?: Record<string,string>; supply?:{read:boolean}; dedupUnread?:{why:string; reads:number}}>(join(dir,'candidates.json'));
   const fresh = (at:number) => now >= at && now - at < hour / 2;
   const free = cap && fresh(Date.parse(cap.at)) ? cap.capacity?.freeHosts : undefined;
   if (free === undefined) missing.push('fleet-capacity');
@@ -92,6 +113,8 @@ export function observeAxes(root: string, now: number, snapshot: {count:number; 
     numbers.placed_per_30m = Object.values(ledger.batches).filter(b => !b.adopted && b.state !== 'refused' && fresh(Date.parse(b.at)))
       .reduce((n,b) => n + b.goals.length, 0);
     const evidence = JSON.stringify({ ...numbers, free });
+    const unread = cap?.dedupUnread;
+    if (unread && unread.reads >= p('main_log_unread_reads')) hit('Main log unreadable', 'fleet-main-log', `${unread.why} · ${unread.reads} reads in a row`);
     if (health.fleet_fail_ratio !== null && health.fleet_fail_ratio > p('outcome_fail_ratio_1h')) hit('Fleet wave paused','fleet-outcomes',evidence);
     if (now - fleetSince >= hour / 2 && numbers.placed_per_30m < p('placed_per_30m'))
       hit('Fleet placement below target', free ? 'fleet-placement' : 'fleet-capacity', evidence);

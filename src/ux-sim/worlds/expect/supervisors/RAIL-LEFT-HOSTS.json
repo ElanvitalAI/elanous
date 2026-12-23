@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RAIL-LEFT-HOSTS": {
+      "expect": "green",
+      "greenSince": "RAIL-LEFT-HOSTS",
+      "reason": "When one or a minority of remote hosts (e.g. 3 of 10) fail with transportRc=255 during rail install, HQ's later steps (canary, canary-verify, trigger-register, ledger-rc, update-all, els-restart) still execute and the left-behind hosts are recorded in the rail ledger for the next install."
+    }
+  }
+}

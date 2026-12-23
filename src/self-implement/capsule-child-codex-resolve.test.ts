@@ -1,13 +1,14 @@
 import type { SpawnSyncOptions } from 'node:child_process';
 import { expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BRAIN_NAMES, RELAY_PIN_NAMES } from '../worker/fleet-capsule-brain.js';
 import type { HeadlessGoalLoopPtyOptions } from './headless-elanous-driver.js';
 import { defaultSeams } from './seams.js';
 
-const brainAndSimKeys = [...BRAIN_NAMES, ...RELAY_PIN_NAMES, 'ELANOUS_SIM_UNIVERSE', 'ELANOUS_UX_SIM_RUN_ID'];
+// ELANOUS_PAID_FALLBACK rides with the brain; a fleet host exports it, so the fixture starts without it.
+const brainAndSimKeys = [...BRAIN_NAMES, ...RELAY_PIN_NAMES, 'ELANOUS_PAID_FALLBACK', 'ELANOUS_SIM_UNIVERSE', 'ELANOUS_UX_SIM_RUN_ID'];
 
 test('the fleet implement child receives the derived capsule root in either transport', async () => {
   const cwd = mkdtempSync(join(tmpdir(), 'fleet-implement-scope-'));
@@ -20,7 +21,14 @@ test('the fleet implement child receives the derived capsule root in either tran
   process.env.ELANOUS_REMOTE_CODEX_ACCESS_ONLY = '1';
   process.env.ELANOUS_LLM_MODE = 'real';
   process.env.ELANOUS_TEST_FAKE_LLM = '1';
+  process.env.ELANOUS_LLM_PROVIDER = 'openai-codex';
   process.env.CODEX_HOME = join(cwd, 'parent-codex');
+  // The access-only flag is not a credential: the host mirror must be readable (CAPSULE-LIVE-BRAIN-PARITY).
+  mkdirSync(join(cwd, 'parent-codex'));
+  writeFileSync(join(cwd, 'parent-codex', 'auth.json'), JSON.stringify({ version: 1, providers: {
+    'openai-codex': { authMode: 'chatgpt', accountUuid: 'fixture-account', tokens: { accessToken: 'fixture-access',
+      refreshToken: '', refresh_token: '', expiresAt: Date.now() + 86_400_000 } },
+  } }));
   process.env.ELANOUS_REMOTE_CODEX_MIRROR_PATH = join(cwd, 'parent-mirror', 'auth.json');
   try {
     const scopes: unknown[] = [];
@@ -41,6 +49,7 @@ test('the fleet implement child receives the derived capsule root in either tran
       { root: configDir, source: 'derived', childEnv: {
         ELANOUS_HARNESS_ENTRANCE: 'fleet-child-harness',
         ELANOUS_IMPLEMENT_TURN_OPTIONS: '{}',
+        ELANOUS_LLM_PROVIDER: 'openai-codex',
         ELANOUS_REMOTE_CODEX_ACCESS_ONLY: '1',
         ELANOUS_LLM_MODE: 'real',
         ELANOUS_TEST_FAKE_LLM: '1',
@@ -69,9 +78,10 @@ const cases = [
   { name: 'linked environment root', env: relay, stamp: 'linked', derived: true, mode: 'default' },
   { name: 'relay', env: relay, derived: true, mode: 'default' },
   { name: 'missing relay URL', env: withoutUrl, derived: false, mode: 'fake' },
-  { name: 'Codex access only', env: { ELANOUS_REMOTE_CODEX_ACCESS_ONLY: '1' }, derived: true, mode: 'default' },
-  { name: 'sim with relay', env: { ...relay, ELANOUS_SIM_UNIVERSE: '1' }, derived: true, mode: 'fake' },
-  { name: 'UX sim with relay', env: { ...relay, ELANOUS_UX_SIM_RUN_ID: 'fixture' }, derived: true, mode: 'fake' },
+  // The access-only flag alone names no credential, and a sim never restores the derived root.
+  { name: 'Codex access only', env: { ELANOUS_REMOTE_CODEX_ACCESS_ONLY: '1' }, derived: false, mode: 'fake' },
+  { name: 'sim with relay', env: { ...relay, ELANOUS_SIM_UNIVERSE: '1' }, derived: false, mode: 'fake' },
+  { name: 'UX sim with relay', env: { ...relay, ELANOUS_UX_SIM_RUN_ID: 'fixture' }, derived: false, mode: 'fake' },
 ];
 
 test.each(cases)('fleet implement PTY boot %p', async ({ env, stamp, derived, mode }) => {

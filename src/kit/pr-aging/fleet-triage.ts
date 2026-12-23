@@ -28,6 +28,8 @@ export interface FleetTriagePolicy {
   readonly agentBranchPrefixes: readonly string[]; readonly agentAuthors: readonly string[];
   readonly protectTouchedHours: number; readonly protectCellMovedHours: number; readonly ridingTrainHours: number;
   readonly judgeIdleHours: number; readonly closePerRun: number;
+  /** pause between two closes · words of a title or label that leave the PR to a person */
+  readonly closeGapMs: number; readonly personWords: readonly string[];
   readonly everyHours: number; readonly openPrsOver: number; readonly burstCooldownHours: number;
   readonly judge: { readonly agent: string; readonly batchSize: number; readonly parallel: number; readonly maxAgeHours: number; readonly rejudgeAfterHours: number };
 }
@@ -62,6 +64,7 @@ export function parseFleetTriagePolicy(text: string): FleetTriagePolicy & {
     agentBranchPrefixes: names('agent_branch_prefixes'), agentAuthors: names('agent_authors'),
     protectTouchedHours: num(f, at, 'protect_touched_hours'), protectCellMovedHours: num(f, at, 'protect_cell_moved_hours'),
     ridingTrainHours: num(f, at, 'riding_train_hours'), judgeIdleHours: num(f, at, 'judge_idle_hours', 1), closePerRun: num(f, at, 'close_per_run'),
+    closeGapMs: num(f, at, 'close_gap_ms'), personWords: names('person_words'),
     everyHours: num(f, at, 'every_hours', 1), openPrsOver: num(f, at, 'open_prs_over'), burstCooldownHours: num(f, at, 'burst_cooldown_hours'),
     judge: {
       agent: str(j, aj, 'agent'), batchSize: num(j, aj, 'batch_size', 1), parallel: num(j, aj, 'parallel'),
@@ -86,6 +89,10 @@ export interface FleetFacts {
   /** merge onto main conflict-free and the merged tree equals main's tree (the change is already there) */
   readonly inMain: boolean;
   readonly conflict: boolean;
+  /** The head conflicts with main, yet every line it adds stands in main and every line it removes is gone: the work landed another way. */
+  readonly linesInMain?: boolean;
+  /** For a change that is in main: `file: commit #PR`, the last commit of main that touched each changed file. */
+  readonly landedBy?: readonly string[];
   readonly landed?: string;
 }
 
@@ -102,6 +109,27 @@ cleanup() {
   if [[ "$scene" =~ ^[A-Za-z0-9_-]+/[A-Za-z0-9_-]+$ ]] && grep -Fxq "$scene" "$P.scenes"; then echo "scene $scene"; fi
 }
 export -f cleanup
+`;
+
+// A conflicting head is in main when each file it changes holds every line it adds (as often as the head does) and none it removes. A
+// file git shows no lines for (binary, mode, empty) proves nothing. TRIAGE-CLOSES-WHAT-IS-ON-MAIN: #51690, #50750 and ten more.
+const inMainFacts = String.raw`
+mode_of() { git ls-tree "$1" -- "$2" | cut -d' ' -f1; }
+lines_in_main() {
+  [ "$(git diff --name-only --no-renames "$2" "$1" | wc -l)" -gt 0 ] || return 1
+  while IFS= read -r file; do
+    mode=$(mode_of "$1" "$file"); [ "$mode" = "$(mode_of "$2" "$file")" ] || [ "$mode" = "$(mode_of "$M" "$file")" ] || return 1
+    awk 'k==1 { if (/^@@/) body=1; else if (body && /^[+]/) { if (substr($0,2) ~ /[^[:space:]]/) add[substr($0,2)]=1 } else if (body && /^-/) { if (substr($0,2) ~ /[^[:space:]]/) gone[substr($0,2)]=1 } next }
+      k==2 { head[$0]++; next } { main[$0]++ }
+      END { n=0; for (l in add) { n++; if (main[l]+0 < head[l]+0) exit 1 } for (l in gone) { n++; if (main[l]+0 > head[l]+0) exit 1 } if (!n) exit 1 }'       k=1 <(git diff -U0 --no-renames "$2" "$1" -- "$file") k=2 <(git show "$1:$file" 2>/dev/null) k=3 <(git show "$M:$file" 2>/dev/null) || return 1
+  done < <(git diff --name-only --no-renames "$2" "$1")
+}
+landed_by() {
+  git diff --name-only --no-renames "$2" "$1" | { n=0; while IFS= read -r file; do n=$((n+1)); [ "$n" -le 60 ] || continue
+    printf '%s: %s|' "$file" "$(git log -1 --format='%h %s' "$M" -- "$file" | sed -E -e 's/^([0-9a-f]+) .*[(](#[0-9]+)[)]$/\1 \2/' -e t -e 's/^([0-9a-f]+) .*/\1/')"
+  done; [ "$n" -le 60 ] || printf 'and %s more files|' "$((n-60))"; }
+}
+export -f mode_of lines_in_main landed_by
 `;
 
 const shq = (s: string): string => `'${s.replace(/'/g, `'\\''`)}'`;
@@ -124,22 +152,28 @@ function fleetFactsScript(repo: string | readonly string[], prs: readonly number
   return [
     'set -u', enter,
     // Clear the cached PR refs before retrying individually. A failed fetch leaves its old destination intact.
+    'P=$(mktemp)',
     `git fetch -q --no-tags origin ${specs.join(' ')} 2>/dev/null || {`,
     `  git fetch -q --no-tags origin ${specs[0]} || exit 4;`,
     `  printf 'delete refs/prtriage/%s\\n' ${nums.join(' ') || '0'} | git update-ref --stdin || exit 4;`,
-    `  printf '%s\\n' ${specs.slice(1).join(' ') || "''"} | xargs -P 6 -n 1 git fetch -q --no-tags origin 2>/dev/null; true;`,
+    // One PR whose head GitHub no longer serves (12-23: #47680 of 1059) fails the fetch of them all, and one fetch per PR does not end in
+    // time. So: ask which heads exist, fetch those by the hundred, and one by one only in a group that still fails.
+    `  git ls-remote origin 'refs/pull/*/head' | cut -f2 | sort > "$P.there" || exit 4;`,
+    `  printf '%s\\n' ${nums.map(n => `refs/pull/${n}/head`).join(' ') || "''"} | sort | comm -12 - "$P.there" | sed -E 's#^refs/pull/([0-9]+)/head$#+&:refs/prtriage/\\1#' |`,
+    `    xargs -P 6 -n 100 bash -c '[ $# = 0 ] || git fetch -q --no-tags origin "$@" 2>/dev/null || for s; do git fetch -q --no-tags origin "$s" 2>/dev/null; done' _; true;`,
     '}',
-    'M=$(git rev-parse refs/prtriage/main) || exit 5', 'export M MT=$(git rev-parse "$M^{tree}") P=$(mktemp)',
+    'M=$(git rev-parse refs/prtriage/main) || exit 5', 'export M MT=$(git rev-parse "$M^{tree}") P',
     `git log --since=${Math.floor(mainPatchIdDays)}.days -p --no-merges --format='commit %H' "$M" | git patch-id --stable | cut -d' ' -f1 | sort -u > "$P"`,
-    cleanupIndex,
+    cleanupIndex, inMainFacts,
     `f() { h=refs/prtriage/$1; head=$(git rev-parse -q --verify "$h^{commit}") || { printf 'X\\t%s\\n' "$1"; return; }; mb=$(git merge-base "$M" "$h") || { printf 'X\\t%s\\n' "$1"; return; }; ` +
       `nf=$(git diff --name-only "$mb" "$h" | wc -l | tr -d ' '); pid=$(git diff "$mb" "$h" | git patch-id --stable | cut -d' ' -f1); ` +
       `inp=0; [ -n "$pid" ] && grep -qx "$pid" "$P" && inp=1; out=$(git merge-tree --write-tree --name-only --no-messages "$M" "$h" 2>/dev/null); rc=$?; ` +
-      `t=$(printf '%s\\n' "$out" | head -1); inm=0; [ "$rc" = 0 ] && [ "$t" = "$MT" ] && inm=1; ` +
-      `printf 'F\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n' "$1" "$head" "$mb" "$nf" "\${pid:--}" "$inp" "$inm" "$rc" "$(cleanup "$1" "$2")"; }`,
+      `t=$(printf '%s\\n' "$out" | head -1); inm=0; [ "$rc" = 0 ] && [ "$t" = "$MT" ] && inm=1; [ "$rc" = 1 ] && [ "$inp" = 0 ] && lines_in_main "$h" "$mb" && inm=2; ` +
+      `by=; [ "$inm$inp" = 00 ] || by=$(landed_by "$h" "$mb"); ` +
+      `printf 'F\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n' "$1" "$head" "$mb" "$nf" "\${pid:--}" "$inp" "$inm" "$rc" "$(cleanup "$1" "$2")" "$by"; }`,
     'export -f f',
     `printf '%s\\n' ${jobs.join(' ') || '0:'} | xargs -P 6 -n 1 bash -c 'f "\${0%%:*}" "\${0#*:}"'`,
-    'rm -f "$P" "$P.cells" "$P.scenes"',
+    'rm -f "$P" "$P.cells" "$P.scenes" "$P.there"',
   ].join('\n');
 }
 
@@ -153,6 +187,7 @@ export function parseFleetFacts(stdout: string): Map<number, FleetFacts> {
     if (!Number.isInteger(pr) || !/^[0-9a-f]{40}$/.test(c[2]!) || !/^[0-9a-f]{40}$/.test(c[3]!)) continue;
     if (c[8] !== '0' && c[8] !== '1') continue; // merge-tree errors are unknown
     out.set(pr, { pr, head: c[2]!, mergeBase: c[3]!, nfiles: Number(c[4]) || 0, patchId: c[5] === '-' ? '' : c[5]!, patchIdInMain: c[6] === '1', inMain: c[7] === '1', conflict: c[8] === '1',
+      ...(c[7] === '2' ? { linesInMain: true } : {}), ...(c[10] ? { landedBy: c[10].split('|').filter(Boolean) } : {}),
       ...(/^(cell [A-Z0-9_-]+|scene [\w-]+\/[\w-]+)$/.test(c[9] ?? '') ? { landed: c[9] } : {}) });
   }
   return out;
@@ -173,6 +208,8 @@ export interface FleetPr {
   readonly landRepairOpen?: boolean;
   readonly leasedBy?: string;
   readonly crossRepo?: boolean;
+  /** a review of this head is on file */
+  readonly reviewed?: boolean;
 }
 export type FleetClass = 'in-main' | 'dup-patch' | 'judge' | 'none';
 export interface FleetRow {
@@ -180,7 +217,12 @@ export interface FleetRow {
   /** protections that hold this PR (non-empty = never closed this run) */
   readonly protectedBy: readonly string[];
   readonly dupOf?: number;
+  /** the duplicate is the very same commit, so nothing is lost whatever its cell says */
+  readonly sameHead?: boolean;
 }
+
+/** The change of this head is on main already. */
+export const factInMain = (f: FleetFacts): boolean => f.inMain || f.patchIdInMain || !!f.linesInMain;
 
 /** Hard protections hold every class; soft ones hold judgement classes (a fact class is not a judgement). */
 export function fleetProtections(p: FleetPr, pol: FleetTriagePolicy, closeCellStatuses: readonly string[]): { hard: string[]; soft: string[] } {
@@ -205,9 +247,9 @@ export function fleetProtections(p: FleetPr, pol: FleetTriagePolicy, closeCellSt
 export function fleetTriageRows(prs: readonly FleetPr[], facts: ReadonlyMap<number, FleetFacts>, pol: FleetTriagePolicy, closeCellStatuses: readonly string[]): FleetRow[] {
   const byNo = new Map(prs.map(p => [p.pr, p] as const));
   const factOf = (p: FleetPr): FleetFacts | undefined => { const f = facts.get(p.pr); return f && f.head === p.head ? f : undefined; };
-  // same patch-id among open PRs on main: keep the best (GREEN · no conflict · freshest head · newest number)
-  const rank = (p: FleetPr): [number, number, number, number] => [p.green ? 1 : 0, factOf(p)!.conflict ? 0 : 1, -(p.idleHours ?? 0), p.pr];
-  const better = (a: FleetPr, b: FleetPr): boolean => { const x = rank(a); const y = rank(b); for (let i = 0; i < 4; i++) if (x[i] !== y[i]) return x[i]! > y[i]!; return false; };
+  // same patch-id among open PRs on main: keep the best (in the check line · reviewed and GREEN · no conflict · freshest head · newest number; of one commit twice, the PR opened first)
+  const rank = (p: FleetPr): number[] => [p.queued || p.ridingTrain ? 1 : 0, (p.reviewed ? 1 : 0) + (p.green ? 1 : 0), p.green ? 1 : 0, factOf(p)!.conflict ? 0 : 1, -(p.idleHours ?? 0)];
+  const better = (a: FleetPr, b: FleetPr): boolean => { const x = rank(a); const y = rank(b); for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return x[i]! > y[i]!; return a.head === b.head ? a.pr < b.pr : a.pr > b.pr; };
   const byPid = new Map<string, FleetPr[]>();
   for (const p of prs) { const f = factOf(p); if (f && f.patchId && f.nfiles > 0 && p.base === 'main') byPid.set(f.patchId, [...(byPid.get(f.patchId) ?? []), p]); }
   const dupOf = new Map<number, number>();
@@ -220,15 +262,17 @@ export function fleetTriageRows(prs: readonly FleetPr[], facts: ReadonlyMap<numb
   for (const p of [...prs].sort((a, b) => a.pr - b.pr)) {
     const f = factOf(p);
     const { hard, soft } = fleetProtections(p, pol, closeCellStatuses);
-    if (f && (f.inMain || f.patchIdInMain)) {
+    if (f && factInMain(f)) {
       out.push({ pr: p.pr, head: p.head, cls: 'in-main', protectedBy: hard,
-        why: f.inMain ? 'already in main — merging this head onto main changes nothing' : `already in main — same patch-id as a main commit (last ${pol.mainPatchIdDays}d)` });
+        why: (f.inMain ? 'already in main — merging this head onto main changes nothing' : f.patchIdInMain ? `already in main — same patch-id as a main commit (last ${pol.mainPatchIdDays}d)`
+          : 'already in main — it conflicts, yet main holds every line it adds and none it removes') + (f.landedBy?.length ? ` (${f.landedBy.join(' · ')})` : '') });
       continue;
     }
     const d = dupOf.get(p.pr);
     if (d !== undefined && byNo.has(d)) {
-      out.push({ pr: p.pr, head: p.head, cls: 'dup-patch', dupOf: d, protectedBy: hard,
-        why: `duplicate of #${d} — the same patch-id (identical change); kept the greener/fresher one` });
+      const sameHead = byNo.get(d)!.head === p.head;
+      out.push({ pr: p.pr, head: p.head, cls: 'dup-patch', dupOf: d, protectedBy: hard, ...(sameHead ? { sameHead } : {}),
+        why: `duplicate of #${d} — ${sameHead ? 'the same commit; kept the one in the check line, else the one with a review or a GREEN on file, else the one opened first' : 'the same patch-id (identical change); kept the greener/fresher one'}` });
       continue;
     }
     const idle = p.idleHours;

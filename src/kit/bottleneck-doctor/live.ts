@@ -1,3 +1,4 @@
+import { gitLandCount } from '../../fed-state/kpi.js';
 import { sendRx } from './rx-order.js';
 // Observation: source readings and prescription transitions. Decision: canonical targets, liaison and risk policies.
 // Recovery: owner delivery, later remeasurement and a COS handoff when a stage stays red.
@@ -51,11 +52,14 @@ function readJson<T>(path: string): T | null {
   try { return JSON.parse(readFileSync(path, 'utf8')) as T; } catch { return null; }
 }
 
-export function reviewHealth(_waiting: number | null, gapMin: number | null, backoff: number | null, policy: DoctorPolicy): number | null {
+export function reviewHealth(waiting: number | null, gapMin: number | null, backoff: number | null, policy: DoctorPolicy): number | null {
   const gapMeasured = gapMin !== null && Number.isFinite(gapMin);
   const backoffMeasured = backoff !== null && Number.isFinite(backoff);
   if (!gapMeasured && !backoffMeasured) return null;
-  return Number((gapMeasured && gapMin > policy.review.tick_gap_min) || (backoffMeasured && backoff >= policy.review.backoff_sec));
+  if (backoffMeasured && backoff >= policy.review.backoff_sec) return 1;
+  // A late tick only blocks throughput when the review loop has actionable work.
+  if (!gapMeasured || gapMin <= policy.review.tick_gap_min) return 0;
+  return waiting === null || !Number.isFinite(waiting) ? null : Number(waiting > policy.review.waiting_max);
 }
 
 const unmeasuredTestRun = { test_run_queued: null, test_run_running: null,
@@ -113,7 +117,7 @@ function reviewTiming(root: string, now: number) {
 /** pregate jobs queued at the gate desk now — the direct source when the situation file is stale (12-09: situation.json 5 h old). */
 export function deskPregateWaiting(root: string): number | null {
   try {
-    return fileDeskStore(deskRoot(root)).list().filter(job => job.kind === 'pregate-light' && job.status === 'queued').length;
+    return fileDeskStore(deskRoot(root)).open().filter(job => job.kind === 'pregate-light' && job.status === 'queued').length;
   } catch { return null; }
 }
 
@@ -152,7 +156,7 @@ export function landQueueOf(root: string, snapshotQueue: unknown, env?: NodeJS.P
  *  12-10 20:18~23:02 KST: landed 0 for 2 h+ · queue 42~54 · GREEN intake ~25/h — and the doctor, blind to all of it, said «supply». */
 export function landStageFacts(root: string, now: number, policy: DoctorPolicy, queueDepth: number | null, landsPerHour: number | null) {
   const land = policy.land_stage;
-  const empty = { train_since_landed_min: null, train_stall_min: null, land_queue_depth: queueDepth, cars_per_landing_train: null, green_receipts_per_hour: null, land_per_green_ratio: null, landed_per_hour: null };
+  const empty = { train_since_landed_min: null, train_stall_min: null, land_queue_depth: queueDepth, cars_per_landing_train: null, green_receipts_per_hour: null, land_per_green_ratio: null, landed_per_hour: landsPerHour };
   const p = join(root, 'land-graph', 'train.jsonl');
   if (!land || !policy.train_tail_bytes || !existsSync(p)) return empty;
   const rows = readTailRows(p, policy.train_tail_bytes);
@@ -165,13 +169,8 @@ export function landStageFacts(root: string, now: number, policy: DoctorPolicy, 
   const stall = queueDepth === null ? null : queueDepth === 0 ? 0 : age(lastLanded ?? firstAt);
   const intake = new Set(rows.filter(r => r.event === 'train.green-intake' && atOf(r) >= from && atOf(r) <= now).map(r => String(r.pr)));
   const greens = Math.round(intake.size * 60 / land.window_min);
-  // BOTTLENECK-DOCTOR-INCOMPLETE-NOT-CLEAR: PRs the train landed in the window — lands_per_hour when the throughput row is stale
-  // a tail with no readable timestamp (empty · torn) measures nothing — null, never a measured 0
-  const landed = firstAt === undefined ? null
-    : Math.round(new Set(rows.filter(r => r.event === 'train.landed' && atOf(r) >= from && atOf(r) <= now).map(r => String(r.pr))).size * 60 / land.window_min);
-  const lands = landsPerHour ?? landed;
   return { train_since_landed_min: age(lastLanded), train_stall_min: stall, land_queue_depth: queueDepth, cars_per_landing_train: trainBundleKpi(rows.filter(r => atOf(r) <= now), from).carsPerLanding,
-    green_receipts_per_hour: greens, land_per_green_ratio: lands === null || greens === 0 ? null : Math.round((lands / greens) * 100) / 100, landed_per_hour: landed };
+    green_receipts_per_hour: greens, land_per_green_ratio: landsPerHour === null || greens === 0 ? null : Math.round((landsPerHour / greens) * 100) / 100, landed_per_hour: landsPerHour };
 }
 
 /** BOTTLENECK-DOCTOR-FRONT-RED-ORDER: distinct PRs the land door held for review in the landing audit's window — the audit's own row
@@ -388,6 +387,7 @@ if (import.meta.main) {
 }
 
 export interface ObserveIo {
+  gitLog?: Parameters<typeof gitLandCount>[2];
   output?: import('../stage-capacity/output.js').OutputIo;
   greenOutsideQueue?: (signal: AbortSignal) => Promise<number>;
   idle?: typeof observeIdleKpi;
@@ -503,8 +503,16 @@ export async function observe(root: string, now: number, config: Config, io: Obs
   const notSigned = fresh(judge?.at) ? judge?.notSigned?.map(item => ({ reason: item.why })) : undefined;
   const judgeKpi = probe('judge_kpi', { greens: null, queueWaitMin: null }, () => judgeStageKpi(root, now, policy.max_fact_age_min));
   const refusals = probe('refusals', null, () => readRefusals(root, now, policy.max_fact_age_min));
+  // Train receipts miss direct squash merges. Keep a failed main read distinct from a measured zero.
+  const landsSource = 'git:origin/main --first-parent';
+  const lands = probe('git_lands', null, () => {
+    const minutes = policy.land_stage?.window_min ?? 60;
+    const count = gitLandCount(new Date(now - minutes * MINUTE), new Date(now), io.gitLog);
+    if (count === null) throw new Error(`${landsSource} unmeasured`);
+    return count * 60 / minutes;
+  });
   const rawSources: Record<string, unknown> = {
-    throughput: { ...tp, verdict: { judgeVerdictSummary: { notSigned } } },
+    throughput: { ...tp, lands, verdict: { judgeVerdictSummary: { notSigned } } },
     land: { refused: refusals },
   };
   const sources: Record<string, SourceResult> = Object.fromEntries(risk.sources.filter(spec => spec.id in rawSources)
@@ -540,8 +548,8 @@ export async function observe(root: string, now: number, config: Config, io: Obs
   const mainRed = probe('main_red', null, () => mainRedNotCar(root, now, policy));
   // the queue file read itself is the probe — an unreadable file is a failed probe (null · unmeasured), a missing one the snapshot
   const landQueueDepth = probe('land_queue', null, () => boardableQueue(root, io.env) ?? (typeof landQueue === 'number' && Number.isFinite(landQueue) ? landQueue : null));
-  const landStage = probe('land_stage', landStageFacts(root, now, { ...policy, land_stage: undefined }, landQueueDepth, null),
-    () => landStageFacts(root, now, policy, landQueueDepth, tp?.lands ?? null));
+  const landStage = probe('land_stage', landStageFacts(root, now, { ...policy, land_stage: undefined }, landQueueDepth, lands),
+    () => landStageFacts(root, now, policy, landQueueDepth, lands));
   const review = probe<{ held: number | null; trainWaiting: number | null; parks: Record<string, number> | null }>('review_hold',
     { held: null, trainWaiting: null, parks: null }, () => reviewBlocks(root, now, policy));
   // an empty distribution is a reading (0 parks of every class) — it lets a land-park-* case see its symptom gone
@@ -570,7 +578,7 @@ export async function observe(root: string, now: number, config: Config, io: Obs
     organAges[metric] = probe(metric, null, () => receiverTickAge(root, receiver.tick, now));
   }
   const facts: Facts = {
-    at: now, throughputAt: tp?.at ?? null, probes,
+    at: now, landsSource, throughputAt: tp?.at ?? null, probes,
     overloadedHosts: hosts.filter(host => host.ratio > (policy.checks.host_load_per_cpu?.max ?? Infinity)).map(host => host.id),
     risk: { at: new Date(now).toISOString(), schema: risk.schema, phase: 'doctor', sources },
     metrics: {
@@ -590,9 +598,7 @@ export async function observe(root: string, now: number, config: Config, io: Obs
       review_held_prs: review.held, review_train_waiting: review.trainWaiting, review_waiting: waiting,
       review_tick_gap_min: gap, review_backoff_sec: backoff,
       ...testRun,
-      // the throughput row first · stale → the train ledger's own landed count (BOTTLENECK-DOCTOR-INCOMPLETE-NOT-CLEAR: 12-11 02:00~ the
-      // throughput controller stopped writing at 14:54Z, lands read null and the doctor said «clear» at 10/h)
-      greens_per_hour: tp?.greens ?? judgeKpi.greens, judge_queue_median_wait: judgeKpi.queueWaitMin, lands_per_hour: tp?.lands ?? landStage.landed_per_hour,
+      greens_per_hour: tp?.greens ?? judgeKpi.greens, judge_queue_median_wait: judgeKpi.queueWaitMin, lands_per_hour: lands,
       'target:greens_per_hour': targets.greensPerHour, 'target:lands_per_hour': landTarget,
       ...refusalMetrics,
       consecutive_capacity_refusals: streaks ? streaks[0]?.refused ?? 0 : null,
@@ -608,7 +614,7 @@ export async function observe(root: string, now: number, config: Config, io: Obs
     output: io.output,
     idleWithWork: facts.metrics.idle_with_work ?? null, idleWithWorkSeats: idle?.idleWithWork.map(h => h.seat) ?? [],
     pregateWaiting: facts.metrics.pregate_waiting ?? null, pregateRoom: facts.metrics.pregate_desk_room ?? null,
-    landsPerHour: facts.metrics.lands_per_hour ?? null, trainQueue: landQueueDepth,
+    landsPerHour: lands, landsSource, trainQueue: landQueueDepth,
     reviewWaiting: [facts.metrics.review_waiting ?? null, facts.metrics.review_train_waiting ?? null, facts.metrics.review_held_prs ?? null],
     refusalTop: Object.entries(sources.land?.dists?.refusals ?? {}).map(([cls, n]) => ({ cls, n })).sort((x, y) => y.n - x.n),
   }));

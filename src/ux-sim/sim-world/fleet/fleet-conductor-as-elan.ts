@@ -58,7 +58,7 @@ export async function runConductorScene(root: string): Promise<ConductorSceneRes
     { id: D, title: 'Organ live start', status: 'yellow', priority: 'P0', doneCriterion: '', contract: simCellContract(D) },
     { id: E, title: 'Pick the RFC for the inbox', status: 'yellow', priority: 'P1', doneCriterion: '', contract: simCellContract(E) },
     { id: 'DOCS-REFRESH', title: 'Docs', status: 'yellow', priority: 'P0', doneCriterion: '', contract: simCellContract('DOCS-REFRESH') },
-    { id: 'MEMORY-COHERENCE-DIRECTORY', title: 'Memory', status: 'yellow', priority: 'P0', doneCriterion: '완료 증거 명령: eln sim run memory/MEMORY-COHERENCE-DIRECTORY', contract: simCellContract('MEMORY-COHERENCE-DIRECTORY') },
+    { id: 'MEMORY-COHERENCE-DIRECTORY', title: 'Memory', status: 'yellow', priority: 'P0', doneCriterion: '완료 증거 명령: eln sim run memory/MEMORY-COHERENCE-DIRECTORY (sim 장면 PR #49999)', contract: simCellContract('MEMORY-COHERENCE-DIRECTORY') },
     { id: 'GREEN-ONE', title: 'Already green', status: 'green', priority: 'P0', doneCriterion: '' },
   ];
   // harvest runs before place (CONDUCTOR-HARVEST-BEFORE-PLACE): a batch is first read on the tick after it was placed
@@ -147,8 +147,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       { ok: eq(r.pregateStarts.filter(([pr]) => pr === 50002).map(([, h]) => h), ['gate-b', 'gate-a', 'gate-a']), reason: 'the timed-out pregate did not move to another gate host' },
       { ok: eq(r.readied, [50001]), reason: 'ready was not limited to a draft PR at the passing head' },
       { ok: eq(r.boardSets, [
-        [A, '0.4.5', `완료 증거 명령: eln sim run graph/${A} --cell ${A} (sim 장면 PR #50001 · 착지 뒤 유효)`],
-        [C, '0.4.5', `Stall is noticed within ten minutes · 완료 증거 명령: eln sim run judge/${C} --cell ${C} (sim 장면 PR #50002 · 착지 뒤 유효)`],
+        [A, '0.4.5', `완료 증거 명령: eln sim run fleet/${A} --cell ${A} (sim 장면 PR #50001 · 착지 뒤 유효)`],
+        [C, '0.4.5', `Stall is noticed within ten minutes · 완료 증거 명령: eln sim run fleet/${C} --cell ${C} (sim 장면 PR #50002 · 착지 뒤 유효)`],
       ]), reason: 'the evidence command was not written onto the board after PASS' },
       { ok: r.events.includes('head-moved:50002') && eq(r.pregateState, { 50001: 'handled', 50002: 'handled', 50003: 'red' }), reason: 'a PASS at a moved head was not pregated again' },
       { ok: eq(r.mails.filter(m => m.to === 'TRAIN-MANAGER').map(m => m.key), ['fleet-ready:50001:aaaaaaaaaaaa', 'fleet-ready:50002:222222222222']), reason: 'the landing lane was not told once per readied PR' },

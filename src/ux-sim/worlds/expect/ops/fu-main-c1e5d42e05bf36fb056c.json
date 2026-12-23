@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FU-MAIN-C1E5D42E05BF36FB056C": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Feature-store move preserves state, title, evidence, and carried writer history; conflict move rolls back cleanly."
+    }
+  }
+}

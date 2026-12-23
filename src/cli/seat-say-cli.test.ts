@@ -25,7 +25,7 @@ function world() {
     const before = exits.length;
     const msg = new Command();
     registerMsgCommands(msg, {
-      openStore: () => new MsgStore(path), now: () => NOW,
+      openStore: () => new MsgStore(path), now: () => NOW, env: {},
       out: { log: line => stdout.push(line), error: line => stderr.push(line) },
       setExitCode: code => exits.push(code), registerLogSink: async () => undefined,
       wake: async (address, msgId) => { woke.push({ address, msgId }); return { wake: 'none', source: 'unresolved', address, msgId, result: 'skipped-test-universe' }; },
@@ -41,29 +41,30 @@ function world() {
 
 test('seat say → one ledger row from an agent seat · request · due · done, woken once', async () => {
   const w = world();
-  await w.run('TC', 'B1-C 에 요청 계약 반영', '--from', 'OP', '--due', '+30m', '--done', '15분 미확인 요청이 기다림 원장에 뜸');
+  await w.run('HAND-07', 'B1-C 에 요청 계약 반영', '--from', 'OP', '--due', '+30m', '--done', '15분 미확인 요청이 기다림 원장에 뜸');
   expect(w.exits).toEqual([]);
   const store = new MsgStore(w.path);
   try {
-    const [row] = store.listByRecipient('TC');
-    expect(row).toMatchObject({ from: 'OP', to: 'TC', body: 'B1-C 에 요청 계약 반영', intent: 'request', needsAck: true,
+    const [row] = store.listByRecipient('HAND-07');
+    expect(row).toMatchObject({ from: 'OP', to: 'HAND-07', body: 'B1-C 에 요청 계약 반영', intent: 'request', needsAck: true,
       deadlineAt: new Date(NOW.getTime() + 30 * 60_000).toISOString(), doneWhen: '15분 미확인 요청이 기다림 원장에 뜸',
       origin: { kind: 'agent', seat: 'OP' } });
-    expect(w.woke).toEqual([{ address: 'TC', msgId: row!.id }]);
+    expect(w.woke).toEqual([{ address: 'HAND-07', msgId: row!.id }]);
   } finally { store.close(); }
   expect(w.stdout.at(-1)).toBe('follow: eln msg receipts --from OP --follow --until seen');
 });
 
 test('A217 · MSG-FILTERS-RELAX: a request without due or done is stored and woken, with a warning', async () => {
   const w = world();
-  await w.run('TC', '마감 없는 요청', '--from', 'OP');
+  await w.run('HAND-07', '마감 없는 요청', '--from', 'OP');
   expect(w.exits).toEqual([]);
   expect(w.stderr.join('\n')).toContain('msg post 경고: --intent request 에 --deadline <due> 와 --done <condition> 이 없다 (A217 요청 계약) — 그대로 저장한다');
   expect(w.woke).toHaveLength(1);
   const store = new MsgStore(w.path);
-  try { expect(store.listByRecipient('TC').map(row => [row.body, row.intent])).toEqual([['마감 없는 요청', 'request']]); } finally { store.close(); }
-  // info 는 계약 밖 — due 없이도 간다.
-  await w.run('TC', '참고', '--from', 'OP', '--intent', 'info');
+  try { expect(store.listByRecipient('HAND-07').map(row => [row.body, row.intent])).toEqual([['마감 없는 요청', 'request']]); } finally { store.close(); }
+  // info 는 계약 밖 — due 없이도 간다. (본문 3자 미만은 자리표시자라 거절 — MSG-POST-FROM-MUST-MATCH-SEAT #41528)
+  await w.run('HAND-07', '참고용 정보 공유', '--from', 'OP', '--intent', 'info');
+  expect(w.exits).toEqual([]);
   expect(w.woke).toHaveLength(2);
 });
 

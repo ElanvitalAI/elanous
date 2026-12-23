@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PRFIX-49400": {
+      "expect": "green",
+      "greenSince": "2026-12-23 PRFIX-49400",
+      "reason": "host-exclude reachability holds release via host-facts probe and record a confirmed world-sweep heartbeat through kitPorts.setHealth."
+    }
+  }
+}

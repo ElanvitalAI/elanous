@@ -6,7 +6,11 @@
 // ⛔ `--pod-account` 를 명시하면 브로커를 쓰지 않는다 — 사람의 의도가 이긴다.
 
 import { CODEX_CREDIT_RESERVE_DEFAULT, codexAccountThresholdPercent, codexCreditAccountAllowed, creditCandidatesByBalance, type RotationCandidate } from '../../oauth/codex-account-rotation.js';
+import { codexOwnerOnlyRefusal } from '../../kit/resource-facts/codex-account-refusal.js';
 import { debug } from '../../debug/log.js';
+
+/** Accounts whose login may leave its owner host. The rest are no candidates for a Pod or a remote parent, paid credits included. */
+const mayLeaveOwner = (candidates: readonly RotationCandidate[]): RotationCandidate[] => candidates.filter(c => !codexOwnerOnlyRefusal(c.name, 'pod'));
 
 export const POD_ACCOUNT_EXCLUDE_AT_PERCENT = 95;
 
@@ -62,7 +66,7 @@ export function planPodProvider(input: {
   if (grokEligible && !grokSkippedAsExhausted && (input.grokCurve ?? 1) > 0) return { provider: 'grok', excluded: accounts.excluded, grokSubscriptionEligible: input.grokSubscription };
   if (input.codexCreditsStep === true) {
     // 체인 마지막 칸 — 크레딧 잔액이 «확인된» 계정만, 많은 순(모르면 안 쓴다 · 돈이라 fail-closed).
-    const credit = creditCandidatesByBalance(input.codexCandidates, input.creditReserve ?? CODEX_CREDIT_RESERVE_DEFAULT, input.creditAccounts).map((c) => c.name);   // 회전 수집기와 같은 자
+    const credit = creditCandidatesByBalance(mayLeaveOwner(input.codexCandidates), input.creditReserve ?? CODEX_CREDIT_RESERVE_DEFAULT, input.creditAccounts).map((c) => c.name);   // 회전 수집기와 같은 자
     if (credit.length > 0) {
       return {
         // 구독 기준 제외 사유는 진단용으로 남긴다(계정 선택은 credit 순서가 정한다).
@@ -103,6 +107,8 @@ export function planPodAccounts(
   const unknown: RotationCandidate[] = [];
   for (const c of candidates) {
     const threshold = typeof options === 'number' ? excludeAt : podAccountThresholdPercent(c.name, { excludeAt, thresholdPercentByAccount });
+    const away = codexOwnerOnlyRefusal(c.name, 'pod');
+    if (away) { excluded.push({ name: c.name, why: away }); continue; }
     if (c.reached === true) { excluded.push({ name: c.name, why: 'quota reached' }); continue; }
     if (c.usedPercent !== undefined && c.usedPercent >= threshold) { excluded.push({ name: c.name, why: `used ${c.usedPercent}% ≥ ${threshold}%` }); continue; }
     (c.usedPercent === undefined ? unknown : known).push(c);
@@ -114,7 +120,7 @@ export function planPodAccounts(
   if (usable.length === 0 && creditsAllowed) {
     // SUBSCRIPTION-EXHAUST-REROUTE — 잔액이 «알려져» 예비분 이하인 계정은 크레딧 후보가 아니다(모르면 종전대로 남긴다).
     const reserve = typeof creditReserve === 'number' && Number.isFinite(creditReserve) && creditReserve >= 0 ? creditReserve : undefined;
-    const credit = candidates
+    const credit = mayLeaveOwner(candidates)
       .filter((c) => excluded.some((e) => e.name === c.name))
       // CODEX-CREDIT-ACCOUNTS — 목록 밖 계정은 구독 전용이라 크레딧 후보가 아니다.
       .filter((c) => codexCreditAccountAllowed(c.name, creditAccounts))
@@ -148,7 +154,7 @@ export function planOwnerCodexMirrorCandidates(candidates: readonly RotationCand
   if (usable.size === 0 && options.creditsAllowed) {
     const reserve = typeof options.creditReserve === 'number' && Number.isFinite(options.creditReserve) && options.creditReserve >= 0
       ? options.creditReserve : CODEX_CREDIT_RESERVE_DEFAULT;
-    return creditCandidatesByBalance(candidates, reserve, options.creditAccounts);
+    return creditCandidatesByBalance(mayLeaveOwner(candidates), reserve, options.creditAccounts);
   }
   const rank = (name: string): number => {
     const index = options.accountOrder.indexOf(name);

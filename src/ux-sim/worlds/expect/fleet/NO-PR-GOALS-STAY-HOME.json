@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/NO-PR-GOALS-STAY-HOME": {
+      "expect": "green",
+      "greenSince": "2026-12-24 NO-PR-GOALS-STAY-HOME",
+      "reason": "A one-check order stays at HQ, old rows of it are closed, and the yield of bodies counts only goals a pull request can come of."
+    }
+  }
+}

@@ -2,6 +2,7 @@ import { debug } from '../../debug/log.js';
 import type { LlmStateEvent, LlmOverrideSet } from '../../resource-ledger/llm-policy-events.js';
 import { loadLlmAccountPack, type LlmAccountPack } from './llm-accounts.js';
 import { remoteHandHqEln } from '../remote-hand/hq-ledger.js';
+import type { AutoPaidDay } from './auto-paid.js';
 import { setOverride } from './llm-override.js';
 import { CODEX_PROVIDER_ID } from '../../agent-mission/codex-cli-home.js';
 import { raise, type IncidentIo } from '../incident/index.js';
@@ -23,6 +24,8 @@ export interface CreditBurnPorts {
   alert(body: string): boolean;
   /** Account → observed live sources. An unreachable host stays unknown. */
   sources?: Readonly<Record<string, readonly string[]>>;
+  /** PAID-USE-ALERT — today's automatic paid use per host (null = the host did not answer). */
+  autoPaid?(day: string): Readonly<Record<string, AutoPaidDay | null>>;
 }
 export interface BurnTick {
   now: Date; previous: LlmStateEvent | null; current: LlmStateEvent; pack: LlmAccountPack;
@@ -40,6 +43,7 @@ export function watchCodexCreditBurn(t: BurnTick): void {
     const balance = t.current.credits?.[`${id}:credits`]?.balance;
     const drop = before !== undefined && balance !== undefined ? Math.max(0, before - balance) : 0;
     const live = t.ports.sources?.[id] ?? [];
+    const span = t.previous ? ` between ${t.previous.at.slice(11, 16)} and ${t.now.toISOString().slice(11, 16)} UTC` : '';
     const sibling = accounts.find(a => a !== id && t.current.levels[a] && Number(t.current.levels[a]!.level.slice(1)) < threshold);
     if (t.resets.has(id)) t.mark(key, '');
     // Credits left an account somebody already banned: the ban did not reach whoever is spending. Not tied to sibling room or
@@ -48,11 +52,11 @@ export function watchCodexCreditBurn(t: BurnTick): void {
     const leakKey = `${CREDIT_BURN_KEY}:leak:${id}:${t.now.toISOString().slice(0, 13)}`;
     if (drop > 0 && ban && t.sent[leakKey] !== 'done') {
       debug.log('guardian.fuel', 'codex-credit-leak-through-ban', { account: id, drop, balance, ban: ban.id, sources: live }, { level: 'error' });
-      if (t.ports.alert(`P0 ${id}: ${drop} credits spent although ${ban.by} banned it (${ban.id}). Balance ${balance}. Sources: ${live.join(', ') || 'unknown host'}. Some host does not follow the ban.`)) t.mark(leakKey, 'done');
+      if (t.ports.alert(`P0 ${id}: ${drop} credits spent${span} although ${ban.by} banned it (${ban.id}). Balance ${balance}. Sources: ${live.join(', ') || 'unknown host'}. Some host does not follow the ban.`)) t.mark(leakKey, 'done');
     }
     let episode = !t.resets.has(id) && t.sent[key] ? JSON.parse(t.sent[key]!) as { at: string; body: string } : null;
     if (!episode && sibling && (drop > 0 || (t.current.levels[id]?.level === 'L3' && live.some(s => s === 'HQ hands' || s.startsWith('pad:'))))) {
-      episode = { at: t.now.toISOString(), body: `P0 ${id}: ${drop > 0 ? `${drop} credits spent` : 'live CLI at L3'} while ${sibling} has subscription room. Sources: ${live.join(', ') || 'unknown host'}. GUARDIAN is applying credits_deny + skip until reset.` };
+      episode = { at: t.now.toISOString(), body: `P0 ${id}: ${drop > 0 ? `${drop} credits spent${span}` : 'live CLI at L3'} while ${sibling} has subscription room. Sources: ${live.join(', ') || 'unknown host'}. GUARDIAN is applying credits_deny + skip until reset.` };
       t.mark(key, JSON.stringify(episode));
       debug.log('guardian.fuel', CREDIT_BURN_KEY, { account: id, drop, sibling, sources: live, at: episode.at }, { level: 'error' });
     }

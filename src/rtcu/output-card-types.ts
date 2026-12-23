@@ -37,13 +37,20 @@ export interface OutputCard {
   readonly app: string;
   /** One line. For a failed / needs-human card, the outcome in words. */
   readonly result: string;
+  /** Per-computer results in the order supplied by the run. */
+  readonly placeLines?: readonly string[];
   readonly evidence: {
     readonly mode: string;
     /** Completed provider steps, including preview steps when mode is dry-run. */
     readonly layerCounts?: LayerCounts;
+    /** The picked layer and its explanation for each attempted recipe step. */
+    readonly layerDetails?: readonly string[];
+    readonly screenWarning?: string;
     readonly steps: number;
     /** Argument-free step summaries in recorded order; absent on older cards. */
     readonly stepLines?: readonly string[];
+    /** The surfaces that worked under this run number, e.g. «chat 2 · browser 1 · screen 1». Absent on older cards. */
+    readonly surfaces?: string;
     readonly frameHashes: readonly string[];
     readonly stopReason: string;
     readonly startedAt: string | null;

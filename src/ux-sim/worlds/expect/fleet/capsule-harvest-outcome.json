@@ -11,6 +11,11 @@
       "greenSince": "2026-12-21",
       "reason": "Synthetic events at nodeHarvest/nodePlace preserve outcome rows and skip completed work."
     },
+    "fleet/CAPSULE-HARVEST-OUTCOME-ROW-REPAIR": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Checkpoint handoff and placement use the real conductor nodes."
+    },
     "fleet/CAPSULE-PLACEMENT-VERIFIED-RACE": {
       "expect": "green",
       "greenSince": "2026-12-21",

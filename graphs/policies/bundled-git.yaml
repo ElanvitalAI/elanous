@@ -6,3 +6,7 @@ dir: mingit
 git_rel: 'cmd\git.exe'
 sh_rel: 'usr\bin\sh.exe'
 prefer_system_git: true
+# Windows holds a folder for a moment after git.exe in it was written or ran, and refuses to rename it. Measured 2026-12-23 on
+# Windows 11 arm64: refused at first 5 out of 5 times, free after 0.1-2.9 s. 60 tries x 250 ms = 15 s, five times the longest.
+rename_tries: 60
+rename_wait_ms: 250

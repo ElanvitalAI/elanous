@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: CHAT-STOP-ENDS-THE-TURN
+    module: src/ux-sim/sim-world/desktop/CHAT-STOP-REALLY-STOPS.ts

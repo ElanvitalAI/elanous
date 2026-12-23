@@ -163,7 +163,7 @@ describe('requestDeviceCode', () => {
 
   test('non-200 → throws', async () => {
     const { fetchImpl } = makeFetch(() => ({ status: 500, json: { error: 'server' } }));
-    expect(requestDeviceCode({ fetchImpl })).rejects.toThrow(/usercode failed/);
+    await expect(requestDeviceCode({ fetchImpl })).rejects.toThrow(/usercode failed/);
   });
 });
 
@@ -189,7 +189,7 @@ describe('pollDeviceCode', () => {
 
   test('unexpected error → throws', async () => {
     const { fetchImpl } = makeFetch(() => ({ status: 500, json: { error: 'oops' } }));
-    expect(pollDeviceCode('d', 'u', { fetchImpl })).rejects.toThrow(/poll failed/);
+    await expect(pollDeviceCode('d', 'u', { fetchImpl })).rejects.toThrow(/poll failed/);
   });
 });
 
@@ -211,7 +211,7 @@ describe('exchangeDeviceAuthCode', () => {
 
   test('missing tokens → throws', async () => {
     const { fetchImpl } = makeFetch(() => ({ status: 200, json: { access_token: 'A' /* no refresh */ } }));
-    expect(exchangeDeviceAuthCode('c', 'v', { fetchImpl })).rejects.toThrow(/exchange failed/);
+    await expect(exchangeDeviceAuthCode('c', 'v', { fetchImpl })).rejects.toThrow(/exchange failed/);
   });
 });
 

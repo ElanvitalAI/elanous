@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/COREFIX-50245-1":{"expect":"green","greenSince":"COREFIX-50245","reason":"Normal capsules refuse named relay saturation/cap errors without running OpenRouter fallback, while unreachable relays still fall back."}}}

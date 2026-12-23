@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseScreenCommand } from './chat-screen-gate';
+import { extractConjoinedFillValues, hasConcreteFillValues, parseFillRequest, parseScreenCommand } from './chat-screen-gate';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
@@ -24,6 +24,31 @@ describe('chat screen gate · command parsing', () => {
   test('a voice transcript must explicitly address the screen agent', () => {
     expect(parseScreenCommand('Notes: new note', 'voice')).toBeNull();
     expect(parseScreenCommand(':screen Notes: new note', 'voice')).toEqual({ app: 'Notes', say: 'new note', irreversible: [] });
+  });
+});
+
+describe('plain request to fill Excel', () => {
+  test('recognizes concrete conjunction lists without commas', () => {
+    const ko = '엑셀에 사과와 배와 포도를 입력해 줘';
+    const en = 'Type apples and pears into Excel';
+    expect(extractConjoinedFillValues(ko)).toEqual(['사과', '배', '포도']);
+    expect(extractConjoinedFillValues(en)).toEqual(['apples', 'pears']);
+    expect(extractConjoinedFillValues('엑셀에 사과하고 배를 입력해 줘')).toEqual(['사과', '배']);
+    for (const text of [ko, en]) {
+      expect(hasConcreteFillValues(text)).toBe(true);
+      expect(parseFillRequest(text)?.say).toBe(text);
+    }
+    for (const text of ['엑셀에 표를 채워 줘', '엑셀에 표를 채워 줘:', 'Fill the table in Excel:', 'Fill the table and save it in Excel', 'Type and into Excel', '엑셀에 사과와 입력해 줘']) {
+      expect(extractConjoinedFillValues(text)).toBeNull();
+      expect(parseFillRequest(text)).toBeNull();
+    }
+  });
+  test('needs Excel, a fill word and at least one value; the planner decides the rest', () => {
+    expect(parseFillRequest(' 이 표를 엑셀에 채워 줘: 사과 3 ')).toEqual({ app: 'EXCEL', say: '이 표를 엑셀에 채워 줘: 사과 3', irreversible: [] });
+    expect(parseFillRequest('Put this into Excel: a 1')?.app).toBe('EXCEL');
+    expect(parseFillRequest('엑셀에 사과, 배, 포도를 입력해 줘')?.app).toBe('EXCEL');
+    expect(parseFillRequest('엑셀에 명단 입력하고 저장해 줘: 9시')?.app).toBe('EXCEL');
+    for (const text of ['엑셀이 안 열려', '사과 3개 넣어 줘', '엑셀에 표를 채워 줘', 'I excel at 3 sports', ':screen EXCEL: type "3"', `엑셀에 채워 줘 1${'x'.repeat(4000)}`]) expect(parseFillRequest(text)).toBeNull();
   });
 });
 

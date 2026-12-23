@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUBAGENT-SLOT-LEAK-BETWEEN-TESTS": {
+      "expect": "green",
+      "greenSince": "SUBAGENT-SLOT-LEAK-BETWEEN-TESTS",
+      "reason": "Clearing globalAgentRegistry releases unscoped background fan-out slots so subsequent tests do not receive queued-for-background."
+    }
+  }
+}

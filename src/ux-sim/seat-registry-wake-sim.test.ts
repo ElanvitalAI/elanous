@@ -91,7 +91,8 @@ test('fake remote world: grok, codex, claude, and eln all wake the seat registry
     for (const receiver of receiverRuntimes) {
       receiverAgent = receiver;
       process.env.ELANOUS_AGENT_RUNTIME = senderRuntime;
-      await program.parseAsync(['msg', 'post', 'cross-runtime wake', '--from', 'OP', '--to', 'MVP-B', '--kind', 'info', '--json'], { from: 'user' });
+      // OUTBOUND-COALESCE: an `info` mail from above folds into the unread one (one row · one wake) — a request never folds, so each runtime pair stays its own wake.
+      await program.parseAsync(['msg', 'post', 'cross-runtime wake', '--from', 'OP', '--to', 'MVP-B', '--kind', 'request', '--json'], { from: 'user' });
       now += 5 * 60_000 + 1;
     }
   }
@@ -113,7 +114,9 @@ test('fake remote world: grok, codex, claude, and eln all wake the seat registry
   expect(calls.filter(argv => argv[0] === 'pane' && argv[1] === 'run')).toHaveLength(16);
   expect(calls.filter(argv => argv[0] === 'pane' && argv[1] === 'run').map(argv => argv[2])).toEqual(Array(16).fill('wJ:p2K'));
   expect(errors).toHaveLength(1);
-  expect(errors[0]).toContain('undeclared-address');
+  // The refusal reason depends on whether the local pane census answers (undeclared-address · pane-census-unavailable) — the rule is: no wake, stays durable, notice says so.
+  expect(errors[0]).toContain('wake=none');
+  expect(errors[0]).toContain('받는 몸이 스스로 읽을 때까지 쌓인다');
   expect(exits).toEqual([]);
   expect(output.map(line => JSON.parse(line)).filter(row => typeof row.id === 'number').map(row => row.id)).toEqual(Array.from({ length: 18 }, (_, index) => index + 1));
   postLog.mockRestore();

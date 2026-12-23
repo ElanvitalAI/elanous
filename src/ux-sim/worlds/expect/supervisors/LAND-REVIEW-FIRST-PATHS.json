@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-REVIEW-FIRST-PATHS": {
+      "expect": "green",
+      "greenSince": "2026-12-22 LAND-REVIEW-FIRST-PATHS",
+      "reason": "Inside the absence window one product file of each review-first class needs a clearing review and is admitted with one; tests, scenes and docs on the same words need none; an unknown file list needs one; a policy without the list does not load."
+    }
+  }
+}

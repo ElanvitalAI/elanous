@@ -70,6 +70,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const push = { ...common, stage: 'push', pushed: outcome !== 'push-failed' };
       const expected: unknown[] = [push];
       if (outcome === 'push-failed') {
+        expected.unshift({ ...common, stage: 'autopsy', pushed: false, reason: 'Rejected ref' });
         equal(tip, '');
         equal(beforeDraft, undefined);
         ok(end.reason.includes('salvage push failed: Rejected ref'));
@@ -78,6 +79,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         equal(git(remote, ['show', tip + ':work.txt']), outcome);
         expected.push({ ...common, stage: 'draft', prUrl: outcome === 'opened' ? draft : null });
         if (outcome === 'draft-failed') {
+          expected.splice(1, 0, { ...common, stage: 'autopsy', pushed: true, reason: 'Draft refused' });
           ok(end.reason.includes(`${salvage.remote}/${branch} · draft PR failed: Draft refused`));
           ok(!end.reply.includes('null'));
         } else ok(end.reply.includes(draft));

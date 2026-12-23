@@ -3,8 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parse } from 'yaml';
 import { hostRowOf, writeHost } from '../resource-ledger/host-registry.js';
-import { foldWorld } from '../resource-ledger/world-registry.js';
-import { readResourceLedger } from '../resource-ledger/resource-ledger.js';
+import { readWorldView } from '../resource-ledger/room-view.js';
 import { loadLeasesStrict, resRoot, type Lease } from './burst.js';
 import { seatStateRoot } from '../seat/seat-identity.js';
 
@@ -29,7 +28,7 @@ export function reflexLeaseHold(reason: string | null): boolean {
 /** Normal registry door (audit + guarded readback). Never retire from reachability alone. */
 export function reconcileHostLifecycle(ledgerPath: string, now: Date, leases?: readonly Lease[]): void {
   const p = hostLifecyclePolicy();
-  const actors = foldWorld(readResourceLedger(ledgerPath), now).actors;
+  const actors = readWorldView(ledgerPath, now).actors;
   const latest = new Map<string, Lease>();
   for (const lease of leases ?? loadLeasesStrict(resRoot(process.env.ELANOUS_SEAT_STATE ?? seatStateRoot()))) {
     if (!latest.has(lease.host) || latest.get(lease.host)!.requestedAt < lease.requestedAt) latest.set(lease.host, lease);

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/IMPL-SUPPLY-SCALE-OUT": {
+      "expect": "green",
+      "greenSince": "2026-12-23 IMPL-SUPPLY-SCALE-OUT",
+      "reason": "Real fleetDoor, createWorkerFleet, runFleetBatch, and batchSlots verify >=20 concurrent capsules, agy Gemini policy wiring, 1 runner per cell with 0 DSP duplicate assignments, release on no-PR/crash, and cpu slot pinning under load."
+    }
+  }
+}

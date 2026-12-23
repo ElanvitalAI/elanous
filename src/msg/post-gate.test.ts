@@ -199,3 +199,21 @@ test('actionable OP self-mail stays in the mailbox even when the receiver is sat
     expect(pendingDiverted('self-wake', 'OP', root)).toEqual([]);
   } finally { store.close(); }
 });
+
+test('MsgPost keeps a verified coordination reply informational and routes a fresh stuck-hand report', async () => {
+  const dir = tmp();
+  const path = join(dir, 'messages.db');
+  const deps = { openStore: () => new MsgStore(path), divertedRoot: join(dir, 'diverted') };
+  const store = deps.openStore();
+  try {
+    const ask = store.post({ from: 'RUN-DOCTOR', to: 'OP', kind: 'question', body: 'Is HAND-ABC still stuck?' });
+    const coord = { from: 'OP', to: 'RUN-DOCTOR', kind: 'coord', body: 'HAND-ABC is no longer stuck.' };
+    await dispatchMsgPost({ ...coord, replyTo: ask.id }, deps);
+    const thread = store.listThread(ask.id);
+    expect(thread).toHaveLength(2);
+    expect(thread[1]).toMatchObject({ kind: 'coord', intent: 'info', needsAck: false });
+    expect(thread[1]?.refs).toBeUndefined();
+    const report = await dispatchMsgPost({ ...coord, noReplyTo: true, body: 'HAND-XYZ is stuck.' }, deps);
+    expect(report.message).toMatchObject({ intent: 'request', needsAck: true, refs: ['act:stuck-hand-reap'] });
+  } finally { store.close(); }
+});

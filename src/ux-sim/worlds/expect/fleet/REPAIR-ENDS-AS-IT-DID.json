@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/REPAIR-ENDS-AS-IT-DID": {
+      "expect": "green",
+      "greenSince": "2026-12-24 REPAIR-ENDS-AS-IT-DID",
+      "reason": "A goal text refused twice in the same words is written again once and then carded, a repair whose pull request landed meanwhile is not a failure, and the repair of a branch the fleet took over is pushed to it."
+    }
+  }
+}

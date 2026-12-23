@@ -6,13 +6,15 @@ import { tmpdir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { runHeadlessGoalLoopPty } from '../../self-implement/headless-elanous-driver';
 import { hostPlacement, liveRelayBodyEnv, ownBrainFor, placementWithInheritedPin, relayBodyEnv } from './body-door';
+import { resolveBrain } from '../../kit/brain-supply/live';
 import { makeHqRelayProvider } from './client';
 import { RELAY_OFF, type RelayPolicy } from './policy';
 
 // A preload substitutes only HTTP at the child boundary. No live credentials or
 // host access are needed, and no child model router or tool dispatch is replaced.
 const URL = 'http://relay.invalid:7841';
-const OWN_MODEL = 'fixture/own';
+// The worker's own brain is one the shipped mix serves: a capsule with a brain the policy does not know boots with the fake one.
+const OWN_MODEL = resolveBrain('glm')!.model;
 const ROOT = resolve(import.meta.dir, '../../..');
 const BACKENDS = ['fixture-a', 'fixture-b', 'fixture-c'];
 const policy: RelayPolicy = {
@@ -28,6 +30,8 @@ async function launch(relayPolicy: RelayPolicy, onHq: boolean, url: string | nul
   door?: (kind: string, prior: string | null | undefined) => Record<string, string>) {
   const root = mkdtempSync(join(tmpdir(), 'brain-door-sim-'));
   const workdir = join(root, 'checkout');
+  // A capsule on a worker keeps its config and its state in one derived `.elanous-test` root. Any other test root boots with the fake brain.
+  const universe = join(root, '.elanous-test');
   mkdirSync(workdir);
   writeFileSync(join(workdir, 'evidence.txt'), 'checkout fixture evidence\n');
   const auditPath = join(root, 'audit.jsonl');
@@ -37,30 +41,33 @@ async function launch(relayPolicy: RelayPolicy, onHq: boolean, url: string | nul
 
   const asked: string[] = [];
   const { ELANOUS_STATE_DIR, ELANOUS_LLM_MODEL } = process.env;
-  process.env.ELANOUS_STATE_DIR = join(root, 'state');
+  process.env.ELANOUS_STATE_DIR = universe;
   process.env.ELANOUS_LLM_MODEL = OWN_MODEL;
   try {
     const result = await runHeadlessGoalLoopPty({
-      binRoot: ROOT, cwd: workdir, configDir: join(root, 'config'),
+      binRoot: ROOT, cwd: workdir, configDir: universe,
       stateDir: process.env.ELANOUS_STATE_DIR,
       featurePrompt: 'Read evidence.txt in this checkout and report its contents.',
+      // The driver counts polls, not seconds: with pollMs 100 the 35 below were 3.5 s, less than the boot, and the scene was red on slower servers.
       // Source: 내부 문서 `MANUAL-tui-live-verification-2026-08-03`. Local child boots in about 4 s; allow for CI startup.
-      maxWaitSec: 35, maxHardWaitSec: 40, pollMs: 100,
+      maxWaitSec: 35, maxHardWaitSec: 40, pollMs: 1_000,
       childEnv: {
         // The deterministic gate gives the test a synthetic home with no Bun installation.
         PATH: [dirname(process.execPath), process.env.PATH].filter(Boolean).join(delimiter),
         HOME: root,
         BUN_OPTIONS: `--preload=${preloadPath}`,
         NODE_ENV: 'development',
+        ELANOUS_HARNESS_ENTRANCE: 'fleet-child-harness',
+        ELANOUS_STATE_DIR_SOURCE: 'derived',
         ELANOUS_LLM_MODE: 'real',
         ELANOUS_TEST_FAKE_LLM: '0',
         ELANOUS_TEST_FAKE_LLM_AS_PROVIDER: '0',
         ELANOUS_SIM_UNIVERSE: '0',
         ELANOUS_UX_SIM_RUN_ID: '',
         ELANOUS_KEEP_ENV_KEYS: '1',
-        ELANOUS_LLM_PROVIDER: 'openrouter',
+        ELANOUS_LLM_PROVIDER: 'glm',
         ELANOUS_LLM_MODEL: OWN_MODEL,
-        OPENROUTER_API_KEY: 'fixture-key',
+        ZAI_API_KEY: 'fixture-key',
         ELANOUS_BRAIN_RELAY_URL: '',
         ELANOUS_BRAIN_RELAY_FALLBACK_MODEL: '',
         ELANOUS_BRAIN_RELAY_TOKEN: hasToken ? 'fixture-relay-token' : '',
@@ -71,7 +78,7 @@ async function launch(relayPolicy: RelayPolicy, onHq: boolean, url: string | nul
         return relayBodyEnv({ policy: relayPolicy, kind, onHq, url, hasToken, priorModel: prior ?? null }).env;
       },
     });
-    expect(result.reachedCompletion, result.transcript).toBe(true);
+    expect(result.reachedCompletion, `${result.transcript}\naudit: ${readFileSync(auditPath, 'utf8')}\nexit: ${result.exitCode} ${result.exitReason} timedOut=${result.timedOut}`).toBe(true);
     expect(result.timedOut, result.transcript).toBe(false);
     // The driver can observe a declared completion before the PTY publishes its exit code.
     expect(result.exitCode === 0 || (result.exitCode === null && result.exitReason === 'completion-marker'),
@@ -120,16 +127,22 @@ const relay = makeBrainRelayHandler({
   endSession: () => 0,
   record: ({ backend, outcome, peer }) => log({ backend, outcome, peer }),
 });
+let downAsks = 0;
+const realNow = Date.now;
+let skewMs = 0;
+Date.now = () => realNow() + skewMs; // in place before the relay client keeps its own reference to it
 globalThis.fetch = async (input, init) => {
   const url = new URL(String(input));
   if (url.hostname === 'relay.invalid') {
     if (${down}) {
       log({ transport: 'unreachable' });
+      if (++downAsks === 2) skewMs = 151_000; // the wait for a swapped relay is over (client.ts RELAY-RESTART-WAIT)
       throw new TypeError('simulated relay connection refused');
     }
     return relay.handle(new Request(url, init));
   }
-  if (url.href === 'https://openrouter.ai/api/v1/chat/completions') {
+  if (url.hostname === 'api.z.ai' && url.pathname.endsWith('/chat/completions')) {
+    skewMs = 0; // only the wait is shortened, not the clock of the whole body
     log({ fallback: JSON.parse(init.body).model });
     const events = [
       { choices: [{ index: 0, delta: { content: 'Own brain completed the goal.' }, finish_reason: null }] },
@@ -160,7 +173,7 @@ describe('BRAIN-DOOR core scenes', () => {
     const relayed = await launch({ ...policy, bodies: { 'self-implement': 'all' } }, true, URL, true);
     expect(relayed.audit).toContainEqual({ backend: 'fixture-a', outcome: 'ok', peer: '100.64.0.1' });
     const own = await launch(policy, true, URL, true);
-    expect(own.audit).toEqual([{ fallback: 'fixture/own' }]);
+    expect(own.audit).toEqual([{ fallback: OWN_MODEL }]);
   }, 90_000);
 
   test('B4 unavailable at launch preserves the own brain; a connection failure falls back during the turn', async () => {
@@ -170,10 +183,10 @@ describe('BRAIN-DOOR core scenes', () => {
       [{ ...policy, bodies: { 'self-implement': 'off' } }, URL, true],
     ] as const) {
       const scene = await launch(p, false, url, hasToken);
-      expect(scene.audit).toEqual([{ fallback: 'fixture/own' }]);
+      expect(scene.audit).toEqual([{ fallback: OWN_MODEL }]);
     }
     const failed = await launch(policy, false, URL, true, true);
-    expect(failed.audit).toEqual([{ transport: 'unreachable' }, { fallback: 'fixture/own' }]);
+    expect(failed.audit).toEqual([{ transport: 'unreachable' }, { transport: 'unreachable' }, { fallback: OWN_MODEL }]);
   }, 180_000);
 });
 
@@ -207,7 +220,7 @@ describe('RELAY-BODY-CHILD-HARNESS-DETACHED spot capsule without HQ identity', (
     const relayed = await launch(policy, false, URL, true, false, spotDoor(pinned));
     expect(relayed.audit).toContainEqual({ backend: 'fixture-a', outcome: 'ok', peer: '100.64.0.20' });
     const down = await launch(policy, false, URL, true, true, spotDoor(pinned));
-    expect(down.audit).toEqual([{ transport: 'unreachable' }, { fallback: 'fixture/own' }]);
+    expect(down.audit).toEqual([{ transport: 'unreachable' }, { transport: 'unreachable' }, { fallback: OWN_MODEL }]);
   }, 120_000);
 });
 

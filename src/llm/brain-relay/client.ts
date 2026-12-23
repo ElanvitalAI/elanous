@@ -39,6 +39,8 @@ export interface RelayClientDeps {
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
   /** how long a relay that could not be reached is skipped (ms) */
   downForMs?: number;
+  /** how long a turn with no other brain waits for a relay that is being replaced (ms), and between its tries */
+  restartWaitMs?: number; restartPollMs?: number;
   /** one relayed turn's client-side bound (ms): past it the turn is abandoned and falls back · default = hq_relay queue_wait_sec +
    *  turn_timeout_sec + a margin, read from the checkout's mix.yaml (the relay answers a timeout itself before this fires) */
   turnTimeoutMs?: () => number;
@@ -46,7 +48,7 @@ export interface RelayClientDeps {
 
 export class RelayFailure extends Error {
   constructor(readonly code: string, readonly retryable: boolean, readonly status: number, detail?: string,
-    /** every brain was full: ask again after `afterMs`, for `forMs` in all */ readonly again?: { afterMs: number; forMs: number }) { super(`brain relay ${code}${detail ? `: ${detail}` : ''}`); }
+    /** every brain was full, or this body's own seat was taken: ask again after `afterMs`, for `forMs` in all */ readonly again?: { afterMs: number; forMs: number }) { super(`brain relay ${code}${detail ? `: ${detail}` : ''}`); }
 }
 
 const sleep = (ms: number, signal?: AbortSignal): Promise<void> => new Promise((resolve, reject) => {
@@ -59,10 +61,13 @@ const sleep = (ms: number, signal?: AbortSignal): Promise<void> => new Promise((
 const short = (s: string) => createHash('sha256').update(s).digest('hex').slice(0, 10);
 /** relay URL → until when it is skipped after an unreachable try (per relay, not process-wide) */
 const relayDownUntil = new Map<string, number>();
+/** RELAY-RESTART-WAIT: relays this body waited for in vain, and until when it does not wait again. */
+const waitedOutUntil = new Map<string, number>();
 /** @internal tests */
-export function _resetRelayClientForTest(): void { relayDownUntil.clear(); }
+export function _resetRelayClientForTest(): void { relayDownUntil.clear(); waitedOutUntil.clear(); }
 
-function defaultTurnTimeoutMs(): number {
+/** How long one relayed turn may take, seat wait included. The relay sends nothing until a turn ends, so this is also how long it may be silent. */
+export function relayTurnTimeoutMs(): number {
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const { liveRelayPolicy } = require('./policy.js') as typeof import('./policy.js');
@@ -83,13 +88,28 @@ async function defaultFallback(): Promise<{ provider: LLMProvider; model: string
   return { provider: resolveDefaultProvider(model), model };
 }
 
+/** This body's other turn holds its seat on HQ. It is waited for as long as a full relay is, by the same policy numbers. */
+function busyWait(): { afterMs: number; forMs: number } | undefined {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { policy } = (require('./policy.js') as typeof import('./policy.js')).liveRelayPolicy();
+    return { afterMs: policy.fullRetrySec * 1000, forMs: policy.queueWaitSec * 1000 };
+  } catch { return undefined; }
+}
+
+/** Reads the leased copy of the relay key again (it is kept for the life of the process). */
+function refreshRelayKey(): void {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  try { (require('../../config.js') as typeof import('../../config.js')).refreshKeyFromCache('ELANOUS_BRAIN_RELAY_TOKEN'); } catch { /* an ended lease: the old key stays refused */ }
+}
+
 /** One relayed turn, buffered. Throws RelayFailure. */
 async function relayTurn(deps: Required<Pick<RelayClientDeps, 'fetch'>> & RelayClientDeps, url: string, token: string, capsule: string, conversation: string | null, backend: string,
   messages: LLMMessage[], opts: LLMOpts): Promise<{ events: LLMStreamEvent[]; ref: string | null; waitedMs: number; ran: string; why: string | null }> {
   let res: Response;
   // the caller's abort ⊕ this turn's own bound: a relay that keeps the connection but never answers cannot hold the capsule
   const bound = new AbortController();
-  const timer = setTimeout(() => bound.abort(new Error('client-timeout')), (deps.turnTimeoutMs ?? defaultTurnTimeoutMs)());
+  const timer = setTimeout(() => bound.abort(new Error('client-timeout')), (deps.turnTimeoutMs ?? relayTurnTimeoutMs)());
   (timer as { unref?: () => void }).unref?.();
   const signal = opts.signal ? AbortSignal.any([opts.signal, bound.signal]) : bound.signal;
   const pinned = capsule.startsWith(REVIEW_RELAY_CAPSULE_PREFIX);
@@ -111,7 +131,8 @@ async function relayTurn(deps: Required<Pick<RelayClientDeps, 'fetch'>> & RelayC
     try { err = ((await res.json()) as { error?: typeof err }).error ?? {}; } catch { /* not json */ }
     throw new RelayFailure(err.code ?? `http-${res.status}`, pinned && err.retryable !== undefined
       ? err.retryable : res.status >= 500 && !['disabled', 'payer-at-cap', 'cooling-down'].includes(err.code ?? ''), res.status, err.detail,
-      err.retryAfterSec && err.retryForSec ? { afterMs: err.retryAfterSec * 1000, forMs: err.retryForSec * 1000 } : undefined);
+      err.retryAfterSec && err.retryForSec ? { afterMs: err.retryAfterSec * 1000, forMs: err.retryForSec * 1000 }
+        : err.code === 'capsule-busy' && !pinned ? busyWait() : undefined);
   }
   const events: LLMStreamEvent[] = [];
   let ref: string | null = null; let waitedMs = 0; let ran = backend; let why: string | null = null; let done = false;
@@ -150,7 +171,7 @@ export function makeHqRelayProvider(backend: string, deps: RelayClientDeps = {})
   const now = deps.now ?? Date.now;
   const log = deps.log ?? ((event, data, level) => debug.log('brain.relay', event, data, { level }));
   const url = () => (deps.url ?? relayUrlHere)();
-  const token = (endpoint: string | undefined) => (deps.token ?? (() => {
+  const token = (endpoint: string | undefined): string | undefined => (deps.token ?? (() => {
     if (gateway(endpoint)) {
       try { return readFileSync(brainTokenPath(), 'utf8').trim(); } catch { return undefined; }
     }
@@ -170,16 +191,20 @@ export function makeHqRelayProvider(backend: string, deps: RelayClientDeps = {})
     const capsule = capsuleBase();
     const pinned = capsule.startsWith(REVIEW_RELAY_CAPSULE_PREFIX);
     const conversation = opts.sessionId ? short(opts.sessionId) : null;
-    const u = url(); const t = token(u);
+    const u = url(); let t: string | undefined = token(u);
     let failure: RelayFailure | null = null;
-    let retried = false;
+    let retried = false, rekeyed = false, awaySince: number | undefined;
+    for (;;) {
+    failure = null;
     if (!u || !t) failure = new RelayFailure('not-configured', false, 0, !u ? 'ELANOUS_BRAIN_RELAY_URL is not set' : 'no brain-relay token (eln secret lease brain-relay)');
     else if (exhausted?.capsule === capsule && exhausted.url === u) failure = exhausted.failure;
     else if ((relayDownUntil.get(u) ?? 0) > now()) failure = new RelayFailure('relay-down', false, 0, `skipped ${Math.ceil(((relayDownUntil.get(u) ?? 0) - now()) / 1000)} s more after an unreachable try`);
     else {
       for (let attempt = 0; attempt < 2; attempt++) {
+        if (!t) { failure = new RelayFailure('not-configured', false, 0, 'no brain-relay token (eln secret lease brain-relay)'); break; }
         try {
           const r = await relayTurn(d, u, t, capsule, conversation, backend, messages, opts);
+          waitedOutUntil.delete(u);
           opts.onResolvedProvider?.(HQ_RELAY_PROVIDER_NAME, r.ref ?? `hq:${backend}`);
           log('turn', { backend, ran: r.ran, ...(r.why ? { why: r.why } : {}), capsule, ref: r.ref, outcome: 'ok', ms: now() - started, waitedMs: r.waitedMs, retried, events: r.events.length,
             toolCalls: r.events.filter(e => e.type === 'tool_call').length }, r.ran === backend ? 'info' : 'warn');
@@ -196,9 +221,23 @@ export function makeHqRelayProvider(backend: string, deps: RelayClientDeps = {})
             exhausted = { capsule, url: u, failure };
             break;
           }
+          // RELAY-KEY-RENEWED: HQ renews a spot's key every hour. A body that read the old one at its start takes the new copy and goes on. When the
+          // copy is still the same, HQ is just writing the new key down: one more ask after a moment. A key that was taken back stays refused.
+          if (failure.code === 'unauthorized' && !rekeyed) {
+            rekeyed = retried = true;
+            const before: string | undefined = t;
+            // A mission names its own `token`, and that one reads the same kept copy (12-23: three missions died 8 to 64 s after a renewal).
+            refreshRelayKey();
+            t = token(u);
+            log('rekey', { backend, capsule, renewed: t !== before }, 'warn');
+            if (t === before) await (deps.sleep ?? sleep)(deps.restartPollMs ?? 3_000, opts.signal);
+            attempt--;
+            continue;
+          }
           const left = failure.again ? failure.again.forMs - (now() - started) : 0;
           if (failure.again && left > 0) {
-            const afterMs = Math.min(failure.again.afterMs, left);   // the last ask comes when the time is up, however slow each answer was
+            // Every ask carries the whole conversation: after a minute they come more and more slowly.
+            const afterMs = Math.min(failure.again.afterMs * Math.min(6, 1 + Math.floor((now() - started) / 60_000)), left);   // the last ask comes when the time is up, however slow each answer was
             log('full', { backend, capsule, why: failure.message.slice(0, 200), againInSec: afterMs / 1000, waitedMs: now() - started }, 'warn');
             await (deps.sleep ?? sleep)(afterMs, opts.signal);
             attempt--;
@@ -213,7 +252,7 @@ export function makeHqRelayProvider(backend: string, deps: RelayClientDeps = {})
         }
       }
     }
-    if ((pinned || gateway(u)) && failure) {
+    if (failure && (pinned || gateway(u) || ['saturated', 'payer-at-cap', 'cooling-down', 'disabled'].includes(failure.code))) {
       log('retry-wait', { backend, capsule, code: failure.code, retried, ms: now() - started }, 'warn');
       throw failure;
     }
@@ -221,13 +260,31 @@ export function makeHqRelayProvider(backend: string, deps: RelayClientDeps = {})
     const named = await fallback().catch((e: unknown) => { spare = ` · the fallback brain cannot start: ${String((e as Error)?.message ?? e).slice(0, 200)}`; return null; });
     const { paidFallbackAllowed, paysCredits } = await import('../../kit/resource-facts/paid-provider.js');
     const paid = !!named && paysCredits(named.provider.name), fb = paid && !(deps.mayPay ?? paidFallbackAllowed)() ? null : named;
+    // RELAY-RESTART-WAIT: a swap takes the relay away for a while. The turn asks the same relay again before it goes to another brain: on 12-23
+    // 26 turns turned to a spare that had no key, and their runs ended. Counted from the first refusal, not from the start of the turn: the
+    // answers a swap cuts are the long ones, and their time was already up. Quota and every other refusal go on below as before.
+    // A body that waited the whole time in vain and has another brain does not wait again for ten minutes, or until the relay answers.
+    if (u && ['draining', 'unreachable', 'relay-down'].includes(failure?.code ?? '') && !(fb && (waitedOutUntil.get(u) ?? 0) > now())) {
+      if (awaySince === undefined) log('swap-wait', { backend, capsule, code: failure?.code, ms: now() - started }, 'warn');
+      if (now() - (awaySince ??= now()) < (deps.restartWaitMs ?? 150_000)) {
+        relayDownUntil.delete(u); retried = true;
+        await (deps.sleep ?? sleep)(deps.restartPollMs ?? 3_000, opts.signal);
+        if (opts.signal?.aborted) throw failure!;
+        continue;
+      }
+      waitedOutUntil.set(u, now() + 600_000);
+    }
     log('fallback', { backend, capsule, code: failure?.code ?? 'unknown', paid, ...(named && !fb ? { refused: `${named.provider.name} costs credits and fallback_credits is off` } : {}), detail: failure?.message.slice(0, 200), retried, to: fb ? `${fb.provider.name} ${fb.model}` : null, ms: now() - started }, 'warn');
     if (!fb && failure?.code === 'quota') throw new RelayFailure('quota', false, 429, 'brain-call-failed (quota) · no fallback brain');
+    // Said only after the wait above: on 12-23 a body whose spare key had ended died in a six-second relay swap.
     if (!fb && spare && failure) throw new RelayFailure(failure.code, failure.retryable, failure.status, `${failure.message}${spare}`);
     if (!fb) throw failure ?? new RelayFailure('unknown', false, 0);
     opts.onResolvedProvider?.(fb.provider.name, fb.model);
     if (!fb.provider.streamChat) { for await (const delta of fb.provider.chat(messages, { ...opts, model: fb.model })) yield { type: 'text', delta }; return; }
-    yield* fb.provider.streamChat(messages, { ...opts, model: fb.model });
+    const { watchedStream } = await import('../../llm.js');
+    yield* watchedStream(fb.provider, messages, { ...opts, model: fb.model });
+    return;
+    }
   }
 
   return {

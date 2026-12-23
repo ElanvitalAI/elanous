@@ -12,7 +12,7 @@ import type { SimWorldScenario } from '../types.js';
 
 const scene = 'GOAL-TRIGGER-START-RATE-DEFERS-GATE-DESK-PROOF';
 const desk = 'gate-desk-agent';
-const train = 'train-manager';
+const train = 'train-manager-agent';
 const land = 'land-graph';
 const ordinary = 'sim-ordinary-cron';
 const minute = 60_000;

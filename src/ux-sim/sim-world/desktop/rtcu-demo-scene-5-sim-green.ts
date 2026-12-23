@@ -40,6 +40,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         },
         async deploy() { deployments.push(host); selectedDir = dir; },
         async *run() { yield JSON.stringify({ id: 'install', result: 'needs-human', reason: 'uac', ms: 1 }); },
+        async stop() { return true; },
         async fetch() { throw new Error('no artifacts expected'); },
       };
     } });
@@ -58,6 +59,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           async probe() { tried.push(host); if (unavailable) throw new Error('offline'); },
           async deploy() { deployed.push(host); throw new Error('deployment interrupted'); },
           async *run() { throw new Error('must not run'); },
+          async stop() { return true; },
           async fetch() { throw new Error('must not fetch'); },
         };
       } });

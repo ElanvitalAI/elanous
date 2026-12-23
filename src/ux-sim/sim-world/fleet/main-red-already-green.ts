@@ -1,0 +1,95 @@
+// Done-when: A goal that repairs one failing test, whose test is green when its body would start, ends as done with the measured receipt and asks no brain.
+// Done-when: The conductor closes that goal from the receipt, also with git's «nothing committed» line behind it.
+// Done-when: A test that is still red, or a file that runs no test, starts the body as before.
+//
+// MAIN-RED-ALREADY-GREEN (12-23: 7 of the 20 goals that reached a working brain had nothing left to do, and each was counted as a failure). Real: the row the
+// conductor sends, the batch command, git, `bun test` in a folder of its own, and the harvest. Synthetic: the host's room and the brain desk, which has no brain.
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { batchGoalFromRow, ledgerPath, loadFleetConductorPolicy, nodeHarvest, readLedger, type BatchRow, type ConductorPorts, type GoalRow, type Ledger } from '../../../kit/fleet-conductor/graph-nodes.js';
+import { harvestOutcomes } from '../../../kit/fleet-conductor/harvest-outcomes.js';
+import { schedulerKpi } from '../../../kit/fleet-conductor/subagent-scheduler.js';
+import { simCli } from '../../in-process-cli.js';
+import type { SimWorldScenario } from '../types.js';
+
+const AT = '2026-12-23T00:00:00.000Z', LATER = new Date('2026-12-23T00:10:00.000Z');
+const proof = { kind: 'sim', ref: 'fleet/MAIN-RED-ALREADY-GREEN', status: 'new', driver: 'real' };
+const contract = { contract: 'goal-contract@1', sim: { device: 'fleet', status: 'exists' }, core: [{ id: 'C1', claim: 'The test is green', security4: 'none', proof }],
+  edges: [{ id: 'E1', case: 'It is green already', expect: 'pinned', proof }], universe: [{ id: 'U1', universe: 'test', event: 'A launch', proof }] };
+/** What each goal's test file holds on main when the body would start. */
+const FILES = {
+  GREEN: "import { expect, test } from 'bun:test';\ntest('part works', () => { expect(1).toBe(1); });\ntest('and the rest', () => { expect(2).toBe(2); });\n",
+  RED: "import { expect, test } from 'bun:test';\ntest('part works', () => { expect(1).toBe(2); });\ntest('and the rest', () => { expect(2).toBe(2); });\n",
+  EMPTY: "import 'bun:test';\n",
+};
+
+export const simWorldScenarios: readonly SimWorldScenario[] = [{
+  id: 'MAIN-RED-ALREADY-GREEN', title: 'A goal whose failing test is green again ends before a brain is asked',
+  async run(ctx) {
+    const root = ctx.universeRoot, git = (cwd: string, args: readonly string[]) => execFileSync('git', ['-C', cwd, '-c', 'user.name=sim', '-c', 'user.email=sim@example.invalid', '-c', 'commit.gpgsign=false', ...args],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    const origin = join(root, 'origin.git'), repo = join(root, 'repo'); mkdirSync(origin, { recursive: true });
+    git(origin, ['init', '-q', '--bare', '-b', 'main']); git(root, ['clone', '-q', origin, repo]); mkdirSync(join(repo, 'src'));
+    const ids = Object.keys(FILES) as (keyof typeof FILES)[];
+    for (const id of ids) writeFileSync(join(repo, `src/${id.toLowerCase()}.test.ts`), FILES[id]);
+    git(repo, ['add', '.']); git(repo, ['commit', '-qm', 'main']); git(repo, ['push', '-q', 'origin', 'HEAD:main']);
+    const head = git(repo, ['rev-parse', 'HEAD']).trim();
+
+    // The conductor's own rows, as they leave HQ and as the host reads them.
+    const rows = Object.fromEntries(ids.map(id => [id, { id, version: 'sim', priority: 'P0', title: id, kind: 'main-red', external: true, world: 'fleet', done: 'The test is green on main', route: 'goal',
+      why: 'failure-inbox sim', at: AT, status: 'placed', batch: 'b', attempts: 0, triedHosts: [], goal: `${id}\n\nTask: {"kind":"test","ref":"src/${id.toLowerCase()}.test.ts > part works"}\n` } satisfies GoalRow]));
+    const goals = join(root, 'goals.json'); writeFileSync(goals, JSON.stringify(ids.map(id => ({ ...batchGoalFromRow(rows[id]!, rows[id]!.goal!, null), cellId: undefined, contract }))));
+    const preload = join(root, 'host.ts'), tree = join(import.meta.dir, '../../../..');
+    writeFileSync(preload, `import { spyOn } from 'bun:test';
+      import * as batch from ${JSON.stringify(join(tree, 'src/worker/fleet-batch.ts'))}; import * as hq from ${JSON.stringify(join(tree, 'src/worker/fleet-hq.ts'))}; import * as brain from ${JSON.stringify(join(tree, 'src/kit/brain-supply/index.ts'))};
+      spyOn(hq, 'liveFleetIdentity').mockReturnValue({ hqIdentity: 'other', hqHost: 'hq', remote: () => false });
+      spyOn(batch, 'liveBatchHost').mockReturnValue({ hostname: 'pad-1', cpus: 16, load1: 0, totalRamMb: 65536, freeRamMb: 60000 });
+      spyOn(brain, 'brainReceiptFor').mockImplementation(async q => { console.error('BRAIN ASKED ' + q.what); return { ok: false, refused: 'no brain here', attempts: [] }; });`);
+    const cli = await simCli(['fleet', 'batch', '--goals-file', goals, '--json', '--kind', 'child-harness', '--repo', repo], { mode: 'spawn', allowPaths: [['fleet', 'batch']], stateRoot: root, configRoot: join(root, 'config'),
+      env: { BUN_OPTIONS: `--preload ${preload}`, SIM_ROLE: 'other' } });
+    assert.match(cli.stdout, /envelopes/, cli.stderr.slice(-1500));
+    const envelopes = (JSON.parse(cli.stdout) as { envelopes: { id: string; state: string; summary: string }[] }).envelopes;
+    const asked = [...cli.stderr.matchAll(/BRAIN ASKED (.*)/g)].flatMap(m => m[1]!.split(',')).sort();
+
+    // HQ harvests what the host wrote.
+    const dir = join(root, 'loop-agents', 'fleet-conductor'); mkdirSync(dir, { recursive: true });
+    const ledger: Ledger = { goals: rows, pregates: {}, batches: { b: { id: 'b', host: 'synthetic', goals: ids, at: AT, state: 'placed', account: null, executionPath: 'capsule', hostClass: 'local', goalKinds: {} } } };
+    writeFileSync(ledgerPath({ dir }), JSON.stringify(ledger));
+    const ports = { hosts: () => ['synthetic'], readBatch: () => JSON.stringify({ envelopes }), prView: () => null, crossStatus: () => new Map(), mainSubjectsRead: () => [], boardList: () => [] } as unknown as ConductorPorts;
+    nodeHarvest({ dir, now: LATER, ports, policy: loadFleetConductorPolicy(), runId: 'sim' });
+    const after = readLedger({ dir });
+    ctx.recorder.event('ends', { envelopes, asked, outcomes: after.batches.b!.outcomes });
+
+    const end = envelopes.find(e => e.id === 'GREEN')!;
+    assert.equal(end.state, 'done', end.summary);
+    assert.match(end.summary, new RegExp(`CHILD_RESULT GREEN pr=none test-green ${head} 2 pass 0 fail`));
+    assert.deepEqual(asked, ['EMPTY', 'RED'], 'a brain was asked for the test that is green, or not asked for one that is not');
+    assert.deepEqual(envelopes.filter(e => e.id !== 'GREEN').map(e => e.state), ['refused', 'refused']);
+    assert.deepEqual([after.goals.GREEN!.status, after.goals.GREEN!.greenReceipt], ['done', `test green ${head} 2 pass 0 fail`]);
+    assert.deepEqual(ids.map(id => after.batches.b!.outcomes?.find(o => o.goal === id)?.class === 'closed-with-evidence'), [true, false, false]);
+    assert.deepEqual([after.goals.RED!.status, after.goals.EMPTY!.status].includes('done'), false, 'a goal whose test is not green was closed');
+    assert.deepEqual(existsSync(join(repo, '.worktrees', 'already-green')) ? readdirSync(join(repo, '.worktrees', 'already-green')) : [], [], 'the folder of the test stayed behind');
+    assert.deepEqual(git(repo, ['worktree', 'list', '--porcelain']).match(/^worktree /gm)?.length, 1);
+
+    // The refusal of a fake brain is about the goals that still need one. The goal that was done before it keeps its receipt.
+    const fake = await simCli(['fleet', 'batch', '--goals-file', goals, '--json', '--kind', 'subagent', '--repo', repo], { mode: 'spawn', allowPaths: [['fleet', 'batch']], stateRoot: root, configRoot: join(root, 'config'),
+      env: { BUN_OPTIONS: `--preload ${preload}`, SIM_ROLE: 'other', ELANOUS_REMOTE_UNIVERSE: 'test', ELANOUS_LLM_MODE: 'fake' } });
+    const both = (JSON.parse(fake.stdout) as { envelopes: typeof envelopes }).envelopes;
+    assert.deepEqual(both.map(e => [e.id, e.state]).sort(), [['EMPTY', 'refused'], ['GREEN', 'done'], ['RED', 'refused']]);
+    assert.match(both.find(e => e.id === 'RED')!.summary, /fake brain/);
+    assert.match(both.find(e => e.id === 'GREEN')!.summary, /pr=none test-green [a-f0-9]{40} 2 pass 0 fail$/);
+
+    // The dispatch table: a body that named the place has nothing to do; a body whose brain failed says so, also when git adds that nothing was changed.
+    const places = [['PLACE', 'done', `It is there.\nNothing to change, already there: src/part.ts:1\nCAPSULE_NO_CHANGE PLACE base=${head}`],
+      ['BROKE', 'failed', `incomplete blocked · implement-abort=brain-call-failed · terminal aborted (failed) · last reply: CAPSULE_NO_CHANGE BROKE base=${head}`]].map(([id, state, summary]) => ({ id, state, summary }));
+    const receipt = { level: 'L3', tags: ['verb:make'], memoryMb: null }, batch = { ...after.batches.b!, id: 'k', goals: ['PLACE', 'BROKE'], state: 'harvested', finishedAt: LATER.toISOString(),
+      scheduler: { PLACE: receipt, BROKE: receipt }, outcomes: undefined } as unknown as BatchRow;
+    batch.outcomes = harvestOutcomes(batch, {}, places as never, loadFleetConductorPolicy(), LATER);
+    assert.deepEqual(batch.outcomes.map(o => o.class), ['no-change', 'brain']);
+    const kpi = schedulerKpi({ dir, now: LATER, ports, policy: loadFleetConductorPolicy(), runId: 'sim' }, { goals: {}, pregates: {}, batches: { k: batch, b: { ...after.batches.b!, scheduler: { GREEN: receipt } } as unknown as BatchRow } });
+    assert.deepEqual((kpi.cohorts as { items: number; nothingToDo: number; toPr: number; landed: number }[]).map(c => [c.items, c.nothingToDo, c.toPr, c.landed]), [[3, 2, 0, 0]]);
+    return { ok: true };
+  },
+}];

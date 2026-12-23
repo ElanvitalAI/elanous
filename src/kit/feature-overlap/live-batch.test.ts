@@ -3,11 +3,12 @@
 // that FED-SNAPSHOT-SINGLE-FLIGHT ④ made the PR loop's only commit-time path.
 // Expected values are literals; the fake GitRunner counts subprocess calls.
 import { describe, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { cachedMergeTreeConflicts, commitTimesBatch, prHeadFiles, prHeadSymbols, type GitRunner } from './git.js';
-import { fileHeadFilesCache } from './live.js';
+import { snapshotPath } from '../gh-governor/open-pr-snapshot.js';
+import { fileHeadFilesCache, prepareOverlapWalk } from './live.js';
 
 const SHA = (c: string) => c.repeat(40);
 const GIT_OPTS = { input: `${SHA('a')}\n${SHA('b')}\n${SHA('c')}\n`, noLazyFetch: true };
@@ -140,4 +141,30 @@ describe('TRAIN-MANAGER-HEAD-SYMBOLS — changed symbols keyed by head sha', () 
       expect(two.cache.get(`${SHA('d')}:${SHA('e')}`)).toBe(undefined);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
+});
+
+describe('OVERLAP-READS-THE-LIST — the open-PR list names the files, git reads only what it cannot say', () => {
+  const pr = (number: number, c: string, files: string[], changedFiles = files.length) =>
+    ({ number, headRefOid: SHA(c), title: `p${number}`, body: '', state: 'OPEN', isDraft: false, changedFiles, files: files.map(path => ({ path })) });
+  const walkOf = (o: Partial<Parameters<typeof prepareOverlapWalk>[0]>, root: string) => {
+    const diffs: string[] = [];
+    const git: GitRunner = (_cwd, args) => { if (args[0] === 'diff') { diffs.push(args.at(-1)!.slice(-1)); return { status: 0, out: 'src/from-git.ts\n' }; } return { status: 0, out: '' }; };
+    const w = prepareOverlapWalk({ stateRoot: root, repo: root, slug: 'o/r', governorPolicy: null, fetch: false, git, ...o });
+    return { files: w.cars.map(c => c.measure().files), diffs, said: w.finish([]).unmeasured.filter(u => u.startsWith('open PR list')) };
+  };
+  const inRoot = <T,>(f: (root: string) => T): T => { const root = mkdtempSync(join(tmpdir(), 'overlap-list-')); try { return f(root); } finally { rmSync(root, { recursive: true, force: true }); } };
+  test('a head the list was read at needs no diff · a moved head and a cut list still ask git', () => inRoot(root => {
+    const r = walkOf({ openPrs: [pr(1, 'a', ['src/b.ts', 'src/a.ts']), pr(2, 'b', ['src/old.ts']), pr(3, 'c', ['src/first.ts'], 140)],
+      gitSnapshot: { mainSha: SHA('f'), prHeads: { 1: SHA('a'), 2: SHA('d'), 3: SHA('c') } } }, root);
+    expect(r.files).toEqual([['src/a.ts', 'src/b.ts'], ['src/from-git.ts'], ['src/from-git.ts']]);
+    expect(r.diffs).toEqual(['d', 'c']);
+  }));
+  test('a reader with a deadline takes the shared copy as it is and says how old it is', () => inRoot(root => {
+    const now = Date.parse('2026-12-23T06:00:00.000Z'), at = now - 5 * 60_000;
+    const file = snapshotPath(root, { slug: 'o/r', cwd: root });
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, JSON.stringify({ v: 1, fetchedAt: at, prs: [pr(1, 'a', ['src/a.ts'])] }));
+    const r = walkOf({ onBudget: 'skip', nowMs: now, gitSnapshot: { mainSha: SHA('f'), prHeads: { 1: SHA('a') } } }, root);
+    expect(r).toEqual({ files: [['src/a.ts']], diffs: [], said: ['open PR list as of 2026-12-23T05:55:00.000Z'] });
+  }));
 });

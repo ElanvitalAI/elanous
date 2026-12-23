@@ -4,6 +4,7 @@ import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as runner from '../../instance/spawn-elanous.js';
 import * as slots from '../stage-slots/live.js';
+import * as resourceFacts from '../resource-facts/index.js';
 import { parseCapLedger, type RequestRow } from './capacity.js';
 import { submit } from './index.js';
 import { capacityLedgerPath, deskRoot, liveDeskStore, liveDispatch, liveScaleTick, loadJobKinds } from './live.js';
@@ -17,6 +18,14 @@ const host = 'sim-pregate-host';
 /** One isolated desk: a guardian room row of `freeSlots` on one leased host, a stage-slots `test` cap (null = no snapshot). */
 function scene(o: { freeSlots: number; cap: number | null }, body: (root: string) => void): void {
   const root = mkdtempSync(join(tmpdir(), 'desk-scale-room-'));
+  // #49652 requires a measured host even for leased room. This capacity-only
+  // replay keeps it outside the dispatch registry so no external runner starts.
+  const snapshot = resourceFacts.resourceFacts({ ledgerPath: join(root, 'resource-ledger.jsonl'), fresh: true });
+  const facts = spyOn(resourceFacts, 'resourceFacts').mockReturnValue({ ...snapshot, hosts: [{
+    host, roles: ['gate'], paid: false, paidApproved: false, hq: false, health: 'healthy',
+    // 942e596151 applies host slot caps to leases; pin this simulated host's eight-slot pool.
+    priority: 0, ncpu: null, note: null, source: 'default', guardian: { capacity: { slots: 8 } },
+  }] });
   const laneHosts = spyOn(slots, 'liveLaneHosts').mockReturnValue([]);
   const testSlots = spyOn(slots, 'liveTestSlots').mockReturnValue(o.cap === null ? null : { cap: o.cap, hostOrder: [host], why: 'fixture' });
   const launch = spyOn(runner, 'spawnElanous').mockImplementation(() => { throw new Error('unexpected launch in simulation'); });
@@ -32,6 +41,7 @@ function scene(o: { freeSlots: number; cap: number | null }, body: (root: string
     launch.mockRestore();
     testSlots.mockRestore();
     laneHosts.mockRestore();
+    facts.mockRestore();
     rmSync(root, { recursive: true, force: true });
   }
 }

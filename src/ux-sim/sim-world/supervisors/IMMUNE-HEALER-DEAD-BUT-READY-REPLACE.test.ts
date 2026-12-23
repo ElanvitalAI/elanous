@@ -80,6 +80,8 @@ test('gorilla mid-batch → one replacement, memory demotion, storm guard and OP
         expect(brainCalls).toBe(0);
         expect(readLedger(d).goals[id]).toMatchObject({ host: spare.host, status: 'placed', attempts, infraRequeues: 1 });
         expect(healed).toHaveLength(1);
+        // the lost run is a failure with a cause and an owner, although its goal already runs elsewhere
+        expect(readLedger(d).batches['old']!.outcomes).toMatchObject([{ goal: id, class: 'lost', cause: 'host-lost', owner: 'GUARDIAN', action: 'Find why the host or its batch ended; the goal is placed again' }]);
         expect(healed[0]).toMatchObject({ antigen: monkey.antigen, action: 're-place', detectedAt: now.toISOString(),
           memory: 'hit', mttrMs: 1000, source: down.host, host: spare.host });
       } else {

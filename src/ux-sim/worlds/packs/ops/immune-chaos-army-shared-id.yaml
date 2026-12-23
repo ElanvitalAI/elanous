@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: IMMUNE-CHAOS-ARMY-SHARED-ID
+    module: src/ux-sim/sim-world/ops/immune-chaos-army-shared-id.ts

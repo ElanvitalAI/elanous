@@ -8,6 +8,16 @@ for (const name of ladderCases) test(`capsule ladder ${name}`, async () => {
   try { expect(await ladderScene(root, name)).toMatchObject({ ok: true }); }
   finally { rmSync(root, { recursive: true, force: true }); }
 }, 60000);
+test('capsule ladder mixed through symlinked state root', async () => {
+  const root = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), 'ladder-link-'));
+  try {
+    mkdirSync(join(root, 'real'));
+    symlinkSync(join(root, 'real'), join(root, 'alias'));
+    expect(await ladderScene(join(root, 'alias'), 'mixed')).toMatchObject({
+      ok: true, counts: [8, 4, 3, 2], folders: 2,
+    });
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}, 60000);
 for (const name of ['mixed', 'concurrent', 'missing-values'] as const) test(`mutation: worktree for all makes ${name} RED`, async () => {
   const root = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), 'ladder-mutant-'));
   try { expect(await ladderScene(root, name, true)).toMatchObject({ ok: false }); }

@@ -6,6 +6,7 @@ import { isAbsolute, join, resolve } from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
+import { tarPlace } from '../../platform/tar-place.js';
 import { photoCraftPolicy as policy, PsdFailure, type PhotoCraftAsset } from './contract.js';
 
 const exec = promisify(execFile);
@@ -103,7 +104,9 @@ export function createEngineCache(
       await mkdir(payload);
       const tar = process.platform === 'win32' ? join(process.env.SystemRoot ?? '', 'System32', 'tar.exe') : '/usr/bin/tar';
       if (!isAbsolute(tar)) throw new PsdFailure('engine-missing', 'System archive tool unavailable');
-      await exec(tar, ['-xf', zip, '-C', payload], { signal: deadline, windowsHide: true });
+      const place = tarPlace(zip, payload);
+      try { await exec(tar, ['-xf', place.archive], { cwd: place.cwd, signal: deadline, windowsHide: true }); }
+      finally { place.done(); }
       const binary = await verify(payload, selected, deadline);
       if (!binary) throw new PsdFailure('engine-integrity', 'Engine missing from verified archive');
       if (process.platform !== 'win32') await chmod(binary, 0o755);

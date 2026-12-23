@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-005DEDF5F05FF1AF5AB9-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22 FU-MAIN-005DEDF5F05FF1AF5AB9",
+      "reason": "Contract proof for FU-MAIN-005DEDF5F05FF1AF5AB9: lost capsule reaches RUN-DOCTOR and pinned retry delivers its open PR."
+    }
+  }
+}

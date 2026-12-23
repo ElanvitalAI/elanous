@@ -2,8 +2,9 @@
 // Keep state outside the checkout so add -A cannot ship it. Nested harness worktrees share the capsule's guard.
 import { opsNumber } from '../kit/ops-values/reader.js';
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { join, resolve, sep, win32 } from 'node:path';
+import { scriptShell, type ShellAdapterDeps } from '../platform/default-shell.js';
 import { GIT_LOCATION_ENV_KEYS } from '../git-fs/location-env.js';
 import { enableWorktreeConfigShellLines } from '../git-fs/worktree-config-shell.js';
 import { parse } from 'yaml';
@@ -27,15 +28,19 @@ export function capsulePushSetup(): string {
     if (!Number.isSafeInteger(n)) throw new Error('Invalid capsule push policy');
     return Math.max(1, Math.min(n, ceiling));
   };
-  const { repoUrl, fetchTimeoutS } = loadRemoteUniversePolicy();
+  const { repoUrl, fetchTimeoutS, installTimeoutS, pushTypecheckTimeoutS } = loadRemoteUniversePolicy();
   const settings = {
     fileCap: opsNumber('fleet-conductor.yaml#foreign_pr.file_cap'),
     extraFiles: opsNumber('fleet-conductor.yaml#foreign_pr.extra_files'),
-    repairRemote: loadRepairTargetPolicy(path).remote, repoUrl, fetchTimeoutS,
+    repairRemote: loadRepairTargetPolicy(path).remote, repoUrl, fetchTimeoutS, installTimeoutS, pushTypecheckTimeoutS,
     ratchetGuides, errors: limit(policy.pre_push_tsc.errors), repairs: limit(policy.continue.max_continues),
+    gitLocationEnvKeys: GIT_LOCATION_ENV_KEYS,
   };
   const source = readFileSync(join(import.meta.dir, 'pre-push-hook.ts'), 'utf8');
   return [
+    // The Git inside the Windows app has no ln and no chmod: hooks are copied there, and Git for Windows does not look at the mode.
+    // Elsewhere a hook without its mode is skipped by git, so a missing chmod stays a refusal.
+    'case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) windows=1 ;; *) windows= ;; esac',
     'meta=$(git rev-parse --absolute-git-dir) || exit 1',
     'dir="$meta/capsule-hooks"',
     'mkdir -p "$dir" || exit 1',
@@ -45,7 +50,7 @@ export function capsulePushSetup(): string {
     '    [ -f "$f" ] && [ -x "$f" ] || continue',
     '    name=$(basename "$f")',
     '    case "$name" in pre-push) name=previous ;; check.ts|settings.json|passed|feedback|events.jsonl|previous) continue ;; esac',
-    '    ln -sf "$f" "$dir/$name" || exit 1',
+    '    if [ "$windows" ]; then cp -f "$f" "$dir/$name"; else ln -sf "$f" "$dir/$name"; fi || exit 1',
     '  done',
     'fi',
     `printf '%s' ${quote(source)} > "$dir/check.ts" || exit 1`,
@@ -53,15 +58,26 @@ export function capsulePushSetup(): string {
     // Git hands a hook GIT_DIR. The tests this hook runs would inherit it, and their fixture «git init» and «git config» would write
     // into the repository being pushed (12-22: two hosts lost their commit identity and every worktree read as bare).
     `printf '%s\\n' '#!/bin/sh' 'unset ${GIT_LOCATION_ENV_KEYS.join(' ')}' 'exec bun "$(dirname "$0")/check.ts" "$@"' > "$dir/pre-push" || exit 1`,
-    'chmod +x "$dir/pre-push" || exit 1',
+    '[ "$windows" ] || chmod +x "$dir/pre-push" || exit 1',
     ...enableWorktreeConfigShellLines(''),
     'git config --worktree core.hooksPath "$dir" || exit 1',
   ].join('\n');
 }
 
+/** Windows has no «sh» on PATH: the one of Git Bash or of the Git inside the app runs the setup, with its own tools first. The script comes
+ *  over stdin there, because a Windows command line holds 32,767 characters at most. */
+export function runCapsulePushSetup(script: string, cwd: string, deps: ShellAdapterDeps = {}, exec: typeof execFileSync = execFileSync): string {
+  if ((deps.platform ?? process.platform) !== 'win32') return exec('sh', ['-c', script], { cwd, encoding: 'utf8' });
+  const shell = scriptShell(deps);
+  if (!shell.found) throw new Error('a repository capsule needs the sh of Git: install Git for Windows or start it from the Elanous app (needs-sh)');
+  const env = { ...(deps.env ?? process.env) }, key = Object.keys(env).find(name => name.toLowerCase() === 'path') ?? 'Path';
+  env[key] = [win32.dirname(shell.path), env[key]].filter(Boolean).join(win32.delimiter);
+  return exec(shell.path, ['-s'], { cwd, encoding: 'utf8', env: env as NodeJS.ProcessEnv, input: script, windowsHide: true });
+}
+
 export function installCapsulePush(cwd: string, state?: string): string | undefined {
   if (!existsSync(join(cwd, '.git'))) return;
-  const dir = execFileSync('sh', ['-c', capsulePushSetup() + '\nprintf %s "$dir"'], { cwd, encoding: 'utf8' });
+  const dir = runCapsulePushSetup(capsulePushSetup() + '\nprintf %s "$dir"', cwd);
   if (state) writeFileSync(join(dir, 'ledger-path'), join(state, 'pre-push-tsc.jsonl'));
   return dir;
 }
@@ -70,6 +86,10 @@ export function installCapsulePush(cwd: string, state?: string): string | undefi
 export function guardSubagentResult(dir: string, base: string, policyPath?: string, mainUrl?: string): void {
   writeFileSync(join(dir, 'security-result'), JSON.stringify({ module: join(import.meta.dir, 'capsule-security-result.ts'), base, policyPath, mainUrl }));
 }
+
+/** BODY-TYPES-ELSEWHERE: a subagent's checkout, and one whose unfinished work is being saved, says so here, and the push check and `ci-typecheck-changed` both read it. One compiler took 13 GB
+ *  and 2.7 cores where the subagent itself took 0.5 GB and 0.03 (two hosts, 12-23), so the types of its commit are read once, on a check host. */
+export function typesElsewhere(dir: string): void { writeFileSync(join(dir, 'types-elsewhere'), ''); }
 
 export function pushFeedback(dir?: string): { message: string; retry: boolean; checkout: string } | null {
   if (!dir || !existsSync(join(dir, 'feedback'))) return null;
@@ -87,4 +107,53 @@ export function checkShipHead(cwd: string, dir: string | undefined, head: string
   if (dir) execFileSync('bun', [join(dir, 'check.ts'), '--ship'], {
     cwd, input: `HEAD ${head} refs/heads/ship -\n`, stdio: ['pipe', 'pipe', 'pipe'],
   });
+}
+
+function resolveGitDirs(cwd: string): { gitDir?: string; commonDir?: string } {
+  try {
+    const [rawGitDir, rawCommonDir] = execFileSync('git', ['-C', cwd, 'rev-parse', '--git-dir', '--git-common-dir'], {
+      encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+    }).trim().split(/\r?\n/);
+    return {
+      gitDir: rawGitDir ? resolve(cwd, rawGitDir) : undefined,
+      commonDir: rawCommonDir ? resolve(cwd, rawCommonDir) : undefined,
+    };
+  } catch {
+    return {};
+  }
+}
+
+function isWithinDir(target: string, root: string): boolean {
+  const realTarget = existsSync(target) ? realpathSync(target) : resolve(target);
+  const realRoot = existsSync(root) ? realpathSync(root) : resolve(root);
+  return realTarget === realRoot || realTarget.startsWith(realRoot.endsWith(sep) ? realRoot : realRoot + sep);
+}
+
+/** Hook and git-config paths that a subagent capsule shell must never modify. */
+export function capsuleHookDirs(cwd: string): string[] {
+  const dirs = new Set<string>();
+  const addProtected = (base: string) => {
+    dirs.add(join(base, 'hooks'));
+    dirs.add(join(base, 'capsule-hooks'));
+    dirs.add(join(base, 'config'));
+    dirs.add(join(base, 'config.worktree'));
+  };
+  addProtected(join(cwd, '.git'));
+  const { gitDir, commonDir } = resolveGitDirs(cwd);
+  if (gitDir) addProtected(gitDir);
+  if (commonDir) addProtected(commonDir);
+  return [...dirs];
+}
+
+/** External git metadata paths needed for `git add` / `git commit` inside a git worktree, excluding hooks and config. */
+export function capsuleGitMetadataDirs(cwd: string): string[] {
+  const { gitDir, commonDir } = resolveGitDirs(cwd);
+  const dirs = new Set<string>();
+  if (gitDir && !isWithinDir(gitDir, cwd)) dirs.add(gitDir);
+  if (commonDir && !isWithinDir(commonDir, cwd)) {
+    dirs.add(join(commonDir, 'objects'));
+    dirs.add(join(commonDir, 'refs'));
+    dirs.add(join(commonDir, 'logs'));
+  }
+  return [...dirs];
 }

@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: PREGATE-ZERO-STEP-NOT-MEASURED
+    module: src/ux-sim/sim-world/land/pregate-zero-step-not-measured.ts

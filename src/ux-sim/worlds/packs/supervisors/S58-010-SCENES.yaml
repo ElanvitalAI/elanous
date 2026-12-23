@@ -1,0 +1,7 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: direction-human-race, module: src/ux-sim/sim-world/supervisors/S58-010-SCENES.ts }
+  - { id: canonical-review-corrupt, module: src/ux-sim/sim-world/supervisors/S58-010-SCENES.ts }
+  - { id: desk-dispatch-repair, module: src/ux-sim/sim-world/supervisors/S58-010-SCENES.ts }
+  - { id: S58-010-SCENES, module: src/ux-sim/sim-world/supervisors/S58-010-SCENES.ts }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FAIL-STRUCT-80CACEA6137A0BDB26FB-1490": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "cheap-check binds to B-CHEAP-CHECK (base, gate_mirror, pty_spawn, data_disk) instead of hand-tab's B-HAND, so spot workers no longer trigger Bundle binding informational: cheap-check/B-HAND."
+    }
+  }
+}

@@ -9,6 +9,7 @@ import type { CollectorDeps } from '../../judge-butler/collector.js';
 import { security4Hits, type PrFacts } from '../../judge-butler/done-when.js';
 import { bindingOf } from '../../land-graph/pr-binding.js';
 import { getDefaultLogStore, type LogStore } from '../../mss/logging/log-store.js';
+import { rulingStamp } from '../requirement-judge/edge-ruling.js';
 import { reviewFacts } from '../requirement-judge/review-index.js';
 import { sceneNameComparable } from '../requirement-judge/sim-evidence.js';
 import { loadSimEvidencePolicy } from '../requirement-judge/sim-evidence-policy.js';
@@ -28,22 +29,26 @@ export function logFacts(row: Outcome, store: LogStore | null = getDefaultLogSto
  *  or key = 1, the behaviour before the cache was persisted). */
 export interface PrFactsCachePolicy { readonly inactiveRefreshTicks: number;
   /** JUDGE-FACTS-LOCAL-BATCH: seconds one tick may spend reading facts after signing · REST reads in that time. */
-  readonly localBatchSec: number; readonly localRestMax: number }
+  readonly localBatchSec: number; readonly localRestMax: number;
+  /** JUDGE-FACTS-COLD-CACHE: a reader starts another pass over the same list while it is younger than this · 0 = one pass. */
+  readonly localTotalSec: number }
 const policyFile = fileURLToPath(new URL('../../../graphs/policies/judging.yaml', import.meta.url));
 export function loadPrFactsCachePolicy(path: string = policyFile): PrFactsCachePolicy {
   try {
-    const y = withOpsValues('judging.yaml', parse(readFileSync(path, 'utf8'))) as { pr_facts_cache?: { inactive_refresh_ticks?: unknown; local_batch_sec?: unknown; local_rest_max?: unknown } } | null;
+    const y = withOpsValues('judging.yaml', parse(readFileSync(path, 'utf8'))) as { pr_facts_cache?: { inactive_refresh_ticks?: unknown; local_batch_sec?: unknown; local_rest_max?: unknown; local_total_sec?: unknown } } | null;
     const num = (n: unknown, max: number, absent: number) => typeof n === 'number' && Number.isSafeInteger(n) && n >= 1 ? Math.min(max, n) : absent;
     const c = y?.pr_facts_cache;
-    return { inactiveRefreshTicks: num(c?.inactive_refresh_ticks, 1000, 1), localBatchSec: num(c?.local_batch_sec, 300, 60), localRestMax: num(c?.local_rest_max, 200, 20) };
+    return { inactiveRefreshTicks: num(c?.inactive_refresh_ticks, 1000, 1), localBatchSec: num(c?.local_batch_sec, 300, 60), localRestMax: num(c?.local_rest_max, 200, 20), localTotalSec: num(c?.local_total_sec, 3600, 0) };
   } catch { /* unreadable policy = refresh every pass */ }
-  return { inactiveRefreshTicks: 1, localBatchSec: 60, localRestMax: 20 };
+  return { inactiveRefreshTicks: 1, localBatchSec: 60, localRestMax: 20, localTotalSec: 0 };
 }
 
-/** The cache's knobs and the review supply's (how often · how long · how many) judge nothing: changing one must not drop every collected fact. */
+/** The cache's knobs and the review supply's (how often · how long · how many) judge nothing: changing one must not drop every collected fact.
+ *  `live_proof` is read from a cell's contract when it is signed, never from a PR (12-23: a new key there dropped the facts of 1,421 PRs,
+ *  and 1,024 of 1,068 cells waited for them for over an hour). */
 const ruleOf = (doc: unknown): unknown => {
   if (!doc || typeof doc !== 'object') return doc;
-  const { pr_facts_cache: _knobs, postland_review: _supply, ...rules } = doc as Record<string, unknown>;
+  const { pr_facts_cache: _knobs, postland_review: _supply, live_proof: _cellRule, ...rules } = doc as Record<string, unknown>;
   return rules;
 };
 
@@ -104,12 +109,15 @@ export interface SigningCacheOptions {
   /** pr_facts_cache.inactive_refresh_ticks (loadPrFactsCachePolicy) · absent = 1. */
   readonly inactiveRefreshTicks?: number;
   readonly now?: () => number;
+  /** DIRECTOR's rows about this PR ('' = none that count): a new one makes the saved fact old at once (JUDGE-READS-EDGE-RULING). */
+  readonly ruling?: (pr: number) => string;
 }
 
 // Generations are content digests of the PR's own ledger rows, so they survive a process restart or an index rebuild. Never
 // promote a carried row or stamp a read with a generation observed afterwards.
 export function signingCache(root: string, land: (pr: number) => unknown, log: (row: Outcome) => void = logFacts, opts: SigningCacheOptions = {}) {
   const rows = new Map<number, Row>();
+  const touched = new Set<number>(); // rows this process changed: only these may replace what another publisher wrote meanwhile
   let hits = 0, misses = 0;
   const now = opts.now ?? Date.now;
   const refreshTicks = Math.max(1, Math.floor(opts.inactiveRefreshTicks ?? 1));
@@ -132,14 +140,16 @@ export function signingCache(root: string, land: (pr: number) => unknown, log: (
       for (const [k, r] of Object.entries(saved.rows ?? {})) {
         const pr = Number(k);
         if (!Number.isSafeInteger(pr) || !r?.facts || typeof r.land !== 'string' || typeof r.review !== 'string') continue;
-        if (changed.size && sceneSensitive(r.facts, changed, scenePaths)) { dirty = true; continue; }
+        if (changed.size && sceneSensitive(r.facts, changed, scenePaths)) { dirty = true; touched.add(pr); continue; }
         rows.set(pr, { land: r.land, review: r.review, pass: typeof r.pass === 'number' ? r.pass : 0, facts: { ...r.facts, binding: null }, checked: false, bound: false });
       }
     } catch { rows.clear(); pass = 0; }
   };
   const generation = (pr: number): Generation | undefined => {
     const review = reviewFacts(root, pr);
-    if ('projection' in review) return { land: digestOf(land(pr)), review: digestOf(review.rows ?? review.projection.list) };
+    if (!('projection' in review)) return;
+    const rows = review.rows ?? review.projection.list, ruled = (opts.ruling ?? rulingStamp)(pr);
+    return { land: digestOf(land(pr)), review: digestOf(ruled ? [rows, ruled] : rows) };
   };
   const report = (row: Outcome) => {
     if (row.outcome === 'hit') hits++;
@@ -150,6 +160,13 @@ export function signingCache(root: string, land: (pr: number) => unknown, log: (
     if (!dirty || !opts.file || epochOf() === null || (!force && now() - savedAt < SAVE_EVERY_MS)) return;
     const out: Record<string, Omit<Row, 'checked' | 'bound'>> = {};
     for (const [pr, r] of rows) { const { binding: _b, ...facts } = r.facts; out[pr] = { land: r.land, review: r.review, pass: r.pass, facts: facts as PrFacts }; }
+    try {
+      const disk = existsSync(opts.file) ? JSON.parse(readFileSync(opts.file, 'utf8')) as { v?: number; epoch?: string | null; pass?: number; scenes?: unknown; rows?: typeof out } : {};
+      if (disk.v === FILE_VERSION && disk.epoch === epochOf() && (!opts.scenes || changedScenes(disk.scenes, scenesOf())?.size === 0)) {
+        for (const [pr, r] of Object.entries(disk.rows ?? {})) if (!touched.has(Number(pr))) out[pr] = r;
+        pass = Math.max(pass, disk.pass ?? 0);
+      }
+    } catch { /* an unreadable file has nothing to keep */ }
     try {
       mkdirSync(dirname(opts.file), { recursive: true });
       const temp = `${opts.file}.${process.pid}.tmp`;
@@ -193,7 +210,7 @@ export function signingCache(root: string, land: (pr: number) => unknown, log: (
     /** active = nothing reusable (new · moved head · changed ledgers) · due = unchanged but its refresh is due · reuse = serve the row. */
     tier(pr: number, d: CollectorDeps): 'active' | 'due' | 'reuse' {
       const row = current(pr, d);
-      if (!row) return 'active';
+      if (!row || newReceipt(row.facts, d)) return 'active';
       return pass - row.pass < refreshTicks ? 'reuse' : 'due';
     },
     begin(pr: number, phase: Outcome['phase'] = 'collect') {
@@ -202,6 +219,7 @@ export function signingCache(root: string, land: (pr: number) => unknown, log: (
       const stamp = generation(pr);
       return (facts: PrFacts, complete: boolean) => {
         const prior = rows.get(pr);
+        touched.add(pr);
         rows.delete(pr);
         if (complete && stamp && facts.landedHead && facts.files && !facts.carried && !facts.diffReadFailed) {
           rows.set(pr, { ...stamp, facts, pass, checked: true, bound: true });
@@ -261,6 +279,14 @@ export function sceneSensitive(f: Pick<PrFacts, 'body' | 'scenes' | 'diffScenes'
   return (f.files ?? []).some(file => scenePaths.some(p => file.startsWith(p)));
 }
 
+/** JUDGE-NEW-RECEIPT-READ-NOW: a receipt is written beside both ledgers, so no generation moves with it. 12-23 19:11: 65 landed heads had
+ *  a passing receipt, some for an hour, and the judge still answered «no receipt» because each row waited for its refresh. Only a row
+ *  that a receipt can still help is asked (none yet, or a failing one); a passing receipt costs no read here. */
+function newReceipt(f: PrFacts, d: CollectorDeps): boolean {
+  if (!f.landedHead || f.receipt?.focusedExit === 0) return false;
+  try { return JSON.stringify(d.receipt(f.pr, f.landedHead) ?? null) !== JSON.stringify(f.receipt ?? null); } catch { return false; }
+}
+
 /** A persisted row's cell binding is recomputed against this tick's cells (same meta cache and rule as the collector). */
 function rebind(pr: number, f: PrFacts, d: CollectorDeps): PrFacts | null {
   if (!d.cells) return { ...f, binding: null };
@@ -281,7 +307,7 @@ function stillValid(f: PrFacts, d: CollectorDeps) {
     if (d.terra && f.files && security4Hits(f.files).length &&
         (d.terra(pr, head)?.verdict || null) !== (f.terraVerdict ?? null)) return false;
     const review = d.contractReview?.(pr, head);
-    return (['reviewCoreClear', 'securityClear', 'reviewCarriedFrom', 'reviewCarryWhy', 'reviewSceneAbsent'] as const)
+    return (['reviewCoreClear', 'securityClear', 'reviewCarriedFrom', 'reviewCarryWhy', 'reviewSceneAbsent', 'reviewEdgeRuled'] as const)
       .every(key => isDeepStrictEqual(review?.[key], f[key]));
   } catch { return false; }
 }

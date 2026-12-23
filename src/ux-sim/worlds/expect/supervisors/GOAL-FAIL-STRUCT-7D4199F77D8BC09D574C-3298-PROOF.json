@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FAIL-STRUCT-7D4199F77D8BC09D574C-3298-PROOF": {
+      "expect": "green",
+      "greenSince": "FAIL-STRUCT-7D4199F77D8BC09D574C-3298",
+      "reason": "A never-settling plain train run is force-collected at intake.run_deadline_sec (abort → force) and its held file re-boards; with the deadline off the file stays held."
+    }
+  }
+}

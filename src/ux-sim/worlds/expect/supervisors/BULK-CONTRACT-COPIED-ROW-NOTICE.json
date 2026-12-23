@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/BULK-CONTRACT-COPIED-ROW-NOTICE": {
+      "expect": "green",
+      "reason": "A hand cannot register a contract row that three or more cells share, in a batch or one cell at a time.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

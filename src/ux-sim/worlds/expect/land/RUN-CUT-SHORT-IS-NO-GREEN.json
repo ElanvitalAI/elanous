@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/RUN-CUT-SHORT-IS-NO-GREEN": {
+      "expect": "green",
+      "reason": "A test run that ends with exit 0 before its last file is measured again, never counted as passed; a whole run stays green",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

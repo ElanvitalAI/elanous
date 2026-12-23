@@ -1,9 +1,0 @@
-schema: 1
-world: desktop
-scenarios:
-  - id: GOAL-OFFICE-ROLLOUT-PROGRESS-VIEW-PROOF
-    module: src/ux-sim/sim-world/desktop/office-rollout-progress.ts
-  - id: OFFICE-ROLLOUT-LEDGER-GAP
-    module: src/ux-sim/sim-world/desktop/office-rollout-progress.ts
-  - id: OFFICE-ROLLOUT-LARGE-FINAL
-    module: src/ux-sim/sim-world/desktop/office-rollout-progress.ts

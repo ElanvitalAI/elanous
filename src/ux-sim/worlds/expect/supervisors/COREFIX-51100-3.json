@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-51100-3": {
+      "expect": "green",
+      "reason": "Worker watch retention finding 3",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

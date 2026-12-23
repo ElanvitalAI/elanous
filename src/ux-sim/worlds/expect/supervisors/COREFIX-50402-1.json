@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-50402-1": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "buildRelease verifies the PWA build marker after bun pm pack prepack hooks and rejects swapped commit markers."
+    }
+  }
+}

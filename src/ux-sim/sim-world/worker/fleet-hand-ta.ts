@@ -121,6 +121,7 @@ async function runFleet(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioO
         case 'do': return core.do(r.pane, r.text, r.from);
         case 'send': return core.send(r.pane, r.text);
         case 'read': return core.read(r.pane);
+        case 'status': return core.status(r.pane);
         case 'close': return core.close(r.pane);
       }
     };
@@ -139,6 +140,12 @@ async function runFleet(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioO
     if (hand.selection?.reason !== 'interactive · short' || ta.selection?.reason !== 'isolated · test-verified') return fail('selection', `${hand.selection?.reason} / ${ta.selection?.reason}`);
     const pane = stored.panes[0]?.id ?? '';
     if (hand.workerId !== `worker-${pane}`) return fail('hand-id', `${hand.workerId} vs pane ${pane}`);
+    const status = await els({ op: 'status', pane });
+    const missingStatus = await els({ op: 'status', pane: 'missing-pane' });
+    if (status?.exitCode !== 0 || JSON.parse(status.message).state !== 'unknown' ||
+        missingStatus?.exitCode !== 1 || !missingStatus.message.includes('unknown pane')) {
+      return fail('hand-status', JSON.stringify({ status, missingStatus }));
+    }
 
     // ② steer · send through the same calls
     const steerHand = await fleet.steer(hand.workerId, 'focus on src/worker');

@@ -51,6 +51,20 @@ test('agy worker starts with one output directive and omits the post-submission 
   expect(store.replies(record.missionId).filter((event) => event.done)).toHaveLength(1);
 });
 
+test('a body without a session continues open rows in the same folder', async () => {
+  const root = makeRoot(), store = createMissionOutStore(root);
+  const goal = contractDocumentBlock({ contract: 'goal-contract@1', core: [{ id: 'C1', claim: 'Finish the output', security4: 'none', proof: { kind: 'test', ref: 'example.test.ts', status: 'new' } }], edges: [], edges_none_reason: 'none', sim: { device: 'supervisors', status: 'exists' } });
+  const record = store.create({ agent: 'agy', prompt: goal, cwd: root, outputPath: join(root, 'out.tmp'), targetOutputPath: join(root, 'out.md'), deliverable: 'document' });
+  const prompts: string[] = [];
+  await runMissionOutWorker(root, record.missionId, async (mission, prompt) => {
+    prompts.push(prompt); writeFileSync(mission.outputPath, prompts.length === 1 ? 'REST: C1 finish it' : 'finished'); return { code: 0 };
+  });
+  expect(prompts).toHaveLength(2);
+  expect(prompts[1]).toContain('REST: C1 finish it');
+  expect(prompts[1]).toContain('C1: Finish the output');
+  expect(store.read(record.missionId)?.status).toBe('completed');
+});
+
 const makeLeasedRoot = (): string => {
   const root = makeRoot();
   writeSyntheticMissionLease(root, 'codex');

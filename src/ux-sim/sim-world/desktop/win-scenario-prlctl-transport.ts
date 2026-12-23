@@ -51,6 +51,9 @@ export function fakePrl(o: { fail?: 'script' | 'timeout' | 'switch' | 'resume'; 
       if (o.fail === 'script') return { status: 1, stdout: '' };
       files.set('probe.json', Buffer.from(JSON.stringify({ ps: '5.1.26100', build: 26300, arch: 'ARM64', win11: true, winget: 'v1.30', culture: 'ko-KR', frame: true })));
       files.set('probe.png', Buffer.from('png'));
+    } else if (body.includes('Stop-Process')) {
+      // The runner of a call that timed out is ended in the guest.
+      return { status: 0, stdout: '' };
     } else if (body.includes('uia_runner.py')) {
       for (const line of o.steps ?? []) files.set(JSON.parse(line).id + '.step.json', Buffer.from(line));
       for (const line of o.steps ?? []) if (JSON.parse(line).sha256) files.set(JSON.parse(line).id + '.png', Buffer.from('frame'));

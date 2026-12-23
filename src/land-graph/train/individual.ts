@@ -7,7 +7,7 @@ import { landOwned } from './system-share.js';
 import type { Car, LandTrainPolicy } from './plan.js';
 import type { ServeDeps } from './queue.js';
 
-type Ports = Pick<TrainPorts, 'now' | 'ledger' | 'history' | 'main' | 'build' | 'fast' | 'verifyReceipt' | 'land' | 'systemSharePct' | 'covers' | 'headVerdict'>;
+type Ports = Pick<TrainPorts, 'now' | 'ledger' | 'history' | 'main' | 'build' | 'fast' | 'verifyReceipt' | 'land' | 'systemSharePct' | 'unnamedKinds' | 'landsLeft' | 'covers' | 'headVerdict'>;
 
 // One extra departure shares the queue's claim, overlap, drain and review fences.
 // Only real train landings advance recovery. A second stall breaks the streak.
@@ -92,6 +92,9 @@ export function individualLane(ports: Ports, root: string) {
             out.sentBack.push({ pr, why: check.detail, park: { head, jobKey: check.waiting[pr] } });
             continue;
           }
+          // A red that the host made (a lost connection, a full disk) is not the car's: the shared train sees it as not measured. The car waits and is
+          // measured again, it never lands on it (12-23 18:47: #52024, one evidence file, left the line and got a repair goal; 5 of 16 reds in two days).
+          if (check.verdict === 'red' && check.infra) { retry(`host fault, not measured: ${check.detail}`); continue; }
           if (check.verdict === 'red') {
             if (await drop?.({ pr, head, cls: 'individual-red', core: [check.detail] })) out.culprits.push({ pr, head, why: check.detail });
             else retry(check.detail);

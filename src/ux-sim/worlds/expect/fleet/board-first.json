@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/NAMED-CELLS-ARE-READ": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Named cells on unscheduled boards enter the real conductor gates and unread boards remain unknown."
+    },
+    "fleet/BOARD-FIRST-HALF": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Named cells take the first new-work place and every second one after it."
+    },
+    "fleet/BOARD-FIRST-OTHERS-USE-IT": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "With no named cell waiting the others take every place."
+    },
+    "fleet/BOARD-FIRST-ENDED": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "After the end time the old order is back and the goals keep the roster places of their cells."
+    },
+    "fleet/BOARD-FIRST-REPAIRS-KEEP-THEIR-PLACE": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Repairs keep their places in the line and running goals count toward the share."
+    }
+  }
+}

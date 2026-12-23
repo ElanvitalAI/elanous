@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { missionLaunchScript } from '../../../kit/fleet-conductor/graph-nodes.js';
@@ -136,3 +136,50 @@ test('pre-push hook skips ci-typecheck-changed when head is already on or behind
     expect(git('--git-dir', remote, 'rev-parse', 'noop')).toBe(git('rev-parse', 'HEAD'));
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 120_000);
+
+test('a type check that never answers does not hold the push: it goes on unmeasured and leaves no process behind', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'hand-tsc-stuck-'));
+  const cwd = join(root, 'tree'), remote = join(root, 'remote.git'), pidFile = join(root, 'stuck-pid');
+  const git = (...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+  const commit = (text: string) => {
+    writeFileSync(join(cwd, 'src/change.ts'), text);
+    git('add', '.');
+    git('-c', 'user.name=test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'change');
+  };
+  try {
+    mkdirSync(join(cwd, 'src'), { recursive: true }); mkdirSync(join(cwd, 'scripts'));
+    git('init', '-q', '-b', 'main');
+    git('init', '-q', '--bare', remote);
+    git('remote', 'add', 'origin', remote);
+    // The check of 12-23: a child of the checker that keeps running. Both ignore SIGTERM, and the child holds the checker's output open.
+    writeFileSync(join(cwd, 'scripts/ci-typecheck-changed.ts'), `
+      process.on('SIGTERM', () => {});
+      const child = Bun.spawn(['sh', '-c', 'trap "" TERM; while :; do sleep 1; done'], { stdout: 'inherit', stderr: 'inherit' });
+      await Bun.write(${JSON.stringify(pidFile)}, String(child.pid));
+      await child.exited;
+    `);
+    commit('export const x = 1;');
+    git('push', '-q', 'origin', 'main');
+    const launch = missionLaunchScript({ pathEnv: 'true', work: JSON.stringify(root), checkout: 'cd "$w/tree" || exit 1',
+      command: 'echo {} > "$w/receipt.tmp"' });
+    execFileSync('sh', ['-c', launch], { cwd });
+    const dir = git('config', 'core.hooksPath'), settings = JSON.parse(readFileSync(join(dir, 'settings.json'), 'utf8'));
+    expect(settings.pushTypecheckTimeoutS).toBeGreaterThan(0);
+    writeFileSync(join(dir, 'settings.json'), JSON.stringify({ ...settings, pushTypecheckTimeoutS: 3 }));
+    commit('export const x = 2;');
+    const push = spawnSync('git', ['push', '-q', 'origin', 'HEAD:refs/heads/stuck'], { cwd, encoding: 'utf8' });
+    expect(push.stderr).toContain('pre-push-tsc-unmeasured');
+    expect(push.status).toBe(0);
+    expect(git('--git-dir', remote, 'rev-parse', 'stuck')).toBe(git('rev-parse', 'HEAD'));
+    expect(readFileSync(join(dir, 'typecheck-unmeasured'), 'utf8')).toContain(git('rev-parse', 'HEAD'));
+    expect(existsSync(join(dir, 'typecheck-passed'))).toBe(false);
+    const stuck = readFileSync(pidFile, 'utf8');
+    const alive = () => spawnSync('kill', ['-0', stuck]).status === 0;
+    for (let i = 0; i < 50 && alive(); i++) await Bun.sleep(100);
+    expect(alive()).toBe(false);
+  } finally {
+    // A red run leaves nothing behind either: the checker ends with its child.
+    if (existsSync(pidFile)) spawnSync('kill', ['-9', readFileSync(pidFile, 'utf8')]);
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 60_000);

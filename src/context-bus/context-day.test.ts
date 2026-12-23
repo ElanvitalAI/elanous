@@ -162,7 +162,7 @@ test('CLI JSON reads an isolated fake bus without altering its store', () => {
   try {
     emitSessionEvent({ seat: 'OP', kind: 'task-done', text: 'done' }, { db });
     const root = resolve(import.meta.dir, '../..');
-    const result = Bun.spawnSync(['bun', 'bin/elanous.mjs', '--test', 'context', 'day', '--json'], {
+    const result = Bun.spawnSync(['bun', 'bin/elanous.mjs', '--config-dir', dir, 'context', 'day', '--json'], {
       cwd: root, env: { ...process.env, ELANOUS_STATE_DIR: dir }, stdout: 'pipe', stderr: 'pipe',
     });
     expect(result.exitCode).toBe(0);
@@ -194,7 +194,7 @@ test('CLI timeline JSON filters one source and rejects unknown seats with exit 2
     emitSessionEvent({ seat: 'TC', kind: 'asked', text: 'ask' }, { db });
     recordExternalEvent({ origin: 'claude-code', kind: 'claimed', summary: 'work', source: 'elanous://work/1' }, { db });
     const root = resolve(import.meta.dir, '../..');
-    const invoke = (...args: string[]) => Bun.spawnSync(['bun', 'bin/elanous.mjs', '--test', 'context', 'day', ...args], {
+    const invoke = (...args: string[]) => Bun.spawnSync(['bun', 'bin/elanous.mjs', '--config-dir', dir, 'context', 'day', ...args], {
       cwd: root, env: { ...process.env, ELANOUS_STATE_DIR: dir }, stdout: 'pipe', stderr: 'pipe',
     });
     const result = invoke('--timeline', '--seat', 'TC', '--json');

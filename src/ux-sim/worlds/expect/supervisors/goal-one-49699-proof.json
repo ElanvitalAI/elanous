@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ONE-49699-PROOF": {
+      "expect": "green",
+      "reason": "Only the first message line may determine the inferred kind.",
+      "greenSince": "ONE-49699"
+    }
+  }
+}

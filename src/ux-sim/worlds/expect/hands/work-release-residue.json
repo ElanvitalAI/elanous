@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "hands/WORK-RELEASE-RESIDUE-39960": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "Canonical ledger readback proves the old RES residue cleared and heartbeat work survived a partial release and retry"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/UNREADABLE-IS-NOT-ZERO": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "UNREADABLE-IS-NOT-ZERO: with a stage cap that cannot be read the goals still go out, under the value read last for an hour, then by the room of each host."
+    }
+  }
+}

@@ -915,6 +915,18 @@ test('mirror fetch tracks main only and removes stale remote-tracking branch ref
   expect(git(['--git-dir', repo, 'rev-parse', 'refs/remotes/origin/main'])).toBe(git(['rev-parse', 'refs/remotes/origin/main'], seed));
 }, 120_000);
 
+test('HQ reinitialization reports an unmanaged pre-push hook without overwriting it', async () => {
+  const root = join(home, 'elanous-hq');
+  expect((await initInProcess(seed)).status).toBe(0);
+  const hook = join(root, 'repo.git', 'hooks', 'pre-push');
+  const existing = '#!/bin/sh\nexit 0\n';
+  writeFileSync(hook, existing);
+  const result = await initInProcess(seed);
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toContain('unmanaged hook');
+  expect(readFileSync(hook, 'utf8')).toBe(existing);
+}, 120_000);
+
 test('remote seat lifecycle runs on the selected SSH host and records its host without copying credentials', async () => {
   const root = join(home, 'elanous-hq');
   const init = await initInProcess(seed);
@@ -1024,6 +1036,16 @@ test('remote seat script clones, refreshes, and removes a real worktree on the s
     const repo = join(remoteHome, 'elanous-hq', 'repo.git');
     const seat = join(remoteHome, 'elanous-hq', 'seats', 'OP');
     expect(existsSync(join(seat, '.git'))).toBe(true);
+    const remoteHook = join(repo, 'hooks', 'pre-push');
+    expect(existsSync(remoteHook)).toBe(true);
+    const rejectedOnCreate = command('git', ['push', remote, 'HEAD:refs/heads/unchecked'], seat, { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: join(temp, 'empty-gitconfig') });
+    expect(rejectedOnCreate.status).not.toBe(0);
+    expect(rejectedOnCreate.stderr).toContain('HQ push refused');
+    chmodSync(remoteHook, 0o644);
+    expect(hqSeat('OP', { root, ssh }).outcome).toBe('unchanged');
+    const rejected = command('git', ['push', remote, 'HEAD:refs/heads/unchecked'], seat, { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: join(temp, 'empty-gitconfig') });
+    expect(rejected.status).not.toBe(0);
+    expect(rejected.stderr).toContain('HQ push refused');
     expect(git(['--git-dir', repo, 'config', '--get-all', 'remote.origin.fetch'])).toBe('+refs/heads/main:refs/remotes/origin/main');
     expect(git(['--git-dir', repo, 'rev-parse', '--is-shallow-repository'])).toBe('false');
     expect(git(['rev-parse', 'HEAD'], seat)).toBe(git(['rev-parse', 'HEAD'], seed));

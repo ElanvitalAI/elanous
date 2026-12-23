@@ -36,5 +36,6 @@ export function seedRunnerRepo(root: string) {
   put('src/ux-sim/worlds/packs/desktop/device.yaml', 'scenarios: [{id: DEVICE, module: src/ux-sim/sim-world/desktop/device.ts}]');
   git('add', '-f', '.');
   git('commit', '-qm', 'native');
-  return { repo, file, extra, head: git('rev-parse', 'HEAD'), mainSha: git('rev-parse', 'origin/main'), git };
+  put(file, 'dirty');
+  return { repo, file, extra, head: git('rev-parse', 'HEAD'), mainSha: git('rev-parse', 'origin/main') };
 }

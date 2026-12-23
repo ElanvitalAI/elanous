@@ -9,6 +9,9 @@ export interface ScreenLedgerPolicy {
   readonly blockedApps: readonly string[];
   readonly typeVerbs: readonly string[];
   readonly trayStopLabel: string;
+  readonly verifyVerbs: readonly string[];
+  readonly verifyRetryCount: number;
+  readonly verifyRetryIntervalMs: number;
 }
 
 function strings(value: unknown, field: string): readonly string[] {
@@ -35,7 +38,35 @@ export function parseScreenLedgerPolicy(doc: unknown): ScreenLedgerPolicy {
     blockedApps: strings(raw.blocked_apps, 'blocked_apps'),
     typeVerbs: strings(raw.type_verbs, 'type_verbs'),
     trayStopLabel: raw.tray_stop_label,
+    verifyVerbs: strings(raw.verify_verbs, 'verify_verbs'),
+    verifyRetryCount: positive(raw.verify_retry_count, 'verify_retry_count'),
+    verifyRetryIntervalMs: positive(raw.verify_retry_interval_ms, 'verify_retry_interval_ms'),
   };
 }
 
 export const screenLedgerPolicy: ScreenLedgerPolicy = parseScreenLedgerPolicy(pack);
+
+/** [x0, y0, x1, y1) in frame pixels. */
+export type Rect = readonly [number, number, number, number];
+export interface FrameRegion {
+  readonly motionMask?: boolean;
+  /** `vault` = an Elanous vault surface; `window` = another app's window inside the frame; `field` = an input. */
+  readonly kind: 'field' | 'window' | 'vault';
+  readonly rect: Rect;
+  readonly role?: string;
+  readonly name?: string;
+  readonly app?: string;
+  readonly windowId?: string;
+}
+/** One captured frame: RGBA pixels plus the accessibility regions the capture saw. */
+export interface ScreenFrame {
+  readonly windowId?: string;
+  readonly app: string;
+  readonly width: number;
+  readonly height: number;
+  readonly pixels: Uint8Array;
+  readonly regions: readonly FrameRegion[];
+  /** Trusted capture geometry: frame pixels per native input unit, and the frame's native origin.
+   * Use the effective scale after resizing. Absent means commands already use native coordinates. */
+  readonly inputGeometry?: { readonly scale: number; readonly origin: readonly [number, number] };
+}

@@ -1,0 +1,22 @@
+# server-bun (src/kit/server-bun/index.ts) — SERVER-BUN-PIN (CEO 12-23 19:52 · 19:56 «전체 확산해주세요»).
+# S: headquarters and every server run elanous with ~/.bun/bin/bun. C: `.bun-version` is what customers install (install.sh, install.ps1,
+#    the Windows app), so raising it would change the customer's runtime before anybody measured it on a real Windows and Mac.
+# A: this file is the version our own machines run and `.bun-version` stays the customer's. Every version stays in ~/.bun-<version>/bun.
+#    An install (`self-update --dev --restart`) puts `version` at ~/.bun/bin/bun before it restarts the service; processes that run keep
+#    the old file until they end. Going back: `eln ops-value set server-bun.yaml#version 1.4.2 --why '…'`, then the next install, or at once
+#    `bun src/kit/server-bun/index.ts` in the installed package on a machine.
+# Three faces: observe = «server bun: …» in the install output and `self-update/server-bun` in the logs · judge = the sums below and a real
+#    start of the new build with that file · heal = a file that is missing, altered or does not start is never used, and a failed service
+#    start puts the old file back before the old build starts.
+version: 1.5.0
+# The type checker of main and of PRs (`bun check`). A machine without this file uses the earlier checker. `none` = always the earlier one.
+check: 1.5.0
+sha256:                    # of the executable in the official zip
+  1.5.0:
+    linux-x64: 323303f7f3d43ff465f76d452a6a3a4a95c1493f76a4441b3f819f9a4e197f63
+    linux-arm64: 7f88e16aa5cf5a683d25b6896d10f1c9bd3d3c060055f668c309904da4d04a29
+    darwin-arm64: 1a41a4c12c8d5ea97ae760da50fdd914a8c912214ac12581026530f75f3a3a00
+  1.4.2:
+    linux-x64: a83d263767d839e4d2649ca8e35d07159c7afc99afdc96d731ced29e056dda0c
+    linux-arm64: 616f267a34278ff5ac282df37ffdfba1d7141f4f6926bca99af2cd6ef3ad32b1
+    darwin-arm64: 35d20dd0263e5c950194434b925454fdfa9ba6e4467da960410fa05b08a7a5b5

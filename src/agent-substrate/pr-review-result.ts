@@ -439,7 +439,10 @@ export function parseReviewResult(text: string, round?: number): ReviewResult {
       else if (section === 'must') {
         if (isNoneSentinelFinding(f)) droppedNonePlaceholders++;
         else mustFix.push(f);
-      } else if (section === 'should') shouldFix.push(f);
+      } else if (section === 'should') {
+        if (isNoneSentinelFinding(f)) droppedNonePlaceholders++;
+        else shouldFix.push(f);
+      }
       else if (section === 'unverified') unverified.push(f);
       else if (section === 'requirements') requirements.push(f);
       else if (section === 'mockFirst') {

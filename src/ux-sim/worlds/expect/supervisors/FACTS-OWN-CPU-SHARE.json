@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FACTS-OWN-CPU-SHARE": {
+      "expect": "green",
+      "reason": "FACTS-OWN-CPU-SHARE: shipped tickLoadPolicy gives ownCpuGroup=true to guardian, spawnTick bootstraps it in its own launchd job and falls back cleanly on refusal.",
+      "greenSince": "FACTS-OWN-CPU-SHARE"
+    }
+  }
+}

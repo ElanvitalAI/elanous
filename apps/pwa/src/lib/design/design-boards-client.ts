@@ -3,6 +3,7 @@
 // Types come from the ONE design model (apps/desktop/src/design/design-model.ts) — no copy here.
 // ⛔ Public signatures are a shared floor for other screens: change them only with a «변경:» line in A-api-ready.
 
+import { randomId } from '../random-id';
 import type {
   CreateDesignBoardInput,
   DesignBoard,
@@ -44,6 +45,8 @@ export interface DesignBoardsList {
   readonly components: readonly DesignComponentRow[];
   readonly reason: DesignBoardsListReason;
   readonly repoRoot: string | null;
+  readonly defaultSystemId?: string | null;
+  readonly accessError?: string;
 }
 
 /** Create input: id and projectId are optional (the daemon names them). */
@@ -65,10 +68,23 @@ async function readBody(res: Response): Promise<Record<string, unknown> | null> 
   }
 }
 
+export async function copyDesignProject(client: Client, boardId: string): Promise<{ ok: true; projectId: string } | { ok: false; reason: string }> {
+  try {
+    const res = await client.fetchResponse(withProject(`${DESIGN_BOARDS_API}/${encodeURIComponent(boardId)}`), {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'copy-project' }),
+    });
+    const body = await readBody(res);
+    if (res.ok && body?.ok === true && typeof body.projectId === 'string') return { ok: true, projectId: body.projectId };
+    return { ok: false, reason: 'Could not copy project' };
+  } catch { return { ok: false, reason: 'Could not reach the service' }; }
+}
+
 async function boardCall(client: Client, path: string, init?: RequestInit): Promise<DesignBoardResult> {
   let res: Response;
   try {
-    res = await client.fetchResponse(path, init);
+    const headers = new Headers(init?.headers);
+    if (init?.method && init.method !== 'GET') headers.set('x-design-operation-id', randomId());
+    res = await client.fetchResponse(path, { ...init, headers });
   } catch {
     return { ok: false, reason: 'offline', status: 0 };
   }
@@ -88,29 +104,47 @@ async function boardCall(client: Client, path: string, init?: RequestInit): Prom
  * Boards and saved components of the current project, newest first. Never throws: offline / no project → empty list +
  * reason. `project` = the page's `?project=` by default (design-project.ts).
  */
-export async function listDesignBoards(client: Client, project: string | null = pageProjectId()): Promise<DesignBoardsList> {
+export async function listDesignBoards(client: Client, project: string | null = pageProjectId(), homeOperationId?: string): Promise<DesignBoardsList> {
   let res: Response;
   try {
-    res = await client.fetchResponse(withProject(DESIGN_BOARDS_API, project));
+    res = await client.fetchResponse(withProject(DESIGN_BOARDS_API, project), { credentials: 'include', ...(homeOperationId ? { headers: { 'x-design-home': '1', 'x-design-operation-id': homeOperationId } } : {}) });
   } catch {
     return { boards: [], components: [], reason: 'offline', repoRoot: null };
   }
   const body = await readBody(res);
-  if (!res.ok || !body) return { boards: [], components: [], reason: 'offline', repoRoot: null };
+  if (!res.ok || !body) return { boards: [], components: [], reason: 'offline', repoRoot: null, ...(res.status === 403 ? { accessError: 'Space design system access refused' } : {}) };
   const boards = Array.isArray(body.boards) ? (body.boards as DesignBoardRow[]) : [];
   const components = Array.isArray(body.components) ? (body.components as DesignComponentRow[]) : [];
   const reason = (typeof body.reason === 'string' ? body.reason : null) as DesignBoardsListReason;
-  return { boards, components, reason, repoRoot: typeof body.repoRoot === 'string' ? body.repoRoot : null };
+  return { boards, components, reason, repoRoot: typeof body.repoRoot === 'string' ? body.repoRoot : null, defaultSystemId: typeof body.defaultSystemId === 'string' ? body.defaultSystemId : null };
 }
 
-export function getDesignBoard(client: Client, id: string, projectId?: string): Promise<DesignBoardResult> {
+export function getDesignBoard(client: Client, id: string, projectId?: string | null): Promise<DesignBoardResult> {
   return boardCall(client, withProject(`${DESIGN_BOARDS_API}/${encodeURIComponent(id)}`, projectId));
 }
 
 export function createDesignBoard(client: Client, input: NewDesignBoardInput): Promise<DesignBoardResult> {
   return boardCall(client, withProject(DESIGN_BOARDS_API), {
-    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input),
+    method: 'POST', credentials: 'include', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input),
   });
+}
+
+export async function createDesignBoardFromPrompt(client: Client, prompt: string, device: DesignDevice = 'web'): Promise<DesignBoardResult | { ok: true; question: string }> {
+  let res: Response;
+  try {
+    res = await client.fetchResponse(withProject(DESIGN_BOARDS_API), {
+      method: 'POST', credentials: 'include', headers: { 'content-type': 'application/json', 'x-design-operation-id': randomId() }, body: JSON.stringify({ action: 'from-prompt', prompt, device }),
+    });
+  } catch {
+    return { ok: false, reason: 'offline', status: 0 };
+  }
+  const body = await readBody(res);
+  if (res.ok && body?.ok === true) {
+    if (typeof body.question === 'string' && body.question.trim()) return { ok: true, question: body.question };
+    if (body.board && typeof body.board === 'object') return { ok: true, board: body.board as DesignBoard };
+  }
+  return { ok: false, reason: typeof body?.reason === 'string' ? body.reason : 'invalid-response', status: res.status,
+    ...(Array.isArray(body?.errors) ? { errors: body.errors.map(String) } : {}) };
 }
 
 export function applyDesignSystem(client: Client, id: string, systemId: string): Promise<DesignBoardResult> {
@@ -120,9 +154,9 @@ export function applyDesignSystem(client: Client, id: string, systemId: string):
 }
 
 /** Save a whole board (the daemon validates it; a refusal comes back with reasons, nothing is written). */
-export function saveDesignBoard(client: Client, board: DesignBoard): Promise<DesignBoardResult> {
-  return boardCall(client, withProject(`${DESIGN_BOARDS_API}/${encodeURIComponent(board.id)}`), {
-    method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(board),
+export function saveDesignBoard(client: Client, board: DesignBoard, runId?: string, projectId?: string | null): Promise<DesignBoardResult> {
+  return boardCall(client, withProject(`${DESIGN_BOARDS_API}/${encodeURIComponent(board.id)}`, projectId), {
+    method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(runId === undefined ? board : { board, runId }),
   });
 }
 
@@ -152,21 +186,37 @@ export function designBoardHref(id: string): string {
   return withProject(`/design/board?id=${encodeURIComponent(id)}`);
 }
 
+/** Read the selected layer from its server-validated CSS mapping without writing. */
+export function rereadDesignLayer(client: Client, boardId: string, dataEl: string): Promise<DesignBoardResult> {
+  return boardCall(client, withProject(`${DESIGN_BOARDS_API}/${encodeURIComponent(boardId)}/apply-to-code`), {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'reread', dataEl }),
+  });
+}
+
+export async function requestDesignEdit(client: Client, boardId: string, frameId: string, say: string): Promise<unknown> {
+  const response = await client.fetchResponse(withProject(`${DESIGN_BOARDS_API}/${encodeURIComponent(boardId)}`), {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'propose-edit', frameId, say }),
+  });
+  const body = await readBody(response);
+  if (!response.ok || !body) throw new Error(typeof body?.why === 'string' ? body.why : 'Could not get a proposal');
+  return body;
+}
+
 export type DesignApplyClient = Client;
 export type DesignApplyAction =
   | { action: 'preview'; dataEl: string; properties: Record<string, string> }
-  | { action: 'approve' | 'reject' | 'status' | 'rollback'; id: string };
+  | { action: 'approve' | 'reject' | 'status' | 'rollback' | 'apply'; id: string };
 export type DesignApplyResult =
   | { ok: true; status: 'ready'; id: string; file: string; diff: string }
   | { ok: true; status: 'approved'; goalFile: string; applied?: boolean }
-  | { ok: true; status: 'rolled-back' | 'rejected' }
+  | { ok: true; status: 'rolled-back' | 'rejected' | 'applied' }
   | { ok: false; status: number; reason: string };
 
 export async function requestDesignApply(client: Client, boardId: string, input: DesignApplyAction): Promise<DesignApplyResult> {
   let res: Response;
   try {
-    res = await client.fetchResponse(`${DESIGN_BOARDS_API}/${encodeURIComponent(boardId)}/apply-to-code`, {
-      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input),
+    res = await client.fetchResponse(withProject(`${DESIGN_BOARDS_API}/${encodeURIComponent(boardId)}/apply-to-code`), {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-design-operation-id': randomId() }, body: JSON.stringify(input),
     });
   } catch {
     return { ok: false, status: 0, reason: 'offline' };
@@ -177,7 +227,7 @@ export async function requestDesignApply(client: Client, boardId: string, input:
       return { ok: true, status: 'ready', id: body.id, file: body.file, diff: body.diff };
     }
     if (body.status === 'approved' && typeof body.goalFile === 'string') return { ok: true, status: 'approved', goalFile: body.goalFile, applied: body.applied === true };
-    if (body.status === 'rejected' || body.status === 'rolled-back') return { ok: true, status: body.status };
+    if (body.status === 'rejected' || body.status === 'rolled-back' || body.status === 'applied') return { ok: true, status: body.status };
   }
   return { ok: false, status: res.status, reason: typeof body?.reason === 'string' ? body.reason : `http-${res.status}` };
 }

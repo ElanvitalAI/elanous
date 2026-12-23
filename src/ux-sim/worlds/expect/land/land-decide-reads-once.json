@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/LAND-DECIDE-READS-ONCE-ASKED-AGAIN": {
+      "expect": "green",
+      "reason": "12-23 06:00 KST: 324 asks of the review gate took 98 s of a 180 s budget. The same head on the same main starts no git process again.",
+      "greenSince": "2026-12-23 LAND-DECIDE-READS-ONCE"
+    },
+    "land/LAND-DECIDE-READS-ONCE-MAIN-MOVES": {
+      "expect": "green",
+      "reason": "A new main is measured again with fewer processes, and the answer equals a fresh reader's.",
+      "greenSince": "2026-12-23 LAND-DECIDE-READS-ONCE"
+    },
+    "land/LAND-DECIDE-READS-ONCE-MAIN-TOUCHES-IT": {
+      "expect": "green",
+      "reason": "The remembered answer belongs to one main. A main that touches the PR's file ends the carry.",
+      "greenSince": "2026-12-23 LAND-DECIDE-READS-ONCE"
+    },
+    "land/LAND-DECIDE-READS-ONCE-REPAIR-ON-TOP": {
+      "expect": "green",
+      "reason": "A new auto-repair commit is seen, and an unreadable log is asked again.",
+      "greenSince": "2026-12-23 LAND-DECIDE-READS-ONCE"
+    },
+    "land/LAND-DECIDE-READS-ONCE-MAIN-TOUCHES-IT-AT-ONCE": {
+      "expect": "green",
+      "reason": "Main touches the PR's file within 15 s of the last ask. A clear verdict never rests on the older main.",
+      "greenSince": "2026-12-23 LAND-DECIDE-READS-ONCE"
+    }
+  }
+}

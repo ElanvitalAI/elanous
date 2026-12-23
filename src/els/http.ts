@@ -114,13 +114,15 @@ export async function routeElsHttp(core: ElsCore, hostName: string, method: stri
   if (method === 'POST' && url.pathname === '/els/resize' && info.policy) return routeResize(core, hostName, info);
   if (method !== 'GET') return json(405, { error: 'read-only: GET only' });
   if (url.pathname === '/els/ls') {
-    const listed = JSON.parse(core.list().message) as { workspaces?: { id: string; role?: string }[]; panes: { pid?: number; tab: string; pane: string; title: string; cwd: string; state: string; address: string; build?: unknown; workspace?: string; inputHolder?: string;
+    const listed = JSON.parse(core.list().message) as { workspaces?: { id: string; role?: string }[]; panes: { viewerCount?: number; personKeyAt?: number; pid?: number; tab: string; pane: string; title: string; cwd: string; state: string; address: string; build?: unknown; workspace?: string; inputHolder?: string;
       seat?: string | null; size?: { cols: number; rows: number }; spaceCoordinator?: boolean; activityState?: string; kind?: string; model?: string; badge?: string; badgeLabel?: string; stalled?: boolean; lastEventAtMs?: number; status?: unknown; git?: { branch: string; ahead: number; behind: number; dirty: boolean; root: string | null } }[] };
     const coordinators = new Set((listed.workspaces ?? []).filter((ws) => ws.role === 'coordinator').map((ws) => ws.id));
     // ELS-TAB-STATE-BADGE: stalled is decided HERE, once, by the origin server's clock; a federated reader only carries it.
     return json(200, { host: hostName, workspaces: (listed.workspaces ?? []).filter((ws) => ws.role === 'coordinator'), panes: listed.panes.map((row) => ({ ws: row.address.split('/')[0], tab: row.tab, pane: row.pane,
       ...(drivePane(row.seat ?? row.cwd?.match(/\/seats\/([^/]+)$/)?.[1]) === row.pane ? { driveHolder: true } : {}),
       ...(coordinators.has(row.address.split('/')[0] ?? '') ? { role: 'coordinator' } : {}),
+      ...(Number.isSafeInteger(row.viewerCount) && row.viewerCount! >= 0 ? { viewerCount: row.viewerCount } : {}),
+      ...(Number.isSafeInteger(row.personKeyAt) && row.personKeyAt! >= 0 ? { personKeyAt: row.personKeyAt } : {}),
       ...(row.pid ? { pid: row.pid } : {}),
       ...(row.spaceCoordinator === true ? { spaceCoordinator: true } : {}),
       ...(typeof row.activityState === 'string' ? { activityState: row.activityState } : {}),

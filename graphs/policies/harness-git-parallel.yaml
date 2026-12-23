@@ -1,0 +1,21 @@
+# HARNESS-GIT-PARALLEL-CAP — cap concurrent tool-driven git children (grep · fetch · log).
+# 12-13: 54 parallel git greps across 3 intent-rebuilding harnesses caused 67 D/U-state git processes and 94% swap.
+# One limiter shared across harness tools and grounding; drops to pressure_concurrency when guardian reports memory pressure.
+# No shadow mode.
+version: 1
+cell: HARNESS-GIT-PARALLEL-CAP
+
+# Default max concurrent git children on a normal host (small, bounded).
+default_concurrency: 3
+
+# Concurrency when the guardian (res-patrol) reports memory pressure (memory-low or memory-warn).
+pressure_concurrency: 1
+
+# How long a guardian res-patrol tick is considered fresh when checking memory pressure (minutes).
+pressure_stale_min: 30
+
+# Git subcommands gated by this limiter.
+gated_subcommands:
+  - grep
+  - fetch
+  - log

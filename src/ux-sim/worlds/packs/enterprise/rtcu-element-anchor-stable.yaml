@@ -1,0 +1,5 @@
+schema: 1
+world: enterprise
+scenarios:
+  - id: RTCU-ELEMENT-ANCHOR-STABLE
+    module: src/ux-sim/sim-world/enterprise/rtcu-element-anchor-stable.ts

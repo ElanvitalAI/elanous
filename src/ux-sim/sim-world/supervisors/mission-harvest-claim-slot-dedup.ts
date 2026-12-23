@@ -10,6 +10,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse } from 'yaml';
 import { nodeRead, hostBatchRoom, ledgerPath, loadFleetConductorPolicy, nodeHarvest, readLedger, type ConductorPorts } from '../../../kit/fleet-conductor/graph-nodes.js';
+import { nodeShipRound } from '../../../kit/fleet-conductor/ship-round.js';
 import { loadMissionHarvestPolicy, registerSupervisorMission } from '../../../kit/fleet-conductor/mission-harvest.js';
 import type { SimWorldScenario } from '../types.js';
 
@@ -97,8 +98,8 @@ export async function claimSlotScene(root: string, opts: { running?: boolean; re
 }
 
 /** Scene 2: an unclaimed ended mission whose head is (or is not) in an open PR naming its cell. */
-export function openPrDedupScene(root: string, inPr: 'ancestor' | 'patch-id' | 'absent' | 'error' | 'no-candidate' | 'snapshot-error' | 'strict-missing'):
-    { ships: number; linked: number; unread: number; pr: number | null; status: string | undefined; evidence: string[] } {
+export async function openPrDedupScene(root: string, inPr: 'ancestor' | 'patch-id' | 'absent' | 'error' | 'no-candidate' | 'snapshot-error' | 'strict-missing'):
+    Promise<{ ships: number; linked: number; unread: number; pr: number | null; status: string | undefined; evidence: string[] }> {
   const w = world(root);
   try {
     const now = new Date('2026-12-16T23:00:00Z');
@@ -129,6 +130,7 @@ export function openPrDedupScene(root: string, inPr: 'ancestor' | 'patch-id' | '
     } as unknown as ConductorPorts;
     const d = { dir: w.dir, ports, missionHarvest: w.missionHarvest, policy: w.policy, now, runId: 'sim-dedup', pregateClock: () => 0 };
     nodeHarvest(d);
+    await nodeShipRound(d);
     const g = readLedger(d).goals['SIM-DEDUP'];
     const ev = events(w.dir);
     return { ships, linked: ev.filter(e => e.kind === 'mission-harvest-linked').length, unread: ev.filter(e => e.kind === 'mission-harvest-unread').length,
@@ -162,17 +164,17 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   title: 'A mission whose work rides an open PR is linked to it, never shipped again',
   async run(ctx) {
     for (const via of ['ancestor', 'patch-id'] as const) {
-      const s = openPrDedupScene(ctx.universeRoot, via);
+      const s = await openPrDedupScene(ctx.universeRoot, via);
       ctx.recorder.event('mission.harvest.dedup', { via, ...s });
       if (s.ships !== 0 || s.linked !== 1 || s.pr !== 46946 || s.status !== 'done' || s.evidence.length !== 1) return { ok: false, reason: `linked via ${via}`, diff: JSON.stringify(s) };
     }
     for (const mode of ['error', 'snapshot-error', 'strict-missing'] as const) {
-      const err = openPrDedupScene(ctx.universeRoot, mode);
+      const err = await openPrDedupScene(ctx.universeRoot, mode);
       ctx.recorder.event('mission.harvest.dedup', { via: mode, ...err });
       if (err.ships !== 0 || err.linked !== 0 || err.unread !== 1 || err.status !== 'placed') return { ok: false, reason: `${mode}: a failed read holds`, diff: JSON.stringify(err) };
     }
     for (const mode of ['absent', 'no-candidate'] as const) {
-      const s = openPrDedupScene(ctx.universeRoot, mode);
+      const s = await openPrDedupScene(ctx.universeRoot, mode);
       ctx.recorder.event('mission.harvest.dedup', { via: mode, ...s });
       if (s.ships !== 1 || s.linked !== 0) return { ok: false, reason: `${mode} ships as before`, diff: JSON.stringify(s) };
     }

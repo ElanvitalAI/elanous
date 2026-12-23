@@ -61,6 +61,8 @@ const SECRET_TEXT_RULES: readonly { readonly id: string; readonly re: RegExp; re
   { id: 'env-secret', re: /\b([A-Z][A-Z0-9]*_(?:[A-Z0-9]+_)*(?:API_KEY|TOKEN|SECRET|PASSWORD|ACCESS_KEY))(\s*[:=]\s*)["']?(?=[^\s"',;)]*[A-Za-z])[^\s"',;)]{8,}/g, to: '$1$2***' },
   // BEDROCK-PROVIDER — `AWS_BEARER_TOKEN_BEDROCK=…` 은 이름이 TOKEN 으로 «끝나지» 않아 위 규칙이 못 잡는다.
   { id: 'aws-bedrock-bearer-env', re: /\b(AWS_BEARER_TOKEN_BEDROCK)(\s*[:=]\s*)["']?[^\s"',;)]{8,}/g, to: '$1$2***' },
+  // `Cookie: sid=…; theme=…` / `Set-Cookie: …` / `"cookie":"sid=…"` — every name=value pair after the header name goes. Prose («cookie: see the note») has no pair and stays.
+  { id: 'cookie-header', re: /\b((?:set-)?cookie\\?["']?\s*[:=]\s*\\?["']?)[^\s=:;,"'\\]+=(?:"[^"\r\n]*"|[^\s;"'\\]*)(?:;\s*[^\s=;"'\\]+(?:=(?:"[^"\r\n]*"|[^\s;"'\\]*))?)*/gi, to: '$1***' },
   // Authorization 헤더(로그에서 흔하다).
   // `Authorization: Token …` / `Authorization=<raw>` — the scheme word is optional; whatever follows the header name is the credential.
   { id: 'authorization-any-scheme', re: /\b(authorization\s*[:=]\s*(?:(?:token|bearer|basic)\s+)?)[A-Za-z0-9._~+/-]{8,}={0,2}/gi, to: '$1***' },

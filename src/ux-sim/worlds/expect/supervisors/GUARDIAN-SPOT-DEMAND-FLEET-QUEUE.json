@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SCENE-AUTHOR-714AD59900785351BEB27155-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21 SCENE-AUTHOR-714AD59900785351BEB27155",
+      "reason": "With an idle land lane and 20 repairs queued, the guardian warms one spot, one proof capsule takes one board goal, and its PASS promotes the host to hand."
+    }
+  }
+}

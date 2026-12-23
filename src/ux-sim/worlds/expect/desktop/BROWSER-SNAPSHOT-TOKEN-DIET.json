@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/BROWSER-SNAPSHOT-TOKEN-DIET": {
+      "expect": "green",
+      "reason": "Stop during snapshot DOM.querySelector preserves CompanionError refused code and recovery message.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

@@ -9,6 +9,7 @@ import { parseMachinePoolDeclarations, type MachinePoolDeclaration } from '../re
 import { assertResourceLedgerUrl } from '../../scripts/resource-ledger-url.js';
 import type { Command } from 'commander';
 import { getUserConfig } from '../user-config/reader.js';
+import { gateRemoteHostCap, resolveGateRemoteSettings } from '../self-implement/gate-remote.js';
 import { parsePodPool, resolvePodPoolSpec } from '../task-orchestrator/surfaces/pod-pool.js';
 import { activeResourceLeases, parseResourceLedgerEvents, readResourceLedger, reassignResourcePools, resourceLedgerPath,
   RESOURCE_LANES, type ResourceLane } from '../resource-ledger/resource-ledger.js';
@@ -25,8 +26,9 @@ export interface ResourceLedgerCliDeps {
 export function defaultResourceHosts(): Array<{ host: string; context?: string; poolMapped?: boolean; stateDir?: string; capacity?: Partial<Record<ResourceLane, number>> }> {
   const config = getUserConfig();
   const gateRemote = config.gateRemote;
+  const gateSettings = resolveGateRemoteSettings(gateRemote);
   const gateHost = gateRemote?.host ?? 'msb1';
-  const gateCapacity = (host: string) => gateRemote?.hostCaps?.[host] ?? gateRemote?.hostCap ?? 2;
+  const gateCapacity = (host: string) => gateRemoteHostCap(gateSettings, host);
   const rawParent = config.taskAgent?.parentHost;
   const parents = Array.isArray(rawParent) ? rawParent : rawParent ? [rawParent] : [];
   const hosts = new Map<string, { host: string; context?: string; poolMapped?: boolean; stateDir?: string; capacity: Partial<Record<ResourceLane, number>> }>();

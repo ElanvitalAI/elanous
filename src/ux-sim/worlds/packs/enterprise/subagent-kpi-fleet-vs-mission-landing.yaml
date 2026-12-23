@@ -1,0 +1,5 @@
+schema: 1
+world: enterprise
+scenarios:
+  - id: SUBAGENT-KPI-FLEET-VS-MISSION-LANDING
+    module: src/ux-sim/sim-world/enterprise/subagent-kpi-fleet-vs-mission-landing.ts

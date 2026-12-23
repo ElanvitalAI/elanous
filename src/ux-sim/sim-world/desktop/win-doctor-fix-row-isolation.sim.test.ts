@@ -12,5 +12,5 @@ test('WIN-DOCTOR-FIX-ROW-ISOLATION scene passes through the real --fix loop', as
     });
     expect(res).toEqual({ ok: true });
   }
-  expect(events).toEqual(['doctor.fix.row-isolated', 'doctor.fix.staging-warning', 'doctor.fix.staging-untouched', 'doctor.fix.download-warning', 'doctor.fix.cli-rc-text']);
+  expect(events).toEqual(['doctor.fix.row-isolated', 'doctor.fix.staging-warning', 'doctor.fix.staging-untouched', 'doctor.fix.active-worker-preserved', 'doctor.fix.download-warning', 'doctor.fix.cli-rc-text']);
 });

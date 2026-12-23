@@ -7,6 +7,7 @@ import { loadDrLadderPolicy } from '../../../hq/dr-ladder.js';
 import { liveBoardInput, loadBoardPolicy, writeBoardSeen } from '../../../kit/res-organs/situation-board-live.js';
 import { situationBoard } from '../../../kit/res-organs/situation-board.js';
 import type { DrReaders } from '../../../kit/res-organs/situation-board-dr.js';
+import { runSimWorldPackInProcess } from '../kernel.js';
 
 const now = Date.parse('2026-12-19T00:00:00Z');
 const target = loadDrLadderPolicy().promotion.cloudTarget;
@@ -76,3 +77,17 @@ test('same-day retries, a different ring and a missing day do not prove a contin
     expect(b.lines.join('\n')).toContain('BROKEN backup 1d');
   }
 }));
+
+test('supervisors pack measures remote DR on both engines', async () => {
+  const runDir = mkdtempSync(join(tmpdir(), 'guardian-dr-pack-'));
+  const packRoot = join(import.meta.dir, '../../worlds');
+  const only = 'GOAL-GUARDIAN-BOARD-DR-REMOTE-READ-PROOF';
+  try {
+    const { rows } = await runSimWorldPackInProcess({
+      world: 'supervisors', packRoot, only, seed: 1, engine: 'both', runDir,
+      expectFile: join(packRoot, 'expect/supervisors', only + '.json'), expectBaseFile: null,
+    });
+    expect(rows.filter(r => r.verdict !== 'pass').map(r => [r.engine, r.diffFirstLine])).toEqual([]);
+    expect(rows.map(r => [r.engine, r.verdict])).toEqual([['legacy', 'pass'], ['graph', 'pass']]);
+  } finally { rmSync(runDir, { recursive: true, force: true }); }
+});

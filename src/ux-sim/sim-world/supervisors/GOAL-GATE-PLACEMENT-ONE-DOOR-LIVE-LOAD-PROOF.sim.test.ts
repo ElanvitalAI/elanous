@@ -26,11 +26,11 @@ test('guardian world events drive all four live doors, queue and lease recovery'
   const head = 'a'.repeat(40), main = 'b'.repeat(40);
   const rows = () => readFileSync(join(root, 'gate-desk/events.jsonl'), 'utf8').trim().split('\n')
     .map(line => JSON.parse(line)).filter(r => r.ev === 'placement');
-  function seed(loads: number[], stale = false, idleGb = 123) {
+  function seed(loads: number[], stale = false, idleGb = 123, everyGb?: number) {
     names.forEach((host, i) => recordWorldEvents([{ event: 'world-actor', at: new Date(now).toISOString(), by: 'loop:guardian',
       actor: { id: 'host:' + host, host, kind: 'host', mode: 'owner', registered: true, owner: 'RES',
         meta: { roles: ['gate', 'review'], health: 'healthy', registryHealth: 'ready', ncpu: 32, load1: loads[i]! * 32,
-          memAvailGb: i === 0 ? 189 : i === 1 ? idleGb : 123, factsAt: new Date(stale && i === 1 ? 0 : now).toISOString() } } }], ledger));
+          memAvailGb: everyGb ?? (i === 0 ? 189 : i === 1 ? idleGb : 123), factsAt: new Date(stale && i === 1 ? 0 : now).toISOString() } } }], ledger));
     resetResourceFactsCache();
   }
   const review = () => decideReviewPlacement({ localHost: 'caller', localCap: 0, hostsTriedMax: 3, env: {},
@@ -52,7 +52,8 @@ test('guardian world events drive all four live doors, queue and lease recovery'
         execute: async (_, __, opts) => { orders.push(opts.env?.LAND_TSC_HOSTS); return { rc: 0, out: '' }; },
       });
     expect(orders).toEqual(['idle']);
-    expect(review()).toMatchObject({ kind: 'remote', hosts: ['idle'] });
+    // REVIEW-ROOM-BY-CAP: a review waits for a model, so a CPU-busy host stays a candidate (least loaded first)
+    expect(review()).toMatchObject({ kind: 'remote', hosts: ['idle', 'warm', 'hot'] });
     expect(rows().map(r => [r.kind, r.chosen])).toEqual(['pregate-light', 'heavy-remote', 'tsc', 'review-body'].map(k => [k, 'idle']));
     seed([0.6, 0.1, 0.4]);
     expect(review()).toMatchObject({ hosts: ['idle', 'warm', 'hot'] });
@@ -75,11 +76,12 @@ test('guardian world events drive all four live doors, queue and lease recovery'
     expect(rows().at(-1).skipped.idle).toContain('stale');
     seed([0.6, 0.1, 0.4]);
     expect(lease(new Date(), 'active').status).toBe('granted');
-    expect(review()).toMatchObject({ hosts: ['warm', 'hot'] });
-    expect(rows().at(-1).skipped.idle).toBe('room-0');
-    seed([2, 1, 1.2]);
+    // a gate job's slot lease takes no review room either: that host only ranks last
+    expect(review()).toMatchObject({ hosts: ['warm', 'hot', 'idle'] });
+    seed([2, 1, 1.2], false, 0, 0);
     expect(review().kind).toBe('wait');
     expect(rows().at(-1)).toMatchObject({ chosen: null, why: expect.stringContaining('queued') });
+    seed([2, 1, 1.2]);
     const policy = loadTscRadiusPolicy().slots;
     let entries: SlotEntry[] = [];
     let clock = now;

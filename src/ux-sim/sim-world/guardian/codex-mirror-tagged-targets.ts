@@ -38,6 +38,11 @@ export function runCodexMirrorTaggedTargetsScene(
     'mirror-sick': { roles: ['gate'], health: 'unhealthy', tags: ['role:codex-mirror'] },
     'mirror-retired': { roles: ['gate'], health: 'healthy', tags: ['role:codex-mirror'], state: 'retired' },
   };
+  // d3a33061d9 added fail-closed spot checks; this synthetic fleet consists of fixed hosts.
+  const spotHost = (host: string): boolean => {
+    if (!Object.hasOwn(hosts, host)) throw new Error(`Unknown synthetic host: ${host}`);
+    return false;
+  };
   const facts = resolveFacts({
     actors: null,
     ledger: null,
@@ -47,12 +52,13 @@ export function runCodexMirrorTaggedTargetsScene(
   });
 
   try {
-    const direct = mirrorTargets(facts, schema);
+    const direct = mirrorTargets(facts, schema, spotHost);
     const deps: NodeDeps = {
       stateRoot,
       now: () => new Date('2026-12-09T08:00:00Z'),
       facts: () => facts,
       schema: () => schema,
+      spotHost,
       push: (host) => {
         pushed.push(host);
         return { rc: 0, line: 'codex=3 · ok' };

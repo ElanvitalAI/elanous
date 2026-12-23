@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { cancelStaleHeadJobs, dispatchOnce, submit } from '../../kit/gate-desk/index.js';
 import { headCompareVerdict, headVerdict } from '../../kit/gate-desk/cheap-check.js';
 import { liveDeskStore, loadJobKinds } from '../../kit/gate-desk/live.js';
-import { compareHandSystem, formatCompare, handSampled, registerHandVerdict, shadowRemeasure } from './hand-compare.js';
+import { compareHandSystem, formatCompare, handSampled, registerHandVerdict, shadowRemeasure, wholeDeskVerdict } from './hand-compare.js';
 
 const H = (c: string) => c.repeat(40);
 const NOW = new Date('2026-12-22T04:50:00.000Z');
@@ -95,10 +95,10 @@ test('compare pairs same-head verdicts on the same main and names both kinds of 
   ];
   const desk = (pr: number, _head: string, main?: string | null) => (pr === 3 && main === H('1') ? 'red' : 'none') as 'red' | 'none';
   const r = compareHandSystem(rows, desk);
-  expect(r).toMatchObject({ handRows: 6, unregistered: 1, pairs: 3, agree: 1, pending: 3, agreePct: 33.3 });
-  expect(r.systemGreenHandRed.map(p => p.pr)).toEqual([2]);
+  expect(r).toMatchObject({ handRows: 6, unregistered: 1, pairs: 1, agree: 0, pending: 5, agreePct: 0 });
+  expect(r.systemGreenHandRed.map(p => p.pr)).toEqual([]);
   expect(r.handGreenSystemRed.map(p => p.pr)).toEqual([3]);
-  expect(formatCompare(r)).toContain('system green · hand red: 1 — #2@bbbbbbbbbbbb');
+  expect(formatCompare(r)).toContain('system green · hand red: 0');
 });
 
 test('every hand RED is compared; a hand GREEN only inside the PR-number sample (one in six at 17 %)', () => {
@@ -196,5 +196,24 @@ test('shadowRemeasure keys by PR@head@main, guarantees one RED without displacin
     const reloaded = store.read(resub.job!)!;
     expect(reloaded.status).toBe('queued');
     expect(reloaded.attempt).toBe(badJob.attempt + 1);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('whole verdict does not turn missing or broken pregate receipts into green', () => {
+  const root = mkdtempSync(join(tmpdir(), 'whole-verdict-'));
+  try {
+    const store = liveDeskStore(root), kinds = loadJobKinds(), head = H('a'), main = H('b');
+    const job = submit(store, kinds, { kind: 'pregate-light', by: 'test', params: { pr: '42', head } }, NOW.getTime()).job;
+    expect(wholeDeskVerdict(store, 42, head, main)).toBe('none');
+    const path = join(root, 'receipt.json');
+    store.write({ ...job, status: 'done', result: { rc: 0, receiptPath: path } });
+    for (const contents of ['', '{', JSON.stringify({ pr: 42, head, status: 'unknown', steps: [] })]) {
+      writeFileSync(path, contents);
+      expect(wholeDeskVerdict(store, 42, head, main)).toBe('unmeasured');
+    }
+    writeFileSync(path, JSON.stringify({ pr: 42, head, status: 'RED', steps: [{ name: 'changed-tsc', exit: 1 }] }));
+    store.write({ ...job, status: 'done', result: { rc: 1, receiptPath: path } });
+    expect(wholeDeskVerdict(store, 42, head, main)).toBe('red');
+    expect(wholeDeskVerdict(store, 42, H('c'), main)).toBe('none');
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

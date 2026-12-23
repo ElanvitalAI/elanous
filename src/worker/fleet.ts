@@ -1,4 +1,4 @@
-import { treeBodyUsage } from '../resource-ledger/body-usage.js';
+import { folderUsage, treeBodyUsage } from '../resource-ledger/body-usage.js';
 import { bodyCostRecorder } from '../resource-ledger/body-cost-recorder.js';
 import { bodyManifest, pickBody, loadBodyPickPolicy, type BodyCapability, type BodyNeeds, type BodyPickRow } from './body-picker.js';
 // WORKER-UNIFY-V2 core — one worker contract (spawn · observe · send · steer · collect · stop) over hand tabs and TA.
@@ -94,7 +94,11 @@ export interface FleetDriver {
   residence?(ref: string): ResidenceReceipt | null;
   /** Resident memory of the capsule now (bytes). A subagent shares the batch process, so that driver reports the process RSS. */
   rss?(ref: string): Promise<number | null>;
+  /** `rss` with the part type checks hold; used instead of it when it answers. */
+  rssParts?(ref: string): Promise<{ bytes: number; checkBytes: number } | null>;
   scratchGib?(ref: string): number | null;
+  /** The folder the body works in: how a shared process tells one body's commands from another's. */
+  folder?(ref: string): string | undefined;
 }
 
 /** What the capsule's cleanup did. `left` non-empty = it could not clean (the KPI «worktrees left per capsule»). */
@@ -157,7 +161,8 @@ export interface FleetCollect {
   readonly cleanup: FleetCleanup | null;
   /** Where the body lived, on its final collect. */
   readonly residence?: ResidenceReceipt;
-  readonly measurement?: { readonly driver: string; readonly rss_mb: number | null; readonly minutes: number; readonly source: string };
+  readonly measurement?: { readonly driver: string; readonly rss_mb: number | null; readonly minutes: number; readonly source: string;
+    /** peak without the type checks inside it, and the peak of those checks */ readonly body_mb?: number; readonly check_mb?: number };
 }
 
 /** WORKER-UNIFY §18-2 KPI rows. */
@@ -182,6 +187,10 @@ export interface WorkerFleet {
   steer(workerId: string, input: string): Promise<FleetOpResult>;
   collect(workerId: string): Promise<FleetCollect | { readonly refused: string }>;
   stop(workerId: string, reason: string): Promise<FleetOpResult>;
+  /** Memory this body holds now (MiB): its process tree, or in a shared process the commands in its folder. Null = not known. */
+  bodyMb?(workerId: string): Promise<number | null>;
+  /** The process group this body leads now. Null = it has none of its own, or it is not known. */
+  bodyGroup?(workerId: string): number | null;
   /** Registry rows this fleet answers for — the supervisor's target list. */
   list(): readonly { readonly workerId: string; readonly driver: string; readonly state: WorkerState }[];
   /** Registry writes that failed (the worker still runs; the count is the observation). */
@@ -191,6 +200,8 @@ export interface WorkerFleet {
 }
 
 export interface WorkerFleetOpts {
+  /** How the memory of the commands in one folder is read; the process table of this machine when absent. */
+  readonly folderGib?: (folder: string) => { gib: number; checkGib: number } | null;
   readonly store: WorkerRegistryStore;
   readonly drivers: readonly FleetDriver[];
   readonly policy?: WorkerFleetPolicy;
@@ -216,6 +227,8 @@ export interface FleetDoor {
 interface Binding {
   cost?: ReturnType<typeof bodyCostRecorder>;
   costPid?: number;
+  group?: () => number | undefined;
+  peakParts?: { body: number; check: number };
   sharedStart?: { rss: number; cpu: NodeJS.CpuUsage };
   readonly workerId: string;
   readonly driver: FleetDriver;
@@ -340,7 +353,15 @@ export function createWorkerFleet(opts: WorkerFleetOpts): WorkerFleet {
     if (b.costPid) { const usage = treeBodyUsage(b.costPid); if (usage) b.cost?.observe(usage); }
     if (!b.driver.rss) return;
     try {
-      const v = await b.driver.rss(b.ref);
+      // A body of a shared process holds what its own commands hold and its share of that process.
+      const folder = b.sharedStart ? b.driver.folder?.(b.ref) : undefined, held = folder ? (opts.folderGib ?? folderUsage)(folder) : null;
+      if (held) {
+        const share = process.memoryUsage().rss / Math.max(1, [...bindings.values()].filter(o => o.sharedStart && o.endedAtMs === null).length);
+        b.peakParts = { body: Math.max(b.peakParts?.body ?? 0, (held.gib - held.checkGib) * GB + share), check: Math.max(b.peakParts?.check ?? 0, held.checkGib * GB) };
+      }
+      const parts = await b.driver.rssParts?.(b.ref) ?? null;
+      if (parts) b.peakParts = { body: Math.max(b.peakParts?.body ?? 0, parts.bytes - parts.checkBytes), check: Math.max(b.peakParts?.check ?? 0, parts.checkBytes) };
+      const v = parts?.bytes ?? await b.driver.rss(b.ref);
       if (v === null || !Number.isFinite(v) || v < 0) return;
       // A shared process: only the growth since this body started is its own.
       if (!b.costPid) b.cost?.observe({ gib: Math.max(0, v - (b.sharedStart?.rss ?? 0)) / GB, cpuSeconds: null, scratchGib: null });
@@ -500,6 +521,7 @@ export function createWorkerFleet(opts: WorkerFleetOpts): WorkerFleet {
       ledger(() => {
         b.sharedStart = sharedStart;
         b.costPid = driver.id === 'child-harness' ? pid : undefined;
+        if (driver.id === 'child-harness') b.group = () => pid;
         b.cost = bodyCostRecorder({ id: b.workerId, kind: driver.id, verb: 'work', platform: process.platform,
           brain: brainId ?? 'unknown', hostClass: process.arch, coverage: sharedStart ? 'shared-increment' : driver.rss ? 'process-tree' : 'unmeasured' }, { now: () => now().getTime() });
       });
@@ -538,6 +560,16 @@ export function createWorkerFleet(opts: WorkerFleetOpts): WorkerFleet {
       return result;
     },
 
+    bodyGroup: workerId => bound(workerId)?.group?.() ?? null,
+
+    async bodyMb(workerId) {
+      const b = bound(workerId);
+      if (!b) return null;
+      if (b.sharedStart) { const folder = b.driver.folder?.(b.ref), held = folder ? (opts.folderGib ?? folderUsage)(folder) : null; return held && held.gib * 1024; }
+      const tree = b.costPid ? treeBodyUsage(b.costPid)?.gib : null;
+      return tree != null ? tree * 1024 : b.lastRss === null ? null : b.lastRss / 1024 ** 2;
+    },
+
     async collect(workerId) {
       const b = gate(workerId, 'collect');
       if ('refused' in b) return { refused: b.refused };
@@ -552,6 +584,7 @@ export function createWorkerFleet(opts: WorkerFleetOpts): WorkerFleet {
       const measurement = final && b.endedAtMs !== null ? {
         driver: b.driver.id, rss_mb: b.peakRss === null ? null : b.peakRss / (1024 ** 2),
         minutes: Math.max(0, b.endedAtMs - b.startedAtMs) / 60_000,
+        ...(b.peakParts ? { body_mb: b.peakParts.body / (1024 ** 2), check_mb: b.peakParts.check / (1024 ** 2) } : {}),
         source: b.peakRss === null ? 'unmeasured' : b.driver.id === 'subagent' ? 'shared process' : `${b.driver.id} driver rss`,
       } : undefined;
       const residence = final ? bodyResidence(b.driver.id, workerId, b.driver.residence?.(b.ref)) : undefined;

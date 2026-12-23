@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { HostFact } from '../../../kit/resource-facts/types.js';
+import { machineSwitchesOn } from './machine-switches.js';
 import { machineLifecycle, type MachineDoors } from '../../../res-graphs/machine-lifecycle.js';
 import { growRootVolume } from '../../../res-graphs/machine-live.js';
 import type { SimWorldScenario } from '../types.js';
@@ -10,7 +11,10 @@ import type { SimWorldScenario } from '../types.js';
 /** A synthetic provider volume and guest filesystem behind the real door and the real lifecycle graph. */
 async function world(volumeGb: number, run: (w: ReturnType<typeof build>) => Promise<void>) {
   const w = build(volumeGb);
-  try { await run(w); } finally { rmSync(w.root, { recursive: true, force: true }); }
+  try {
+    await machineSwitchesOn(w.root);
+    await run(w);
+  } finally { rmSync(w.root, { recursive: true, force: true }); }
 }
 function build(volumeGb: number) {
   const root = mkdtempSync(join(tmpdir(), 'disk-ladder-'));
@@ -21,8 +25,8 @@ function build(volumeGb: number) {
   const expand = () => { const before = s.guest; s.guest = s.volume; return `guest_kb=${before}:${s.guest}`; };
   const provider = async (_bin: string, _service: string, step: string, ...args: string[]): Promise<string> => {
     switch (step) {
-      case 'describe-instances': return JSON.stringify({ Reservations: [{ Instances: [{ InstanceId: 'i-sim', RootDeviceName: 'root',
-        BlockDeviceMappings: [{ DeviceName: 'root', Ebs: { VolumeId: 'vol-sim' } }] }] }] });
+      case 'describe-instances': return JSON.stringify({ Reservations: [{ Instances: [{ InstanceId: 'i-sim', RootDeviceName: '/dev/sda1',
+        BlockDeviceMappings: [{ DeviceName: '/dev/sda1', Ebs: { VolumeId: 'vol-sim' } }] }] }] });
       case 'describe-volumes': return JSON.stringify({ Volumes: [{ VolumeId: 'vol-sim', State: 'in-use', Size: s.volume }] });
       case 'describe-volumes-modifications': return JSON.stringify({ VolumesModifications: [] });
       case 'modify-volume':

@@ -4,7 +4,7 @@
     "ops/PRL-DEPLOY-LOST-REPLIES": {
       "expect": "green",
       "greenSince": "2026-12-19 PRL-TRANSPORT-DEPLOY-RETRY",
-      "reason": "Shared deploy survives intermittent failures. Lost replies preserve fallback bytes. Timeouts, other errors, script failures and retry exhaustion restore the VM."
+      "reason": "Shared deploy survives intermittent failures. Lost replies preserve fallback bytes. Timeouts, other errors, real script failures, lost script replies and retry exhaustion restore the VM."
     }
   }
 }

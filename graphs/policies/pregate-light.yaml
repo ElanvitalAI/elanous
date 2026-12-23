@@ -12,7 +12,7 @@
 #    A listed test the checkout lacks = RED ratchet-missing (on_missing: fail) — never a GREEN that skipped a ratchet the train runs.
 #    No ratchet block = the old three steps.
 schema: 1
-receipt_probe: { max_age_seconds: 900, timeout_seconds: 90, retry_seconds: 60 }
+receipt_probe: { max_age_seconds: 900, timeout_seconds: 90, retry_seconds: 60, read_seconds: 3 } # read: how often the probe's own process looks for its receipt
 detached_ssh_seconds: 15 # Short launch or receipt read, independent of the supervisor wall clock.
 detached_launch_grace_seconds: 90 # Allow an unacknowledged launch to acquire its lease.
 detached_keep_days: 2 # Only desk-acknowledged receipts are eligible for cleanup.
@@ -20,9 +20,45 @@ detached_pull_long_poll_seconds: 25 # Upper bound of one worker long-poll reques
 detached_pull_presence_seconds: 90 # A worker that long-polled inside this window receives pregate envelopes via pull.
 baseline_timeout_sec: 300 # A244 main Bun run, leaving time to publish an infra receipt
 failure_tail_chars: 28000 # combined stdout/stderr tail retained for the failing stage
+# JUDGE-RECEIPT-SKIPS-RATCHET (12-23): a landed PR's receipt only proves its cell's tests. 171 of them waited up to 76 minutes while each
+# spent 76-108 s on the ratchet list that main's regular check (land-rail/main-status.json) runs on every new main. The receipt says
+# «notMeasured: [ratchet, changed-tsc]», never a pass. The types joined once main's own check of them (land-rail/main-types.jsonl) had run
+# 17 times: a landed PR's type error is found there, on the main that carries it.
+landed_not_measured: [ratchet, changed-tsc]
+# LANDED-RECEIPTS-RIDE-TOGETHER (12-23): 158 landed receipts held a slot for a median of 328 s, of which their tests ran 9 s (2.0 of 16.2 hours).
+# One trip now carries up to `max` landed PRs, each tested at its own head. No further one starts `start_within_sec` after the first began,
+# and one that takes longer than `each_sec` is left for a run of its own, so the trip ends inside the kind's timeout_min (15).
+# `trips_at_once` = trips that may carry riders at the same time (ops value · 0 = every receipt travels alone).
+landed_batch: { trips_at_once: 1, max: 12, start_within_sec: 420, each_sec: 120 }
+# GATE-HOST-TOOLCHAIN-PARITY: changed-file path prefixes whose focused tests spawn optional binaries beyond the base runtime.
+tool_requirements:
+  - pattern: src/field/field-reel
+    tools: [ffmpeg]
+  - pattern: src/outputs/ledger
+    tools: [ffmpeg]
+  - pattern: src/ad-pipeline/
+    tools: [ffmpeg]
+  - pattern: src/capture/encoders/
+    tools: [ffmpeg]
+  - pattern: src/preview/
+    tools: [ffmpeg]
+  - pattern: src/voice/
+    tools: [ffmpeg]
+  - pattern: src/browser-motion/
+    tools: [ffmpeg]
+  - pattern: src/self-dev/run-highlight-reel
+    tools: [ffmpeg]
 ratchet:
   timeout_sec: 600             # shared train and light pregate suite wall
   per_test_timeout_sec: 60      # bun test per-test ceiling (--timeout); prevents loaded-host 5s false RED while timeout_sec caps the whole step
+  # CHEAP-CHECK-ENDS-IN-TIME: the affected tests run nearest first in small groups, and no new group starts this long after the check began (the desk ends the whole check at 15 min).
+  # 12-23 08:04 to 11:48: 35 of 138 checks ran out of time and answered nothing. Repeated on an idle 8-core server, #51009 needed 14 min for
+  # 88 affected tests and 42 fixed ones, before the second run on main that a failure asks for.
+  affected_budget_sec: 480
+  # 12-24: a group still running this long after the check began is stopped. Its files are named in the receipt (selection.late) and in
+  # wide-check-due.jsonl for the tests after landing. The PR's own tests and the fixed rules are never cut. Both numbers count
+  # the time the failures so far need for their second run on main, so that run still fits in the desk's 15 min.
+  affected_end_sec: 600
   on_missing: fail              # a listed test absent from the PR head (an older base) = PREGATE-RED ratchet-missing — the train would run it · record = run the rest
   # PREGATE-TRAIN-RATCHET-PARITY (OP 12-09): no list here — the ratchet set is graphs/policies/always-ratchets.yaml, the one the
   # RES pregate (pregate.py) and the train's RATCHET_PREFLIGHT read. This file's own copy had drifted (no ci-isolation-hardcode-gate).

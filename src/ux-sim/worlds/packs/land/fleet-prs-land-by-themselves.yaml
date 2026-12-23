@@ -1,0 +1,11 @@
+schema: 1
+world: land
+scenarios:
+  - id: FLEET-PRS-LAND-STOPS-AFTER-FIVE
+    module: src/ux-sim/sim-world/land/fleet-prs-land-by-themselves.ts
+  - id: FLEET-PRS-LAND-NOT-A-PERSONS-PR
+    module: src/ux-sim/sim-world/land/fleet-prs-land-by-themselves.ts
+  - id: FLEET-PRS-LAND-NOT-A-PROTECTED-PATH
+    module: src/ux-sim/sim-world/land/fleet-prs-land-by-themselves.ts
+  - id: FLEET-PRS-LAND-OTHER-GATES-HOLD
+    module: src/ux-sim/sim-world/land/fleet-prs-land-by-themselves.ts

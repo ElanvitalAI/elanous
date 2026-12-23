@@ -24,6 +24,8 @@ export interface SpreadPolicy {
   readonly dispatchWindowSec: number;
   readonly coresPerSlot: number;
   readonly minDiskFreeMb: number;
+  /** A disk reading of GUARDIAN this young is used as it is; an older one is measured again over ssh. */
+  readonly diskFactMaxAgeMin: number;
 }
 
 export const hostSpreadPolicyPath = (root = resolve(import.meta.dir, '../../..')): string =>
@@ -47,6 +49,7 @@ export function parseHostSpreadPolicy(text: string): SpreadPolicy {
     dispatchWindowSec: num('dispatch_window_sec', 0),
     coresPerSlot: num('cores_per_slot', 1),
     minDiskFreeMb: num('min_disk_free_mb', 0),
+    diskFactMaxAgeMin: num('disk_fact_max_age_min', 0),
   };
 }
 
@@ -70,6 +73,7 @@ export function liveHostSpreadPolicy(path = hostSpreadPolicyPath()): SpreadPolic
       dispatchWindowSec: 120, // 출처: #41518 — burst dedup window.
       // 출처: #42844 — same floor as hand_wt_age.hold in macrophage-hygiene.yaml.
       minDiskFreeMb: 20480,
+      diskFactMaxAgeMin: 0, // 출처: HQ-TICKS-FIT-THEIR-TIME — without the policy every disk is measured.
       coresPerSlot: 4, // 출처: #41518 — default cores per gate slot.
     };
   }

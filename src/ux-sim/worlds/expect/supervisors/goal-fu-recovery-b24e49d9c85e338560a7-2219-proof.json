@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-B24E49D9C85E338560A7-2219-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A real repair hook refuses non-ancestry separately from unreadable history."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/HQ-UNDECLARED-VM-GATE-HOST": {
+      "expect": "green",
+      "greenSince": "2026-12-22 HQ-UNDECLARED-VM-GATE-HOST",
+      "reason": "Approved paid gate host is eligible without HQ; declared HQ and unapproved paid hosts are excluded."
+    }
+  }
+}

@@ -18,7 +18,7 @@ export function readBatchOutcome(r: { status: number | null; stdout?: string | n
 }
 
 export function readBatchScript(work: string, batchId: string): string {
-  return `cd ${remoteHomePath(work)} 2>/dev/null || exit 0
+  return `cd ${remoteHomePath(work)} 2>/dev/null || { [ -e ${remoteHomePath(work)} ] || echo '${DIED} prelaunch'; exit 0; }
 if [ -f batch.rc ]; then
   printf 'FLEET_BATCH_EXIT %s\n' "$(cat batch.rc)"
   if [ -s batch.out ]; then cat batch.out; else tail -n 1 batch.err 2>/dev/null | tail -c 400; fi

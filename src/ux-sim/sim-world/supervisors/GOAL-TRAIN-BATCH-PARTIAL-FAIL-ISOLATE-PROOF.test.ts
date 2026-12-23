@@ -8,6 +8,7 @@ import { serveQueue, type QueueLine } from '../../../land-graph/train/queue.js';
 import type { Repair } from '../../../land-graph/train/regate-repair.js';
 
 const policy = parseLandTrainPolicy(readFileSync(join(import.meta.dir, '../../../../graphs/policies/land-train.yaml'), 'utf8'));
+policy.check.unmeasuredLands = false; // an outage parks the bundle only when a missing result holds (UNMEASURED-DOES-NOT-HOLD switched off)
 const prs = [48960, 48954, 48957, 48962, 48971, 49049, 49044];
 const bad = prs[3]!;
 const good = prs.filter(pr => pr !== bad);

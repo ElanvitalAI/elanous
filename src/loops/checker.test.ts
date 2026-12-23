@@ -398,3 +398,13 @@ test('schedule gaps are not lateness: overnight */15 8-23 and weekday 09:00 (KST
   expect(weekday('2026-09-30T00:00:00Z')).toBe('late');  // Wednesday was the last: Thursday and Friday missed
   expect(previousLoopFire('0 9 * * 1-5', monday, tz)).toBe('2026-10-02T00:00:00.000Z');
 });
+
+test('managed interval schedules signal only after three intervals', () => {
+  const rows = [
+    { id: 'late', name: 'Late task', enabled: 1, interval_ms: 600000, run_via: 'elanous', last_run: '2026-10-04T11:29:59Z' },
+    { id: 'boundary', name: 'Boundary', enabled: 1, interval_ms: 600000, run_via: 'trigger', last_run: '2026-10-04T11:30:00Z' },
+    { id: 'off', name: 'Stopped', enabled: 0, interval_ms: 600000, run_via: 'elanous', last_run: '2026-10-04T11:00:00Z' },
+  ] as import('../domains/schedule-registry.js').ScheduleRow[];
+  const checked = checkLoops(daemonScheduleEntries(rows, now), now);
+  expect(checked.map(row => [row.id, row.state])).toEqual([['late', 'late'], ['boundary', 'alive']]);
+});

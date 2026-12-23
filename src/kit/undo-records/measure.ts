@@ -1,0 +1,223 @@
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
+import { hostname, tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { Measurement, NumberPromise } from './assessment.js';
+import { currentHashes, rowTextHash, writeUndoStore, type RowParts } from './store.js';
+import { execOnHost } from '../host-exec/index.js';
+import { spawnElanousSync } from '../../instance/spawn-elanous.js';
+
+export type Proposal = { cell: string; row: string; text: string; scene: string; parts: { text: string; number?: NumberPromise; patch: string }[] };
+export type SceneRun = { status: 'green' | 'red' | 'error'; firstRedLine: string; runId: string; numbers: Record<string, number> };
+type Measured = { record: Measurement; reason: string; withRunId: string; withoutRunId: string };
+/** «not measured» takes the place of a red or green that holds for nothing: its reason says why, and the store has no such record. */
+export type MeasurementResult = Omit<Measured, 'record'> & { record: Omit<Measurement, 'without'> & { without: Measurement['without'] | 'not measured' } };
+export type MeasurePorts = { run: (checkout: string, scene: string, seeds: readonly number[]) => SceneRun; hashes?: typeof currentHashes };
+
+/** The remote worker returns measurements only; the caller authenticates git content before writing. */
+export function measureOnHost(input: { repo: string; stateRoot: string; rows: readonly Proposal[]; host: string; evidenceOf: (cell: string) => string | undefined }, execute: typeof execOnHost = execOnHost): MeasurementResult[] {
+  const encoded = Buffer.from(JSON.stringify({ rows: input.rows })).toString('base64');
+  const command = `d=$(mktemp -d) || exit 1; trap 'rm -rf "$d"' EXIT; printf %s '${encoded}' | base64 -d > "$d/proposals.json"; eln sim undo-measure --file "$d/proposals.json" --json --worker-no-store`;
+  const receipt = execute({ host: input.host, purpose: 'test-run', command, timeoutMs: 7_200_000, maxOutputBytes: 8 * 1024 * 1024 });
+  if (receipt.status !== 'ok' || receipt.stdoutTruncated) throw new Error(`remote measurement failed: ${receipt.status} ${receipt.stderr}`);
+  const results = JSON.parse(receipt.stdout) as MeasurementResult[];
+  const expected = input.rows.flatMap(row => row.parts.map(part => ({ row, part })));
+  if (!Array.isArray(results) || results.length !== expected.length) throw new Error('remote measurement count mismatch');
+  const main = git(input.repo, ['rev-parse', '--verify', 'refs/remotes/origin/main^{commit}']).trim();
+  for (let i = 0; i < expected.length; i++) {
+    const { row, part } = expected[i]!;
+    const result = results[i]!, r = result?.record;
+    if (!r || r.cell !== row.cell || r.row !== row.row || r.part !== part.text || r.rowHash !== rowTextHash(row.text) || r.scene !== row.scene || r.patch !== part.patch || !/^[a-f0-9]{40,64}$/u.test(r.commit)) throw new Error('remote measurement does not match proposal');
+    git(input.repo, ['merge-base', '--is-ancestor', r.commit, main]);
+    if (!r.sceneFiles || !r.productFiles) throw new Error('remote measurement missing hashes');
+    const paths = Object.keys(r.productFiles);
+    const hashes = currentHashes(input.repo, r.commit, r.scene, paths);
+    const equal = (a: Readonly<Record<string, string>>, b: Readonly<Record<string, string>>) => Object.keys(a).length === Object.keys(b).length && Object.keys(a).every(k => a[k] === b[k]);
+    if (!equal(hashes.sceneFiles, r.sceneFiles) || !equal(hashes.productFiles, r.productFiles)) throw new Error('remote measurement hash mismatch');
+    if (r.without === 'red') {
+      if (!result.withRunId || !result.withoutRunId) throw new Error('remote measurement missing run ids');
+      const changed = git(input.repo, ['apply', '--numstat', '-z'], part.patch).split('\0').filter(Boolean).map(e => e.split('\t')[2]!).sort();
+      if (!paths.length || JSON.stringify(changed) !== JSON.stringify(paths.sort())) throw new Error('remote product paths mismatch');
+    } else if (r.without !== 'green') throw new Error('invalid remote verdict');
+  }
+  // A main from before the cell landed proves nothing about the cell: such a cell is not measured and leaves no record.
+  const unmeasured = new Map<string, string>();
+  for (const { record } of results) {
+    if (unmeasured.has(record.cell)) continue;
+    const landed = landedCommits(input.repo, main, input.evidenceOf(record.cell) ?? '');
+    const missing = landed.find(l => spawnSync('git', ['-C', input.repo, 'merge-base', '--is-ancestor', l.commit, record.commit], { timeout: 30_000 }).status !== 0);
+    if (!landed.length) unmeasured.set(record.cell, 'not measured: no landed pull request of the cell is on main');
+    else if (missing) unmeasured.set(record.cell, `not measured: ${record.commit.slice(0, 12)} is older than the landing of #${missing.pr}`);
+  }
+  const at = new Date().toISOString();
+  return storeMeasured(input, main, input.rows.map(row => partsOf(row, at)), results as Measured[]);
+}
+
+function partsOf(row: Proposal, at: string): RowParts {
+  return { cell: row.cell, row: row.row, textHash: rowTextHash(row.text), scene: row.scene, parts: row.parts.map(({ text, number }) => ({ text, ...(number ? { number } : {}) })), at };
+}
+
+/** The only way into the store, for both doors. */
+function storeMeasured(input: { repo: string; stateRoot: string; evidenceOf?: (cell: string) => string | undefined }, main: string, rows: readonly RowParts[], results: readonly Measured[]): MeasurementResult[] {
+  // A main from before the cell landed proves nothing about the cell: such a cell is not measured and leaves no record.
+  const unmeasured = new Map<string, string>();
+  for (const { record } of results) {
+    if (unmeasured.has(record.cell)) continue;
+    const landed = landedCommits(input.repo, main, input.evidenceOf?.(record.cell) ?? '');
+    const missing = landed.find(l => spawnSync('git', ['-C', input.repo, 'merge-base', '--is-ancestor', l.commit, record.commit], { timeout: 30_000 }).status !== 0);
+    if (!landed.length) unmeasured.set(record.cell, 'not measured: no landed pull request of the cell is on main');
+    else if (missing) unmeasured.set(record.cell, `not measured: ${record.commit.slice(0, 12)} is older than the landing of #${missing.pr}`);
+  }
+  const kept = rows.filter(row => !unmeasured.has(row.cell));
+  if (kept.length) writeUndoStore(input.stateRoot, kept, results.map(r => r.record).filter(r => !unmeasured.has(r.cell)));
+  return results.map(r => {
+    const reason = unmeasured.get(r.record.cell);
+    return reason ? { ...r, reason, record: { ...r.record, without: 'not measured', firstRedLine: '' } } : r;
+  });
+}
+
+/** The commits on main whose subject ends with a pull request number that the evidence of the cell names. */
+function landedCommits(repo: string, main: string, evidence: string): { pr: string; commit: string }[] {
+  return [...new Set([...evidence.matchAll(/#(\d{3,6})\b/gu)].map(m => m[1]!))].flatMap(pr => {
+    const line = git(repo, ['log', '--format=%H %s', '--fixed-strings', `--grep=(#${pr})`, main]).split('\n').find(l => l.trimEnd().endsWith(`(#${pr})`));
+    return line ? [{ pr, commit: line.split(' ')[0]! }] : [];
+  });
+}
+
+function git(repo: string, args: string[], input?: string): string {
+  const result = spawnSync('git', ['-C', repo, ...args], { input, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, timeout: 120_000 });
+  if (result.status !== 0 || result.error) throw new Error((result.stderr || result.error?.message || 'git failed').trim());
+  return result.stdout;
+}
+
+/** The repository to measure in. An installed copy has no git, so a worker started from it uses this host's own checkout:
+ *  the first that exists of the paths host readiness asks for. Main is fetched first; when that fails nothing is measured, because an old main could leave a green record. */
+export function measuringCheckout(start: string, home: string, paths: readonly string[]): string {
+  const root = [start, ...paths.map(path => join(home, path))].find(dir => {
+    if (!existsSync(dir)) return false;
+    const found = spawnSync('git', ['-C', dir, 'rev-parse', '--git-dir'], { encoding: 'utf8', timeout: 30_000 });
+    return found.status === 0;
+  });
+  if (!root) throw new Error(`no git checkout at ${start} nor under ${home} at ${paths.join(', ')}`);
+  const top = spawnSync('git', ['-C', root, 'rev-parse', '--show-toplevel'], { encoding: 'utf8', timeout: 30_000 });
+  const repo = top.status === 0 ? top.stdout.trim() : root;
+  const fetched = spawnSync('git', ['-C', repo, 'fetch', '--quiet', '--no-tags', 'origin', '+refs/heads/main:refs/remotes/origin/main'], { encoding: 'utf8', timeout: 120_000 });
+  const why = fetched.stderr?.trim().split('\n')[0] || fetched.error?.message || 'git fetch failed';
+  if (fetched.status !== 0) throw new Error(`not measured: main could not be fetched in ${repo}: ${why}`);
+  return repo;
+}
+
+/** Check before applying; unsupported or non-product changes fail closed. */
+function patchPaths(repo: string, patch: string): string[] {
+  if (/^\+(?!\+\+).*\b(?:throw\b|process\s*\.\s*exit\b)/mu.test(patch)) throw new Error('patch adds throw or process.exit');
+  if (/^(?:rename |copy |new file mode |deleted file mode |old mode |new mode |GIT binary patch|Binary files )/mu.test(patch)) throw new Error('unsupported patch operation');
+  const out = git(repo, ['apply', '--numstat', '-z'], patch);
+  const entries = out.split('\0').filter(Boolean);
+  const paths = entries.map(entry => {
+    const match = /^\d+\t\d+\t(.+)$/u.exec(entry);
+    if (!match) throw new Error('unsupported patch format');
+    return match[1]!;
+  });
+  if (!paths.length) throw new Error('patch touches no product file');
+  for (const path of paths) {
+    if (!/^(?:src|apps|graphs|scripts)\//u.test(path) || path.startsWith('src/ux-sim/') || /(?:^|\/)(?:test|tests|__tests__|docs?)(?:\/|$)|(?:\.test\.|\.spec\.|\.sim\.|\.md$)/iu.test(path)) throw new Error(`patch touches scene, test, document or non-product file: ${path}`);
+    const entry = git(repo, ['ls-tree', 'HEAD', '--', path]);
+    if (!entry.startsWith('100644 blob ') && !entry.startsWith('100755 blob ')) throw new Error(`not a regular committed product file: ${path}`);
+  }
+  git(repo, ['apply', '--check', '--recount', '-'], patch);
+  return [...new Set(paths)].sort();
+}
+
+/** Run the shipped sim entry point in the disposable checkout, never the calling checkout. `launch` is the one door that starts it. */
+export function sceneRunner(dependencies: string, timeoutMs = 400_000, launch: typeof spawnElanousSync = spawnElanousSync): MeasurePorts['run'] {
+  return (checkout, scene, seeds) => {
+    const state = mkdtempSync(join(tmpdir(), 'undo-scene-'));
+    const modules = join(checkout, 'node_modules');
+    try {
+      if (!existsSync(modules) && existsSync(dependencies)) symlinkSync(dependencies, modules, 'dir');
+      const child = launch([`--test=${state}`, 'sim', 'run', scene, '--seeds', seeds.join(','), '--json'], {
+        bin: join(checkout, 'bin/elanous.mjs'), stateDir: state, cwd: checkout,
+        encoding: 'utf8', timeout: timeoutMs, maxBuffer: 32 * 1024 * 1024,
+        env: { ...process.env, ELANOUS_STATE_DIR: state, ELANOUS_STATE_DIR_SOURCE: 'explicit' },
+      });
+      if (child.error || child.signal) throw new Error(child.error?.message ?? `signal ${child.signal}`);
+      const line = String(child.stdout).split('\n').find(s => s.startsWith('{"schema":"simkit-receipt@1"'));
+      if (!line) throw new Error(`missing sim receipt: ${String(child.stderr).slice(-300)}`);
+      const receipt = JSON.parse(line) as { verdict: string; runs: { seed: number; runId: string; status: string; firstDiff: string | null; summaryPath: string }[] };
+      if (receipt.runs.length !== seeds.length || !seeds.every(seed => receipt.runs.some(r => r.seed === seed))) throw new Error('incomplete scene runs');
+      const first = receipt.runs.find(r => r.seed === seeds[0])!;
+      const numbers: Record<string, number> = {};
+      const summary = JSON.parse(readFileSync(first.summaryPath, 'utf8')) as { scenarios: { dir: string }[] };
+      for (const scenario of summary.scenarios.slice(0, 1)) {
+        const file = join(scenario.dir, 'events.jsonl');
+        if (!existsSync(file)) continue;
+        for (const entry of readFileSync(file, 'utf8').split('\n').filter(Boolean)) {
+          const event = JSON.parse(entry) as { kind?: string; data?: { part?: unknown; value?: unknown } };
+          if (event.kind === 'undo.number' && typeof event.data?.part === 'string' && typeof event.data.value === 'number' && Number.isFinite(event.data.value)) numbers[event.data.part] = event.data.value;
+        }
+      }
+      const failed = receipt.runs.find(r => r.status === 'fail' && r.firstDiff);
+      // A patch that no longer parses turns every scene red and proves nothing.
+      if (failed && /module load failed|SyntaxError|Parse error/iu.test(failed.firstDiff!)) throw new Error(`the patched code does not load: ${failed.firstDiff!.split('\n')[0]}`);
+      const status = receipt.verdict === 'green' && receipt.runs.every(r => r.status === 'pass') ? 'green' : failed ? 'red' : 'error';
+      return { status, firstRedLine: failed?.firstDiff?.split('\n')[0] ?? '', runId: first.runId, numbers };
+    } catch (e) { return { status: 'error', firstRedLine: String(e), runId: '', numbers: {} }; }
+    finally { rmSync(state, { recursive: true, force: true }); }
+  };
+}
+
+/** A single isolated main worktree; each distinct scene gets exactly one five-seed baseline. */
+export function measureProposals(input: { repo: string; stateRoot: string; rows: readonly Proposal[]; commit?: string; server?: string; noStore?: boolean; evidenceOf?: (cell: string) => string | undefined }, ports: MeasurePorts): MeasurementResult[] {
+  const commit = git(input.repo, ['rev-parse', '--verify', `${input.commit ?? 'refs/remotes/origin/main'}^{commit}`]).trim();
+  const tmp = mkdtempSync(join(tmpdir(), 'undo-measure-'));
+  const checkout = join(tmp, 'checkout');
+  let added = false;
+  const results: Measured[] = [];
+  const rowRecords: RowParts[] = [];
+  try {
+    git(input.repo, ['worktree', 'add', '--detach', checkout, commit]); added = true;
+    const baselines = new Map<string, SceneRun>();
+    const cache = new Map<string, { run: SceneRun; paths: string[]; reason: string }>();
+    for (const row of input.rows) {
+      const at = new Date().toISOString();
+      rowRecords.push(partsOf(row, at));
+      if (!baselines.has(row.scene)) {
+        try { baselines.set(row.scene, ports.run(checkout, row.scene, [1, 2, 3, 4, 5])); }
+        catch (e) { baselines.set(row.scene, { status: 'error', firstRedLine: String(e), runId: '', numbers: {} }); }
+        finally { git(checkout, ['reset', '--hard', '-q', commit]); git(checkout, ['clean', '-fdq']); }
+      }
+      const base = baselines.get(row.scene)!;
+      for (const part of row.parts) {
+        const key = JSON.stringify([row.scene, part.patch]);
+        let trial = cache.get(key);
+        if (!trial) {
+          let paths: string[] = [];
+          let reason = '';
+          let run: SceneRun = { status: 'error', firstRedLine: '', runId: '', numbers: {} };
+          try {
+            paths = patchPaths(checkout, part.patch);
+            if (base.status !== 'green') throw new Error(`baseline not green: ${base.firstRedLine}`);
+            git(checkout, ['apply', '--recount', '-'], part.patch);
+            run = ports.run(checkout, row.scene, [1]);
+            reason = run.status === 'green' ? 'scene stayed green' : run.status === 'error' ? `run failed: ${run.firstRedLine}` : '';
+          } catch (e) { reason = e instanceof Error ? e.message : String(e); }
+          finally { git(checkout, ['reset', '--hard', '-q', commit]); git(checkout, ['clean', '-fdq']); }
+          trial = { run, paths, reason }; cache.set(key, trial);
+        }
+        let hashes = { sceneFiles: {} as Readonly<Record<string, string>>, productFiles: {} as Readonly<Record<string, string>> };
+        let reason = trial.reason;
+        try { hashes = (ports.hashes ?? currentHashes)(input.repo, commit, row.scene, trial.paths); }
+        catch (e) { reason ||= `hash failed: ${String(e)}`; }
+        const red = !reason && base.status === 'green' && trial.run.status === 'red' && !!trial.run.firstRedLine.trim() && !!base.runId && !!trial.run.runId;
+        const withFix = base.numbers[part.text], withoutFix = trial.run.numbers[part.text];
+        const record: Measurement = { cell: row.cell, row: row.row, part: part.text, rowHash: rowTextHash(row.text), scene: row.scene, ...hashes, commit, patch: part.patch, firstRedLine: red ? trial.run.firstRedLine.split('\n')[0]! : reason || 'no red line', greenSeeds: base.status === 'green' ? [1, 2, 3, 4, 5] : [], without: red ? 'red' : 'green', ...(Number.isFinite(withFix) && Number.isFinite(withoutFix) ? { number: { withFix: withFix!, withoutFix: withoutFix! } } : {}), server: input.server ?? hostname(), time: at };
+        results.push({ record, reason, withRunId: base.runId, withoutRunId: trial.run.runId });
+      }
+    }
+    if (input.noStore) return results;
+    return storeMeasured(input, git(input.repo, ['rev-parse', '--verify', 'refs/remotes/origin/main^{commit}']).trim(), rowRecords, results);
+  } finally {
+    if (added) git(input.repo, ['worktree', 'remove', '--force', checkout]);
+    rmSync(tmp, { recursive: true, force: true });
+  }
+}

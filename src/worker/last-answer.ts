@@ -37,7 +37,9 @@ export function withLastAnswer(failure: string, answer: string, p: LastAnswerPol
   text = redactSecretText(text).replace(/\s+/g, ' ').trim();
   if (!text) return failure;
   const verdict = p.prerequisite.some(r => r.test(text)) ? 'prerequisite' : p.split.some(r => r.test(text)) ? 'split' : null;
+  // «Decide this first» in the formal end line is the body's answer, not a body that did nothing (12-23: asked three times, given up unread).
+  const asks = /CHILD_RESULT (\S+) pr=none\b[^\n]{0,40}\bneeds-decision\b/.exec(text)?.[1];
   const chars = [...text];
   const cut = chars.length > p.maxChars ? `${chars.slice(0, p.maxChars - 1).join('')}…` : text;
-  return `${failure}${verdict ? ` · needs-decompose: ${verdict}` : ''}${MARK}${cut}`;
+  return `${failure}${verdict ? ` · needs-decompose: ${verdict}` : asks ? ` · CHILD_RESULT ${asks} pr=none needs-decision` : ''}${MARK}${cut}`;
 }

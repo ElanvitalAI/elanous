@@ -118,11 +118,11 @@ test('driver: a done capsule with a commit past its base runs afterDone with its
     const policy: FleetDriverPolicy = {
       id: 'child-harness', label: 'child harness', contractKind: 'cli', receives: [], operations: ['spawn', 'collect', 'stop'],
       collectTailLines: 5, defaultRuntime: 'sh',
-      runtimes: { sh: ['sh', '-c', 'git -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -q --allow-empty -m mine && echo {goal}'] },
+      runtimes: { sh: ['sh', '-c', 'git checkout -q -b pr-branch && git -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -q --allow-empty -m mine && echo {goal}'] },
       cost: { rssMb: null, minutes: null, source: 'test' }, workspaceDir: '.worktrees/capsule', salvageDir: '.worktrees/capsule-salvage',
     };
     const seen: { worktree: string; head: string }[] = [];
-    const d = createChildHarnessFleetDriver(HOST, {
+    const d = createChildHarnessFleetDriver({ ...HOST, prHead: () => ({ branch: 'pr-branch', head: git(repo, 'rev-parse', 'pr-branch').trim(), state: 'OPEN', crossRepository: false }) }, {
       afterDone: async (worktree, head) => { seen.push({ worktree, head }); return { state: 'ready', host: 'gcp4', status: 'LIGHT_PASS_NOT_FULL_GATE', line: 'capsule pregate on gcp4: LIGHT_PASS_NOT_FULL_GATE · #1 ready' }; },
     });
     const s = await d.spawn({ goal: 'CHILD_HARNESS_END done one commit https://github.com/o/r/pull/42001 sha 0123456789abcdef receipt artifacts/receipt.json', owner: 'test', params: { repo } }, policy, () => {});

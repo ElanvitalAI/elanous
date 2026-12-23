@@ -29,7 +29,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       add('COUNT-A'); add('COUNT-B'); add('COUNT-C', 'Show status', ['src/auth/login.ts']);
       assert.equal(admission().contractless, 3);
       const request = { from: 'OP', to: 'BRD', kind: 'request', intent: 'request' as const };
-      const refs = (id: string) => ['needs-contract', 'version:' + version, 'cell:' + id];
+      const refs = (id: string) => ['needs-contract', 'version:' + version, 'cell:' + id, 'edge:No count is known yet', 'event:A refresh reads the pending rows'];
       store.post({ ...request, refs: refs('COUNT-A'), body: 'Register contract' });
       let voice = 0;
       const now = new Date();
@@ -75,10 +75,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         assert.equal(admission().contractless, 2);
         db.exec('DROP TRIGGER lose_contract');
       } finally { db.close(); }
-      board.set(version, 'COUNT-A', { evidence: 'later evidence' }, 'TC');
+      board.set(version, 'COUNT-A', { evidence: 'later evidence', status: 'red' }, 'TC');
       const revert = ['contract-undo:' + first.receipt];
       assert.match(send([...revert, 'cell:COUNT-A', 'cell:COUNT-B']), /ambiguous undo/);
       assert.match(send(revert), /^reverted/);
+      assert.equal(items().find(x => x.id === 'COUNT-A')?.status, 'red');
+      assert.equal(items().find(x => x.id === 'COUNT-A')?.contract, undefined);
+      board.set(version, 'COUNT-A', { status: 'yellow' }, 'TC');
       assert.equal(admission().contractless, 3);
       assert.equal(items().find(x => x.id === 'COUNT-A')?.evidence, 'later evidence');
       // Two independent Bun processes contend for the same SQLite writer lock.

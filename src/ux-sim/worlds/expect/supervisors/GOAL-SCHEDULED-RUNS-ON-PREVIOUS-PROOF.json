@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SCHEDULED-RUNS-ON-PREVIOUS-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "After the 12-22 14:05 install the scheduled runs find no gh, aws or gcloud. The next ones start from the last build whose runs did, also when a second broken build follows. The builds and smoke results are synthetic."
+    },
+    "supervisors/GOAL-SCHEDULED-RUNS-ON-PREVIOUS-SWITCH-OFF": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "As shipped nothing moves: the card names the switch. The builds and smoke results are synthetic."
+    },
+    "supervisors/GOAL-SCHEDULED-RUNS-ON-PREVIOUS-PREVIOUS-GONE": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "With no earlier build left the runs stay and the card says so. The builds and smoke results are synthetic."
+    },
+    "supervisors/GOAL-SCHEDULED-RUNS-ON-PREVIOUS-FIXED-BUILD": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A repaired build takes its scheduled runs back by itself. The builds and smoke results are synthetic."
+    },
+    "supervisors/GOAL-SCHEDULED-RUNS-ON-PREVIOUS-UNREADABLE-LEDGER": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A previous build that cannot read the ledgers never gets the runs; the card says why. The builds and smoke results are synthetic."
+    }
+  }
+}

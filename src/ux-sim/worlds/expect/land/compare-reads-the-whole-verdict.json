@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"land/COMPARE-READS-THE-WHOLE-VERDICT":{"expect":"green","reason":"Complete verdict distinguishes red and pending from green","greenSince":"2026-12-23"}}}

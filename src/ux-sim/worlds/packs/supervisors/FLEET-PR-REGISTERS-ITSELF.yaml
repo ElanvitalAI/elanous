@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: FLEET-PR-REGISTERS-ITSELF, module: src/ux-sim/sim-world/supervisors/FLEET-PR-REGISTERS-ITSELF.ts }

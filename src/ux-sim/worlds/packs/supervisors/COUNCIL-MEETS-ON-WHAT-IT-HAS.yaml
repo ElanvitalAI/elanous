@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: COUNCIL-MEETS-ON-WHAT-IT-HAS, module: src/ux-sim/sim-world/supervisors/COUNCIL-MEETS-ON-WHAT-IT-HAS.ts }

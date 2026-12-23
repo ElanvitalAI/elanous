@@ -10,7 +10,7 @@
 
 import { GhosttyTerminalCore, loadGhosttyRuntime, type GhosttyColor, type GhosttyRuntime, type GhosttySnapshot } from './core';
 import { cellWidthOf, encodeMouse, encodePaste, GhosttyKeyEncoder, imeKeyDisposition, type MouseReportKind } from './input';
-import { renderGhosttyFrame, type GhosttyCellMetrics } from './renderer';
+import { emptyBelowPx, renderGhosttyFrame, type GhosttyCellMetrics } from './renderer';
 
 export interface GhosttyTerminalOptions {
   fontFamily?: string;
@@ -373,6 +373,7 @@ export class GhosttyTerminal {
     const dpr = canvas.width / Math.max(1, this.cols * this.metrics.cellWidth);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     renderGhosttyFrame(ctx, snap, this.metrics);
+    canvas.style.setProperty?.('--term-empty-below', `${emptyBelowPx(snap, this.metrics.cellHeight)}px`);
     const sel = this.orderedSelection();
     if (sel) {
       ctx.fillStyle = 'rgba(233,227,212,0.28)';

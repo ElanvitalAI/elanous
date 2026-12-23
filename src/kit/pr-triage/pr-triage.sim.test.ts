@@ -7,7 +7,9 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { classify, deriveFlags, parsePrTriagePolicy, planEffects, emptyLedger, type PrFacts } from './index.js';
-import { loadPolicy, missionHome, runPrTriageNode, type Ports } from './node.js';
+import { loadPolicy, missionHome, runPrTriageNode, standingJobs, type Ports } from './node.js';
+import { simWorldScenarios } from '../../ux-sim/sim-world/supervisors/PR-TRIAGE-HOURLY-ORGAN.js';
+import type { SimWorldScenarioContext } from '../../ux-sim/sim-world/types.js';
 
 const pol = loadPolicy();
 const NOW = Date.parse('2026-12-10T12:00:00.000Z');
@@ -50,7 +52,7 @@ function sim(prs: () => PrFacts[]): Sim {
         doors.push([...argv]);
         const answer = argv[1] === 'train' ? { cars: [{ pr: 101, head: h(101) }], blocked: [] }
           : argv[1] === 'repair' ? { pr: Number(argv[3]), head: argv[5], result: 'repaired', why: 'focused passed' }
-          : { result: 'up-to-date' };
+          : argv[0] === 'job' ? { key: 'job', kind: 'pregate-light', status: 'queued', params: { pr: argv[7]?.slice(3), head: argv[9]?.slice(5) } } : { result: 'up-to-date' };
         return { ok: true, stdout: JSON.stringify(answer) };
       },
       close: (n, comment) => { closes.push({ pr: n, comment }); return { ok: true }; },
@@ -229,4 +231,31 @@ describe('BRD PR triage mission (sim world)', () => {
     const text = readFileSync(join(repo, 'graphs/policies/pr-triage.yaml'), 'utf8');
     expect(() => parsePrTriagePolicy(text.replace('[conflict]', '[no_such_flag]'))).toThrow(/unknown flag/);
   });
+});
+
+// Exercise the standing PR-LEAD entry, not the separate BRD graph.
+test('standing triage keeps malformed gate replies retryable', async () => {
+  const root = tmp();
+  const ctx = { universeRoot: root, seed: 1, recorder: { event: () => {} } } as unknown as SimWorldScenarioContext;
+  expect(await simWorldScenarios[0]!.run(ctx)).toEqual({ ok: true });
+});
+
+test('gate admission rejects empty, malformed, unknown, failed and wrong-head replies', async () => {
+  const row = { pr: 102, head: h(102), branch: 'branch', title: 'change', owner: 'OP', cell: null,
+    cls: 'B' as const, why: 'retry gate', rule: 'fallback' as const };
+  const job = { key: 'job', kind: 'pregate-light', status: 'queued', params: { pr: '102', head: h(102) } };
+  const bad = ['', '{', 'unknown', '{}', JSON.stringify({ ...job, status: 'failed' }),
+    JSON.stringify({ ...job, status: 'done', result: { rc: 1 } }),
+    JSON.stringify({ ...job, params: { ...job.params, head: h(103) } })];
+  for (const output of bad) {
+    const root = tmp(); let gates = 0, merges = 0;
+    const io = { door: (argv: readonly string[]) => {
+      if (argv[1] === 'smart-merge') { merges++; return { ok: true, stdout: JSON.stringify({ result: 'up-to-date' }) }; }
+      gates++; return { ok: true, stdout: gates === 1 ? output : JSON.stringify(job) };
+    } };
+    expect((await standingJobs(root, new Date(NOW), io, pol).send(row)).state).toBe('failed');
+    expect((await standingJobs(root, new Date(NOW), io, pol).send(row)).state).toBe('launched');
+    expect((await standingJobs(root, new Date(NOW), io, pol).send(row)).state).toBe('launched-before');
+    expect([merges, gates]).toEqual([1, 2]);
+  }
 });

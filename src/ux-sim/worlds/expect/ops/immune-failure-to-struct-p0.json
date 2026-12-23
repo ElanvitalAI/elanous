@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/IMMUNE-FAILURE-TO-STRUCT-P0": {
+      "expect": "green",
+      "reason": "Repeated failures produce exactly one linked structural P0 cell.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

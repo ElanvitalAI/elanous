@@ -25,3 +25,40 @@ test('supervisors/GOAL-GUARDIAN-TAILNET-STATUS-ENOBUFS-HOLD-PROOF sim scenario p
     });
   } finally { rmSync(universeRoot, { recursive: true, force: true }); }
 }, 60_000);
+
+test('live status memo preserves transient peers across a failed refresh and pulse', () => {
+  const { chmodSync, writeFileSync } = require('node:fs') as typeof import('node:fs');
+  const { netBlipWorld } = require('../machine-infra/availability-net-blip.js') as typeof import('../machine-infra/availability-net-blip.js');
+  const { liveTailnetProbeError, liveTransientPeer, resetTailnetMemo, hqNetworkDegraded, liveAvailabilityPolicy } = require('../../../kit/resource-facts/availability.js') as typeof import('../../../kit/resource-facts/availability.js');
+  const root = mkdtempSync(join(tmpdir(), 'sim-tailnet-memo-'));
+  const oldPath = process.env.PATH;
+  const oldNow = Date.now;
+  try {
+    const status = join(root, 'status.json');
+    const binary = join(root, 'tailscale');
+    writeFileSync(binary, `#!/bin/sh\n/bin/cat '${status}'\n`);
+    chmodSync(binary, 0o755);
+    process.env.PATH = `${root}:${oldPath ?? ''}`;
+    let clock = oldNow();
+    Date.now = () => clock;
+    resetTailnetMemo();
+    const retired = TEST_POOL.slice(1);
+    writeFileSync(status, JSON.stringify({ BackendState: 'Running', Peer: Object.fromEntries(retired.map(host => [host, { HostName: host, Ephemeral: true }])) }));
+    expect(liveTransientPeer(retired[0]!)).toBe(true);
+    const { tailnetStatusBufferLimit } = require('../../../kit/tailnet-status.js') as typeof import('../../../kit/tailnet-status.js');
+    writeFileSync(status, Buffer.alloc(tailnetStatusBufferLimit() + 1024 * 1024, 0x20));
+    clock += (liveAvailabilityPolicy().tailnetStatusTtlSec + 1) * 1000;
+    expect(liveTailnetProbeError()?.reason).toBe('ENOBUFS');
+    const world = netBlipWorld(root);
+    world.pulse(0);
+    world.pulse(1, retired, null, { transientPeer: liveTransientPeer, diskFreeMb: 50_001 });
+    expect(hqNetworkDegraded(root)).toBe(false);
+    expect(world.facts().hosts.find(host => host.host === TEST_POOL[0])?.diskFreeMb).toBe(50_001);
+    expect(world.events).not.toContain('hq-network-degraded');
+  } finally {
+    Date.now = oldNow;
+    if (oldPath === undefined) delete process.env.PATH; else process.env.PATH = oldPath;
+    resetTailnetMemo();
+    rmSync(root, { recursive: true, force: true });
+  }
+});

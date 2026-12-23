@@ -20,6 +20,11 @@
       "expect": "green",
       "greenSince": "2026-12-22 RELEASE-NEXT-SCHEDULE-ON-FLIP",
       "reason": "Escalation and recovery"
+    },
+    "supervisors/GOAL-RELEASE-NEXT-SCHEDULE-ON-FLIP-PROOF-BEFORE-CUT": {
+      "expect": "green",
+      "greenSince": "2026-12-23 NEXT-RELEASE-OPEN-BEFORE-CUT",
+      "reason": "The next release is scheduled two hours before the cut"
     }
   }
 }

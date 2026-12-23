@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RETIRED-HOST-LEAVES-LEASE-LIST": {
+      "expect": "green",
+      "greenSince": "RETIRED-HOST-LEAVES-LEASE-LIST",
+      "reason": "Retiring a host removes its lease permission and revokes its existing lease."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/FLEET-CAPSULE-YIELD-ROOT": {
+      "expect": "green",
+      "greenSince": "FLEET-CAPSULE-YIELD-ROOT",
+      "reason": "Both paths harvest PR results, observed native capability is preserved for comparison, unknown history is excluded, and known capsule-stage failures are classified."
+    }
+  }
+}

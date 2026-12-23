@@ -13,6 +13,32 @@ schema: 1
 # 0 = the system records verdicts only. Steps 0 → 10 → 50 → 100 are set by DIRECTOR with `eln ops-value set` (main RED from a system
 # landing = one step back).
 system_share_pct: 0
+# LAND-CHECK-SERVERS-FOLLOW-SHARE: hand-line check servers (role:gate) moved into the train's cheap-check pool
+# as system_share_pct grows (comma-separated host names; none = none moved).
+check_pool_hosts: none
+# SYSTEM-LANDS-NAMED-KINDS: inside its share the system lands a PR only when every kind of change in it is named here. Anything else
+# waits for a person (ledger `train.needs-person`, one row per head), and rides again when its kinds are named. The first kind whose
+# path fits claims a file; no kind = `other`. `less-tests` is added when a `tests` file loses a line.
+# DIRECTOR names them with `eln ops-value set`. Keep out: `less-tests` until LAND-WEAKER-TESTS-WAIT is installed, `source` and
+# `desktop` until LAND-REVIEW-FIRST-PATHS is.
+system_lands:
+  kinds:
+    docs: '^docs/|\.md$'
+    tests: '\.test\.[cm]?[tj]sx?$|^src/ux-sim/|^scripts/ratchets/'
+    policy: '^(graphs|release|catalog)/|\.ya?ml$'
+    desktop: '^apps/'
+    source: '^(src|scripts)/[\s\S]*\.[cm]?[tj]sx?$'
+  named: none
+  # SYSTEM-LANDS-LEFT: how many PRs the system may still land. Only `eln ops-value set` opens landings and each write starts a new count; at 0 a passed PR waits
+  # (ledger `train.none-left`), so a canary stops by itself. Each PR takes one before its merge command, also when the merge fails.
+  left: 0
+  # FLEET-PRS-LAND-BY-THEMSELVES (DIRECTOR 12-23): a PR the fleet opened (its own branch, a goal in the conductor's ledger, this head through its
+  # gate) may also bring these kinds, whatever its number. Never a path the review gate protects: secrets, permissions, money, deletion, a
+  # customer's PC, real input, the gate. `left` counts these landings apart: after them the fleet's PRs are the hand line's again and
+  # `train.fleet-stopped` names what landed. `eln ops-value set` starts a new count. system_share_pct 0 stops them too.
+  fleet:
+    kinds: source
+    left: 5
 # LAND-HAND-SYSTEM-COMPARE: percent of hand GREEN verdicts (PR % 100 < pct) that also ask the system's cheap-check for the same head;
 # every hand RED is compared (finding «system green · hand red» is the point). 17 ≈ one in six (DIRECTOR 12-22 13:5x — the cheap-check
 # lane is short; 40 pairs in about 4 h). Raise it with `eln ops-value set` once the lane has room.
@@ -45,6 +71,11 @@ train:
   min_cars: 6
   min_cars_backlog: 2
   solo_below: 0.75
+  # TRAIN-PASSED-OVER-GOES-FIRST (12-23: in 24 h 127 PRs stood back three times or more for a car with a file of theirs, half of them for
+  # over 3.5 h): after this many picks a PR rides ahead of the others, and nobody who shares a file with it boards before it. none = off.
+  passed_over_max: 3
+  # TRAIN-WAKES-WHILE-IT-PICKS (12-23): a PR whose check has just ended boards before the others · after this many of them one of the others does.
+  woken_in_a_row: 2
 
 # TRAIN-VERIFY-RECEIPT-TRANSIENT (12-08 18:15 KST 실측 · train.jsonl): GREEN 7칸 열차(#44054 외 6)가 착지 직전 재검증에서 20초 안에
 # 7대 모두 «Pull request commit could not be verified»(PR·head 읽기 실패 = 일시 장애) → 통째 reboard-wait · 착지 0(12h 8건 전부 이 꼴).
@@ -54,17 +85,21 @@ train:
 # local_git_latest.refresh_interval_sec 120)): the retries now span one refresh cadence (3 × 45 s = 135 s > 120 s) — a stale read
 # heals inside the window instead of after it. A real head move / missing receipt still goes back at once.
 verify:
-  read_retries: 3
+  read_retries: 3              # for one train, not for each of its cars
   read_retry_sec: 45
   # TRAIN-INFRA-OUTAGE-NOT-PR-STRIKE (12-09 23:2x KST HQ Wi-Fi/DNS loss: 299 loop-backoff · 70 cards · landed 0 for 50 min):
   # this many PRs failing a transient read in one pick (or one train's verify) with none readable = ONE outage — no PR strike,
   # no card · the first readable pick releases the transient-read backoffs. Absent = the old per-PR strike.
   outage_min_prs: 3
+  # TRAIN-WAITS-OUT-GITHUB (12-23 01:12Z: a train sent six cars back to the start because GitHub was closed for 15 min): one train waits this
+  # long in all, where it is, for the end of the governor's cooldown (it starts at 15 min). A longer pause: retries, then back to the queue.
+  read_pause_max_min: 20
 
 # 12-07 실측에서 낡은 차량의 타입 오류와 병합 충돌이 탑승 뒤 드러나, 합성 전에 신선도를 확인한다.
 freshness:
   max_behind: 150
   max_green_age_min: 360        # GREEN-OUTLIVES-MAIN: a cheap-check GREEN older than this is measured again, whatever main changed
+  new_ratchet_green_min: 30     # a GREEN younger than this is not measured again for a ratchet main gained: the gates run of the same ride measures it
   max_base_age_h: 6
   pretsc_behind: 30
   pretsc_hosts: ''
@@ -118,6 +153,9 @@ isolate:
 # disjoint file sets (12-04 lane dispatcher: one per check host · 4) · PRs read from the queue head per pick · wait when empty.
 intake:
   op_post_land: true
+  # LAND-RELEASE-MUST-FIRST: release-scoped must-land PRs in order (`<version>:<pr1>,<pr2>,...` via `eln land train must set`).
+  # The list lives only in the ops-values ledger (must-land.ts reads it there); this empty default registers the key.
+  release_must_land: ''
   workers: 6
   window: 24
   idle_sec: 30
@@ -171,6 +209,13 @@ intake:
   # only in memory go back to the queue file (the upgrade-restart requeue) · exit 75 → launchd KeepAlive restarts the serve. A healthy
   # tick beats at least every idle_sec (max quiet gap 12-09: 466 s) · 0 = off.
   stall_sec: 900
+  # TRAIN-SERVE-RUN-DEADLINE (FAIL-STRUCT-3298 · busy-files ×3 escalation 12-2x: a plain train has no drillDrainMs and therefore NO
+  # deadline, so one never-settling await (the 12-10 05:47 class) holds busyFiles forever and every later sweep defers its
+  # overlapping PRs as busy-files; the stall watchdog skips ticks with a train in flight by design): a plain (non-drill) train run
+  # is aborted after this many seconds — the run body honours the abort signal and the run-end finally releases every held file
+  # (one `train.run-deadline-abort` row). Generous on purpose: the train-wide check budget is check.timeout_sec 1800, so this only
+  # fires on a run that can never finish. 0 = off.
+  run_deadline_sec: 3600
   # TRAIN-STALE-PR-EVICT (12-11 OP 처분 규칙 · 근거 seat-state OP evidence 20261211/brd-triage-24.md: 옛 PR 42xxx~44xxx 가 같은 사유로
   # 매시 거절 상위 · 같은 head 재게이트): one PR refused min_refusals× for ONE reason code inside window_h (land ledger decision/refuse ⊕
   # train loop-backoff ⊕ non-hold park) whose head's last commit is min_age_days+ old leaves the queue (`train.stale-evict`) → one row in

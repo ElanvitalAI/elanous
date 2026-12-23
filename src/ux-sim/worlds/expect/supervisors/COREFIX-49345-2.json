@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-49345-2": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Duplicate replay remains blocked while separate recapture after mask reinforcement succeeds on the same run."
+    }
+  }
+}

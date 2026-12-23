@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SPOT-GATE-PTY-SPAWN-REQUIRES-DEPS": {
+      "expect": "green",
+      "greenSince": "2026-12-21 SPOT-GATE-PTY-SPAWN-REQUIRES-DEPS",
+      "reason": "A gate spot with no node_modules or no node-pty is not-ready. pty_spawn=ok is ready. Dropping node-pty from native admits the bare host (the mutation)."
+    }
+  }
+}

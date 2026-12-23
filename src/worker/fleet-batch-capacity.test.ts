@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { host, POLICY } from './fixtures/fleet-batch-policy.js';
 import { batchSlots, parseFleetBatchPolicy } from './fleet-batch.js';
+import { probeBatchPolicy } from './fleet-batch-capacity.js';
 
 test('the repo policy file carries the batch block with the measured numbers', () => {
   const { policy, errors } = parseFleetBatchPolicy(readFileSync(join(import.meta.dir, '../../graphs/policies/worker-fleet.yaml'), 'utf8'));
@@ -69,4 +70,12 @@ test('ELAN-LIGHT-BODY-SLOTS: a document Elan on a loaded HQ (load 88 on 18 cores
   expect(batchSlots(hq, POLICY, null, 'document')).toMatchObject({ slots: 0, limitedBy: 'cpu' }); // no light block = every body is a capsule
   expect(parseFleetBatchPolicy(readFileSync(join(import.meta.dir, '../../graphs/policies/worker-fleet.yaml'), 'utf8').replace('light_bodies: { kinds: [document, data, media], capsule_rss_mb: 450 }', 'light_bodies: { kinds: [], capsule_rss_mb: 0 }')).errors)
     .toEqual(['batch.light_bodies.kinds: a non-empty list of deliverable kinds is required', 'batch.light_bodies.capsule_rss_mb: a positive integer is required']);
+});
+
+test('RAIL-CANARY-SHORT: one probe goal is not held by the load, RAM still holds it, and two goals are ordinary work', () => {
+  const busy = host(64, { cpus: 18, load1: 54 }); // 12-23 10:56 minim5, the canary waiting for idle cores
+  expect(batchSlots(busy, probeBatchPolicy(POLICY, [{ probe: true }]))).toMatchObject({ slots: 17, limitedBy: 'ram' });
+  expect(batchSlots({ ...busy, freeRamMb: 900 }, probeBatchPolicy(POLICY, [{ probe: true }]))).toMatchObject({ slots: 0, limitedBy: 'ram' });
+  for (const goals of [[{}], [{ probe: true }, { probe: true }]])
+    expect(batchSlots(busy, probeBatchPolicy(POLICY, goals))).toMatchObject({ slots: 0, limitedBy: 'cpu' });
 });

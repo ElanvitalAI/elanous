@@ -37,6 +37,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
                 if (failed) return;
               }
             },
+            async stop() { return true; },
             async fetch(files: string[]) { for (const file of files) writeFileSync(join(dir, file), frame); },
           };
         },

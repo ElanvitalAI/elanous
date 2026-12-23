@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import type { SimWorldScenarioContext } from '../types.js';
-import { simWorldScenarios } from './goal-review-production-zero-undetected-proof.js';
+import { simWorldScenarios } from './GOAL-REVIEW-PRODUCTION-ZERO-UNDETECTED-PROOF.js';
 
 for (const seed of [1, 2, 3]) test(`GOAL-REVIEW-PRODUCTION-ZERO-UNDETECTED-PROOF seed ${seed}`, async () => {
   const universeRoot = mkdtempSync('/tmp/review-production-');

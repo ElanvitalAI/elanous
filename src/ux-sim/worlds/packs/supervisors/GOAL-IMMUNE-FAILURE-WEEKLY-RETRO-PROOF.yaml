@@ -1,0 +1,9 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-IMMUNE-FAILURE-WEEKLY-RETRO-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-IMMUNE-FAILURE-WEEKLY-RETRO-PROOF.ts
+  - id: GOAL-IMMUNE-FAILURE-WEEKLY-RETRO-PROOF-WINDOW
+    module: src/ux-sim/sim-world/supervisors/GOAL-IMMUNE-FAILURE-WEEKLY-RETRO-PROOF.ts
+  - id: GOAL-IMMUNE-FAILURE-WEEKLY-RETRO-PROOF-DEDUPE
+    module: src/ux-sim/sim-world/supervisors/GOAL-IMMUNE-FAILURE-WEEKLY-RETRO-PROOF.ts

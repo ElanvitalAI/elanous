@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/PLACE-REPAIRS-ASKED-BEFORE": {
+      "expect": "green",
+      "greenSince": "2026-12-23 PLACE-REPAIRS-ASKED-BEFORE",
+      "reason": "The pull request of each repair next in line is read once before the ledger turn; an unread one is named and holds up no other."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-D5B3D605ED928CC64C8B-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "exerciseTabClose verifies intentional live-tab closes stay silent, crashed hand tabs (code 17) report once to RUN-DOCTOR, and pod tab closes stay failed (#52062); and FU-MAIN-D5B3D605ED928CC64C8B re-places after first capsule abort and harvests with PR #52062 open."
+    }
+  }
+}

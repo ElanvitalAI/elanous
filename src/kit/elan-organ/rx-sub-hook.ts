@@ -18,7 +18,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { appendRx, cardRx, closeRx, loadElanLedgerPolicy, rxPath, type ElanLedgerPolicy, type RxRow } from '../elan-ledger/index.js';
 import { owedRx, type OwedRx } from './rx-actor.js';
-import { leverHistory, leverLogPath, leverPullsInHour } from './lever-pulls.js';
+import { leverFailsInRow, leverHistory, leverLogPath, leverPullsInHour } from './lever-pulls.js';
 
 const MIN_MS = 60_000; // not-policy: unit conversion
 const HOUR_MS = 60 * MIN_MS; // not-policy: «per hour» = 60 min
@@ -26,35 +26,45 @@ export const RX_LEVERS_POLICY_PATH = join(import.meta.dir, '../../../graphs/poli
 const AUTHORITY_PATH = join(import.meta.dir, '../../../graphs/policies/coordinator-authority.yaml');
 
 /** A table row: a lever ⊕ its authority · or `none` = no lever by design (carded once with that declared reason · TC-RX-LEVERS). */
-export type LeverRule = { readonly lever: string; readonly authority: string; readonly none?: undefined } | { readonly none: string; readonly lever?: undefined; readonly authority?: undefined };
-export interface RxLeverPolicy { readonly noActDoorTo?: string; readonly organ: string; readonly families: readonly string[]; readonly levers: Readonly<Record<string, Readonly<Record<string, LeverRule>>>> }
+export type LeverStep = { readonly lever: string; readonly authority: string };
+export type LeverRule = LeverStep & { readonly next?: LeverStep; readonly none?: undefined } | { readonly none: string; readonly lever?: undefined; readonly authority?: undefined };
+/** LEVER-STOPS-AFTER-THREE: a lever that failed this many times in a row rests this long · absent = it never rests. A row whose lever failed
+ *  stays its owner's for the next tick, but not when its due is this near: then its repair goal opens now. */
+export interface LeverStop { readonly afterFails: number; readonly restMin: number; readonly beforeDueMin: number }
+export interface RxLeverPolicy { readonly stop?: LeverStop; readonly noActDoorTo?: string; readonly organ: string; readonly families: readonly string[]; readonly levers: Readonly<Record<string, Readonly<Record<string, LeverRule>>>> }
 export interface Authority { readonly guards?: ReturnType<typeof judgeGuards>; readonly owner: string; readonly perHourMax: number | null }
 
 /** Parse the lever table (refused with every reason). */
 export function parseRxLeverPolicy(raw: unknown): { policy: RxLeverPolicy | null; errors: string[] } {
   const errors: string[] = [];
-  const doc = raw as { schema?: unknown; no_act_door_to?: unknown; organ?: unknown; families?: unknown; levers?: unknown } | null;
+  const doc = raw as { schema?: unknown; no_act_door_to?: unknown; stop?: { after_fails?: unknown; rest_min?: unknown; before_due_min?: unknown }; organ?: unknown; families?: unknown; levers?: unknown } | null;
   if (!doc || doc.schema !== 'rx-levers@1') return { policy: null, errors: ['schema must be rx-levers@1'] };
   if (typeof doc.organ !== 'string' || !doc.organ) errors.push('organ required');
   const target = doc.no_act_door_to;
   if (typeof target !== 'string' || !/^[A-Z][A-Z0-9-]*$/u.test(target)) errors.push('no_act_door_to: actor address required');
   const families = Array.isArray(doc.families) ? doc.families.filter((f): f is string => typeof f === 'string' && /^[a-z][a-z0-9-]*$/u.test(f)) : [];
   if (!families.length) errors.push('families: at least one row family');
+  const positive = (v: unknown): v is number => Number.isInteger(v) && (v as number) > 0;
+  const { after_fails: afterFails, rest_min: restMin, before_due_min: beforeDueMin } = doc.stop ?? {};
+  const stop = positive(afterFails) && positive(restMin) && positive(beforeDueMin) ? { afterFails, restMin, beforeDueMin } : undefined;
+  if (doc.stop !== undefined && !stop) errors.push('stop: after_fails, rest_min and before_due_min are positive integers');
   const levers: Record<string, Record<string, LeverRule>> = {};
   if (!doc.levers || typeof doc.levers !== 'object') errors.push('levers required');
   for (const [actor, causes] of Object.entries((doc.levers ?? {}) as Record<string, unknown>)) {
     if (!/^[A-Z][A-Z0-9-]*$/u.test(actor)) { errors.push(`levers.${actor}: an actor address (upper case)`); continue; }
     levers[actor] = {};
-    for (const [cause, r] of Object.entries((causes ?? {}) as Record<string, { lever?: unknown; authority?: unknown; none?: unknown }>)) {
+    for (const [cause, r] of Object.entries((causes ?? {}) as Record<string, { lever?: unknown; authority?: unknown; none?: unknown; next?: { lever?: unknown; authority?: unknown } }>)) {
       if (r && r.none !== undefined) {
         if (typeof r.none !== 'string' || !r.none.trim() || r.lever !== undefined || r.authority !== undefined) { errors.push(`levers.${actor}.${cause}: none = a reason, alone`); continue; }
         levers[actor]![cause] = { none: r.none.trim() }; continue;
       }
       if (typeof r?.lever !== 'string' || !r.lever || typeof r.authority !== 'string' || !r.authority) { errors.push(`levers.${actor}.${cause}: lever ⊕ authority required (or none: <reason>)`); continue; }
-      levers[actor]![cause] = { lever: r.lever, authority: r.authority };
+      const next = r.next;
+      if (next !== undefined && (typeof next?.lever !== 'string' || !next.lever || typeof next.authority !== 'string' || !next.authority || next.lever === r.lever)) { errors.push(`levers.${actor}.${cause}: next = another lever ⊕ its authority`); continue; }
+      levers[actor]![cause] = { lever: r.lever, authority: r.authority, ...(next ? { next: { lever: next.lever as string, authority: next.authority as string } } : {}) };
     }
   }
-  return errors.length ? { policy: null, errors } : { policy: { noActDoorTo: target as string, organ: doc.organ as string, families, levers }, errors };
+  return errors.length ? { policy: null, errors } : { policy: { noActDoorTo: target as string, ...(stop ? { stop } : {}), organ: doc.organ as string, families, levers }, errors };
 }
 export function loadRxLeverPolicy(path = RX_LEVERS_POLICY_PATH): RxLeverPolicy {
   const { parse } = require('yaml') as typeof import('yaml');
@@ -74,7 +84,7 @@ export function loadAuthority(organ: string, id: string, path = AUTHORITY_PATH):
 
 /** The family and cause a TC row id names · null = not a lever-table row. */
 export function rxCauseOf(id: string): { family: string; cause: string } | null {
-  const order = /^tc:conductor:([a-z]+)@/u.exec(id);
+  const order = /^tc:conductor:([a-z]+(?:-[a-z]+)*)@/u.exec(id);
   if (order && order[1] !== 'review') return { family: 'stage-capacity', cause: `stage-${order[1]}` };
   const sj = /^[a-z0-9-]+:stage-jam:[^:@]+:([^:@]+)@/u.exec(id);
   if (sj) return { family: 'stage-jam', cause: sj[1]! };
@@ -116,7 +126,9 @@ function lastLeverResult(path: string, rx: string): string | null {
 
 /** The sub's tick hook. `levers` = the lever ids this body has wired (absent id = handed up with the reason). Never throws for one row. */
 export function subRxTick(o: { stateRoot: string; actor: string; now: Date; levers: Readonly<Record<string, Lever>>;
-  policy?: RxLeverPolicy; authority?: (organ: string, id: string) => Authority | null; organIds?: readonly string[]; ledger?: ElanLedgerPolicy }): SubRxResult {
+  policy?: RxLeverPolicy; authority?: (organ: string, id: string) => Authority | null; organIds?: readonly string[]; ledger?: ElanLedgerPolicy;
+  /** the one open repair goal of a cause whose levers all rest · returns its cell id */
+  repair?: (cause: string, evidence: string, now: Date) => string }): SubRxResult {
   const actor = organId(o.actor);
   const pol = o.policy ?? loadRxLeverPolicy();
   const table = pol.levers[actor];
@@ -137,15 +149,17 @@ export function subRxTick(o: { stateRoot: string; actor: string; now: Date; leve
   const log = leverLogPath(o.stateRoot, actor);
   const pulled: Array<{ rx: string; lever: string; why: string }> = []; const handedUp: Array<{ rx: string; to: string | null; why: string }> = []; const held: Array<{ rx: string; why: string }> = [];
   // TC owns conductor succession. Never replace its terminal verdict with a late owner receipt.
-  const receipt = (r: OwedRx, outcome: 'done' | 'failed', why: string) => {
-    if (!r.id.startsWith('tc:conductor:')) {
+  const receipt = (r: OwedRx, outcome: 'done' | 'failed' | 'carded', why: string, card?: string): boolean => {
+    if (outcome !== 'carded' && !r.id.startsWith('tc:conductor:')) {
       closeRx(o.stateRoot, 'organ', { organ: r.organ }, { rx: r.id, by: actor, outcome: outcome === 'done' ? 'done' : 'no-effect', why }, o.now, ledger);
-      return;
+      return true;
     }
     const file = rxPath(o.stateRoot, 'organ', { organ: r.organ }, ledger);
-    withFileLockSync(`${file}.lock`, () => {
+    return withFileLockSync(`${file}.lock`, () => {
       const current = readRx(file).find(x => x.id === r.id);
-      if (current?.status === 'open' && current.actor === actor) appendReceipt(file, { ...r, at, status: outcome, why });
+      if (current?.status !== 'open' || current.actor !== actor) return false;
+      appendReceipt(file, { ...r, at, status: outcome, why, ...(card ? { card } : {}) });
+      return true;
     }, { breakDeadHolder: true });
   };
   const handUp = (r: OwedRx, why: string): void => {
@@ -188,14 +202,47 @@ export function subRxTick(o: { stateRoot: string; actor: string; now: Date; leve
       incidents.push({ organ: r.organ, why: `${r.id}: structural card failed: ${String(e)}` });
     }
   };
+  const rests = (lever: string, cause: string): boolean => {
+    if (!pol.stop) return false;
+    const { n, lastAt } = leverFailsInRow(o.stateRoot, actor, lever, rx => rxCauseOf(rx)?.cause === cause);
+    return n >= pol.stop.afterFails && o.now.getTime() - Date.parse(lastAt!) < pol.stop.restMin * MIN_MS;
+  };
+  const toRepair = (r: OwedRx, cause: string, why: string): void => {
+    let cell: string;
+    try { cell = o.repair!(`${actor} ${cause}`, `${why} · ${r.symptom}`, o.now); }
+    catch (e) { // no goal, no closing: the row stays this owner's and the next tick asks again
+      const line = `${why}: no repair goal yet (${String(e).slice(0, 160)})`;
+      held.push({ rx: r.id, why: line }); appendLine(log, { at, rx: r.id, result: 'held', why: line }); return;
+    }
+    // A conductor's order closes on the goal too: `carded` ends it there, and the conductor may order again from a new reading.
+    if (r.id.startsWith('tc:conductor:') ? !receipt(r, 'carded', why, cell) : !cardRx(o.stateRoot, 'organ', { organ: r.organ }, { rx: r.id, by: actor, card: cell, to: 'repair goal', why, seen: r }, o.now, ledger)) return;
+    carded.push(r.id);
+    appendLine(log, { at, rx: r.id, result: 'carded', to: 'repair goal', why, card: cell });
+  };
+  const pulledNow = new Set<string>(); // lever ⊕ cause pulled in this tick
+  const nearDue = (r: OwedRx): boolean => !!o.repair && !!pol.stop && Date.parse(r.due) - o.now.getTime() <= pol.stop.beforeDueMin * MIN_MS;
   for (const r of read.rows) {
     if (r.id.startsWith('tc:conductor:') && (r.status === 'escalated' || Date.parse(r.due) <= o.now.getTime())) continue;
     const c = rxCauseOf(r.id);
     if (!c || !pol.families.includes(c.family) || !r.id.startsWith(`${pol.organ}:`)) continue; // not this hook's row
-    const rule = table?.[c.cause];
+    let rule = table?.[c.cause];
     if (r.id.startsWith('tc:conductor:') && rule?.lever !== r.door) { handUp(r, 'ordered door changed'); continue; }
     if (!rule) { noDoor(r, c, `no lever for ${c.cause} in rx-levers.yaml`); continue; }
     if (rule.none !== undefined) { noDoor(r, c, `no lever by design for ${c.cause}: ${rule.none}`); continue; }
+    // What an earlier tick already did comes first: a row cut between its lever and its receipt is closed, never given to another lever.
+    const before = r.status === 'escalated' ? undefined : leverHistory(o.stateRoot, actor, 'rx-levers')
+      .map(path => lastLeverResult(path, r.id)).find(result => result !== null);
+    if (before === 'pulled') { receipt(r, 'done', `${rule.lever}: pulled on an earlier tick (closed now)`); pulled.push({ rx: r.id, lever: rule.lever, why: 'pulled on an earlier tick' }); continue; }
+    if (before === 'intent') { handUp(r, `lever ${rule.lever} began on an earlier tick with no result logged (died mid-pull) — not pulled twice`); continue; }
+    // LEVER-STOPS-AFTER-THREE: the same lever is not pulled a fourth time for the same answer. A conductor's order names its door: no other lever.
+    if (o.repair && r.status !== 'escalated' && rests(rule.lever, c.cause)) {
+      const next = r.id.startsWith('tc:conductor:') ? undefined : rule.next;
+      const owner = next && o.levers[next.lever] && auth(pol.organ, next.authority)?.owner;
+      if (!next || !owner || organId(owner) !== actor || rests(next.lever, c.cause)) {
+        toRepair(r, c.cause, `${rule.lever} failed ${pol.stop!.afterFails} times in a row${next ? ` and ${next.lever} cannot take over` : ' and no other lever is named'}`); continue;
+      }
+      rule = next;
+    }
     const a = auth(pol.organ, rule.authority);
     if (!a?.owner.trim()) { noDoor(r, c, `no authority owner for ${pol.organ}.${rule.authority}`); continue; }
     // A spent chain is eligible only for the structural card above. Never retry a pull or handoff.
@@ -203,15 +250,14 @@ export function subRxTick(o: { stateRoot: string; actor: string; now: Date; leve
     if (organId(a.owner) !== actor) { handUp(r, `no authority for ${rule.lever} (coordinator-authority ${pol.organ}.${rule.authority} owner ${a?.owner ?? 'undeclared'})`); continue; }
     const fn = o.levers[rule.lever];
     if (!fn) { handUp(r, `lever ${rule.lever} not wired in ${actor}'s body`); continue; }
-    const before = leverHistory(o.stateRoot, actor, 'rx-levers')
-      .map(path => lastLeverResult(path, r.id)).find(result => result !== null);
-    if (before === 'pulled') { receipt(r, 'done', `${rule.lever}: pulled on an earlier tick (closed now)`); pulled.push({ rx: r.id, lever: rule.lever, why: 'pulled on an earlier tick' }); continue; }
-    if (before === 'intent') { handUp(r, `lever ${rule.lever} began on an earlier tick with no result logged (died mid-pull) — not pulled twice`); continue; }
     // #47378 r1 m1: one count over both doors (this hook ⊕ the own-breach door) — the authority's per_hour_max is the lever's, not the door's
     const used = leverPullsInHour(o.stateRoot, actor, rule.lever, o.now.getTime());
     const budget = a.guards && (demand ??= judgeDemand(o.stateRoot))(rule.authority, a.guards, used.rx + used.self);
     const cap = budget?.cap ?? a.perHourMax;
     if (cap !== null && used.rx + used.self >= cap) {
+      // Only for a lever that took over: it asks for a whole pass, so one answers every row. An order's own lever works row by row.
+      if (rule !== table?.[c.cause] && pulledNow.has(`${rule.lever} ${c.cause}`)) { receipt(r, 'done', `${rule.lever}: pulled for the same cause in this tick`); pulled.push({ rx: r.id, lever: rule.lever, why: 'the same pull' }); continue; }
+      if (nearDue(r)) { toRepair(r, c.cause, `${rule.lever} ${cap}/h reached and its due is near`); continue; }
       held.push({ rx: r.id, why: `${rule.lever} ${cap}/h reached — next tick` });
       appendLine(log, { at, rx: r.id, lever: rule.lever, budget, result: 'held', why: 'per_hour_max reached' });
       continue;
@@ -219,8 +265,16 @@ export function subRxTick(o: { stateRoot: string; actor: string; now: Date; leve
     appendLine(log, { at, rx: r.id, lever: rule.lever, budget, result: 'intent' });
     let res: { ok: boolean; why: string };
     try { res = fn(r, o.now); } catch (e) { res = { ok: false, why: `lever threw: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}` }; }
-    if (!res.ok) { appendLine(log, { at, rx: r.id, lever: rule.lever, budget, result: 'failed', why: res.why }); handUp(r, `lever ${rule.lever} failed: ${res.why}`); continue; }
+    if (!res.ok) {
+      appendLine(log, { at, rx: r.id, lever: rule.lever, budget, result: 'failed', why: res.why });
+      const why = `lever ${rule.lever} failed: ${res.why}`;
+      if (!o.repair || !pol.stop) handUp(r, why);
+      else if (nearDue(r)) toRepair(r, c.cause, `${why} · its due is near`);
+      else held.push({ rx: r.id, why: `${why} — next tick` });
+      continue;
+    }
     appendLine(log, { at, rx: r.id, lever: rule.lever, budget, result: 'pulled', why: res.why });
+    pulledNow.add(`${rule.lever} ${c.cause}`);
     receipt(r, 'done', `${rule.lever}: ${res.why}`);
     pulled.push({ rx: r.id, lever: rule.lever, why: res.why });
   }

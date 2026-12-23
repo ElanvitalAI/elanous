@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/LINE-STOP-IS-ENVIRONMENT": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "A body that left its account at the line, or could not learn its use, costs the goal no attempt, waits to be placed again, and closes no other body of its kind."
+    }
+  }
+}

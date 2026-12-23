@@ -6,6 +6,7 @@ interface Policy { schema: number; arms: string[]; timeoutMs: number; tasks: { i
 export interface Receipt {
   arm: string; task: string; completed: boolean; elapsedMs: number;
   tokens: number | null; evidence: string;
+  unmeasuredReason?: string; model?: string; fallbackFrom?: string;
 }
 export interface BenchmarkInput {
   source: 'live' | 'synthetic';
@@ -36,12 +37,25 @@ export function browserParityReport(input: BenchmarkInput): string {
   for (const r of input.receipts) {
     if (!r || !p.arms.includes(r.arm) || !p.tasks.some(t => t.id === r.task)
       || typeof r.completed !== 'boolean' || !measured(r.elapsedMs)
-      || (r.tokens !== null && !measured(r.tokens)) || !text(r.evidence)) throw new Error('Invalid benchmark receipt');
+      || (r.tokens !== null && !measured(r.tokens)) || !text(r.evidence)
+      || (r.unmeasuredReason !== undefined && !text(r.unmeasuredReason))
+      || (r.model !== undefined && !text(r.model))
+      || (r.fallbackFrom !== undefined && (!text(r.fallbackFrom) || !text(r.model) || r.fallbackFrom === r.model))) {
+      throw new Error('Invalid benchmark receipt');
+    }
     const key = JSON.stringify([r.arm, r.task]);
     if (receipts.has(key)) throw new Error(`Duplicate receipt: ${key}`);
     receipts.set(key, r);
   }
-  const passed = (r: Receipt) => r.completed && r.elapsedMs <= p.timeoutMs;
+  const passed = (r: Receipt) => r.unmeasuredReason === undefined && r.completed && r.elapsedMs <= p.timeoutMs;
+  const formatCell = (r: Receipt | undefined) => {
+    if (!r) return 'unmeasured';
+    if (r.unmeasuredReason !== undefined) return `unmeasured (${cell(r.unmeasuredReason)})`;
+    const modelNote = r.model
+      ? `; model ${cell(r.model)}${r.fallbackFrom ? ` (fallback from ${cell(r.fallbackFrom)})` : ''}`
+      : '';
+    return `${passed(r) ? '100%' : '0%'}; ${r.elapsedMs}; ${r.tokens ?? 'unknown'}${modelNote}`;
+  };
   const lines = [
     '# Browser parity benchmark', '',
     `Source: ${input.source}. Context: ${cell(input.context)}.`,
@@ -51,20 +65,26 @@ export function browserParityReport(input: BenchmarkInput): string {
     `| --- | --- | ${p.arms.map(() => '---').join(' | ')} |`,
   ];
   for (const t of p.tasks) {
-    const values = p.arms.map(arm => {
-      const r = receipts.get(JSON.stringify([arm, t.id]));
-      return r ? `${passed(r) ? '100%' : '0%'}; ${r.elapsedMs}; ${r.tokens ?? 'unknown'}` : 'unmeasured';
-    });
+    const values = p.arms.map(arm => formatCell(receipts.get(JSON.stringify([arm, t.id]))));
     lines.push(`| ${cell(t.id)} | ${cell(t.goal)} / ${cell(t.check)} | ${values.join(' | ')} |`);
   }
   lines.push('');
   for (const arm of p.arms) {
     const rows = input.receipts.filter(r => r.arm === arm);
-    const rate = rows.length === p.tasks.length ? `${100 * rows.filter(passed).length / p.tasks.length}%` : 'unmeasured (incomplete cohort)';
-    lines.push(`${cell(arm)}: completion ${rate}; coverage ${rows.length}/${p.tasks.length}.`);
+    const measuredRows = rows.filter(r => r.unmeasuredReason === undefined);
+    const rate = measuredRows.length === p.tasks.length
+      ? `${100 * measuredRows.filter(passed).length / p.tasks.length}%`
+      : 'unmeasured (incomplete cohort)';
+    lines.push(`${cell(arm)}: completion ${rate}; coverage ${measuredRows.length}/${p.tasks.length}.`);
   }
   lines.push('', 'Evidence (one receipt per arm/task):');
-  for (const r of input.receipts) lines.push(`- ${cell(r.arm)}/${cell(r.task)}: ${cell(r.evidence)}`);
+  for (const r of input.receipts) {
+    const tags = [
+      ...(r.unmeasuredReason !== undefined ? [`unmeasured: ${cell(r.unmeasuredReason)}`] : []),
+      ...(r.model ? [`model: ${cell(r.model)}${r.fallbackFrom ? ` (fallback from ${cell(r.fallbackFrom)})` : ''}`] : []),
+    ];
+    lines.push(`- ${cell(r.arm)}/${cell(r.task)}: ${cell(r.evidence)}${tags.length ? ` [${tags.join('; ')}]` : ''}`);
+  }
   return lines.join('\n') + '\n';
 }
 

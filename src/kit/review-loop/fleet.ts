@@ -42,16 +42,36 @@ export function fleetRoom(now: number, hosts: readonly RoomHost[]) {
 export function liveFleetRoom(root: string, now: number) {
   const snap = read(stageSlotsSnapshotPath(root));
   const age = now - Date.parse(snap?.at);
-  const stages = age >= 0 && age <= liveStageSlotsPolicy().snapshotMaxAgeMin * minute ? snap.stages : {};
-  const slots = (stage: string) => Number.isSafeInteger(stages[stage]?.cap) ? Math.max(0, stages[stage].cap) : 0;
-  const review = slots('review') ? fleetRoom(now, liveRoom('review', now, root)).slice(0, slots('review')) : [];
-  const judge = slots('judge') ? fleetRoom(now, liveJudgeFleet(root, now).bodies).slice(0, slots('judge')) : [];
+  const fresh = age >= 0 && age <= liveStageSlotsPolicy().snapshotMaxAgeMin * minute;
+  // FAIL-STRUCT-F4B00A0F49D045828A12-1904: a missing/expired snapshot is unreadable, not capacity zero —
+  // clipping to 0 collapsed healthy live fleets into "no hosts" and escalated into structural cells.
+  // Fresh snapshots keep the exact prior semantics: cap value, absent stage entry = 0.
+  const cap = (stage: string) => {
+    if (!fresh) return null;
+    const stages = snap.stages ?? {};
+    return Number.isSafeInteger(stages[stage]?.cap) ? Math.max(0, stages[stage].cap) : 0;
+  };
+  const stage = (name: string, bodies: readonly RoomHost[]) => {
+    const c = cap(name);
+    const room = fleetRoom(now, bodies);
+    return c === null ? room : room.slice(0, c);
+  };
+  const review = stage('review', liveRoom('review', now, root));
+  const judge = stage('judge', liveJudgeFleet(root, now).bodies);
   return { review, judge };
 }
 
 export async function recoverFleet(root: string, now: number, stage: string, evidence: string) {
-  const { submitFailure } = await import('../failure-inbox/index.js');
-  await submitFailure('REVIEW fleet unavailable for ' + stage, { by: 'REVIEW-LOOP', kind: 'loop', ref: stage, evidence }, root, now);
+  const { recordFailure, submitFailure } = await import('../failure-inbox/index.js');
+  const line = 'REVIEW fleet unavailable for ' + stage;
+  const report = { by: 'REVIEW-LOOP', kind: 'loop' as const, ref: stage, evidence };
+  // A placement refusal is one occurrence. The review-room check runs every hot tick, so a
+  // still-open shortage is the same incident observed again — counting it minted FAIL-STRUCT-98F7731B2FC7D707F353.
+  if (stage === 'review' && !evidence.startsWith('PR ')) {
+    recordFailure(line, report, root, now, 'observe');
+    return;
+  }
+  await submitFailure(line, report, root, now);
 }
 
 export function reviewFleet(root: string, now: number, waits: readonly {since:string}[] | null, blocked: number,
@@ -73,7 +93,6 @@ export function reviewFleet(root: string, now: number, waits: readonly {since:st
   for (const h of reviewHosts) if (available.includes(h)) available.splice(available.indexOf(h), 1);
 
   const jobs: Goal[] = sign && Array.isArray(tick.fleetGoals) ? tick.fleetGoals : [];
-  const topics: string[] = sign && Array.isArray(tick.deviceTopics) ? tick.deviceTopics : [];
   const family = (cell: string) => cell.split('-')[0]!;
   const why = 'Review ' + (waits?.length ?? 'unknown') + ' p50 ' + review + 'm, judge ' + pending.length + ' p50 ' + judge + 'm ' + unavailable;
   return { why, reviewHosts, r1, overdue, needsAct: sign || blocked > 0 || !hosts.review.length, async act() {
@@ -81,8 +100,8 @@ export function reviewFleet(root: string, now: number, waits: readonly {since:st
     if (sign) appendFileSync(join(home(root), 'fleet-results.jsonl'), JSON.stringify({ now, pending: pending.length }) + '\n');
     if (r1 && (!hosts.review.length || blocked)) await recoverFleet(root, now, 'review',
       why + ', checked stage slots, remote room after gate reserve and independent mix candidates. Blocked picks ' + blocked);
-    for (const group of new Set(topics.map(family))) await recoverFleet(root, now, 'device-' + group,
-      'Real device required. Prepare one topic PR for ' + topics.filter(c => family(c) === group).join(', '));
+    // Device evidence remains in the judge tick for human follow-up; it is not
+    // a fleet capacity failure and must not enter the automatic repair inbox.
     if (!jobs.length) return 0;
     const store = liveDeskStore(root), kinds = loadJobKinds();
     const ledger = store.list();

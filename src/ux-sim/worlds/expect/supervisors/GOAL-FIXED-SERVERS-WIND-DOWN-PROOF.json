@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FIXED-SERVERS-WIND-DOWN-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23 FIXED-SERVERS-WIND-DOWN",
+      "reason": "Fixed servers go from nine to five one at a time, each after its work is done and its files are checked. A server goes back to work when checks wait again. Nothing is deleted and it is off by default."
+    }
+  }
+}

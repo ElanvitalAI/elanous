@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/COREFIX-49386-1":{"expect":"green","greenSince":"COREFIX-49386","reason":"Exercise real release tick with synthetic child receipts."}}}

@@ -10,6 +10,7 @@ import { lookup } from 'node:dns/promises';
 import { homedir, hostname, networkInterfaces } from 'node:os';
 import { join } from 'node:path';
 import type { Command } from 'commander';
+import { debug } from '../debug/log.js';
 import { collectUnifiedUsage, formatUnifiedUsage } from '../budget/unified-usage.js';
 import { consumeCodexResetCredits, listCodexResetCredits } from '../budget/codex-reset-credits.js';
 import { excludeCoveredPodRawRows, rollupRunUsage, type RunUsageInput } from '../budget/run-usage-rollup.js';
@@ -526,6 +527,14 @@ export function registerUsageCommand(program: Command, deps: UsageCliDeps = {}):
           : await Promise.race([measureClaudeLogins(prior?.logins ?? [], every, Date.now()), timeout]).catch(() => prior?.logins);
         cache.writeLlmUsageSnapshot(path, { ...cache.llmUsageSnapshotFromReport(report, Date.now(), prior), ...(logins ? { logins } : {}) });
         out.log(`llm-usage → ${path}`);
+        if (process.env.NODE_ENV !== 'test') {
+          const { checkCodexResetTickets } = await import('../oauth/codex-account-store.js');
+          const looked = await Promise.race([checkCodexResetTickets(), timeout]).catch((error: unknown) => {
+            debug.log('codex.rotation', 'reset-ticket-check-failed', { error: error instanceof Error ? error.message.slice(0, 200) : String(error).slice(0, 200) }, { level: 'warn' });
+            return null;
+          });
+          for (const r of looked ?? []) if (r.consumed) out.log(`codex 리셋권 사용 — ${r.account} (${r.why}) · 남은 ${r.ticketsLeft ?? '?'}장`);
+        }
       } catch (error) {
         const why = error instanceof Error ? error.message : String(error);
         cache.markLlmUsageRefreshFailed(path, why, Date.now());
@@ -826,8 +835,11 @@ export function registerUsageCommand(program: Command, deps: UsageCliDeps = {}):
         exit(2);
         return;
       }
+      const { codexAccountLoginFile } = await import('../oauth/codex-account-store.js');
+      const authFilePath = codexAccountLoginFile(opts.account, home);
+      if (!authFilePath) { out.log(`⛔ ${opts.account} 의 홈에 다른 계정의 로그인이 있다 — 아무것도 안 했다.`); exit(1); return; }
       const env = { ...process.env, CODEX_HOME: home };
-      const before = await list({ env });
+      const before = await list({ env, authFilePath });
       if (!before.ok) {
         out.log(`⛔ 리셋권을 «못 읽었다» (${before.kind}) — ${before.message}`);
         exit(1);
@@ -844,14 +856,14 @@ export function registerUsageCommand(program: Command, deps: UsageCliDeps = {}):
         out.log('   ⛔ 소비는 되돌릴 수 없고, 그 계정의 «남은 잔량»은 새 창 시작과 함께 버려진다.');
         return;
       }
-      const result = await consume({ env });
+      const result = await consume({ env, authFilePath });
       if (!result.ok) {
         out.log(`⛔ 소비 «실패» (${result.kind}) — ${result.message} · redeemRequestId=${result.redeemRequestId ?? '없음'}`);
         exit(1);
         return;
       }
       out.log(`✅ ${opts.account} 리셋권 «하나»를 썼다 — code=${result.value.code} · redeemRequestId=${result.redeemRequestId}`);
-      const after = await list({ env });
+      const after = await list({ env, authFilePath });
       if (after.ok) out.log(`📊 남은 리셋권 ${after.value.availableCount}개 (쓰기 전 ${before.value.availableCount}개)`);
       else out.log(`⚠️ 쓴 «뒤» 조회에 실패했다(${after.kind}) — 소비 자체는 위 줄이 증거다.`);
     });

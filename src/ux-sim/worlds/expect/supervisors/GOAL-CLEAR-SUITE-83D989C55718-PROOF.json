@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CLEAR-SUITE-83D989C55718-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21 CLEAR-SUITE-83D989C55718",
+      "reason": "The registry bindings suite, including channelDescription, passes in the test universe."
+    }
+  }
+}

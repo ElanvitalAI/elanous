@@ -42,6 +42,8 @@ export interface InterRoundPolicy {
   /** REVIEW-DELTA-FROM-R2: a saved review of an older head makes every later model round a delta verdict (`delta_from_r2` ·
    *  absent/false = the old full-review doors · the revert switch). */
   readonly headRetryMs: number;
+  /** REVIEW-PR-FACTS-ONCE: how old the PR facts sent along with a review may be (absent = 0: the review asks by itself). */
+  readonly handedViewMaxAgeMs: number;
   readonly deltaFromR2: boolean;
   /** REVIEW-MUSTFIX-INFLATION: the prior-must list of a delta round (`delta_prior` · absent = undefined = the old behaviour). */
   readonly deltaPrior?: DeltaPriorPolicy;
@@ -105,6 +107,7 @@ export function parseInterRoundPolicy(text: string): InterRoundPolicy {
     splitNewRounds: num(v.split_new_rounds, 'verdict.split_new_rounds'),
     prescriptions,
     headRetryMs: Math.min(5000, Math.max(0, Number(doc.head_retry_ms) || 0)),
+    handedViewMaxAgeMs: Math.min(60, Math.max(0, Number(doc.handed_view_max_age_min) || 0)) * 60_000,
     deltaFromR2: doc.delta_from_r2 === true,
     ...(doc.delta_prior ? { deltaPrior: {
       maxFindings: (() => { const n = num(doc.delta_prior.max_findings, 'delta_prior.max_findings');
@@ -218,10 +221,10 @@ export interface RoundTriage {
 /** Triage the LAST round of `i.rounds` against the previous one. Null before `from_round`. */
 export function triageRound(i: InterRoundInput, p: InterRoundPolicy, now: Date): RoundTriage | null {
   const n = i.rounds.length;
-  if (n < p.fromRound) return null;
+  if (!n || n < p.fromRound) return null;
   const cur = i.rounds[n - 1]!;
-  const prev = i.rounds[n - 2]!;
-  const delta = roundDelta(cur.mustFix, prev.mustFix, p);
+  const prev = i.rounds[n - 2];
+  const delta = roundDelta(cur.mustFix, prev?.mustFix ?? [], p);
   const contradictions: string[] = [];
   const action = (text: string): 'retain' | 'remove' | 'above' | 'below' | null => {
     const claim = findingClaim(text);
@@ -260,11 +263,11 @@ export function triageRound(i: InterRoundInput, p: InterRoundPolicy, now: Date):
     return { ...classified, repeated: delta.repeated.includes(t) };
   });
   const classes = Object.fromEntries(FINDING_CLASSES.map(k => [k, findings.filter(f => f.class === k).length])) as Record<FindingClass, number>;
-  const growth = cur.diffChars && prev.diffChars ? cur.diffChars / prev.diffChars : null;
+  const growth = cur.diffChars && prev?.diffChars ? cur.diffChars / prev.diffChars : null;
   const facts: RoundFacts = {
     round: n, findings: findings.length, new: delta.new, resolved: delta.resolved, repeated: delta.repeated.length,
     diffGrowth: growth, diffGrown: growth !== null && growth >= p.diffGrowthRatio,
-    reviewerDrift: cur.reviewer !== prev.reviewer,
+    reviewerDrift: prev !== undefined && cur.reviewer !== prev.reviewer,
     mainTouchPerFile: i.prFiles && i.mainTouches !== undefined ? i.mainTouches / i.prFiles : null,
     classes,
   };

@@ -64,7 +64,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         base: pr === 12 ? 'fleet/p11' : 'main', title: 'Change ' + pr, draft: false, held: pr === 14,
         labels: pr === 13 || (hours && pr === 19) ? ['elanous:keep'] : [],
         files: [pr === 2 || pr === 3 ? 'c' : 'file' + pr], green: null, olderReceipt: false, redSteps: [], landRefusals: [],
-        headAt: { at: now - 90 * 3600000, source: 'commit' }, cell: pr === 3 || pr === 4 ? { id: 'DEC-09', status: 'working' } : null,
+        headAt: { at: now - 90 * 3600000, source: 'commit' }, cell: pr === 3 || pr === 4 ? { id: 'DEC-09', status: 'working' } : pr === 2 || pr === 17 ? { id: 'DEC-10', status: 'green' } : null, // a duplicate closes only when its cell is green (#51745)
       }));
       const prs = inputs.map(({ createdAt: _ms, ...p }) => ({ ...p, number: p.pr, state: 'OPEN' as const, files: [...p.files!], labels: [...p.labels], author: 'OP', authorLogin: p.pr === 16 ? 'human' : 'joosung80' }));
       await triageFleetStep({ stateRoot: root }, prs, inputs, policy, new Date(now + hours * 3600000),

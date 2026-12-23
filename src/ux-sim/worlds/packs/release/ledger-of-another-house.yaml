@@ -1,0 +1,5 @@
+schema: 1
+world: release
+scenarios:
+  - id: LEDGER-OF-ANOTHER-HOUSE
+    module: src/ux-sim/sim-world/release/ledger-of-another-house.ts

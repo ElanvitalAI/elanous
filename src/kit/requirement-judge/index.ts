@@ -239,4 +239,7 @@ export function createRequirementJudgeHandler(deps: RequirementJudgeDeps = {}): 
   };
 }
 
-export { assessCriterionForSign, loadJudgingSignPolicy, citedMustGap, DEFAULT_SIGN_POLICY, type SignDecision, type JudgingSignPolicy, type SignNote } from './sign-decision.js';
+export {
+  assessCriterionForSign, checkGoalFloorAgainstDiff, citedMustGap, DEFAULT_SIGN_POLICY, formatGoalFloor, hasGoalFloor, loadJudgingSignPolicy,
+  type GoalFloor, type JudgingSignPolicy, type PrDiffFloorInput, type SignDecision, type SignNote,
+} from './sign-decision.js';

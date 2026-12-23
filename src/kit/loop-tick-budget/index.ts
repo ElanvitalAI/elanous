@@ -72,6 +72,14 @@ export function loadTickBudgetPolicy(agent?: string, path = process.env.ELANOUS_
   return parseTickBudgetPolicy(path === LOOP_TICK_BUDGET_POLICY_FILE ? withOpsValuesText('loop-tick-budget.yaml', text) : text, agent);
 }
 
+/** The part of a tick that belongs to acting, and how old a last answer may be when a question is late. */
+export function loadObserveShare(path = LOOP_TICK_BUDGET_POLICY_FILE): { readonly actShare: number; readonly lastAnswerMaxMs: number } {
+  const d = (parse(withOpsValuesText('loop-tick-budget.yaml', readFileSync(path, 'utf8'))) as { defaults: Record<string, unknown> }).defaults;
+  const share = Number(d.act_share);
+  if (!(share > 0 && share < 1)) throw new Error('loop tick budget policy: act_share must be between 0 and 1');
+  return { actShare: share, lastAnswerMaxMs: posInt(d.last_answer_max_min, 'last_answer_max_min') * 60_000 };
+}
+
 /** One item of a tick: `fingerprint` = the cheap facts that, when changed, make the item worth walking again. */
 export interface TickItem {
   readonly key: string;

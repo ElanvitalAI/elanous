@@ -1,0 +1,6 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: SC-048-SCENES
+    module: src/ux-sim/sim-world/desktop/SC-048-SCENES.ts
+    packages: [apps/pwa]

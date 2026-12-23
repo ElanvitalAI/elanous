@@ -2,15 +2,16 @@ import assert from 'node:assert/strict';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { SimWorldScenario } from '../types.js';
-import { runArgSupervisorTick, type ArgMutationState } from '../../../graph-runner/arg-supervisor.js';
+import { runArgSupervisorTick, type ArgMutationState, type ArgEffect } from '../../../graph-runner/arg-supervisor.js';
 import type { ArgNodeAdjustment } from '../../../graph-runner/arg-node-adjustment.js';
 import { runArgVariantAb, type ArgVariantAbReceipt } from '../../../graph-runner/arg-variant-ab.js';
 import { runGraph } from '../../../graph-runner/runner.js';
+import { parseGraphTemplateYaml } from '../../../self-implement/graph-yaml.js';
 
 // Process lifecycle edges (setsid, double-fork, sync-busy, reaper, windows, inherited-fd): n/a;
 // all scenes execute in-process graph handlers inside ctx.universeRoot with synthetic events.
 type TrialFactory = NonNullable<Parameters<typeof runArgSupervisorTick>[0]['variantAb']>['createTrialHandlers'];
-function setupWorld(root: string, seed: number) {
+function setupWorld(root: string, seed: number, mode?: 'conditional' | 'adaptive') {
   const loop = join(root, 'loop'), release = resolve(import.meta.dir, '../../../../graphs/release');
   mkdirSync(loop, { recursive: true });
   for (const name of ['supervisor.yaml', 'recipes.yaml']) copyFileSync(join(release, 'rla', name), join(loop, name));
@@ -20,13 +21,13 @@ function setupWorld(root: string, seed: number) {
   writeFileSync(loopPath, [
     "apiVersion: elanous.dev/loop/v1", "id: 'loop:work-watch@1'",
     "card: { title: Work supervisor, supervises: [work], role: primary, extensions: [elanous.dev/arg] }",
-    "authority: [reroute, add-node, repair, hitl]", "policy: { scope: run, approval: { resultType: input_required } }",
+    "authority: [reroute, add-node, repair, hitl, skip-node]", "policy: { scope: run, approval: { resultType: input_required } }",
     "knowledgePacks: [../release-edge-vocabulary.yaml, ../macrophage-subscriber.yaml]",
     "templateMemory: { graph: ../work.yaml }", "graph: ./supervisor.yaml",
   ].join('\n'));
   writeFileSync(target, [
     "graph_id: work", "version: 1", "entry_node: dispatch", "terminal_nodes: [done]",
-    "supervisors: [{ ref: 'loop:work-watch@1', role: primary, scope: run, authority: [reroute, add-node, repair, hitl], requires: [elanous.dev/arg] }]",
+    "supervisors: [{ ref: 'loop:work-watch@1', role: primary, scope: run, authority: [reroute, add-node, repair, hitl, skip-node], requires: [elanous.dev/arg] }]",
     "nodes:",
     "  - { node_id: dispatch, kind: gate, recipe: 'handler:dispatch', max_visits: 1 }",
     "  - { node_id: slow, kind: gate, recipe: 'handler:slow', max_visits: 1 }",
@@ -39,6 +40,20 @@ function setupWorld(root: string, seed: number) {
     "  - { from: batch, on: outcome, map: { ok: done } }",
     "  - { from: cycle, on: outcome, map: { ok: dispatch } }",
   ].join('\n'));
+  if (mode) {
+    let yaml = readFileSync(target, 'utf8');
+    if (mode === 'conditional') {
+      yaml = yaml.replace('nodes:\n', "nodes:\n  - { node_id: check, kind: gate, recipe: 'handler:check', max_visits: 1 }\n")
+        .replaceAll('map: { ok: done }', 'map: { ok: check }');
+      // The current parser/router treat on+to as a success continuation, irrespective of on.
+      yaml += '\n  - { from: check, on: fail, to: done }\n';
+    } else {
+      yaml = yaml.replace('entry_node: dispatch', 'entry_node: obsolete')
+        .replace('nodes:\n', "nodes:\n  - { node_id: obsolete, kind: gate, recipe: 'handler:dispatch', max_visits: 1 }\n  - { node_id: preflight, kind: gate, recipe: 'handler:preflight', max_visits: 1 }\n  - { node_id: detour, kind: gate, recipe: 'handler:preflight', max_visits: 1 }\n");
+      yaml += '\n  - { from: obsolete, on: outcome, map: { ok: preflight } }\n  - { from: preflight, on: outcome, map: { ok: detour } }\n  - { from: detour, on: outcome, map: { ok: dispatch } }\n';
+    }
+    writeFileSync(target, yaml);
+  }
   const effect: ArgNodeAdjustment = { kind: 'clone-node', nodeId: `extra-worker-${seed}`, sourceNodeId: 'batch',
     from: 'dispatch', on: 'ok', previousTo: 'slow', rationale: 'Compare cloned batch route against baseline slow route' };
   const readLedger = () => readFileSync(join(root, 'graph-supervisors/actions.jsonl'), 'utf8')
@@ -46,21 +61,39 @@ function setupWorld(root: string, seed: number) {
   return { target, loopPath, effect, readLedger };
 }
 
-async function runSupervisedAb(root: string, seed: number, event: string, createTrialHandlers: TrialFactory, policyPath?: string) {
-  const { target, loopPath, effect, readLedger } = setupWorld(root, seed);
+async function runSupervisedAb(root: string, seed: number, event: string, createTrialHandlers: TrialFactory, policyPath?: string, mode?: 'conditional' | 'adaptive') {
+  const { target, loopPath, effect, readLedger } = setupWorld(root, seed, mode);
   const okStep = () => ({ ok: true, outcome: 'ok' });
-  const paused = await runGraph(target, { deps: { root, inProcessHandlers: { dispatch: () => ({ ok: false, outcome: 'fail' }), slow: okStep, batch: okStep } }, quiet: true });
+  const paused = await runGraph(target, { deps: { root, inProcessHandlers: { dispatch: () => ({ ok: false, outcome: 'fail' }), slow: okStep, batch: okStep, check: okStep, preflight: okStep } }, quiet: true });
   assert.equal(paused.status, 'failed');
   const mutableState: ArgMutationState = { graphRevision: 1, effectiveCap: 2 };
   const ok = (evidence: string) => () => ({ outcome: 'ok' as const, evidence });
+  const persist = () => { const saved = JSON.parse(readFileSync(paused.statePath, 'utf8')); writeFileSync(paused.statePath, JSON.stringify({ ...saved, ...mutableState })); };
+  if (mode === 'adaptive') {
+    const beforeGraph = parseGraphTemplateYaml(readFileSync(target, 'utf8'), target).template!;
+    const priorEffects: Extract<ArgEffect, { kind: 'skip-node' | 'rewire-edge' }>[] = [
+      { kind: 'skip-node', nodeId: beforeGraph.entryNode, bypassTo: 'preflight', rationale: 'Already replaced entry', impactScope: ['work'] },
+      { kind: 'rewire-edge', from: 'preflight', on: 'ok', previousTo: 'detour', to: 'dispatch', rationale: 'Existing direct route' },
+    ];
+    for (const prior of priorEffects) {
+      const installed = await runArgSupervisorTick({ root, loopPath, targetGraphId: 'work', targetRunId: paused.runId,
+        gateEventId: `prior-${prior.kind}`, graphRevision: mutableState.graphRevision!,
+        operation: prior.kind === 'rewire-edge' ? 'reroute' : 'skip-node', mutableState, eventTriggerRoot: root,
+        ports: { observe: ok('Existing run adaptation'), propose: () => ({ outcome: 'ok', evidence: prior.rationale, effect: prior }),
+          validate: ok('Prior effect authorized'), verify: ok('Prior route verified'), persist },
+      });
+      assert.equal(installed.graphRun.path.at(-1), 'done');
+    }
+    assert.equal(mutableState.graphRevision, 3);
+  }
   const tick = await runArgSupervisorTick({
     root, loopPath, targetGraphId: 'work', targetRunId: paused.runId, gateEventId: event,
-    graphRevision: 1, operation: 'add-node', mutableState, eventTriggerRoot: root,
+    graphRevision: mutableState.graphRevision!, operation: 'add-node', mutableState, eventTriggerRoot: root,
     variantAb: { trials: [seed, seed + 1], ...(policyPath ? { policyPath } : {}), createTrialHandlers },
     ports: {
       observe: ok('Synthetic queue bottleneck'), propose: () => ({ outcome: 'ok', evidence: 'Propose batch clone variant', effect }),
       validate: ok('Variant authorized'), verify: ok('unused when variantAb is active'),
-      persist: () => { const saved = JSON.parse(readFileSync(paused.statePath, 'utf8')); writeFileSync(paused.statePath, JSON.stringify({ ...saved, ...mutableState })); },
+      persist,
     },
   });
   const abRow = readLedger().find(row => row.gateEventId === event && row.verb === 'ab-compare')!;
@@ -71,6 +104,7 @@ async function runSupervisedAb(root: string, seed: number, event: string, create
 const okHandlers = (slowFactor: number, batchFactor: number): TrialFactory => ({ seed }) => {
   let count = 0;
   return { handlers: { dispatch: () => ({ ok: true, outcome: 'ok' }),
+    check: () => ({ ok: true, outcome: 'ok' }), preflight: () => ({ ok: true, outcome: 'ok' }),
     slow: () => { count += seed * slowFactor; return { ok: true, outcome: 'ok' }; },
     batch: () => { count += seed * batchFactor; return { ok: true, outcome: 'ok' }; } }, readThroughput: () => count };
 };
@@ -89,6 +123,36 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const tie = await runSupervisedAb(join(ctx.universeRoot, 'tie'), seed, 'ab-tie', okHandlers(1, 1));
       assert.deepEqual([tie.receipt.verdict, tie.receipt.promote, tie.mutableState.graphRevision, tie.mutableState.adaptiveNodeAdjustments], ['tie', false, 1, []]);
       assert.ok(tie.tick.graphRun.path.includes('rollback'));
+      const edgeRoot = join(ctx.universeRoot, 'conditional');
+      const edgeWorld = setupWorld(edgeRoot, seed, 'conditional');
+      const conditional = await runArgVariantAb({ root: edgeRoot, targetGraphPath: edgeWorld.target,
+        edits: [edgeWorld.effect], trials: [seed, seed + 1], createTrialHandlers: ctx => {
+          const trial = okHandlers(1, 2)(ctx);
+          return { ...trial, handlers: { ...trial.handlers,
+            check: () => ({ ok: ctx.seed === seed, outcome: ctx.seed === seed ? 'ok' : 'fail' }) } };
+        } });
+      for (const [trials, worker] of [[conditional.receipt.baseline, 'slow'], [conditional.receipt.candidate, edgeWorld.effect.nodeId]] as const) {
+        for (const trial of trials) {
+          assert.equal(trial.ok, trial.seed === seed);
+          assert.equal(trial.status, trial.seed === seed ? 'done' : 'failed');
+          assert.deepEqual(trial.path, ['dispatch', worker, 'check', ...(trial.seed === seed ? ['done'] : [])],
+            'Original A and materialized B retain the existing on+to success-only semantics');
+        }
+      }
+      const adaptive = await runSupervisedAb(join(ctx.universeRoot, 'adaptive'), seed, 'ab-adaptive', okHandlers(1, 2), undefined, 'adaptive');
+      assert.equal(adaptive.receipt.verdict, 'b-better');
+      assert.equal(adaptive.mutableState.graphRevision, 4);
+      for (const trial of adaptive.receipt.baseline) assert.deepEqual(trial.path, ['preflight', 'dispatch', 'slow', 'done']);
+      for (const trial of adaptive.receipt.candidate) assert.deepEqual(trial.path, ['preflight', 'dispatch', adaptive.effect.nodeId, 'done']);
+      assert.equal(adaptive.mutableState.adaptiveSkippedNodes?.length, 1);
+      assert.equal(adaptive.mutableState.adaptiveRewiredEdges?.length, 1);
+      const adaptiveTie = await runSupervisedAb(join(ctx.universeRoot, 'adaptive-tie'), seed, 'ab-adaptive-tie', okHandlers(1, 1), undefined, 'adaptive');
+      assert.equal(adaptiveTie.receipt.verdict, 'tie');
+      assert.ok(adaptiveTie.tick.graphRun.path.includes('rollback'));
+      assert.equal(adaptiveTie.mutableState.graphRevision, 3);
+      assert.deepEqual(adaptiveTie.mutableState.adaptiveNodeAdjustments, []);
+      assert.deepEqual(adaptiveTie.mutableState.adaptiveSkippedNodes, adaptive.mutableState.adaptiveSkippedNodes);
+      assert.deepEqual(adaptiveTie.mutableState.adaptiveRewiredEdges, adaptive.mutableState.adaptiveRewiredEdges);
       ctx.recorder.event('arg.variant.ab', { win: win.receipt.verdict, tie: tie.receipt.verdict, ratio: win.receipt.comparison.throughputRatio });
       return { ok: true };
     },
@@ -106,6 +170,17 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       assert.deepEqual([reg.receipt.verdict, reg.receipt.promote, reg.receipt.comparison.bNewFailures], ['b-regressed', false, [seed, seed + 1]]);
       assert.ok(reg.tick.graphRun.path.includes('rollback'));
       assert.deepEqual([reg.mutableState.graphRevision, reg.mutableState.adaptiveNodeAdjustments], [1, []]);
+      const recovered = await runSupervisedAb(join(ctx.universeRoot, 'recovered'), seed, 'ab-recovered', ({ seed: s }) => {
+        let count = 0;
+        return { handlers: { dispatch: () => ({ ok: true, outcome: 'ok' }),
+          slow: () => { count += 10; return s === seed ? { ok: false, outcome: 'fail' } : { ok: true, outcome: 'ok' }; },
+          batch: () => { count += 1; return { ok: true, outcome: 'ok' }; } }, readThroughput: () => count };
+      });
+      assert.deepEqual([recovered.receipt.comparison.passA, recovered.receipt.comparison.passB, recovered.receipt.comparison.throughputRatio], [1, 2, 0.1]);
+      assert.equal(recovered.receipt.verdict, 'b-regressed', 'Recovery cannot override a throughput regression');
+      assert.equal(recovered.receipt.promote, false);
+      assert.ok(recovered.tick.graphRun.path.includes('rollback'));
+      assert.deepEqual([recovered.mutableState.graphRevision, recovered.mutableState.adaptiveNodeAdjustments], [1, []]);
       ctx.recorder.event('arg.variant.ab', { verdict: reg.receipt.verdict, bNewFailures: reg.receipt.comparison.bNewFailures });
       return { ok: true };
     },
@@ -125,6 +200,33 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       }, shortPolicy);
       assert.deepEqual([res.receipt.verdict, res.receipt.promote, res.mutableState.graphRevision], ['b-regressed', false, 1]);
       assert.ok(aborted >= 2 && res.receipt.candidate.every(r => r.status === 'timeout' && !r.ok) && res.tick.graphRun.path.includes('rollback'));
+      const stubbornRoot = join(ctx.universeRoot, 'stubborn');
+      const pending: Promise<void>[] = [];
+      let finished = 0, recordedBeforeFinish = false;
+      const stubborn = await runSupervisedAb(stubbornRoot, seed, 'ab-stubborn', ({ seed: s }) => {
+        let count = 0;
+        return { handlers: { dispatch: () => ({ ok: true, outcome: 'ok' }),
+          slow: () => { count += s; return { ok: true, outcome: 'ok' }; },
+          batch: async () => {
+            // An outside operation ignores abort and completes after the unchanged 40ms deadline.
+            const work = new Promise<void>(done => setTimeout(done, 100)).then(() => {
+              finished += 1;
+              recordedBeforeFinish ||= readFileSync(join(stubbornRoot, 'graph-supervisors/actions.jsonl'), 'utf8').includes('"verb":"ab-compare"');
+            });
+            pending.push(work);
+            await work;
+            return { ok: true, outcome: 'ok' };
+          } }, readThroughput: () => count };
+      }, shortPolicy);
+      const finishedAtReturn = finished;
+      await Promise.all(pending); // Drain even the deliberately broken mutation before fixture cleanup.
+      assert.equal(finishedAtReturn, 2, 'Timed-out handlers must settle before receipt and rollback');
+      assert.equal(recordedBeforeFinish, false, 'No receipt may precede handler cleanup');
+      assert.equal(finished, finishedAtReturn, 'No handler work may continue after supervisor return');
+      assert.ok(stubborn.receipt.candidate.every(r => r.status === 'timeout' && !r.ok));
+      assert.equal(stubborn.receipt.verdict, 'b-regressed');
+      assert.ok(stubborn.tick.graphRun.path.includes('rollback'));
+      assert.equal(stubborn.mutableState.graphRevision, 1);
       ctx.recorder.event('arg.variant.ab', { verdict: res.receipt.verdict, aborted });
       return { ok: true };
     },

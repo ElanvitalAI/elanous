@@ -33,6 +33,34 @@ export function probeLeaseHosts(facts: readonly HostFact[], deps: ProbeDeps = {}
   });
 }
 
+/** GUARDIAN-CHILD-ONE-PREP: the body probes and leaves the answers, each with the time it was asked, for the children of the same pulse. */
+export function shareLeaseProbes(facts: readonly HostFact[], file: string, probe = probeLeaseHosts, now: () => number = Date.now): HostProbe[] {
+  const askedAt = now(), probes = probe(facts);
+  try {
+    const tmp = `${file}.${process.pid}.tmp`;
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(tmp, JSON.stringify(probes.map(({ rawOutput: _raw, ...answer }) => ({ askedAt, answer }))));
+    renameSync(tmp, file);
+  } catch { /* the children ask for themselves */ }
+  return probes;
+}
+
+/** A child takes the answers that are young enough and asks only the other hosts again. No file = it asks them all, as before. */
+export function reuseLeaseProbes(facts: readonly HostFact[], file: string, maxAgeMin: number, probe = probeLeaseHosts, now: () => number = Date.now): HostProbe[] {
+  const young = new Map<string, HostProbe>();
+  const measured = (v: unknown) => v === null || typeof v === 'number';
+  try {
+    for (const row of JSON.parse(readFileSync(file, 'utf8')) as ({ askedAt?: number; answer?: Partial<HostProbe> } | null)[]) {
+      const age = typeof row?.askedAt === 'number' ? now() - row.askedAt : NaN, a = row?.answer; // a time that is missing or in the future is no measurement
+      if (!(age >= 0 && age <= maxAgeMin * 60_000)) continue; // not-policy: minutes → ms
+      if (typeof a?.host === 'string' && typeof a.reachable === 'boolean' && measured(a.load1) && measured(a.ncpu)) young.set(a.host, a as HostProbe);
+    }
+  } catch { young.clear(); }
+  const rest = facts.filter(f => !young.has(f.host));
+  const asked = new Map((rest.length ? probe(rest) : []).map(p => [p.host, p]));
+  return facts.flatMap(f => young.get(f.host) ?? asked.get(f.host) ?? []);
+}
+
 export type HqCheck = string | null | (ProbeError & { failure?: string });
 
 interface Ports {
@@ -143,7 +171,8 @@ function reconcileNetwork(
   };
   // 12-08 16:20 KST: ~28 preempted/retired spot rows stayed in the probe set → 28/34 «failed» → a false hold froze every host's load
   // (room 1 per host · pregate 5 running with 43 queued). Only hosts that were in the pool can show a common-mode loss.
-  const counted = probes.filter(p => !p.factsOnly && !ports.outBefore?.(p.host) && !ports.transientPeer?.(p.host));
+  const spotHosts = new Set(ports.hosts?.filter(h => h.preemptible === true).map(h => h.host));
+  const counted = probes.filter(p => !p.factsOnly && !ports.outBefore?.(p.host) && !spotHosts.has(p.host) && !ports.transientPeer?.(p.host));
   const failed = counted.filter(p => !p.reachable).length;
   const check = ports.checkHq(policy.hqProbeUrl);
   const hqFailure = typeof check === 'string' ? check : check?.failure ?? null;

@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { snapshotPath } from '../../../kit/gh-governor/open-pr-snapshot.js';
 import { writePregateReceipt } from '../../../kit/receipt/index.js';
-import { REVIEWERS } from '../../../kit/review-mix/index.js';
+import { loadReviewMixPolicy, reviewersOf } from '../../../kit/review-mix/index.js';
 import { loadStageCapacity, reviewReadings } from '../../../kit/stage-capacity/live.js';
 import { writeRoster } from '../../../kit/work-pull/index.js';
 import { loadCard } from '../../../loop-agent/card.js';
@@ -37,7 +37,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const backlog = live.proactiveGreenWaits!(now.getTime()).length;
       if (backlog !== 108) return { ok: false, reason: `Expected 108 distinct eligible heads`, diff: JSON.stringify({ backlog }) };
       const started: number[] = [];
-      const reviewer = REVIEWERS[0]!;
+      const reviewer = reviewersOf(loadReviewMixPolicy())[0]!;
       let blocked = true;
       let free = 1;
       const deps: ReviewLoopDeps = {

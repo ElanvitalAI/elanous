@@ -1,9 +1,0 @@
-schema: 1
-world: supervisors
-scenarios:
-  - id: GOAL-RTCU-SCREEN-RECORD-STORAGE-RETENTION-PROOF
-    module: src/ux-sim/sim-world/supervisors/goal-rtcu-screen-record-storage-retention-proof.ts
-  - id: GOAL-RTCU-SCREEN-RECORD-STORAGE-RETENTION-PROOF-WRITER
-    module: src/ux-sim/sim-world/supervisors/goal-rtcu-screen-record-storage-retention-proof.ts
-  - id: GOAL-RTCU-SCREEN-RECORD-STORAGE-RETENTION-PROOF-DAMAGED
-    module: src/ux-sim/sim-world/supervisors/goal-rtcu-screen-record-storage-retention-proof.ts

@@ -6,8 +6,8 @@ import { recordGuardianKpi } from '../kit/res-organs/idle-capacity.js';
 import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
-import { readResourceLedgerShared, resourceLedgerPath } from '../resource-ledger/resource-ledger.js';
-import { foldWorld } from '../resource-ledger/world-registry.js';
+import { resourceLedgerPath } from '../resource-ledger/resource-ledger.js';
+import { readWorldView } from '../resource-ledger/room-view.js';
 import { hostRowOf } from '../resource-ledger/host-registry.js';
 import { effectiveTags, tryHostTagSchema } from '../kit/resource-facts/host-tags.js';
 import type { ButlerMemory } from '../judge-butler/memory.js';
@@ -42,6 +42,7 @@ import { liveHqLoadPolicy } from '../hq/load-policy.js';
 import { localHqLoadSample, recordHqLoad, type HqLoadSample } from '../hq/load-receipt.js';
 import { handsUnknown } from '../worker/census.js';
 import { debug } from '../debug/log.js';
+import { signatureKey, type AntigenSignature } from '../kit/immune/types.js';
 import { patrolAccounts, spentLeases } from '../kit/immune/account-patrol.js';
 import { convergeEvents, gradeTreatmentRows, loadMemoryPolicy, pruneDormantTreatments, readMemory, readQueueTreatmentEvents, recordMemory, type CaseTreatmentEvent } from '../kit/immune/memory-ledger.js';
 
@@ -305,23 +306,26 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
   let creds: CredentialIn[] = (() => { try { return d.credentials(); } catch { return []; } })();
   // GUARDIAN-DIRECTOR-PRIORITY: the proposal queue (a confirmed DIRECTOR/OP proposal at its head) is answered before this pulse's
   // own probes ⊕ health tick — a ssh sweep never delays the console's request. off / shadow = no registry write and no reply.
-  if (level !== 'off' && level !== 'shadow') { try { d.hostProposals?.((k, to, b) => d.post(k, to, b)); } catch { /* the cognition rows are the answer · the next pulse retries */ } }
-  try { d.hostProposalsOverdue?.((k, to, b) => d.post(k, to, b)); } catch { /* the next pulse alarms */ }
+  // GUARDIAN-CHILD-ONE-PREP (12-23: one pulse cost 179 CPU s because each of its six children did the body's whole preparation again —
+  // the ssh sweep, the host facts and health writes, the case row). The body did it seconds ago, so a child goes on to its own sub.
+  const body = !d.onlySub;
+  if (body && level !== 'off' && level !== 'shadow') { try { d.hostProposals?.((k, to, b) => d.post(k, to, b)); } catch { /* the cognition rows are the answer · the next pulse retries */ } }
+  if (body) try { d.hostProposalsOverdue?.((k, to, b) => d.post(k, to, b)); } catch { /* the next pulse alarms */ }
   const observations = d.probes();
   // LAND-LANE-ROOM-BY-CAPACITY (12-01 18:17): the probes reached last-pulse.json only — the world registry never got a load, so
   // every land lane host was «unmeasured → 1 slot» (cap 4 with 169 ready). Write them each pulse (changed rows only · never throws).
-  try { d.hostFacts?.(observations, (key, body) => d.post(key, key.startsWith('guardian-facts-stall:') ? 'OP' : l0, body)); } catch { /* the pulse still aggregates */ }
+  if (body) try { d.hostFacts?.(observations, (key, body) => d.post(key, key.startsWith('guardian-facts-stall:') ? 'OP' : l0, body)); } catch { /* the pulse still aggregates */ }
   // A facts-only measurement must not trigger recovery, maintenance or load relief.
   const probes = observations.filter(p => !p.factsOnly);
-  try { d.hostHealth?.(probes, level !== 'off' && level !== 'shadow' ? (k, to, b) => d.post(k, to, b) : null); } catch { /* the pulse still aggregates */ }
+  if (body) try { d.hostHealth?.(probes, level !== 'off' && level !== 'shadow' ? (k, to, b) => d.post(k, to, b) : null); } catch { /* the pulse still aggregates */ }
   let world: WorldEntry[] = [...hostEntries(probes, at), ...supervisorEntries(d.supervisors(), d.now), ...annotateRoutes(accountEntries(d.fuelSnapshot(), nowMs, resetWakeMs()), routes), ...credentialEntries(creds, nowMs)];
   const changes = diffWorld(prev?.world ?? [], world, at);
-  if (changes.length) mem.appendCase({ at, kind: 'world', subject: `${changes.length} change(s)`, why: changes.slice(0, 8).map(c => `${c.kind}:${c.id} ${c.from ?? '∅'}→${c.to ?? '∅'}`).join(' · '), decidedBy: GUARDIAN_SEAT, supervisedBy: GUARDIAN_SUPERVISOR });
+  if (body && changes.length) mem.appendCase({ at, kind: 'world', subject: `${changes.length} change(s)`, why: changes.slice(0, 8).map(c => `${c.kind}:${c.id} ${c.from ?? '∅'}→${c.to ?? '∅'}`).join(' · '), decidedBy: GUARDIAN_SEAT, supervisedBy: GUARDIAN_SUPERVISOR });
   let kpi: KpiRow[] = prev?.kpi ?? [];
   // HQ-STANDBY-ALWAYS-READY: fold standby HQ host-baseline checks into every pulse (with bounded auto-remediation).
-  let standbyBaseline: StandbyBaselineVerdict | undefined = d.standbyBaseline
+  let standbyBaseline: StandbyBaselineVerdict | undefined = d.standbyBaseline || !body
     ? undefined : standbyProbeFailedVerdict('standby-host', 'baseline probe not configured');
-  if (d.standbyBaseline) {
+  if (body && d.standbyBaseline) {
     try {
       let probe = d.standbyBaseline();
       if (!probe) { standbyBaseline = standbyProbeFailedVerdict("standby-host", "probe returned null"); } else {
@@ -357,7 +361,7 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
     ...(standbyBaseline ? { standbyBaseline } : {}),
   });
   if (level === 'off' || level === 'shadow') { writePulseSnapshot(d.stateRoot, { at, world, kpi }); d.beat(changes.length); return report([], [], null); }
-  d.maintWindow?.(probes);
+  if (body) d.maintWindow?.(probes);
   // ② decide spawns
   const state = mem.readState();
   const lastSpawn: Record<string, string> = {};
@@ -371,10 +375,10 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
   const phaseMarks: Record<string, string> = {};
   const phasePorts = d.fuelPhase?.(state.sent, (k, v) => { phaseMarks[k] = v; });
   // GUARDIAN-ALLOC-PUBLISH-LIVE: the central brain supply — the allocation snapshot every tick (readers fall back past its max age).
-  try { d.publishAllocation?.(); } catch { /* fail-open: the consumers' stale rule */ }
+  if (body) try { d.publishAllocation?.(); } catch { /* fail-open: the consumers' stale rule */ }
   let fuelLevel = false;
   let burnSample = false;
-  if (phasePorts) {
+  if (body && phasePorts) { // only decides which subs are due
     const fp = require('./fuel-phase-run.js') as typeof import('./fuel-phase-run.js');
     try { fuelLevel = fp.fuelPhaseDue(phasePorts, { creditBurn: false }); } catch { fuelLevel = false; }
     try { burnSample = (require('../kit/resource-facts/codex-credit-burn.js') as typeof import('../kit/resource-facts/codex-credit-burn.js')).creditBurnDue(phasePorts); } catch { burnSample = false; }
@@ -396,7 +400,7 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
   const H = () => (heavy ??= d.heavy());
   let proposedRoute: ReturnType<typeof pickHost> | null = null;
   let awayRoute: ReturnType<typeof pickHost> | null = null;
-  type HostLedger = { status: 'read'; actors: ReturnType<typeof foldWorld>['actors'] }
+  type HostLedger = { status: 'read'; actors: ReturnType<typeof readWorldView>['actors'] }
     | { status: 'ledger-absent' | 'ledger-unobservable' };
   let hostLedgerRead: HostLedger | undefined;
   const hostLedger = (): HostLedger => {
@@ -407,7 +411,7 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
     } catch (error) {
       return hostLedgerRead = { status: (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'ledger-absent' : 'ledger-unobservable' };
     }
-    try { return hostLedgerRead = { status: 'read', actors: foldWorld(readResourceLedgerShared(path), d.now).actors }; }
+    try { return hostLedgerRead = { status: 'read', actors: readWorldView(path, d.now).actors }; }
     catch { return hostLedgerRead = { status: 'ledger-unobservable' }; }
   };
   const laneHosts = () => {
@@ -973,7 +977,7 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
         debug.log('guardian.immune', 'catalog-coverage', coverage);
         actions.push(...coverage.handedOff.map(id => `catalog-gap ${id}`));
       } catch (e) { debug.log('guardian.immune', 'catalog-coverage-failed', { error: String(e).slice(0, 200) }, { level: 'error' }); }
-      let q: import('../kit/immune/queue-patrol.js').QueueImmuneResult;
+      let q: import('../kit/immune/queue-patrol.js').QueueImmuneResult | undefined;
       try {
         q = (require('../kit/immune/queue-patrol.js') as typeof import('../kit/immune/queue-patrol.js')).runQueueImmunePatrol({
           stateRoot: d.stateRoot, now: d.now, by: GUARDIAN_SEAT, supervisor: l0,
@@ -1011,6 +1015,34 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
           if (rs.alerted) actions.push('repair-stall-alert');
         }
       } catch (e) { debug.log('guardian.immune', 'repair-stall-failed', { error: String(e).slice(0, 200) }, { level: 'error' }); }
+      try {
+        const bl = require('../kit/elan-stem/body-lineage-live.js') as typeof import('../kit/elan-stem/body-lineage-live.js');
+        const c = census();
+        const kindMap: Record<string, import('../kit/elan-stem/bodies.js').BodyKind> = {
+          capsule: 'capsule', 'ta-pod': 'ta-pod', 'hand-tab': 'hand-tab', hand: 'hand-tab', 'seat-tab': 'hand-tab',
+          'harness-child': 'harness-child', subagent: 'subagent',
+        };
+        const observed = c?.profiles
+          .filter((w): w is typeof w & { host: string } => Boolean(kindMap[w.body] && w.host))
+          .map(w => ({
+            id: w.id, kind: kindMap[w.body]!, host: w.host,
+            status: (w.state === 'idle' ? 'idle' : 'busy') as 'busy' | 'idle',
+            reset: 'success' as const, reuse_count: 0, contaminated: false, orphan_minutes: 0, worktree: false, credentials: false,
+          }));
+        const antigens = (q?.recovered.length ?? 0) + (q?.refused.length ?? 0);
+        const hsc = bl.runBodyLineageCycle({
+          stateRoot: d.stateRoot, now: d.now, supervisor: l0,
+          demand: { queue: 0, stale: 0, review: 0, must_fix: 0, antigens, zero_since: nowMs },
+          ...(observed?.length ? { observed } : {}),
+          alert: (to, body, key) => { d.post(key, to, body); },
+        });
+        if (hsc.differentiated.length || hsc.retired.length || hsc.tregStops) {
+          debug.log('guardian.immune', 'hsc-body-lineage', {
+            differentiated: hsc.differentiated.length, retired: hsc.retired.length, tregStops: hsc.tregStops,
+          });
+          actions.push(`hsc-lineage: diff=${hsc.differentiated.length} retire=${hsc.retired.length} treg=${hsc.tregStops}`);
+        }
+      } catch (e) { debug.log('guardian.immune', 'hsc-body-lineage-failed', { error: String(e).slice(0, 200) }, { level: 'error' }); }
       return { kpi, actions };
     }
     if (s.kind === 'resource-check' && s.resourceCheck) return runResourceCheck(s.resourceCheck, {
@@ -1389,6 +1421,14 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
     try { d.situationSeen?.(board.seen, at); } catch { /* the memory is a cache */ }
     boardHeld = new Set(board.due.flatMap(x => { const c = r.policy.classes.find(k => k.id === x.cls); return c?.door ? [`${c.door}:${x.target}`] : []; }));
     if (board.blind) boardDefer = sbm.deferredLadderKeys(acts());
+    // Detect immediately, even before the board's repair delay. Only the existing ladder may act.
+    const targets = board.rows.filter(row => row.axis === 'dr' && row.reason && !row.expected).map(row => row.target);
+    if (targets.length) {
+      const signature: AntigenSignature = { zone: 'ledger', antigen: 'dr.readiness', cause: 'blocked', target: 'standby' };
+      debug.log('guardian.immune', 'dr-readiness', { signature, targets, observedAt: at });
+      const line = `Immune alert ${signatureKey(signature)} — ${targets.join(', ')}`;
+      return { board: { ...board, lines: [...board.lines, line] }, input: r.input, policy: r.policy, error: null };
+    }
     return { board, input: r.input, policy: r.policy, error: null };
   };
   const runLadder = (sb: SituationPass): string[] => {
@@ -1484,7 +1524,10 @@ export function liveSupervisors(stateRoot: string, now: Date): SupervisorIn[] {
 /** The package root this guardian runs from (its graphs/ declarations · src/guardian-agent → ../..). */
 const guardianPackageRoot = (): string => (require('node:path') as typeof import('node:path')).resolve(import.meta.dir, '../..');
 
-export function livePulseDeps(now: Date = new Date()): PulseDeps & { close(): void } {
+/** The subs that only read the servers' state. Every other child may stop, delete, drain or buy something, so it measures for itself. */
+const READS_ONLY: readonly SubAgentId[] = ['pulse', 'fuel', 'keys', 'post'];
+
+export function livePulseDeps(now: Date = new Date(), onlySub?: SubAgentId): PulseDeps & { close(): void } {
   const stateRoot = effectiveInstanceRoot();
   const { fileMemory } = require('../judge-butler/memory.js') as typeof import('../judge-butler/memory.js');
   const memory = fileMemory(stateRoot, { agent: GUARDIAN_ID, supervisor: GUARDIAN_SUPERVISOR, demoters: GUARDIAN_DEMOTERS });
@@ -1507,7 +1550,7 @@ export function livePulseDeps(now: Date = new Date()): PulseDeps & { close(): vo
   let worldNow: { input: import('../kit/res-organs/world-rows.js').WorldInput; policy: import('../kit/res-organs/world-rows.js').WorldRowsPolicy } | null = null;   // GUARDIAN-SUPER-ELAN: this pulse's world rows (the doors read their vars)
   const sweepHosts = (hosts: readonly string[]): string[] => (require('../kit/resource-facts/route.js') as typeof import('../kit/resource-facts/route.js')).reachableForSweep(hosts, probed).hosts;
   return {
-    stateRoot, now, memory,
+    stateRoot, now, memory, ...(onlySub ? { onlySub } : {}),
     // vaccines first (immune.yaml vaccines[] · sim-replay proven) so a first sighting recalls an armed memory
     treatmentEvents: () => [...(require('../kit/immune/vaccine.js') as typeof import('../kit/immune/vaccine.js')).readVaccineEvents(), ...readQueueTreatmentEvents(stateRoot), ...(require('../kit/immune/t-killer.js') as typeof import('../kit/immune/t-killer.js')).readHostTreatmentEvents(stateRoot)],
     hqLoadSample: () => {
@@ -1523,11 +1566,16 @@ export function livePulseDeps(now: Date = new Date()): PulseDeps & { close(): vo
       // VM-ROLES 12-02: approved paid VMs include reserved fixed VMs for facts only (their load reaches the world rows → real lane room).
       // CLOUD-HQ-FORMAL: the probe set is the facts' capacity hosts — no office host list (facts unreadable → the code defaults).
       const rf = require('../kit/resource-facts/index.js') as typeof import('../kit/resource-facts/index.js');
-      const { probeLeaseHosts } = require('../kit/resource-facts/availability-pulse.js') as typeof import('../kit/resource-facts/availability-pulse.js');
+      const { probeLeaseHosts, reuseLeaseProbes, shareLeaseProbes } = require('../kit/resource-facts/availability-pulse.js') as typeof import('../kit/resource-facts/availability-pulse.js');
       // SPOT-RECLAIM-DETECT-LAG: the lease probes are recorded the moment they are taken (not later in hostHealth)
       if (!probed) {
-        probed = probeLeaseHosts(rf.resourceFacts().hosts);
-        (require('../kit/host-liveness/observations.js') as typeof import('../kit/host-liveness/observations.js')).recordLeaseProbes(probed, now);
+        const file = join(stateRoot, 'loop-agents', GUARDIAN_ID, 'pulse-probes.json');
+        const facts = rf.resourceFacts().hosts;
+        if (onlySub) probed = READS_ONLY.includes(onlySub) ? reuseLeaseProbes(facts, file, gp('probe_reuse_max_min')) : probeLeaseHosts(facts);
+        else {
+          probed = shareLeaseProbes(facts, file);
+          (require('../kit/host-liveness/observations.js') as typeof import('../kit/host-liveness/observations.js')).recordLeaseProbes(probed, now);
+        }
       }
       return probed;
     },

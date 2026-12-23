@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FU-RECOVERY-CF7A313355A2ED0D5BFD-22": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "A skipped capacity-council wake refreshes last-tick.json's mtime without touching the recorded meeting time, so the organ-tick watch stays quiet between 2 h meetings."
+    }
+  }
+}

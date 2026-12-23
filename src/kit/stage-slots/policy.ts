@@ -55,6 +55,8 @@ export interface StageCapPolicy {
   readonly behind: { readonly gapRatio: number; readonly waitPerSlotUp: number; readonly target: 'lands_per_hour' | 'greens_per_hour'; readonly holdDown: boolean; readonly stepUpOnQueue?: boolean };
   /** Review only: concurrent reviews per unblocked reviewer half (graphs/policies/review-mix.yaml terra · claude-acp). */
   readonly perReviewerSlots: number | null;
+  /** Maximum age of a review snapshot retained after missed guardian runs. */
+  readonly staleHoldMaxMin?: number;
   /** PIPELINE-RNR-ONE-STREAM: the knob whose value in force is this stage's ceiling (COS decides it · graphs/contracts/pipeline.yaml
    *  stage knob) · null = the literal `ceiling` above. The live side reads it through the op-phase overlay (fail-open: the literal). */
   readonly ceilingKnob?: { readonly actor: string; readonly name: string } | null;
@@ -147,6 +149,7 @@ export function parseStageSlotsPolicy(doc: unknown): StageSlotsPolicy {
         holdDown: (() => { const h = beh?.hold_down; if (h === undefined) return false; if (typeof h !== 'boolean') throw new Error(`stage-slots policy: invalid ${p}.behind_target.hold_down`); return h; })(),
         ...(() => { const q = beh?.step_up_on_queue; if (q === undefined) return {}; if (typeof q !== 'boolean') throw new Error(`stage-slots policy: invalid ${p}.behind_target.step_up_on_queue`); return { stepUpOnQueue: q }; })() },
       perReviewerSlots: stage === 'review' ? num(s, 'per_reviewer_slots', `${p}.per_reviewer_slots`, 1) : null,
+      ...(s.stale_hold_max_min === undefined ? {} : { staleHoldMaxMin: num(s, 'stale_hold_max_min', `${p}.stale_hold_max_min`, 0) }),
       ceilingKnob: (() => {
         const k = s.ceiling_knob as Record<string, unknown> | undefined;
         if (k === undefined) return null;

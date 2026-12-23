@@ -43,6 +43,8 @@ export interface SpawnDeps {
   hqSsh(): string;
   /** HQ-QUERY-GATE domain for the wrapper (undefined = ssh only). */
   gateDomain(): string | undefined;
+  /** HOST-MEMORY-LEDGER: what HQ says of this host's memory seats (undefined = none) — default: its knob in the world ledger. */
+  bodySeats?(host: string): string | undefined;
   /** HQ seats root (where the wrapper runs federation commands under the seat's name). */
   hqSeatsRoot(): string;
   registry: {
@@ -393,6 +395,8 @@ async function attempt(opts: SpawnOptions, policy: HandSpawnPolicy, hands: Hands
     }
   }
   const launchInput = { seat, host: opts.host, dir, home: f.home, platform: f.platform, plan, ...(account ? { account } : {}), ...(hands.claude ? { claude: hands.claude } : {}), ...(f.agy?.path ? { agyBin: f.agy.path } : {}), ...(offloadShimDir ? { offloadShimDir } : {}) };
+  const said = deps.bodySeats?.(opts.host);
+  if (said) Object.assign(launchInput, { bodySeats: said });
   const launch = plan.runtime === 'agy'
     ? launchScript(launchInput, { ...policy, prompt: '' }).replace(" -i ''", '')
     : launchScript(launchInput, policy);
@@ -698,6 +702,7 @@ export async function liveSpawnDeps(opts: { hq?: string; log?: (line: string) =>
       if (opts.hq) return opts.hq;
       try { const { hqHosts } = require('../resource-facts/route.js') as typeof import('../resource-facts/route.js'); return hqHosts()[0] ?? ''; } catch { return ''; }
     },
+    bodySeats: host => { const m = require('../../worker/body-seat.js') as typeof import('../../worker/body-seat.js'); return m.seatsOn(host); },
     gateDomain: () => { try { return (require('../remote-hand/index.js') as typeof import('../remote-hand/index.js')).liveGateDomain(); } catch { return undefined; } },
     hqSeatsRoot: () => join(dirname(stateRoot), 'seats'),
     registry: {

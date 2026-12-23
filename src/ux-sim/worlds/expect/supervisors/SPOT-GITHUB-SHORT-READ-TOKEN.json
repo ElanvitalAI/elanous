@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SPOT-GITHUB-SHORT-READ-TOKEN": {
+      "expect": "green",
+      "greenSince": "SPOT-GITHUB-SHORT-READ-TOKEN",
+      "reason": "The real spot batch handles read grants and invalid grants with a safe golden fallback."
+    }
+  }
+}

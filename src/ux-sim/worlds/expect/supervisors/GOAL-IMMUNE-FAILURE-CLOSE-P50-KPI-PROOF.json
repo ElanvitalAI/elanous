@@ -4,7 +4,7 @@
     "supervisors/GOAL-IMMUNE-FAILURE-CLOSE-P50-KPI-PROOF": {
       "expect": "green",
       "greenSince": "2026-12-21",
-      "reason": "Synthetic inbox intake and closure feed the council KPI row: unmeasured, nearest-rank median, policy target, met/breached, open/future exclusion and duplicate closure. Removing the KPI line makes this scene red. Process lifecycle edges are N/A: no subprocesses."
+      "reason": "Synthetic inbox intake and test-green closure feed the council KPI row: unmeasured, nearest-rank median, policy target, met/breached, open/future exclusion and duplicate closure. Host-ready receipts are ledger-verified elsewhere; this scene measures closure time. Removing the KPI line makes this scene red. Process lifecycle edges are N/A: no subprocesses."
     }
   }
 }

@@ -15,7 +15,7 @@ import { parseLandTrainPolicy, prefixLengths, prefixOutcome, trainBundleKpi, typ
 
 const ROOT = resolve(import.meta.dir, '../../..');
 const AFTER = parseLandTrainPolicy(readFileSync(join(ROOT, 'graphs/policies/land-train.yaml'), 'utf8'));
-const BEFORE: LandTrainPolicy = { ...AFTER, isolate: { ...AFTER.isolate, mode: 'split' }, check: { ...AFTER.check, infraRed: [], hostRedStreak: 0, unmeasuredKeepBundle: 0, recheckNextHosts: false } };
+const BEFORE: LandTrainPolicy = { ...AFTER, isolate: { ...AFTER.isolate, mode: 'split' }, check: { ...AFTER.check, infraRed: [], hostRedStreak: 0, unmeasuredKeepBundle: 0, recheckNextHosts: false, unmeasuredLands: false } };
 const sha = (n: number) => n.toString(16).padStart(40, '0');
 // scene-class cars (tests / sims): a 12-car train is one class-legal bundle (classes.scene.max_cars 12)
 const car = (pr: number): Car => ({ pr, head: sha(pr), files: [`src/ux-sim/bundle/${pr}.test.ts`], changedLines: 80, priorRefusals: 0, receipt: `PREGATE-GREEN/${pr}-sim` });

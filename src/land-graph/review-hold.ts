@@ -1,4 +1,5 @@
 import { collectMachines } from './machine-bundles.js';
+import { readBudgetStop, type BudgetStop } from './review-budget.js';
 import { winPolicy, winStore } from './win-real-machine.js';
 import { openCore, coreProofSettled, readReviewProof, reviewScenePass, type ReviewProof } from '../kit/review-loop/proof.js';
 import { isUnparsedFailPlaceholder } from '../kit/review-loop/unparsed-placeholder.js';
@@ -16,7 +17,7 @@ import { dispositionSummary, judgeOpCoreWaiver, readOpCoreWaiver, selectOpCoreSt
 //    files, the waiver ledger, the pregate receipt's `security` block.
 // 세 얼굴: 관측 = decision cls review-required / review-must-fix / held ⊕ train.review-blocked · 판단 근거 = the YAML ⊕ ledgers ·
 //          수복과 인계 = new head ⊕ review, or `eln land graph waive-review` (CROWN / OP).
-import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { security4Hits } from '../judge-butler/done-when.js';
@@ -26,6 +27,45 @@ import { liveSecurityReviewState } from './security-review-policy.js';
 import type { IdentityMatch, ReceiptKind } from '../kit/receipt-identity/index.js';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import { gitAt, type GitRun } from '../git-fs/smart-run.js';
+import { loadReceiptIdentityPolicy } from '../kit/receipt-identity/index.js';
+
+/** Read the actual PR-own diff; unknown is never a clean measurement. */
+export function weakerTestsDiff(git: GitRun, head: string, mainRef: string): string | null {
+  if (!/^[0-9a-f]{40}$/i.test(head)) return 'test diff unreadable';
+  try {
+    const base = git(['merge-base', mainRef, head]);
+    const sha = base.stdout.trim();
+    if (base.status !== 0 || !/^[0-9a-f]{40}$/i.test(sha)) return 'test diff unreadable';
+    const diff = git(['diff', '--no-ext-diff', '--no-renames', '--unified=0', sha, head, '--']);
+    if (diff.status !== 0 || !/^diff --git a\/.+ b\/.+$/m.test(diff.stdout) || !diff.stdout.startsWith('diff --git ') || /^(Binary files |GIT binary patch)/m.test(diff.stdout)) return 'test diff unreadable';
+    if (/^deleted file mode [0-7]+$/m.test(diff.stdout)) return 'deleted test file';
+    if (!/^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/m.test(diff.stdout)) return 'test diff unreadable';
+    let before = 0; let after = 0; let skipsAfter = 0;
+    for (const line of diff.stdout.split('\n')) {
+      if (!/^[+-]/.test(line) || /^(\+\+\+|---)/.test(line)) continue;
+      const count = [...line.matchAll(/\b(?:test|it|expect|assert\w*)(?:\.[\w]+)*\s*\(|\bassert\s+(?!\()/g)].length;
+      const skips = [...line.matchAll(/\b(?:test|it|describe)\.(?:skip|todo)\s*\(|\b(?:xit|xtest|xdescribe)\s*\(|@(?:pytest\.mark\.)?skip\b|\bpytest\.skip\s*\(/g)].length;
+      if (line[0] === '-') before += count;
+      else { after += count; skipsAfter += skips; }
+    }
+    if (skipsAfter > 0) return 'added test skip';
+    if (after < before) return 'fewer test checks';
+    return null;
+  } catch { return 'test diff unreadable'; }
+}
+
+export function isTestFilePath(file: string): boolean {
+  const normalized = file.replace(/\\/g, '/').replace(/^\.\//, '');
+  if (!normalized) return false;
+  if (/(?:^|\/)(?:test_[^/]+|[^/]+[._-](?:test|spec))\.[^/]+$/i.test(normalized)) return true;
+  if (/(?:^|\/)__tests__\//i.test(normalized)) return true;
+  return /(?:^|\/)(?:test|tests)\//i.test(normalized) && !/(?:^|\/)src\/(?:test|tests)\//i.test(normalized);
+}
+
+function testOnlyFiles(files: readonly string[]): boolean {
+  return files.length > 0 && files.every(isTestFilePath);
+}
 
 export const LAND_REVIEW_HOLD_POLICY_FILE = resolve(import.meta.dir, '../../graphs/policies/land-review-hold.yaml');
 
@@ -87,6 +127,14 @@ export interface ReviewHoldPolicy {
    *  guard · land graph · review triage · waiver judge · their policies). A PR touching one needs a clearing review even while the
    *  absence delegation is in force — the gate decides every other PR's landing · null / absent = no such scope (the live load refuses that). */
   readonly gateCodePaths?: readonly RegExp[] | null;
+  /** LAND-REVIEW-FIRST-PATHS (require_review.review_first): product paths that need a clearing review whatever the absence delegation
+   *  says · `skip` = files that never count (tests, scenes, docs) · null / absent = no such scope (the live load refuses that). */
+  readonly reviewFirst?: { readonly paths: readonly RegExp[]; readonly skip: readonly RegExp[] } | null;
+  /** REVIEW-BUDGET-STOPS-ONE-PR: a changed file on one of these paths keeps waiting for its review when the rounds are used up
+   *  (security-4 paths and the gate code always do) · null / absent = no PR passes on a spent budget. */
+  readonly budgetSpentExcept?: readonly RegExp[] | null;
+  /** One whole review of exactly the head that landed, over the round cap and over its saved verdict. */
+  readonly landedRecheck?: boolean;
   /** TRAIN-MANAGER-REVIEW-FAIL-REPAIR-LEVER (#47545 · OP 12-17): the absence delegation does not cover a head the review-reject auto repair
    *  pushed (its head commit carries the trailer `<trailer>: <value>` · the capsule writes it — capsule-repair-target.ts) on a PR with a
    *  FAIL on file — it needs a new clearing review · an unreadable mark = needs it (fail closed) · null / absent = no such rule (the live
@@ -218,7 +266,8 @@ export function parseReviewHoldPolicy(text: string, opts: { delegationsText?: st
       const d = req.absence_delegation;
       if (d === undefined || d === null) return null;
       const ok = isObj(d) && typeof d.id === 'string' && d.id.trim() !== '' && typeof d.granted_at === 'string' && typeof d.expires_at === 'string'
-        && Number.isFinite(Date.parse(d.granted_at)) && Number.isFinite(Date.parse(d.expires_at));
+        && Number.isFinite(Date.parse(d.granted_at)) && Number.isFinite(Date.parse(d.expires_at))
+        && Date.parse(d.granted_at) < Date.parse(d.expires_at);
       if (ok) return { id: (d.id as string).toLowerCase(), grantedAt: d.granted_at as string, expiresAt: d.expires_at as string };
       throw new Error('land-review-hold policy: require_review.absence_delegation needs id · granted_at · expires_at (ISO times)');
     })(),
@@ -245,6 +294,27 @@ export function parseReviewHoldPolicy(text: string, opts: { delegationsText?: st
       const list = strs(req, 'gate_code_paths', 'require_review.').filter(x => x.trim() !== '');
       if (!list.length) throw new Error('land-review-hold policy: require_review.gate_code_paths must list at least one path regex');
       return list.map((x, i) => { try { return new RegExp(x, 'iu'); } catch (e) { throw new Error(`land-review-hold policy: require_review.gate_code_paths[${i}] is no regex: ${String(e)}`); } });
+    })(),
+    reviewFirst: (() => {
+      const r = req.review_first;
+      if (r === undefined || r === null) return null;
+      if (!isObj(r)) throw new Error('land-review-hold policy: require_review.review_first needs paths and skip');
+      const list = (key: 'paths' | 'skip') => {
+        const out = strs(r, key, 'require_review.review_first.').filter(x => x.trim() !== '');
+        if (!out.length) throw new Error(`land-review-hold policy: require_review.review_first.${key} must list at least one path regex`);
+        return out.map(x => new RegExp(x, 'iu'));
+      };
+      return { paths: list('paths'), skip: list('skip') };
+    })(),
+    landedRecheck: (() => {
+      if (req.landed_recheck === undefined || req.landed_recheck === 'off') return false;
+      if (req.landed_recheck !== 'once') throw new Error('land-review-hold policy: require_review.landed_recheck must be once or off');
+      return true;
+    })(),
+    budgetSpentExcept: (() => {
+      if (req.budget_spent === undefined || req.budget_spent === null) return null;
+      if (!isObj(req.budget_spent)) throw new Error('land-review-hold policy: require_review.budget_spent must be a mapping {except_paths}');
+      return strs(req.budget_spent, 'except_paths', 'require_review.budget_spent.').map(x => new RegExp(x, 'iu'));
     })(),
     failHistoryRereview: (() => {
       const r = req.fail_history_rereview;
@@ -309,6 +379,7 @@ export function loadReviewHoldPolicy(path = process.env.ELANOUS_LAND_REVIEW_HOLD
   if (!policy.absenceDelegation) throw new Error('land-review-hold policy: require_review.absence_delegation missing (fail closed)');
   // GATE-CODE-REVIEW-IN-ABSENCE: the delegation never covers the gate's own code — a dropped scope must never let it land unreviewed.
   if (!policy.gateCodePaths?.length) throw new Error('land-review-hold policy: require_review.gate_code_paths missing (fail closed)');
+  if (!policy.reviewFirst) throw new Error('land-review-hold policy: require_review.review_first missing (fail closed)');
   // #47545: a dropped repair-push rule must never let an auto-repaired head land unreviewed inside the window.
   if (!policy.absenceRepairPush) throw new Error('land-review-hold policy: require_review.absence_excludes_repair_push missing (fail closed)');
   // REVIEW-FAIL-HISTORY-CORE-REREVIEW: a dropped rule must never let a core / security head land on an earlier head's receipt after a FAIL.
@@ -415,10 +486,38 @@ export function reviewFailKeys(pr: number, reviews: readonly ReviewRecord[], fai
   const on = new Set(heads.map(h => h.toLowerCase()));
   return [...new Set(reviews.filter(r => on.has(r.head.toLowerCase()) && failVerdicts.includes(r.verdict.toLowerCase())).map(r => reviewFailKey(pr, r)))];
 }
-/** Is `by` a signer the policy admits (CROWN / OP · or a delegated waiver when the policy names the prefix)? */
+/** LAND-RULING-ONE-LEDGER: parse a ruling key / leading @<head12> from a waiver reason; it matches only this PR, this head (12 to 40 characters) and a direct writer. */
+export function rulingMatch(w: Pick<ReviewWaiver, 'pr' | 'head' | 'by' | 'reason' | 'evidence'>, pr: number, head: string, policy: ReviewHoldPolicy):
+  { readonly isRuling: boolean; readonly isTestDelete: boolean; readonly matches: boolean } {
+  const headTag = /^\s*@([^\s:·,]*)/.exec(w.reason)?.[1]?.toLowerCase() ?? null;  // any leading @ is a head mark, a short or wrong one too
+  const reviewEdge = /\bREVIEW-(\d+)-EDGE\b/i.exec(w.reason);
+  const testDelete = /\bTEST-DELETE-(\d+)\b/i.exec(w.reason);
+  const isTestDelete = Boolean(testDelete) || w.reason.includes('LAND-WEAKER-TESTS-WAIT');
+  const isRuling = headTag !== null || Boolean(reviewEdge || testDelete);
+  if (!isRuling) return { isRuling: false, isTestDelete, matches: false };
+  if (!isDirectWaiverActor(w.by, policy)) return { isRuling: true, isTestDelete, matches: false };
+  if (reviewEdge && Number(reviewEdge[1]) !== pr) return { isRuling: true, isTestDelete, matches: false };
+  if (testDelete && Number(testDelete[1]) !== pr) return { isRuling: true, isTestDelete, matches: false };
+  const h = head.toLowerCase();
+  const wh = w.head.toLowerCase();
+  const prefixLen = Math.min(12, wh.length, h.length);
+  if (prefixLen < 12 || wh.slice(0, prefixLen) !== h.slice(0, prefixLen)) return { isRuling: true, isTestDelete, matches: false };
+  if (headTag !== null && headTag !== h.slice(0, 12)) return { isRuling: true, isTestDelete, matches: false };
+  const signed = typeof w.evidence?.signedHead === 'string' ? w.evidence.signedHead.toLowerCase() : null;
+  if (signed && signed.slice(0, 12) !== h.slice(0, 12)) return { isRuling: true, isTestDelete, matches: false };
+  return { isRuling: true, isTestDelete, matches: true };
+}
+
+/** Direct human/operator signer check: DIRECTOR is the renamed OP seat (SEAT-RENAME-DIRECTOR). */
+export function isDirectWaiverActor(by: string, policy: ReviewHoldPolicy): boolean {
+  const u = by.toUpperCase();
+  return policy.waiverActors.includes(u) || (u === 'DIRECTOR' && policy.waiverActors.includes('OP'));
+}
+
+/** Is `by` a signer the policy admits (CROWN / OP / DIRECTOR · or a delegated waiver when the policy names the prefix)? */
 export function isWaiverActor(by: string, policy: ReviewHoldPolicy, at?: string): boolean {
   const u = by.toUpperCase();
-  if (policy.waiverActors.includes(u)) return true;
+  if (isDirectWaiverActor(u, policy)) return true;
   if (!policy.delegatedActorPrefix || !u.startsWith(policy.delegatedActorPrefix)) return false;
   // A delegated row names a signed delegation of the policy and was written while it was in force — any other id is refused.
   const id = u.slice(policy.delegatedActorPrefix.length).toLowerCase();
@@ -451,6 +550,8 @@ export interface ReviewHoldFacts {
   /** LAND-GATE-WAIVER-NOT-REVIEW-WAIVER E1: the landing door's gate stamp on this head (review-results/opwaiver-<PR>-<head12>.json) —
    *  its file name · null / absent = none. Asked only for a refusal on an open must (it is named there · it never admits). */
   readonly gateWaiver?: () => string | null;
+  /** REVIEW-BUDGET-STOPS-ONE-PR: the review door's refusal of this head over the round cap (review-budget.ts) · null / absent = none. */
+  readonly budgetStop?: () => BudgetStop | null;
   /** OP-WAIVER-CORE-SCOPE: the newest OP core stamp for this PR-own diff (review-results/opwaiver-core-<PR>-<head12>.json) · null = none / unreadable. */
   readonly opCoreWaiver?: (carries: (head: string) => boolean) => unknown;
   /** LAND-SMART-RECEIPT-PATCHID: does a receipt of `kind` measured on `oldHead` stand for the current head? (kit/receipt-identity:
@@ -465,7 +566,9 @@ export interface ReviewHoldFacts {
 export interface CarriedReceipt { readonly kind: ReceiptKind; readonly fromHead: string; readonly patchId: string; readonly via: string }
 
 export type ReviewAdmission =
-  | { readonly admit: true; readonly why: string; readonly via: 'not-required' | 'waiver' | 'clear' | 'carried'; readonly carried?: CarriedReceipt; readonly nonBlockingFailure?: true;
+  | { readonly admit: true; readonly why: string; readonly via: 'not-required' | 'waiver' | 'clear' | 'carried' | 'post-check'; readonly carried?: CarriedReceipt; readonly nonBlockingFailure?: true;
+      /** LAND-RULING-ONE-LEDGER: the waiver is a ruling its signer wrote for exactly this head — the only waiver that also answers functional findings. */
+      readonly ruled?: true;
       /** OP-WAIVER-CORE-SCOPE: the OP stamp that admitted this FAIL head (→ audit ledger ⊕ security FU). */
       readonly opCoreWaiver?: OpCoreWaiverRow }
   | { readonly admit: false; readonly cls: 'held' | 'review-fail' | 'review-required' | 'receipt-security-repair'; readonly why: string; readonly carried?: CarriedReceipt;
@@ -491,6 +594,12 @@ export function heldMark(pr: { readonly title: string; readonly labels?: readonl
   return marker ? `title ${marker}` : null;
 }
 
+/** The admission of a PR whose title or label holds it · null = no mark. The first question of every admission, and the only one that needs no receipt. */
+export function markedHeld(pr: { readonly title: string; readonly labels?: readonly string[] }, policy: ReviewHoldPolicy): ReviewAdmission | null {
+  const mark = heldMark(pr, policy);
+  return mark ? { admit: false, cls: 'held', why: `held (${mark}) — explicit hold, never auto-readied or landed; remove the mark to release` } : null;
+}
+
 /** TRAIN-LANES ①: every changed path is under an exempt prefix and none is a security-4 path (the one canonical table · docs are
  *  never security-4 there). An empty file list is never not-applicable (nothing to judge = fail closed to the receipt). */
 export function securityNotApplicable(files: readonly string[], policy: Pick<ReviewHoldPolicy, 'heuristicExemptPrefixes'>): boolean {
@@ -500,7 +609,7 @@ export function securityNotApplicable(files: readonly string[], policy: Pick<Rev
 
 /** Does this PR need a clearing review before it lands? */
 export function reviewRequired(f: Pick<ReviewHoldFacts, 'pregateSecurity' | 'files' | 'postLand' | 'now'> & Partial<Pick<ReviewHoldFacts, 'head' | 'reviews' | 'repairPush'>>, policy: ReviewHoldPolicy): string | null {
-  return securityReviewRequired(f, policy) ?? gateCodeNeed(f.files, policy) ?? repairPushNeed(f, policy)
+  return securityReviewRequired(f, policy) ?? gateCodeNeed(f.files, policy) ?? reviewFirstNeed(f.files, policy) ?? repairPushNeed(f, policy)
     ?? (docsOnly(f.files, policy) ? null : absenceExpiredNeed(f.now ?? Date.now(), policy));
 }
 
@@ -590,6 +699,15 @@ export function gateCodeNeed(files: readonly string[], policy: Pick<ReviewHoldPo
   return hit ? `review (land gate code ${norm(hit)} — the absence delegation does not cover the gate itself)` : null;
 }
 
+/** LAND-REVIEW-FIRST-PATHS: the first product file on a review-first path · an empty file list needs the review (fail closed). */
+export function reviewFirstNeed(files: readonly string[], policy: Pick<ReviewHoldPolicy, 'reviewFirst'>): string | null {
+  const r = policy.reviewFirst;
+  if (!r) return null;
+  if (!files.length) return 'review (review-first paths on file but the PR files are unknown, fail closed)';
+  const hit = files.map(f => f.replace(/\\/g, '/').replace(/^(\.\/)+/, '').replace(/^\/+/, '')).find(f => !r.skip.some(x => x.test(f)) && r.paths.some(x => x.test(f)));
+  return hit ? `review (review-first path ${hit})` : null;
+}
+
 /** DOCS-ONLY-EXEMPT: every changed file is a doc by the policy (prefix ∧ suffix) · an empty list is never docs-only (fail closed). */
 export function docsOnly(files: readonly string[], policy: Pick<ReviewHoldPolicy, 'docsOnlyExempt'>): boolean {
   const d = policy.docsOnlyExempt;
@@ -663,12 +781,23 @@ export function reviewAdmission(f: ReviewHoldFacts, policy: ReviewHoldPolicy): R
   return { ...a, why: `${a.why.slice(0, 300)}${gate ? ` · gate waiver ${gate} (bundled preflight only · not a review waiver)` : ''}${opNote}` };
 }
 
+/** REVIEW-BUDGET-STOPS-ONE-PR: why this PR waits for its review although its rounds are used up · null = it may pass to a post-check.
+ *  Secrets, permissions, deletion (security-4 paths or a security-4 finding · an unknown count too), the gate code, and the policy's own
+ *  paths (money, real input, what a customer's PC receives). An empty file list hits the gate-code rule, so unknown files wait. */
+export function budgetSpentWait(files: readonly string[], last: Pick<ReviewRecord, 'security'>, policy: Pick<ReviewHoldPolicy, 'budgetSpentExcept' | 'gateCodePaths'>): string | null {
+  if (!policy.budgetSpentExcept) return 'no budget_spent rule';
+  if (last.security !== 0) return `security-4 findings ${last.security ?? 'unknown'}`;
+  const hit = security4Hits([...files])[0] ?? gateCodeNeed(files, policy)
+    ?? files.map(f => f.replace(/\\/g, '/').replace(/^(\.?\/)+/, '')).find(f => policy.budgetSpentExcept!.some(r => r.test(f)));
+  return hit ? `protected ${typeof hit === 'string' ? hit : JSON.stringify(hit)}` : null;
+}
+
 /** Pure admission decision (order: held → waiver → FAIL → not required → clear → wait). LAND-SMART-RECEIPT-PATCHID: «this head»
  *  means every head with the same PR-own diff identity (`carries`) — a waiver, a FAIL and a clear all carry across a main merge,
  *  symmetrically; only a real own-diff change starts the head over. */
 function reviewAdmissionOf(f: ReviewHoldFacts, policy: ReviewHoldPolicy): ReviewAdmission {
-  const mark = heldMark(f, policy);
-  if (mark) return { admit: false, cls: 'held', why: `held (${mark}) — explicit hold, never auto-readied or landed; remove the mark to release` };
+  const marked = markedHeld(f, policy);
+  if (marked) return marked;
   if (f.landHold) return { admit: false, cls: 'held', why: `held (land hold: ${f.landHold})` };
   // #47545 r1c: an auto-repair head (mark in its PR range) on a PR with a FAIL on file admits only on its own clear / waiver — a clear or
   // waiver of an earlier head never carries to it (a FAIL still does: it blocks)
@@ -759,13 +888,20 @@ function reviewAdmissionOf(f: ReviewHoldFacts, policy: ReviewHoldPolicy): Review
   // The landing door's gate stamp (review-results/opwaiver-*) is never a row here (kit/review-loop/land-gate-waiver.ts).
   const answered = (w: ReviewWaiver, r: ReviewRecord) => (w.answers?.includes(reviewFailKey(f.pr, r)) ?? false)
     || (Number.isFinite(atMs(r)) && Number.isFinite(Date.parse(w.at)) && atMs(r) < Date.parse(w.at));
-  // Waiver: this head first, then the newest waiver of an equal-identity head.
-  const waivers = f.waivers.filter(w => w.pr === f.pr && isWaiverActor(w.by, policy, w.at)
-    && (delegated(w) ? (!unreadableFailAt && Date.parse(w.at) > newestFailMs) : fails.every(r => answered(w, r))));
+  // Waiver: this head first, then the newest non-ruling waiver of an equal-identity head (a head-pinned ruling never carries).
+  const waivers = f.waivers.filter(w => {
+    if (w.pr !== f.pr || !isWaiverActor(w.by, policy, w.at)) return false;
+    const rm = rulingMatch(w, f.pr, f.head, policy);
+    if (rm.isTestDelete) return false;
+    if (rm.isRuling && !rm.matches) return false;
+    return delegated(w) ? (!unreadableFailAt && Date.parse(w.at) > newestFailMs) : fails.every(r => answered(w, r));
+  });
   // REVIEW-WAIVER-FRESH-HEAD: a head-exact signature (Telegram YES) carries only to a head of the same PR-own diff, and only when the
   // policy says so (waiver.head_exact_same_diff) — never across an own-diff change.
-  const waiver = waivers.find(w => w.head === f.head) ?? [...waivers].reverse().find(w => (!policy.headExactVia.includes(w.via ?? '') || policy.headExactSameDiff === true) && ident('waiver', w.head).same);
-  if (waiver) return { admit: true, via: 'waiver', why: `${need ?? 'review'} · waived by ${waiver.by} on ${on(waiver.head)}: ${waiver.reason}`.slice(0, 240), ...(carriedOf('waiver', waiver.head) ? { carried: carriedOf('waiver', waiver.head)! } : {}) };
+  const ruling = waivers.find(w => rulingMatch(w, f.pr, f.head, policy).matches);
+  const waiver = ruling ?? waivers.find(w => w.head.toLowerCase() === f.head.toLowerCase())
+    ?? [...waivers].reverse().find(w => !rulingMatch(w, f.pr, f.head, policy).isRuling && (!policy.headExactVia.includes(w.via ?? '') || policy.headExactSameDiff === true) && ident('waiver', w.head).same);
+  if (waiver) return { admit: true, via: 'waiver', why: `${need ?? 'review'} · waived by ${waiver.by} on ${on(waiver.head)}: ${waiver.reason}`.slice(0, 240), ...(ruling ? { ruled: true as const } : {}), ...(carriedOf('waiver', waiver.head) ? { carried: carriedOf('waiver', waiver.head)! } : {}) };
   // OP-WAIVER-CORE-SCOPE (CEO 12-19 15:4x · 16:0x «사후로만 커버 · 슈퍼 웨이버»): an OP stamp on this PR-own diff that disposes every must
   // (evidence / FU cell) admits the FAIL head, core or security alike — the cover is post-land (FU cell ⊕ daily audit) · op-core-waiver.ts.
   let opCoreRefused: string | undefined;
@@ -824,7 +960,12 @@ function reviewAdmissionOf(f: ReviewHoldFacts, policy: ReviewHoldPolicy): Review
     const onlySecurity = (r: ReviewRecord) => postLandSecurityFail(r) && r.must !== undefined && r.must <= (r.security ?? 0);
     const postLandOwns = (r: ReviewRecord) => r.settled === true || (nonSecurityFail(r) && (!!r.proof || onlySecurity(r)));
     if (last && (isFail(last) || (policy.failVerdicts.includes(verdict(last)) && !postLandOwns(last))) && openCore(last)) {
-      return { admit: false, cls: 'review-required', ...(opCoreRefused ? { opCoreRefused } : {}), openCore: true, why: `core fix awaiting delta verdict — review ${last.verdict} by ${last.reviewer} on ${last.head.slice(0, 12)} left core open · this head has no verdict yet (the absence delegation does not admit it)`.slice(0, 240) };
+      const stop = f.budgetStop?.() ?? null;
+      const wait = stop ? budgetSpentWait(f.files, last, policy) : null;
+      if (stop && !wait) return { admit: true, via: 'post-check', why: `review rounds used up (${stop.rounds}) · review ${last.verdict} on ${last.head.slice(0, 12)} answered by a new head · checked after landing` };
+      // The code opens the door for one round over the cap, so a PR that must wait is never left without a reviewer.
+      if (stop) return { admit: false, cls: 'review-required', openCore: true, why: `${FAIL_HISTORY_REREVIEW_CODE}: review rounds used up (${stop.rounds}) · ${wait} — a new review of this head is required`.slice(0, 240) };
+      return { admit: false, cls: 'review-required', ...(opCoreRefused ? { opCoreRefused } : {}), openCore: true, why: `${FAIL_HISTORY_REREVIEW_CODE}: core fix awaiting delta verdict — review ${last.verdict} by ${last.reviewer} on ${last.head.slice(0, 12)} left core open · this head has no verdict yet (the absence delegation does not admit it)`.slice(0, 240) };
     }
   }
   const clears = mine.filter(r => r.proof ? !unknown(r) && (r.settled === true || proofClear(r) || nonSecurityFail(r)) : policy.clearVerdicts.includes(verdict(r)) || nonSecurityFail(r));
@@ -901,67 +1042,84 @@ export function ledgerPairOf(ledgerRows: readonly ReviewRecord[], head: string, 
 
 export function createReviewIndex(configRoot: string, accept: Accept,
   pairMin: () => number | null = () => { try { return loadReviewHoldPolicy().legacyPairMin; } catch { return null; } },
-  failVerdicts: () => readonly string[] = () => { try { return loadReviewHoldPolicy().failVerdicts; } catch { return []; } }) {
+  failVerdicts: () => readonly string[] = () => { try { return loadReviewHoldPolicy().failVerdicts; } catch { return []; } }, now: () => number = Date.now) {
   // REVIEW-UNKNOWN-COUNT-FAIL-CLOSED: mark a FAIL whose finding count is unknown (reviewCountUnknown · the admission's one judgement).
   const markUnknown = <R extends ReviewRecord>(r: R, unreadable: boolean, fv: readonly string[]): R =>
     reviewCountUnknown({ ...r, ...(unreadable ? { unknownCount: true as const } : {}) }, { failVerdicts: fv }) ? { ...r, unknownCount: true as const } : r;
   const ledger = join(configRoot, 'stage-ledger', 'review.jsonl');
   const legacyDir = join(configRoot, 'review-results');
-  let cache: { key: string; byPr: Map<number, ReviewRecord[]> } | null = null;
+  // LAND-DECIDE-REVIEWS-NEW-ROWS (12-23: the ledger is 10 MB and gets a row every 2 s; each row made the next read parse all of it, 0.65 s
+  // — 490 s of one decide tick): a longer ledger is read from where the last read ended. Another file, a shorter one, or one whose first or
+  // last read bytes differ is read from the start; so is one last read whole over FULL_READ_MS ago, because `accept` follows a policy.
+  interface Read { readonly ino: number; readonly full: number; readonly fv: string; key: string; end: number; edges: string; readonly byPr: Map<number, ReviewRecord[]>;
+    readonly rows: Map<number, Array<{ at: string; m: Record<string, unknown> }>>; readonly firstOf: Map<string, { at: string; m: Record<string, unknown> }> }
+  const FULL_READ_MS = 600_000, EDGE = 256;
+  let cache: Read | null = null;
   const build = (): Map<number, ReviewRecord[]> => {
-    const key = existsSync(ledger) ? (() => { const s = statSync(ledger); return `${s.size}:${s.mtimeMs}`; })() : 'none';
-    if (cache && cache.key === key) return cache.byPr;
-    const byPr = new Map<number, ReviewRecord[]>();
+    if (!existsSync(ledger)) { cache = null; return new Map(); }
+    const fd = openSync(ledger, 'r');
+    try { return read(fd); } finally { closeSync(fd); }
+  };
+  const read = (fd: number): Map<number, ReviewRecord[]> => {
+    const s = fstatSync(fd), key = `${s.size}:${s.mtimeMs}`;
+    const fv = failVerdicts(), current = !!cache && cache.ino === s.ino && cache.fv === fv.join() && now() - cache.full < FULL_READ_MS;
+    if (current && cache!.key === key) return cache!.byPr;
+    const bytes = (from: number, to: number): Buffer => { const b = Buffer.alloc(Math.max(0, to - from)); let n = 0; while (n < b.length) { const got = readSync(fd, b, n, b.length - n, from + n); if (!got) break; n += got; } return b.subarray(0, n); };
+    const edgesAt = (end: number): string => Buffer.concat([bytes(0, Math.min(EDGE, end)), bytes(Math.max(0, end - EDGE), end)]).toString('latin1');
     // REVIEW-RESULT-FIRST-AT: one review id = one review. REVIEW-LOOP writes the same id's result again on a later tick (12-13: the
     // graph agent at 16:01:17 · REVIEW-LOOP at 16:10:33). Read as a NEW fail, that re-record voided every delegated waiver signed in
     // between (`Date.parse(w.at) > newestFailMs` · 36 waivers in 24h · #45750 #46039 #44433). Pass 1 settles each review id: its newest
     // row's content at its FIRST result time, in first-seen order (a row without an id is its own review). Pass 2 reads those reviews in
     // that order exactly as before — so a newer classified review still supersedes an older one on the head, whatever re-records follow.
-    const fv = failVerdicts();
-    const reviewsInOrder: Array<{ at: string; m: Record<string, unknown> }> = [];
-    const firstOf = new Map<string, { at: string; m: Record<string, unknown> }>();
-    if (existsSync(ledger)) {
-      for (const line of readFileSync(ledger, 'utf8').split('\n')) {
-        if (!line.trim()) continue;
-        let row: Record<string, unknown>;
-        try { row = JSON.parse(line) as Record<string, unknown>; } catch { continue; }
-        if (row.phase !== 'result' || !isObj(row.meta)) continue;
-        const m = row.meta;
-        if (m.reviewed !== true || m.failed === true || typeof m.verdict !== 'string' || typeof m.pr !== 'number' || typeof m.head !== 'string') continue;
-        if (!accept({ respondedModel: m.model, model: m.reviewer })) continue;
-        const id = typeof row.id === 'string' && row.id ? `${m.pr}\u0000${row.id}` : null;
-        const seen = id ? firstOf.get(id) : undefined;
-        if (seen) { seen.m = m; continue; }
-        const r = { at: String(row.at ?? ''), m };
-        reviewsInOrder.push(r);
-        if (id) firstOf.set(id, r);
-      }
+    const goesOn = current && s.size >= cache!.end && edgesAt(cache!.end) === cache!.edges;
+    const c: Read = goesOn ? cache! : { ino: s.ino, full: now(), fv: fv.join(), key: '', end: 0, edges: '', byPr: new Map(), rows: new Map(), firstOf: new Map() };
+    const more = bytes(c.end, s.size), touched = new Set<number>();
+    // A last line without its newline is still being written: the next read starts at it again.
+    const whole = more.lastIndexOf(10) + 1;
+    for (const line of more.toString('utf8', 0, whole).split('\n')) {
+      if (!line.trim()) continue;
+      let row: Record<string, unknown>;
+      try { row = JSON.parse(line) as Record<string, unknown>; } catch { continue; }
+      if (row.phase !== 'result' || !isObj(row.meta)) continue;
+      const m = row.meta;
+      if (m.reviewed !== true || m.failed === true || typeof m.verdict !== 'string' || typeof m.pr !== 'number' || typeof m.head !== 'string') continue;
+      if (!accept({ respondedModel: m.model, model: m.reviewer })) continue;
+      touched.add(m.pr);
+      const id = typeof row.id === 'string' && row.id ? `${m.pr}\u0000${row.id}` : null;
+      const seen = id ? c.firstOf.get(id) : undefined;
+      if (seen) { seen.m = m; continue; }
+      const r = { at: String(row.at ?? ''), m };
+      const of = c.rows.get(m.pr); if (of) of.push(r); else c.rows.set(m.pr, [r]);
+      if (id) c.firstOf.set(id, r);
     }
-    for (const { at, m } of reviewsInOrder) {
-      const pr = m.pr as number; const head = m.head as string;
-      // Same rule as readLandReview: a FAIL the triage cleared (no security finding · no mustFix · disposition clear) reads WARN.
-      const must = Array.isArray(m.must) ? m.must.length : 0;
-      const sec = Array.isArray(m.securityFindings) ? m.securityFindings.length : 0;
-      const verdict = m.disposition === 'clear' && !must && !sec ? 'warn' : m.verdict as string;
-      const proof = readReviewProof(m);
-      const list = byPr.get(pr) ?? [];
-      let replaced: ReviewRecord | undefined;
-      if (proof.findings) {
-        const previous = list.findIndex(r => r.head === head && r.proof && !r.demotedCore);
-        if (previous >= 0) replaced = list.splice(previous, 1)[0];
+    for (const pr of touched) {
+      const list: ReviewRecord[] = [];
+      for (const { at, m } of c.rows.get(pr)!) {
+        const head = m.head as string;
+        // Same rule as readLandReview: a FAIL the triage cleared (no security finding · no mustFix · disposition clear) reads WARN.
+        const must = Array.isArray(m.must) ? m.must.length : 0;
+        const sec = Array.isArray(m.securityFindings) ? m.securityFindings.length : 0;
+        const verdict = m.disposition === 'clear' && !must && !sec ? 'warn' : m.verdict as string;
+        const proof = readReviewProof(m);
+        let replaced: ReviewRecord | undefined;
+        if (proof.findings) {
+          const previous = list.findIndex(r => r.head === head && r.proof && !r.demotedCore);
+          if (previous >= 0) replaced = list.splice(previous, 1)[0];
+        }
+        const postLandProof = postLandProofOf(proof, m.securityFindings);
+        const rec = markUnknown({ head, verdict, demotedCore: demotedCore(m, head, 'stage-ledger/review.jsonl'), reviewer: String(m.reviewer ?? m.model ?? '?'), at,
+          ...(Array.isArray(m.securityFindings) ? { security: sec } : {}), ...(!proof.findings || Array.isArray(m.must) ? { must } : {}), ...(proof.findings ? { proof } : {}),
+          ...(postLandProof ? { postLandProof } : {}) } as ReviewRecord, findingsUnreadable(m), fv);
+        // REVIEW-UNKNOWN-COUNT-FAIL-CLOSED: a classified review replaces the older one of its head — an unknown-count reading replacing an
+        // unknown-count reading keeps the count of readings (the admission's «re-read once, then the delegation list»).
+        const reads = rec.unknownCount && replaced?.unknownCount ? (replaced.unknownReads ?? 1) + 1 : 1;
+        list.push(reads > 1 ? { ...rec, unknownReads: reads } : rec);
       }
-      const postLandProof = postLandProofOf(proof, m.securityFindings);
-      const rec = markUnknown({ head, verdict, demotedCore: demotedCore(m, head, 'stage-ledger/review.jsonl'), reviewer: String(m.reviewer ?? m.model ?? '?'), at,
-        ...(Array.isArray(m.securityFindings) ? { security: sec } : {}), ...(!proof.findings || Array.isArray(m.must) ? { must } : {}), ...(proof.findings ? { proof } : {}),
-        ...(postLandProof ? { postLandProof } : {}) } as ReviewRecord, findingsUnreadable(m), fv);
-      // REVIEW-UNKNOWN-COUNT-FAIL-CLOSED: a classified review replaces the older one of its head — an unknown-count reading replacing an
-      // unknown-count reading keeps the count of readings (the admission's «re-read once, then the delegation list»).
-      const reads = rec.unknownCount && replaced?.unknownCount ? (replaced.unknownReads ?? 1) + 1 : 1;
-      list.push(reads > 1 ? { ...rec, unknownReads: reads } : rec);
-      byPr.set(pr, list);
+      c.byPr.set(pr, list);
     }
-    cache = { key, byPr };
-    return byPr;
+    c.end += whole; c.edges = edgesAt(c.end); c.key = key;
+    cache = c;
+    return c.byPr;
   };
   // Legacy file names by PR (the dir holds tens of thousands of files — listed once per dir mtime, never per PR).
   let legacy: { mtimeMs: number; core: Map<number, string[]>; byPr: Map<number, string[]> } | null = null;
@@ -1160,6 +1318,8 @@ export function writeReviewWaiver(stateRoot: string, policy: ReviewHoldPolicy, w
   if (!isWaiverActor(w.by, policy, now.toISOString())) throw new Error(`review waiver: ${w.by} is not a waiver actor (${policy.waiverActors.join(', ')})`);
   if (!/^[0-9a-f]{40}$/.test(w.head)) throw new Error('review waiver: --head must be the full 40-hex head sha');
   if (!w.reason.trim()) throw new Error('review waiver: --reason required');
+  const rm = rulingMatch(w, w.pr, w.head, policy);
+  if (rm.isRuling && !rm.matches) throw new Error('review waiver: ruling requires DIRECTOR/CROWN, the matching PR and @<the first 12 characters of this head>');
   const row: ReviewWaiver = { ...w, by: w.by.toUpperCase(), at: now.toISOString() };
   const p = join(stateRoot, policy.waiverLedger);
   mkdirSync(dirname(p), { recursive: true });
@@ -1336,7 +1496,7 @@ export function reviewHoldFingerprint(f: Pick<ReviewHoldFacts, 'title' | 'labels
   // CROWN-ABSENCE-DELEGATION-1215: nor a cached «review-required» survive a renewed row (its id is part of the key).
   const absence = policy.absenceDelegation ? [policy.absenceDelegation.id, absenceExpiredNeed(f.now ?? Date.now(), policy) !== null] : [];
   // GATE-CODE-REVIEW-IN-ABSENCE (#47474 r1): a cached decision flips when the gate-code need of the PR's files does.
-  const gate = f.files ? [gateCodeNeed(f.files, policy) !== null, failHistoryCoreHit(f.files, policy) !== null] : [];
+  const gate = f.files ? [gateCodeNeed(f.files, policy) !== null, reviewFirstNeed(f.files, policy) !== null, failHistoryCoreHit(f.files, policy) !== null] : [];
   return `rh:${JSON.stringify([heldMark(f, policy), ...absence, ...gate,
     f.reviews.map(r => [r.head, r.verdict, r.at, r.security ?? null, r.settled ?? null, ...(r.demotedCore ? [r.demotedCore] : []),
       ...(r.proof ? [proofAdvisory(r, policy)] : []), ...(r.unknownCount ? [`unknown:${r.unknownReads ?? 1}`] : [])]),
@@ -1369,6 +1529,8 @@ export function createLiveReviewHold(o: {
   readonly nowIso?: () => string;
   /** `receipt.carried` sink (called on every admission resting on an older head's receipt · dedupe in the sink). */
   readonly onCarried?: (pr: number, head: string, c: CarriedReceipt) => void;
+  /** REVIEW-BUDGET-STOPS-ONE-PR: put this head on the post-check list (idempotent · throws when it could not) · absent = no such pass. */
+  readonly onPostCheck?: (pr: number, head: string) => void;
   /** Is the security-review policy post-land this tick? (absent = graphs/policies/security-review.yaml, live) */
   readonly postLand?: () => boolean;
 }): LiveReviewHold {
@@ -1390,6 +1552,17 @@ export function createLiveReviewHold(o: {
       catch (error) { console.error('Machine bundle intake failed', error); }
       const policy = pol();
       const postLand = (o.postLand ?? (() => liveSecurityReviewState(new Date()).advisory))();
+      if (testOnlyFiles(pr.files)) {
+        let reason: string | null = 'test diff unreadable';
+        try { if (o.winRepo) reason = weakerTestsDiff(gitAt(o.winRepo, { timeoutMs: 30_000 }), pr.head, loadReceiptIdentityPolicy().mainRef); }
+        catch { reason = 'test diff unreadable'; }
+        if (reason) {
+          const ruled = readReviewWaivers(o.stateRoot, policy, pr.number).some(w =>
+            w.pr === pr.number && w.head.toLowerCase() === pr.head.toLowerCase() &&
+            rulingMatch(w, pr.number, pr.head, policy).isTestDelete && rulingMatch(w, pr.number, pr.head, policy).matches);
+          if (!ruled) return { admit: false, cls: 'review-required', why: `LAND-WEAKER-TESTS-WAIT: ${reason} — awaiting named exact-head ruling` };
+        }
+      }
       let security: PregateSecurity = 'unreadable';
       if (receiptDir) {
         const parkAfter = policy.securityRepairParkAfter ?? 0;
@@ -1451,12 +1624,17 @@ export function createLiveReviewHold(o: {
         postLand,
         reviews: reviews(pr.number), waivers: readReviewWaivers(o.stateRoot, policy, pr.number),
         gateWaiver: () => { const n = landGateWaiverFile(pr.number, pr.head); return existsSync(join(o.configRoot, 'review-results', n)) ? n : null; },
+        ...(o.onPostCheck ? { budgetStop: () => readBudgetStop(o.configRoot, pr.number, pr.head) } : {}),
         opCoreWaiver: carries => selectOpCoreStamp(reviews.coreStamps(pr.number), carries),
         carries: (kind, old) => o.carries(kind, old, pr.head, pr.number),
         ...(o.repairPushMark ? { repairPush: () => o.repairPushMark!(pr.head, policy) } : {}),
         ...(o.nowIso ? { now: Date.parse(o.nowIso()) } : {}),
       }, policy);
       if (a.carried) try { o.onCarried?.(pr.number, pr.head, a.carried); } catch { /* observation only */ }
+      if (a.admit && a.via === 'post-check') {
+        try { o.onPostCheck!(pr.number, pr.head); }
+        catch (e) { return { admit: false, cls: 'review-required', openCore: true, why: `post-check list write failed, retried next tick: ${String(e).slice(0, 80)}` }; }
+      }
       // OP-WAIVER-CORE-SCOPE: the post-land cover — one audit row (COS daily list) ⊕ a post-land security FU row for a security waiver
       // #48239 r1: no admission without its cover — a failed write refuses this tick (the next tick writes and admits)
       if (a.admit && a.opCoreWaiver && policy.opCoreScope) {
@@ -1471,7 +1649,8 @@ export function createLiveReviewHold(o: {
       const scopeKey = policy.opCoreScope ? `${policy.opCoreScope.approvedByMarker}|${policy.opCoreScope.auditLedger}` : 'off';
       const stamps = reviews.coreStamps(pr.number);
       const op = stamps.length ? `op:${createHash('sha256').update(JSON.stringify(stamps)).digest('hex').slice(0, 16)}:${scopeKey}/` : policy.opCoreScope ? '' : 'op:off/';
-      return op + reviewHoldFingerprint({ title: pr.title, labels: pr.labels ?? [], reviews: reviews(pr.number), waivers: readReviewWaivers(o.stateRoot, policy, pr.number),
+      const stop = o.onPostCheck && pr.head ? readBudgetStop(o.configRoot, pr.number, pr.head) : null;
+      return op + (stop ? `budget:${stop.head}/` : '') + reviewHoldFingerprint({ title: pr.title, labels: pr.labels ?? [], reviews: reviews(pr.number), waivers: readReviewWaivers(o.stateRoot, policy, pr.number),
         ...(pr.files ? { files: pr.files } : {}), ...(o.nowIso ? { now: Date.parse(o.nowIso()) } : {}) }, policy);
     },
   };
@@ -1483,12 +1662,12 @@ export function createLiveReviewHold(o: {
  *  here (head not fetched · no merge-base · git error) — the caller fails closed. `headOnly` = the old head-only read (the proof
  *  scene's mutation only). */
 export function repairPushMarkOf(git: (args: readonly string[]) => { status: number | null; stdout: string }, head: string,
-  rule: { readonly trailer: string; readonly value: string }, mainRef: string, o: { readonly headOnly?: boolean } = {}): boolean | null {
+  rule: { readonly trailer: string; readonly value: string }, mainRef: string, o: { readonly headOnly?: boolean; /** merge-base(main, head) already measured for this main */ readonly base?: string } = {}): boolean | null {
   if (!/^[0-9a-f]{40}$/iu.test(head)) return null;
   try {
     let range: string[] = ['-1', head];
     if (!o.headOnly) {
-      const mb = git(['merge-base', mainRef, head]);
+      const mb = o.base ? { status: 0, stdout: o.base } : git(['merge-base', mainRef, head]);
       const base = mb.stdout.trim();
       if (mb.status !== 0 || !/^[0-9a-f]{40}$/iu.test(base)) return null;
       range = [`${base}..${head}`];
@@ -1497,4 +1676,19 @@ export function repairPushMarkOf(git: (args: readonly string[]) => { status: num
     if (r.status !== 0) return null;
     return r.stdout.split('\n').some(l => l.trim() === rule.value);
   } catch { return null; }
+}
+
+/** LAND-DECIDE-READS-ONCE: the mark of `base..head` for one rule — fixed commits, so it is read once. Unreadable is asked again. */
+export function createRepairPushMark(git: Parameters<typeof repairPushMarkOf>[0], baseOf: (head: string) => string | null, mainRef: () => string) {
+  const known = new Map<string, boolean>();
+  return (head: string, rule: Parameters<typeof repairPushMarkOf>[2]): boolean | null => {
+    const base = baseOf(head);
+    if (!base) return repairPushMarkOf(git, head, rule, mainRef());
+    const key = [head, base, rule.trailer, rule.value].join('\0');
+    const hit = known.get(key);
+    if (hit !== undefined) return hit;
+    const mark = repairPushMarkOf(git, head, rule, mainRef(), { base });
+    if (mark !== null) known.set(key, mark);
+    return mark;
+  };
 }

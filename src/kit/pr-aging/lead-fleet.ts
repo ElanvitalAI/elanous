@@ -106,7 +106,8 @@ export function recard(board: CellBoard, v: Verdict) {
   if (!board.has(id)) board.add({ id, title: `Re-implement PR #${v.pr} on main`, body: done,
     owner: 'OP', priority: 'P0', dispatchKind: 'code', source: 'PR-LEAD',
     origin: { by: 'generator', generator: 'pr-triage', purpose: 'work' },
-    doneCriterion: done, contract: elanGoalContract(id, done),
+    doneCriterion: done, contract: elanGoalContract(id, done, {
+      edge: `The change of PR #${v.pr} is taken out of main again: ${v.reason}`, event: `The shipped path runs on current main where PR #${v.pr} was needed: ${v.reason}` }),
     doneProof: { universe: 'test', command: 'bun test src/ux-sim/sim-world/supervisors/GOAL-' + id + '-PROOF.test.ts' } });
   return id;
 }

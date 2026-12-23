@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: UNION-PR-ONLY-LIVE-WIRING-ROOT
+    module: src/ux-sim/sim-world/ops/union-pr-only-live-wiring.ts

@@ -24,3 +24,9 @@ capture:
 share:
   scopes: [user, org]
   kinds: [tokens, components, flows]
+scan:
+  manifest: package.json
+  ignored_dirs: [node_modules, .git, .elanous, .next, dist, build, coverage]
+window:
+  width: 960
+  height: 720

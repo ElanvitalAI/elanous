@@ -4,6 +4,8 @@ import { dirname } from 'node:path';
 import { opsNumber } from '../kit/ops-values/reader.js';
 import { deriveCadenceClock, deriveClockFromPublishAt, loadReleaseCadencePolicy } from '../kit/release-cadence/index.js';
 import { readBoardRecord } from './current-board.js';
+import { nextReleaseAfter } from './release-next.js';
+import { readSchedule, writeSchedule, type ScheduleRow } from './feature-store.js';
 
 // Anchor retries and escalation to the flip's local date, even across midnight or a late cut.
 export function nextBoardSchedule(version: string, root: string, stateRoot: string, now: Date, afterPublish = false) {
@@ -20,6 +22,20 @@ export function nextBoardSchedule(version: string, root: string, stateRoot: stri
   const lead = opsNumber('release-cadence.yaml#primary.land_by_before_cut_minutes', stateRoot);
   const landBy = new Date(Date.parse(cutAt) - lead * 60_000).toISOString();
   return { rehearsalAt, landBy, cutAt, publishAt };
+}
+
+/** Hands look for work in the next scheduled release as soon as this one is cut, two hours before the publish that used to schedule it
+ * (12-23 04:04 KST: 17 hands found no work). So the next release gets its row while this one can still be cut. Returns its version when it wrote one. */
+export function openNextSchedule(input: { version: string; now: Date; by: string; ledgerRoot: string; stateRoot: string; read?: (version: string) => ScheduleRow | null }): string | null {
+  const read = input.read ?? (v => readSchedule(v, input.ledgerRoot));
+  const current = read(input.version), lead = opsNumber('release-cadence.yaml#primary.missing_schedule_p0_before_cut_minutes', input.stateRoot);
+  if (!current?.cutAt || !current.publishAt || input.now.getTime() < Date.parse(current.cutAt) - lead * 60_000) return null;
+  const next = nextReleaseAfter(input.version, { ledgerRoot: input.ledgerRoot }).version;
+  if (read(next)?.cutAt) return null;
+  const { rehearsalAt, cutAt, publishAt } = deriveClockFromPublishAt(loadReleaseCadencePolicy(), new Date(Date.parse(current.publishAt) + 24 * 3_600_000).toISOString());
+  const before = opsNumber('release-cadence.yaml#primary.land_by_before_cut_minutes', input.stateRoot);
+  writeSchedule(next, { rehearsalAt, landBy: new Date(Date.parse(cutAt) - before * 60_000).toISOString(), cutAt, publishAt }, input.by, input.ledgerRoot);
+  return next;
 }
 
 /** Keep one durable incident per version. Recovery re-arms it and a failed post rolls back the transition. */

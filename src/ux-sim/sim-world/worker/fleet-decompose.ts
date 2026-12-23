@@ -60,7 +60,7 @@ const TWO = { subcells: [
   sub('ENT-LEDGER-UNIFY-2', ['src/ent/members.ts'], ['ENT-LEDGER-UNIFY-1']),
 ] };
 
-const BIG_GOAL: DecomposeGoal = { id: 'g1', cellId: 'ENT-LEDGER-UNIFY', goal: [
+export const BIG_GOAL: DecomposeGoal = { id: 'g1', cellId: 'ENT-LEDGER-UNIFY', goal: [
   'ENT-LEDGER-UNIFY — one orgs table — five modules (src/ent/members.ts · src/ent/billing.ts · src/ent/invites.ts · src/ent/audit.ts) · migration',
   '',
   'Done-when (cell): five modules read and write one member DB',
@@ -78,7 +78,7 @@ const DESIGN_GOAL: DecomposeGoal = { id: 'g3', cellId: 'ENT-SIGNUP-ORG-STEP', go
   '- does a personal account skip the step?',
 ].join('\n') };
 
-interface World {
+export interface World {
   readonly ports: FleetDecomposePorts;
   readonly prompts: string[];
   readonly registered: string[];
@@ -425,6 +425,10 @@ export async function registerOffHqScene(ctx: SimWorldScenarioContext): Promise<
     rmSync(w.root, { recursive: true, force: true });
   }
 }
+
+/** The scripted repo, brain and children of BIG_GOAL's split, for a scene that runs the batch command itself. The parent has a contract, so each piece names
+ *  the part of it that it carries. */
+export const splitWorld = (random: () => number): World => world({ plans: [{ subcells: TWO.subcells.map((s) => ({ ...s, core_id: 'C1', edge_ids: ['E1'] })) }], pastFailures: { 'ENT-LEDGER-UNIFY': 4 }, random });
 
 /** SPLIT-CARRIED-TO-HQ: the real worker ports on a host whose facts name no HQ (828a, 12-22) → the batch result it leaves. */
 export async function noHqBatchResult(random: () => number): Promise<{ batch: string; launched: number; boardCalls: number }> {

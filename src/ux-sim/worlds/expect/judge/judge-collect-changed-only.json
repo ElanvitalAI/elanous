@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/JUDGE-COLLECT-CHANGED-ONLY": {
+      "expect": "green",
+      "greenSince": "JUDGE-COLLECT-CHANGED-ONLY",
+      "reason": "A budgeted collect pass lists the big receipt lane once per pass regardless of how many PRs it is asked about, serves unchanged PRs from the signing cache (0 fresh re-reads), observes additions, same-size replacements and removals between two passes through the lane stamp, and its in-scene mutations pin the blind-index and per-lookup-lister violations."
+    }
+  }
+}

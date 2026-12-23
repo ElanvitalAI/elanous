@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-47944-2": {
+      "expect": "green",
+      "greenSince": "2026-12-23 COREFIX-47944",
+      "reason": "Execute op-ceo-tick through runGraph and verify the run -> verify -> done/failed execution trace."
+    }
+  }
+}

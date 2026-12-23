@@ -45,6 +45,18 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       assert.equal(blocks.filter(block => block.kind === 'output_card').length, 1);
       const shown = await chat.show(card);
       assert.deepEqual(card.buttons.map(button => button.label), ['Save as recipe', 'Open in Weave', 'Make video']);
+      // One door fails: the card stays and says why, the other two still work, and the failed one can be tried again.
+      chat.lost.add('weave');
+      await shown.click('weave');
+      assert.equal(shown.view.findByProps({ role: 'alert' }).props.children, 'The connection was lost');
+      assert.equal(shown.door('weave').props['data-saved'], 'false');
+      assert.equal(shown.view.props['data-status'], 'done');
+      for (const door of ['recipe', 'video']) {
+        await shown.click(door);
+        assert.equal(shown.door(door).props['data-saved'], 'true');
+      }
+      assert.deepEqual(chat.posts.splice(0), [200, 200]);
+      chat.lost.clear();
       for (const door of ['recipe', 'weave', 'video']) {
         assert.equal(shown.door(door).props.disabled, false);
         await shown.click(door);
@@ -55,9 +67,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const db = new Database(join(universeRoot, 'recipe-ledger.sqlite'), { readonly: true });
       try {
         const rows = db.query<{ kind: string; payload: string; node: string }, []>('SELECT kind, payload, node FROM recipe_ledger ORDER BY rowid').all();
-        assert.deepEqual(rows.map(row => row.kind), ['recipe', 'promotion', 'weave', 'video']);
+        assert.deepEqual(rows.map(row => row.kind), ['recipe', 'promotion', 'video', 'weave']);
         assert.ok(rows.every(row => row.node === actorId));
-        const [recipe, , weave, video] = rows.map(row => JSON.parse(row.payload));
+        const [recipe, , video, weave] = rows.map(row => JSON.parse(row.payload));
         assert.deepEqual(recipe.source, { graph: 'browser', run: runId, node: actorId });
         assert.equal(weave.nodes[0].with.target_app, 'Browser');
         assert.equal(weave.nodes[0].with.goal, `Browser run ${runId}`);

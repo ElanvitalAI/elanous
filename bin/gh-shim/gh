@@ -6,28 +6,41 @@
 #     ELN_GH_SHIM_ACTIVE=1 — either one → exec the real gh at once. The real gh = the first `gh` on PATH that is not a shim.
 #   · fail-open: no `eln` on PATH, or eln cannot start (exit 126/127) → the real gh runs ungoverned.
 #   · rollback: take this directory off PATH (or delete this file) — nothing else changes.
-self_dir=$(cd "$(dirname "$0")" 2>/dev/null && pwd -P)
+#   · a wrapper on PATH that calls this shim is not the real gh. 12-23: four such loops took about 700 processes a second on the HQ for
+#     8 minutes. A script that names this shim is skipped, whatever it does to the environment. One that hides it is stopped: `exec`
+#     keeps the pid, so the same call (arguments and PATH) from the same pid after the hand-over to the real gh is that loop.
+call_of() { echo "$$:$(printf '%s\n' "$PATH" "$@" | cksum)"; }
+# Every process here counts: one call started 13 of them on 12-23, a tenth of all that began on the HQ. The real gh is a program and a loop
+# needs a script, so the loop guard and the search in a file run for a script only.
+is_script() { first=''; IFS= read -r first < "$1"; case $first in '#!'*) return 0 ;; esac; return 1; } 2>/dev/null
+is_shim() { is_script "$1" && { head -c 512 "$1" | grep -q 'eln-gh-shim' || grep -v '^[[:space:]]*#' "$1" | grep -q 'gh-shim/gh'; }; }
+if { [ "${ELN_GH_SHIM_REAL_CALL%%:*}" = "$$" ] && [ "$ELN_GH_SHIM_REAL_CALL" = "$(call_of "$@")" ]; } || [ "${ELN_GH_SHIM_DEPTH:-0}" -ge 8 ]; then
+  echo "eln-gh-shim: stopped a loop — '${ELN_GH_SHIM_LAST:-gh}' was called as the real gh and called this shim again; make it call the real gh binary" >&2
+  exit 70
+fi
+export ELN_GH_SHIM_DEPTH=$((${ELN_GH_SHIM_DEPTH:-0} + 1))
+case $0 in */*) self_dir=${0%/*} ;; *) self_dir=. ;; esac
 real=${ELN_GH_REAL:-}
-if [ -n "$real" ] && head -c 512 "$real" 2>/dev/null | grep -q 'eln-gh-shim'; then real=''; fi
+if [ -n "$real" ] && is_shim "$real"; then real=''; fi
 if [ -z "$real" ] || [ ! -x "$real" ]; then
   real=''
   old_ifs=$IFS; IFS=:
   for d in $PATH; do
     [ -n "$d" ] || continue
     [ -x "$d/gh" ] || continue
-    dd=$(cd "$d" 2>/dev/null && pwd -P) || continue
-    [ "$dd" = "$self_dir" ] && continue
-    head -c 512 "$d/gh" 2>/dev/null | grep -q 'eln-gh-shim' && continue
+    [ "$d" -ef "$self_dir" ] && continue
+    is_shim "$d/gh" && continue
     real="$d/gh"; break
   done
   IFS=$old_ifs
 fi
 if [ -z "$real" ]; then echo "eln-gh-shim: real gh not found on PATH (shims skipped)" >&2; exit 127; fi
-if [ -n "${ELN_GH_DOOR:-}" ] || [ -n "${ELN_GH_SHIM_ACTIVE:-}" ]; then exec "$real" "$@"; fi
+run_real() { ELN_GH_SHIM_LAST="$real"; ELN_GH_SHIM_REAL_CALL=''; ! is_script "$real" || ELN_GH_SHIM_REAL_CALL=$(call_of "$@"); export ELN_GH_SHIM_LAST ELN_GH_SHIM_REAL_CALL; exec "$real" "$@"; }
+if [ -n "${ELN_GH_DOOR:-}" ] || [ -n "${ELN_GH_SHIM_ACTIVE:-}" ]; then run_real "$@"; fi
 eln=${ELN_GH_ELN:-}
 [ -n "$eln" ] || eln=$(command -v eln 2>/dev/null)
-if [ -z "$eln" ] || [ ! -x "$eln" ]; then exec "$real" "$@"; fi
+if [ -z "$eln" ] || [ ! -x "$eln" ]; then run_real "$@"; fi
 ELN_GH_SHIM_ACTIVE=1 ELN_GH_REAL="$real" "$eln" gh "$@"
 rc=$?
-if [ "$rc" -eq 126 ] || [ "$rc" -eq 127 ]; then exec "$real" "$@"; fi
+if [ "$rc" -eq 126 ] || [ "$rc" -eq 127 ]; then run_real "$@"; fi
 exit "$rc"

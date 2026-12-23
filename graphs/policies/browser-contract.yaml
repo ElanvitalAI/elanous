@@ -26,6 +26,10 @@ bodies:
     session: machine            # the agent's own tab in the app's own cookie jar
     actions:
       state: desktop_browser_state
+      tabs: desktop_browser_tabs
+      back: desktop_browser_back
+      forward: desktop_browser_forward
+      reload: desktop_browser_reload
       open: desktop_browser_open
       snapshot: desktop_browser_snapshot
       screenshot: desktop_browser_screenshot
@@ -78,7 +82,7 @@ needs:
 default_need: any
 
 # Actions that read or act on «the page» stay on the body that opened it (sticky) until this much quiet.
-page_actions: [snapshot, screenshot, click, type, handoff, takeover]
+page_actions: [snapshot, screenshot, click, type, handoff, takeover, back, forward, reload]
 sticky_idle_ms: 1800000
 
 # A body that failed this many times inside the window goes to the end of every order until the window passes.

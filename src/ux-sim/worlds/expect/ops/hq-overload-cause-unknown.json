@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/HQ-OVERLOAD-CAUSE-UNKNOWN": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Two overload ticks with different CPU samples hold on first sight, then open HQ-OVERLOAD-CAUSE-UNKNOWN on the second tick with the latest measured CPU contributors."
+    }
+  }
+}

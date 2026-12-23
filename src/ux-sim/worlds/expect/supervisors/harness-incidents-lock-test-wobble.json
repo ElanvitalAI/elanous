@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HARNESS-INCIDENTS-LOCK-TEST-WOBBLE": {
+      "expect": "green",
+      "greenSince": "HARNESS-INCIDENTS-LOCK-TEST-WOBBLE",
+      "reason": "A held initial SQLite lock is waited out and 100 concurrent fixture pairs each record one row."
+    }
+  }
+}

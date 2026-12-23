@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: M5-STAGE-ELASTIC-AUTHOR-GATE-RAIL
+    module: src/ux-sim/sim-world/ops/m5-stage-elastic-author-gate-rail.ts

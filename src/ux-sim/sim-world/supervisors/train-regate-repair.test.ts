@@ -5,7 +5,7 @@ import { fileQueueStore } from '../../../land-graph/train/queue.js';
 import { regateRepairs } from '../../../land-graph/train/regate-repair.js';
 import { reviewSplit } from '../../../land-graph/train/review-split.js';
 import { expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { runSimWorldPackInProcess } from '../kernel.js';
@@ -58,12 +58,13 @@ test('a locked conductor delays only the repair and a restart delivers it once',
     expect(await port().drop({ pr: 7, head: 'a'.repeat(40), cls: 'tsc', core: ['TS2322'] })).toBe(true);
     expect(queue.read().map(l => l.pr)).toEqual([8]);
     unlinkSync(lock);
-    expect(failures(root)[0]?.status).toBe('new');
+    expect(failures(root)[0]).toMatchObject({ status: 'routed', owner: 'RECOVERY', queued: expect.any(Number) });
+    expect(existsSync(join(dir, 'ledger.json'))).toBe(false);
     await sweepFailures(root);
     await sweepFailures(root);
     expect(failures(root)[0]?.status).toBe('routed');
     expect(failures(root)[0]?.count).toBe(1);
-    expect(events).toEqual(['train.queue-drop', 'train.repair-pending']);
+    expect(events).toEqual(['train.queue-drop', 'train.repair-goal']);
     expect(JSON.parse(readFileSync(join(dir, 'ledger.json'), 'utf8')).goals['LAND-REPAIR-7'].goal).toContain('TS2322');
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

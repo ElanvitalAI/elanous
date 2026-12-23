@@ -110,6 +110,29 @@ test('HQ is the ledger\'s HQ, whatever the machine calls itself: two hosts left 
   expect(await rail(s.base, ['hq-1'])).toBe(1);
 }, 60000);
 
+// SPOT-LEFT-IS-REPLACED: 12-23 14:23 HQ and 11 servers had the new build, 13 spots did not, and the rail called the build broken.
+test('most of the servers are spots that cannot take the build: the rail goes on, keeps the pin and says why', async () => {
+  const s = world(), errs: string[] = [], told: string[] = [];
+  const spots = ['spot-1', 'spot-2', 'spot-3', 'spot-4'];
+  const facts = resolveFacts({ policy: null, actors: [s.hq, 'ok-1', 'ok-2', ...spots].map(host => ({ id: 'host:' + host, kind: 'host' as const, host,
+    declaredState: 'on' as const, state: 'on' as const, reason: null, meta: { tags: ['os:linux', 'role:hand'], registryHealth: 'ready', health: 'healthy',
+      ...(spots.includes(host) ? { paid: true, paidApproved: true, preemptible: true } : {}) } })) });
+  const real = createRailInstallDevice(s.hq, undefined, { origin: async () => 'https://example.invalid/repo.git', async run(host, argv) {
+    if (spots.includes(host) && (argv.includes('checkout') || argv.includes('cat-file'))) throw new Error('git failed (128)');
+    return argv[0] === 'eln' || argv.includes('HEAD') ? s.sha : '';
+  } }, { restMs: 1 });
+  const rail = (sha: string, installHost: typeof real) => railLedgerRun([], { stateRoot: s.root, host: s.hq, out: () => {}, err: l => errs.push(l), env: { OPS_GRAPH: 'rail', ELANOUS_ACTOR: 'graph:rail' },
+    railAllowed: () => true, readWorldFacts: () => facts, raiseIncident: i => { told.push(i.detail); return 'raised'; }, observeHostFailure: () => {}, installHost },
+  { worldHosts: true, railDir: join(s.root, 'rail'), pin: sha, pinRepo: s.root, rollbackOnFail: true });
+  expect(await rail(s.base, async c => ({ ok: true, installedSha: c.sha }))).toBe(0);
+  expect(await rail(s.sha, real)).toBe(0);
+  expect((JSON.parse(readFileSync(join(s.root, 'rail/DESIRED.json'), 'utf8')) as { sha: string }).sha).toBe(s.sha);
+  expect(errs.join('\n')).toContain('spot-4: install failed (its copy of the source does not have this commit: replace the server)');
+  expect(told.join()).toContain('spot-1');
+  // The servers that stay still decide: most of them failing is the build.
+  expect(await rail(s.base, async c => ['ok-1', 'ok-2'].includes(c.host) ? { ok: false, installedSha: null, detail: 'no' } : { ok: true, installedSha: c.sha })).toBe(1);
+}, 60000);
+
 test('when HQ itself fails the rail stops, runs none of the later steps and releases the lock', async () => {
   const s = world();
   const run = await s.run([s.hq]);
@@ -185,7 +208,7 @@ test('a spot that misses the install does not hold it back, and gets no elanous 
     const eln = spawnSync('sh', ['-c', probe], { encoding: 'utf8', env: { ...process.env, PATH: bin + ':' + process.env.PATH } }).stdout;
     const ok = ['native', 'tailnet', 'remote_peer', 'tailnet_name', 'gate_mirror', 'pty_spawn', 'data_disk', 'brain_auth', 'relay_status', 'brain_login'];
     const r = sweepHostSync({ policy, done: null, now: () => new Date(), role }, spot, () => ({ status: 0, startMs: 1000, endMs: 1000, stderr: '',
-      stdout: eln + ok.map(k => k + '=ok\n').join('') + 'epoch=1\nnode=v26.0.0\nbun=1\ngit=git\nrepo=/r\nmodules=/r\nwork_tree=true\ngit_name=w\ngit_email=w@x\ngit_identity=ok\nroot_free_kb=209715200\ndisk_free_kb=209715200\nmem_total_kb=33554432\n' }));
+      stdout: eln + ok.map(k => k + '=ok\n').join('') + 'epoch=1\nnode=v26.0.0\nbun=1\ngit=git\nrepo=/r\nmodules=/r\nwork_tree=true\norigin_url=https://example.invalid/r.git\ngit_name=w\ngit_email=w@x\ngit_identity=ok\nroot_free_kb=209715200\ndisk_free_kb=209715200\nmem_total_kb=33554432\n' }));
     if (r.outcome === 'unreachable') throw Error(r.why);
     const readiness = { verdict: r.outcome, at: new Date().toISOString(), failed: [...r.failed], passed: [...r.passed ?? []], kind: r.kind, reason: r.why };
     return (lane: string) => readinessBlocks({ ...spot, readiness }, lane, policy, null, contract);

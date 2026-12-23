@@ -1,0 +1,5 @@
+schema: 1
+world: hands
+scenarios:
+  - id: RTCU-HAND-SESSION-LEASE
+    module: src/ux-sim/sim-world/hands/rtcu-hand-session-lease.ts

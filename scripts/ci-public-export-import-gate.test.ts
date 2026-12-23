@@ -1,9 +1,10 @@
 import { expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { exportImportCheck, runPublicExportImportGate } from './ci-public-export-import-gate.js';
+import { loadExportConfig, selectExportFiles } from './public-export.js';
 
 /** A tiny tracked repo whose public manifest includes src/** and excludes the directive index. */
 function fixture(): string {
@@ -31,6 +32,44 @@ function fixture(): string {
   expect(add.status).toBe(0);
   return root;
 }
+
+test('private checking dependencies remove scenes and companions transitively, but preserve product and explicit paths', async () => {
+  const root = fixture();
+  try {
+    const files: Record<string, string> = {
+      'apps/desktop/private.ts': 'export const value = 1;',
+      'src/ux-sim/sim-world/desktop/private.ts': "export const load = () => import('../../../../apps/desktop/private');",
+      'src/ux-sim/sim-world/desktop/chain.ts': "import './private';",
+      'src/ux-sim/sim-world/desktop/public.ts': 'export const value = 1;',
+      'src/ux-sim/sim-world/desktop/public.sim.test.ts': "import '../../../../apps/desktop/private';",
+      'src/ux-sim/worlds/packs/desktop/public.yaml': 'name: public',
+      'src/ux-sim/sim-world/desktop/explicit.test.ts': "import '../../../../apps/desktop/private';",
+      'src/ux-sim/worlds/packs/desktop/private.yaml': 'name: private',
+      'src/ux-sim/worlds/expect/desktop/private.json': '{}',
+      'src/ux-sim/worlds/packs/desktop/chain.yaml': 'name: chain',
+      'src/ux-sim/worlds/expect/desktop/chain.json': '{}',
+      'src/decisions/product.ts': "import '../../apps/desktop/private';",
+    };
+    for (const [file, content] of Object.entries(files)) {
+      mkdirSync(join(root, file, '..'), { recursive: true });
+      writeFileSync(join(root, file), content);
+    }
+    writeFileSync(join(root, 'release/public-export.yaml'), 'include: [src/**, src/ux-sim/sim-world/desktop/explicit.test.ts]\nexclude: []\n');
+    expect(spawnSync('git', ['add', '-A'], { cwd: root }).status).toBe(0);
+    const tracked = String(spawnSync('git', ['ls-files', '-z'], { cwd: root }).stdout).split('\0').filter(Boolean);
+    const selected = selectExportFiles(tracked, loadExportConfig(root), root);
+    for (const file of Object.keys(files).filter((f) => /\/(private|chain)\.(?:ts|yaml|json)$/.test(f))) expect(selected).not.toContain(file);
+    expect(selected).toContain('src/ux-sim/sim-world/desktop/public.ts');
+    expect(selected).toContain('src/ux-sim/worlds/packs/desktop/public.yaml');
+    expect(selected).not.toContain('src/ux-sim/sim-world/desktop/public.sim.test.ts');
+    expect(selected).toContain('src/ux-sim/sim-world/desktop/explicit.test.ts');
+    const gate = (file: string) => runPublicExportImportGate({ args: ['--changed-files', file], cwd: root, log: () => {}, error: () => {} });
+    expect(await gate('src/ux-sim/sim-world/desktop/private.ts')).toBe(0);
+    expect(await gate('src/ux-sim/sim-world/desktop/chain.ts')).toBe(0);
+    expect(await gate('src/decisions/product.ts')).toBe(1);
+    expect(await gate('src/ux-sim/sim-world/desktop/explicit.test.ts')).toBe(1);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
 
 test('an included file that statically imports an excluded module fails and names path:line → target', async () => {
   const root = fixture();
@@ -185,4 +224,43 @@ test('LAND-REPAIR-43371 — pre-cut scans the replacement source written at a pu
     expect(spawnSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qam', 'clean'], { cwd: root }).status).toBe(0);
     expect(await runPublicExportImportGate({ args: ['--pre-cut'], cwd: root, log: () => {}, error: () => {} })).toBe(0);
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+/** A repo with one commit whose public file already names a private module, then `change` as the second commit. */
+async function since(change: (root: string) => void): Promise<{ code: number; errors: string }> {
+  const root = fixture();
+  const env = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
+  const git = (...args: string[]) => { const run = spawnSync('git', args, { cwd: root, env, encoding: 'utf8' }); expect(run.status).toBe(0); return run.stdout.trim(); };
+  try {
+    writeFileSync(join(root, '.gitignore'), 'node_modules\n');
+    mkdirSync(join(root, 'src/hidden'), { recursive: true });
+    writeFileSync(join(root, 'src/hidden/old.ts'), "import { index } from '../directives/directive-index.js';\nexport const old = index;\n");
+    writeFileSync(join(root, 'release/public-export.yaml'), 'include:\n  - src/**\nexclude:\n  - src/directives/directive-index*\n  - src/hidden/**\n');
+    git('rm', '-rq', '--cached', 'node_modules'); git('add', '-A'); git('commit', '-qm', 'base');
+    const base = git('rev-parse', 'HEAD');
+    change(root); git('add', '-A'); git('commit', '-qm', 'change');
+    const errors: string[] = [];
+    const code = await runPublicExportImportGate({ args: ['--new-since', base], cwd: root, log: () => {}, error: (line) => errors.push(line) });
+    return { code, errors: errors.join('\n') };
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}
+
+test('new since the base: touching a file that already names a private module is no fault', async () => {
+  const got = await since(root => writeFileSync(join(root, 'src/decisions/proact-meter.ts'), "import { index } from '../directives/directive-index.js';\nexport const meter = index + 1;\n"));
+  expect(got).toEqual({ code: 0, errors: '' });
+});
+
+test('new since the base: an added import of a private module is a fault', async () => {
+  const got = await since(root => writeFileSync(join(root, 'src/decisions/other.ts'), "import { index } from '../directives/directive-index.js';\nexport const other = index;\n"));
+  expect(got.code).toBe(1);
+  expect(got.errors).toContain('src/decisions/other.ts → src/directives/directive-index.ts');
+});
+
+test('new since the base: a file with an old private import that joins the public list is a fault', async () => {
+  const got = await since(root => {
+    const list = join(root, 'release/public-export.yaml');
+    writeFileSync(list, readFileSync(list, 'utf8').replace('  - src/hidden/**\n', ''));   // only the list changes
+  });
+  expect(got.code).toBe(1);
+  expect(got.errors).toContain('src/hidden/old.ts → src/directives/directive-index.ts');
 });

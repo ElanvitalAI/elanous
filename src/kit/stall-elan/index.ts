@@ -45,6 +45,8 @@ export interface StallElanPolicy {
 /** One hand as the classifier saw it ⊕ the facts this facet adds (screen class · host listed or not). */
 export interface HandInput {
   readonly seat: string; readonly address: string; readonly host: string;
+  readonly personKeyAt?: number;
+  readonly viewerCount?: number;
   /** the classifier's kind (kit/hand-stall) — 'working' = the screen/host facts alone can make it a stall */
   readonly kind: string;
   readonly minutes: number; readonly sinceMs: number;

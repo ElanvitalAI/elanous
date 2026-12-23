@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-0CC46467BCE1C4E24B0E-28-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Real director-catch and refresh suppress the historical moved-green false alarm, alert on overdue status and close after recovery."
+    }
+  }
+}

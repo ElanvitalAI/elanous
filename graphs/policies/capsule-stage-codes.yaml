@@ -6,7 +6,6 @@ codes:
   S1:
     place/spot-no-harvest: 'SPOT-DIRECT-BATCH-NO-HARVEST'
     place/conductor-off: 'conductor (off|disabled)'
-    place/claim-freeze: 'claim[-_ ]freeze|claims frozen'
     place/brain-unresolved: 'unknown brain|no brain supplied|brain.*unresolved'
     place/no-room: 'no (remote )?slot|waiting for room|no room'
     place/not-eligible: 'not eligible|no eligible|not claimed|no assignment door'

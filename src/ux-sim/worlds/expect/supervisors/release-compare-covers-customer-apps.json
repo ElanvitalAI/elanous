@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RELEASE-COMPARE-COVERS-CUSTOMER-APPS": {
+      "expect": "green",
+      "reason": "Pre-release comparison discovers all repo test files including apps/desktop and apps/pwa, runs customer apps first, counts interrupted unrun files as unmeasured summing to totalFiles, and fails when apps tests are missing.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

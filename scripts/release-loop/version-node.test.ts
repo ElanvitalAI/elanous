@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { cutReleaseBranchForRun, devBumpTarget, main as versionNodeMain, nextDevVersion } from './version-node';
 import { createTempGitRemote } from '../../src/ux-sim/temp-git-remote';
-import { runGraph } from '../../src/graph-runner/runner';
+import { decideGraphApproval, runGraph, type GraphRunOptions } from '../../src/graph-runner/runner';
 import { releaseGateCutoverPath } from '../../src/graph-runner/release-gate-cutover-policy.js';
 import { parseOptions } from './gate-node';
 import { runPrepare } from './prepare-node';
@@ -914,7 +914,7 @@ test('the chosen cut completes the fake release graph through dev-bump while adv
   const bumps: Array<{ output: { outcome: string; version: string; commit: string }; calls: string }> = [];
   try {
     const graph = resolve(import.meta.dir, '../../graphs/release/release-loop.yaml');
-    const result = await runGraph(graph, { input: { version: '0.2.4', previousVersion: '0.2.3', cutCommit: chosen },
+    const options: GraphRunOptions = { input: { version: '0.2.4', previousVersion: '0.2.3', cutCommit: chosen },
       deps: { root, runBash: async (body, opts) => {
         process.env.ELANOUS_GRAPH_CONTEXT = readFileSync(opts.env!.ELANOUS_GRAPH_CONTEXT!, 'utf8');
         if (body.includes('traffic-prep-node.ts')) {
@@ -941,7 +941,12 @@ test('the chosen cut completes the fake release graph through dev-bump while adv
           return { exitCode: 0, stdout: JSON.stringify({ outcome: releaseGateCutoverPath(input), verdict: 'pass' }) + '\n', stderr: '' };
         }
         return { exitCode: 0, stdout: JSON.stringify({ outcome: 'ok', verdict: 'pass', summary: 'fake' }) + '\n', stderr: '' };
-      } } });
+      } } };
+    const awaiting = await runGraph(graph, options);
+    // WIN-AUTO-UPDATE-CHAIN-1218 (#46899): the release graph ends with an owner approval for the signed Windows upload.
+    expect(awaiting.pending?.nodeId).toBe('approve-win-signed-upload');
+    decideGraphApproval(awaiting.graphId, awaiting.runId, 'approved', 'OP', root);
+    const result = await runGraph(graph, { resumeRunId: awaiting.runId, deps: options.deps });
     expect(result.status).toBe('done');
     expect(result.fanOuts?.['traffic-npm-published:ok']?.branches['version-dev-bump']?.status).toBe('done');
     // RELEASE-RESUME-AFTER-CUT-PUSHED: the graph entry is `cut-branch` (dispatching version-node.ts release

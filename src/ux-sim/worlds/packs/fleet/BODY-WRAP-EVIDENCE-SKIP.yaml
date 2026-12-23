@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: BODY-WRAP-EVIDENCE-SKIP
+    module: src/ux-sim/sim-world/fleet/BODY-WRAP-EVIDENCE-SKIP.ts

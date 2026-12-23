@@ -581,7 +581,7 @@ export function buildReflectPrompt(mustFix: string[], goal: string, diff: string
     '- 리뷰어를 이기려 하지 말라. 목적은 계약 밖 잡음만 조용히 걷어내 rework 무한을 끊는 것.',
     '',
     '## 등가계약(goal + 저장소 전역 규칙 · sanctioned scope)',
-    goal.slice(0, 4000),
+    goal,
     '',
     '## 변경 diff',
     diff.slice(0, 12000),

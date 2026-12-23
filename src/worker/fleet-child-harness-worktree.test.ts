@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { keptReasonScene } from '../ux-sim/sim-world/fleet/capsule-kept-reason-one-line.js';
 import { expect, test } from 'bun:test';
-import { salvageAndRemoveCapsuleWorktree } from './fleet-child-harness-worktree.js';
+import { freshCapsuleMain, salvageAndRemoveCapsuleWorktree } from './fleet-child-harness-worktree.js';
 import { loadElanWorkdirPolicy, resolveCurrentElanWorkdir } from './workdir-contract.js';
 
 test('worktree cleanup preserves the checkout when saving it fails', () => {
@@ -28,4 +28,11 @@ test('kept reasons are one line and truncate at word boundaries', () => {
     const result = keptReasonScene(root);
     expect(result.actual).toEqual(result.expected);
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('unreadable or malformed remote main is refused', () => {
+  for (const response of ['', 'unknown', 'broken line', `${'a'.repeat(40)}\trefs/heads/other`]) {
+    expect(() => freshCapsuleMain('/synthetic', () => response)).toThrow('subagent-main-unavailable');
+  }
+  expect(() => freshCapsuleMain('/synthetic', () => { throw Error('timeout'); })).toThrow('subagent-main-unavailable');
 });

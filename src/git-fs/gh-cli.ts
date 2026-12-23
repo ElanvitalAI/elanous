@@ -1,4 +1,6 @@
 import { spawn, spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import type { CanaryPublication } from '../kit/pr-steward/fleet-canary.js';
 import { debug } from '../debug/log.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
@@ -58,6 +60,8 @@ function hasImplicitPostField(args: string[]): boolean {
     || arg.startsWith('--raw-field=')
     || arg === '--field'
     || arg.startsWith('--field=')
+    || arg === '--input'
+    || arg.startsWith('--input=')
   ));
 }
 
@@ -161,6 +165,30 @@ function shouldRetry(args: string[], attempt: number, run: RawGhRun & { refused?
   return !(run.refused || exitCode === 0 || !isReadOnlyGhCall(args) || attempt === MAX_GH_RETRY_ATTEMPTS || !isTransientGhError(Buffer.concat([run.stderr, run.stdout])));
 }
 
+const inGitRepo = (folder: string): boolean => {
+  for (let at = folder; ; at = dirname(at)) {
+    if (existsSync(join(at, '.git')) || (existsSync(join(at, 'HEAD')) && existsSync(join(at, 'objects')))) return true;
+    if (dirname(at) === at) return false;
+  }
+};
+const REPO_READS: Record<string, readonly string[]> = { pr: ['view', 'list', 'diff', 'checks', 'status'], issue: ['view', 'list', 'status'], run: ['view', 'list'],
+  release: ['view', 'list'], label: ['list'], workflow: ['view', 'list'], repo: ['view'] };
+/**
+ * GH-DOOR-READS-FROM-HQ — a tick of HQ stands in the install folder and the nexus in `/`: gh finds no repository there, and a question about a PR
+ * failed without a word (12-24: the author of 99 of 100 PRs, whether a PR is still open, whether a review has come).
+ * A read that names no repository is asked from the HQ repository. Never on a machine without one, never from inside another repository, and never
+ * for a call that writes: that one fails as before.
+ */
+export function ghReadFolder(args: readonly string[], env: NodeJS.ProcessEnv = process.env, from = process.cwd(), hq?: string): string | undefined {
+  if (env.GH_REPO || args.some(a => a === '-R' || a === '--repo' || a.startsWith('--repo=') || /^-R./.test(a))) return undefined;
+  if (args[0] === 'api' ? !isReadOnlyGhCall([...args]) || !args.some(a => a.includes('{owner}') || a.includes('{repo}')) : !REPO_READS[args[0] ?? '']?.includes(args[1] ?? '')) return undefined;
+  if (inGitRepo(from)) return undefined;
+  const repo = hq ?? (require('../release-loop/green-triage.js') as typeof import('../release-loop/green-triage.js')).HQ_REPO_DIR;
+  if (!existsSync(join(repo, 'HEAD')) && !existsSync(join(repo, '.git'))) return undefined;
+  debug.log('gh-cli', 'folder-filled', { command: commandLabel([...args]), from });
+  return repo;
+}
+
 /** Where one gh child runs: cwd / env (GH_REPO) / timeout / binary (the land graph's LAND_GRAPH_GH test shim). */
 export interface GhRunOptions { singleAttemptActor?: string; caller?: string; canary?: CanaryPublication; cwd?: string; env?: NodeJS.ProcessEnv; timeoutMs?: number; bin?: string }
 
@@ -207,7 +235,8 @@ export function ghDoorText(args: readonly string[], timeoutMs: number): string {
   return r.stdout.toString('utf8');
 }
 
-export function runGhCliWithResult(args: string[], opts: GhRunOptions = {}): GhCliResult {
+export function runGhCliWithResult(args: string[], given: GhRunOptions = {}): GhCliResult {
+  const filled = given.cwd ? undefined : ghReadFolder(args, given.env), opts = filled ? { ...given, cwd: filled } : given;
   const base = liveGhGovernor();
   // One reserved read = one accounted attempt, even on transient transport errors.
   if (opts.singleAttemptActor && !base) throw new Error('GitHub governor unavailable');
@@ -306,7 +335,8 @@ export function readIssueCommentRows(slug: string, pr: number, opts: GhRunOption
 
 /** Same gateway without blocking the event loop — for daemon request handlers. */
 /** `opts.cwd` = the repo gh resolves `{owner}/{repo}` in (TRAIN-SERVE-LOOP-STARVE: the serve reads LAND_TRAIN_REPO, not its own cwd). */
-export async function runGhCliWithResultAsync(args: string[], opts: Pick<GhRunOptions, 'cwd' | 'timeoutMs'> & { singleAttempt?: boolean } = {}): Promise<GhCliResult> {
+export async function runGhCliWithResultAsync(args: string[], given: Pick<GhRunOptions, 'cwd' | 'timeoutMs'> & { singleAttempt?: boolean } = {}): Promise<GhCliResult> {
+  const filled = given.cwd ? undefined : ghReadFolder(args), opts = filled ? { ...given, cwd: filled } : given;
   const governor = liveGhGovernor();
   // MAIN-PROTECT-LAND-STAMP: the same decision as the blocking gateway (refuse a hand's stamp write · a train merge stamps first).
   const stamp = landTrainStampDecision(governor?.policy, governor ? governorWho(governor).actor : '', args);

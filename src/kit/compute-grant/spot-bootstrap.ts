@@ -18,7 +18,7 @@ export function bootstrapPolicy() {
 export type BootstrapPolicy = ReturnType<typeof bootstrapPolicy>;
 export type RuntimeLease = { scope: 'codex-mirror' | 'github-read'; token: string; expires: number };
 // Provider adapters verify expected launch identity through spotSeat, never trust caller-supplied scope/host.
-// Mirror tokens MUST be access-only (no refresh token), GitHub tokens repository-read-only.
+// GitHub tokens must be repository-read-only; this route refuses subscription login leases.
 export interface BootstrapRelay {
   bundle(): Promise<{ bytes: Uint8Array; signature: Uint8Array }>;
   leases(seat: SpotSeat, until: number): Promise<RuntimeLease[]>;
@@ -27,8 +27,8 @@ export interface BootstrapRelay {
   retireOnce(seat: SpotSeat, step: string): Promise<void>;
 }
 export function validateLeases(value: RuntimeLease[], now: number, until: number) {
-  if (!Array.isArray(value) || value.length !== 2 || new Set(value.map(v => v.scope)).size !== 2 ||
-      value.some(v => !['codex-mirror', 'github-read'].includes(v.scope) || typeof v.token !== 'string' || !v.token ||
+  if (!Array.isArray(value) || value.length !== 1 ||
+      value.some(v => !v || v.scope !== 'github-read' || typeof v.token !== 'string' || !v.token ||
         !Number.isFinite(v.expires) || v.expires <= now || v.expires > until)) throw Error('Scoped leases refused');
   return value;
 }

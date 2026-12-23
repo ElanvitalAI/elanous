@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/BODY-TYPES-ELSEWHERE": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A subagent that asks for the type check gets an answer at once and no compiler starts, its commit is handed over after the other checks, a red rule still stops it, and the same command outside a subagent's folder is a real check."
+    }
+  }
+}

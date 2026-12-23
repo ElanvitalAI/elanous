@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-BOTTLENECK-DOCTOR-LANDS-MISMEASURE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-20 BOTTLENECK-DOCTOR-LANDS-MISMEASURE",
+      "reason": "The doctor counts 39 distinct main PRs despite two train receipts and reports a missing main ref as unmeasured."
+    }
+  }
+}

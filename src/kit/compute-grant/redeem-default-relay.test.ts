@@ -1,8 +1,8 @@
 // DESKTOP-CODE-DEFAULT-RELAY — the CLI entry point of the special code (`eln ai code <CODE>` → redeemOnDevice; `eln grant redeem`
 // shares bareCodeRelay): a bare code reaches the policy relay, a link wins, no default → the link is asked for. Fake relay only
 // (the network boundary) · an isolated state dir. No shadow mode.
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { afterAll, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Command } from 'commander';
@@ -10,6 +10,7 @@ import { registerAiConnectCommand } from '../../cli/ai-connect-cli.js';
 import type { AiConnectDeps } from '../../onboarding/ai-connect.js';
 import { bareCodeRelay, redeemOnDevice, registerGrantCommands } from './cli.js';
 import { loadGrantPolicy } from './policy.js';
+import * as codexSetup from './codex-setup.js';
 
 const DEFAULT = 'https://relay.default.test';
 const LINKED = 'https://relay.linked.test';
@@ -22,7 +23,7 @@ function relay() {
     hits.push(u);
     if (JSON.parse(String(init?.body ?? '{}')).code !== 'ELN-ABCD-EFGH') return Response.json({ error: { code: 'unknown-code', message: 'This code is not valid.' } }, { status: 404 });
     if (u.endsWith('/v1/grant/preview')) return Response.json({ offer: { from: 'Sample Class', jobs: ['text-to-3d'], perSeat: '$1.00', left: '$1.00', until } });
-    if (u.endsWith('/v1/grant/redeem')) return Response.json({ seat: 's1', grant: 'g1', token: 'tok', badge: { from: 'Sample Class', jobs: ['text-to-3d'], left: '$1.00', until }, benefit: { kind: 'credits', name: 'Sample Class', until } });
+    if (u.endsWith('/v1/grant/redeem')) return Response.json({ seat: 's1', grant: 'g1', token: 'egs_synthetic_test_seat_token', badge: { from: 'Sample Class', jobs: ['text-to-3d'], left: '$1.00', until }, benefit: { kind: 'credits', name: 'Sample Class', until } });
     return new Response('?', { status: 404 });
   }) as typeof globalThis.fetch;
   return { fetch: fake, hits };
@@ -100,13 +101,15 @@ describe('registered commands — `eln ai code <CODE>` · `eln grant redeem <COD
     await withRelay(async (hits) => {
       const program = new Command().exitOverride();
       registerGrantCommands(program);
-      const exit = process.exit; const write = process.stdout.write.bind(process.stdout);
-      let exited: number | undefined;
-      (process as any).exit = (c?: number) => { exited = c ?? 0; throw new Error('exit'); };
-      (process.stdout as any).write = () => true;
+      // #49365 sets up Meshy for the redeemed seat; its device files stay in this universe.
+      const device = spyOn(codexSetup, 'localCodexDeps').mockReturnValue({ home: dir, platform: 'linux', env: {} });
+      let exited: number | string | undefined | null;
+      const exit = spyOn(process, 'exit').mockImplementation(c => { exited = c ?? 0; throw new Error('exit'); });
+      const write = spyOn(process.stdout, 'write').mockReturnValue(true);
       try { await program.parseAsync(['node', 'eln', 'grant', 'redeem', 'ELN-ABCD-EFGH', '--yes']).catch((e) => { if ((e as Error).message !== 'exit') throw e; }); }
-      finally { (process as any).exit = exit; (process.stdout as any).write = write; }
+      finally { exit.mockRestore(); write.mockRestore(); device.mockRestore(); }
       expect(exited).toBe(0);
+      expect(readFileSync(join(dir, '.codex', 'config.toml'), 'utf8')).toContain(`${POLICY_RELAY}/mcp`);
       expect(hits).toEqual([`${POLICY_RELAY}/v1/grant/preview`, `${POLICY_RELAY}/v1/grant/redeem`]);
     });
   });

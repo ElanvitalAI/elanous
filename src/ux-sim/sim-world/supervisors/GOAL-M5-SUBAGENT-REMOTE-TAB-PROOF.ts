@@ -1,3 +1,4 @@
+import { mkdtempSync, rmSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { join } from 'node:path';
 import { globalAgentRegistry } from '../../../agent/registry.js';
@@ -15,7 +16,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     // Synthetic world facts; only the external host transport and virtual renderer are substituted.
     const host = { name: 'sim-worker', baseUrl: 'http://remote.invalid' };
     const ws = 'SIM-REMOTE';
-    const socketPath = join(ctx.universeRoot, 'remote.sock');
+    // The simulation universe can exceed the Unix socket path limit; keep the real socket short and private.
+    const socketDir = mkdtempSync('/tmp/m5-tab-');
+    const socketPath = join(socketDir, 'remote.sock');
     const opened: { title: string; ws: string }[] = [];
     const requests: ElsRequest[] = [];
     const receipts: string[] = [];
@@ -45,7 +48,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         }
       });
     });
-    await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(socketPath, resolve); });
+    try {
+      await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(socketPath, resolve); });
+    } catch (error) {
+      rmSync(socketDir, { recursive: true, force: true });
+      throw error;
+    }
     const saved = [process.env.ELANOUS_ELS_WS, process.env.ELANOUS_ELS_SOCKET];
     try {
       const federation = createFederation({
@@ -85,6 +93,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       }
       for (const timer of timers) clearTimeout(timer);
       await new Promise<void>(resolve => server.close(() => resolve()));
+      rmSync(socketDir, { recursive: true, force: true });
     }
   },
 }];

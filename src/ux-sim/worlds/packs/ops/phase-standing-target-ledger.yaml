@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: PHASE-STANDING-TARGET-LEDGER
+    module: src/ux-sim/sim-world/ops/phase-standing-target-ledger.ts

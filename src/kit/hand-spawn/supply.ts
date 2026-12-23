@@ -3,7 +3,7 @@ import { parse } from 'yaml';
 import { readLlmAllocationLedger } from '../llm-allocation/index.js';
 import { resolveOpsValues } from '../ops-values/reader.js';
 import { rowLive } from '../ops-values/index.js';
-import { activePoolStatePath, writeActivePoolRecord } from '../resource-facts/active-pool-dynamic.js';
+import { activePoolStatePath, latestHandSupply, writeActivePoolRecord, type ActivePoolRecord } from '../resource-facts/active-pool-dynamic.js';
 import { llmAccountDecision, type LlmAccountDecision } from '../resource-facts/llm-decide.js';
 import { catalogRoute, loadLlmCatalog, routePayerKey } from '../resource-facts/llm-catalog.js';
 import { agyGroupOf } from '../resource-facts/llm-pack-lint.js';
@@ -25,10 +25,10 @@ function liveFacts(root: string, now: number): SupplyFacts {
     handAccount: allocation.ok ? allocation.snapshot.activeClaudeHandAccount : null };
 }
 
-export function planHandSupply(root: string, words: readonly string[], desired: number, panes: readonly { seat: string }[] | null,
-  federation: string | null, now: number, { pace, decision, handAccount } = liveFacts(root, now)) {
+function computeSupply(root: string, words: readonly string[], desired: number, panes: readonly { seat: string }[] | null,
+  now: number, { pace, decision, handAccount } = liveFacts(root, now)) {
   const pool = llmActivePool();
-  if (!pool) throw new Error('Missing hand supply policy');
+  if (!pool?.paced || !pool.ttlMs || !pace) throw new Error('Missing hand supply policy');
   const catalog = loadLlmCatalog();
   const config = loadLlmPack().raw!;
   const why = resolveOpsValues(root).rows.filter(r => r.key.startsWith('llm/hands.yaml#active_pool.') && rowLive(r, now))
@@ -62,6 +62,7 @@ export function planHandSupply(root: string, words: readonly string[], desired: 
       else { factor = 0; why.push(`${word} no eligible ACP login`); }
     }
     const unverifiedBudget = !limiting || limiting.usedPercent === null || decision.stateStale;
+    if (route.channel === 'acp' && (!limiting || limiting.state === 'unknown')) factor = 0;
     if (paid && unverifiedBudget) factor = 0;
     const burn = windows.length ? Math.max(...windows.map(r => r.pace ?? Infinity)) : Infinity;
     const cap = Math.max(0, Math.min(target, Math.ceil(target * factor)));
@@ -72,14 +73,7 @@ export function planHandSupply(root: string, words: readonly string[], desired: 
   const open = candidates.filter(c => c.factor > 0 && (subscriptions ? !c.paid : c.paid && pool.paid === 'allow'));
   why.push(subscriptions ? 'Subscription first' : `No open subscription · paid ${pool.paid}`);
   const assigned: Record<string, number> = {};
-  const queue: string[] = [];
-  const existing: Record<string, number> = {};
-  let seats: Record<string, { model?: string }> | undefined;
-  try { seats = parse(federation ?? '')?.seats; } catch { /* inventory unavailable */ }
-  for (const p of panes ?? []) {
-    const alias = resolveHandModelAlias(seats?.[p.seat] ?? {}, pool);
-    if (alias) existing[alias] = (existing[alias] ?? 0) + 1;
-  }
+  const order: string[] = [];
   // Weighted fair allocation per payer. Aliases on one subscription share the same entitlement.
   const score = (c: typeof open[number]) => ((assigned[c.payer] ?? 0) + 1) / c.factor;
   let size = 0;
@@ -88,12 +82,40 @@ export function planHandSupply(root: string, words: readonly string[], desired: 
       .sort((a, b) => score(a) - score(b) || a.burn - b.burn || models[a.word]! - models[b.word]! || a.tie - b.tie)[0];
     if (!next) break;
     assigned[next.payer] = (assigned[next.payer] ?? 0) + 1;
-    if (++models[next.word]! > (existing[next.word] ?? 0)) queue.push(next.word);
+    models[next.word]!++; order.push(next.word);
   }
-  const record = { v: 1 as const, by: 'GUARDIAN', at: new Date(now).toISOString(), size, models, why,
+  return { expiresAt: new Date(now + pool.ttlMs).toISOString(), supply: { pool, accounts, order },
+    v: 1 as const, by: 'GUARDIAN', at: new Date(now).toISOString(), size, models, why,
     facts: { liveHands: panes?.length ?? null, maxSeats: pool.size, openCaps: size } };
+}
+
+export function planHandSupply(root: string, words: readonly string[], desired: number, panes: readonly { seat: string }[] | null,
+  federation: string | null, now: number, facts?: SupplyFacts) {
   const path = activePoolStatePath(root);
-  if (!writeActivePoolRecord(path, record)) throw new Error('Cannot publish hand supply');
-  appendFileSync(path.replace(/\.json$/, '.jsonl'), JSON.stringify(record) + '\n');
-  return { accounts, queue: queue.slice(0, Math.max(0, size - (panes?.length ?? 0))) };
+  let record: ActivePoolRecord | null;
+  let reason: string | undefined;
+  try { record = computeSupply(root, words, desired, panes, now, facts); }
+  catch {
+    record = latestHandSupply(root, now);
+    reason = record?.supply ? 'Hand policy unavailable, using fresh paced mix' : 'Hand policy unavailable, no fresh mix, refusing new seats';
+  }
+  if (!reason && record && !writeActivePoolRecord(path, record)) throw new Error('Cannot publish hand supply');
+  // Refusals live in the convergence snapshot. Never re-publish a cached allocation or slide its expiry.
+  if (!reason) appendFileSync(path.replace(/\.json$/, '.jsonl'), JSON.stringify(record) + '\n');
+  const queue: string[] = [];
+  const accounts: Record<string, string> = record?.supply?.accounts ?? {};
+  if (!record?.supply) return { accounts, queue, reason };
+  const { pool, order } = record.supply;
+  const existing: Record<string, number> = {};
+  let seats: Record<string, { model?: string }> | undefined;
+  try { seats = parse(federation ?? '')?.seats; } catch { /* inventory unavailable */ }
+  for (const p of panes ?? []) {
+    const alias = resolveHandModelAlias(seats?.[p.seat] ?? {}, pool);
+    if (alias) existing[alias] = (existing[alias] ?? 0) + 1;
+  }
+  for (const word of order) {
+    if (existing[word]) existing[word]--;
+    else if (words.includes(word)) queue.push(word);
+  }
+  return { accounts, reason, expires: Date.parse(record.expiresAt!), queue: queue.slice(0, Math.max(0, record.size - (panes?.length ?? 0))) };
 }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CANARY-OBSERVE-CLOCK-FROM-START": {
+      "expect": "green",
+      "greenSince": "CANARY-OBSERVE-CLOCK-FROM-START",
+      "reason": "Observing canary skips 0-slot hosts (recording not-measured when none), counts its limit from slot start, notifies OP on observe/late, and outcome watches re-arm before expiry."
+    }
+  }
+}

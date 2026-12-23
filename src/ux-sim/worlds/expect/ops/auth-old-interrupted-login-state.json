@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/AUTH-OLD-INTERRUPTED-LOGIN-STATE": {
+      "expect": "green",
+      "reason": "Legacy interrupted login expires and retries",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

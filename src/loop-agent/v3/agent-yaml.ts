@@ -260,6 +260,18 @@ export interface LintEnv {
  *  graphs/policies/throughput-targets.yaml (`targets:` · lands_per_hour · greens_per_hour) — an agent KPI floor that mirrors the
  *  target follows it instead of carrying a stale literal (12-07: agent.yaml said 20 while 대표 asked 50/h). Unreadable → null. */
 export const TARGET_REF_RE = /^\$targets\.([a-z][a-z0-9_]*)$/u;
+const TARGET_DROP_REF_RE = /^\$targets\.([a-z][a-z0-9_]*) \* \$targets\.drop\.below_ratio$/u;
+/** Resolve both values from one snapshot; malformed or unreadable policy is unknown. */
+export function standingThroughputDropTarget(key: string, path = join(import.meta.dir, '..', '..', '..', 'graphs', 'policies', 'throughput-targets.yaml')): number | null {
+  try {
+    const doc = parse(readFileSync(path, 'utf8')) as { targets?: Record<string, unknown>; drop?: { below_ratio?: unknown } } | null;
+    const target = doc?.targets?.[key];
+    const ratio = doc?.drop?.below_ratio;
+    if (typeof target !== 'number' || !Number.isFinite(target) || target <= 0 || typeof ratio !== 'number' || !Number.isFinite(ratio) || ratio <= 0 || ratio >= 1) return null;
+    const product = target * ratio;
+    return Number.isFinite(product) ? product : null;
+  } catch { return null; }
+}
 export function standingThroughputTarget(key: string, path = join(import.meta.dir, '..', '..', '..', 'graphs', 'policies', 'throughput-targets.yaml')): number | null {
   try {
     const doc = parse(readFileSync(path, 'utf8')) as { targets?: Record<string, unknown> } | null;
@@ -459,6 +471,13 @@ export function lintAgentYaml(text: string, dir: string, env: LintEnv = {}): Lin
       const target = want && ('at_most' in want ? want.at_most : want.at_least);
       if (typeof target !== 'number' || !Number.isFinite(target)) errors.push(`policies.${k}: missing bound for ${v}`);
       else policies[k] = Math.max(0, target);
+      continue;
+    }
+    const dm = TARGET_DROP_REF_RE.exec(str(v));
+    if (dm) {
+      const got = standingThroughputDropTarget(dm[1]!);
+      if (got === null) errors.push(`policies.${k}: ${str(v)} cannot be resolved from throughput-targets.yaml`);
+      else policies[k] = got;
       continue;
     }
     const tm = TARGET_REF_RE.exec(str(v));
@@ -813,8 +832,10 @@ export function lintAgentYaml(text: string, dir: string, env: LintEnv = {}): Lin
         if (check.acted) available.add(check.acted.action);
       }
     }
-    for (const action of bodylessOrgans(elan.contract.organs, available)) {
-      errors.push(`${BODYLESS_LINT}: ${id}.${action} in elan.contract.organs has no registered body`);
+    const { organs } = elan.contract;
+    for (const action of bodylessOrgans(organs, available)) {
+      const kpis = Object.keys(organs).filter(kpi => organs[kpi]!.includes(action));
+      errors.push(`${BODYLESS_LINT}: ${id}.${action} in elan.contract.organs has no registered body (KPIs: ${kpis.join(', ')})`);
     }
   }
   // LOOP-AGENT-V3-SMART-2: `fallback:` = what the plan runs instead once a lesson / knowhow line says this action keeps failing

@@ -156,8 +156,9 @@ test('behind 245 and age-stale cars ride on the same receipt; conflict and pre-t
   expect(after.ledger.filter(e => e.event === 'train.stale-refresh').map(e => [e.pr, e.why])).toEqual([[43325, 'behind'], [43512, 'age'], [ownRed, 'behind']]);
 });
 
-test('a refreshed car whose pre-tsc is unmeasured holds (transport) instead of riding blind', async () => {
-  const s = await scene([cars[3]!], true, { async inspect() { return facts(245); }, async pretsc() { return { verdict: 'unmeasured', detail: 'host gone' }; } }, refreshPolicy);
+// UNMEASURED-DOES-NOT-HOLD: the hold is the switched-off way now · the shipped way is land/UNMEASURED-DOES-NOT-HOLD-PRE-CHECK-TIMEOUT.
+test('with unmeasured_lands off, a refreshed car whose pre-tsc is unmeasured holds (transport)', async () => {
+  const s = await scene([cars[3]!], true, { async inspect() { return facts(245); }, async pretsc() { return { verdict: 'unmeasured', detail: 'host gone' }; } }, { ...refreshPolicy, check: { ...refreshPolicy.check, unmeasuredLands: false } });
   expect(s.result.landed).toEqual([]);
   expect(s.diverts).toEqual([]);
   expect(s.result.sentBack.map(b => b.pr)).toEqual([cars[3]!.pr]);

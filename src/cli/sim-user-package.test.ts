@@ -3,7 +3,7 @@ import { simCli } from '../ux-sim/in-process-cli.js';
 import { loadMockScenarioCatalog } from '../ux-sim/mock-scenario-catalog.js';
 
 test('sim devices --user-package exposes safe connector packages through the CLI', async () => {
-  const result = await simCli(['sim', 'devices', '--user-package', '--json'], { allowPaths: [['sim', 'devices']] });
+  const result = await simCli(['sim', 'devices', '--user-package', '--json'], { mode: 'spawn', allowPaths: [['sim', 'devices']] });
   expect(result.exitCode).toBe(0);
   const payload = JSON.parse(result.stdout) as { devices: Array<{ id: string; implementation: string[]; defaultProfile: { credentials: string; network: string; storage: string }; decisionCases: string[] }> };
   const expectedIds = loadMockScenarioCatalog().devices.filter((device) => device.audience === 'user').map((device) => device.id);

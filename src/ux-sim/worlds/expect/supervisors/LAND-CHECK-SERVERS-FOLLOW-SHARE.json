@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-CHECK-SERVERS-FOLLOW-SHARE": {
+      "expect": "green",
+      "greenSince": "LAND-CHECK-SERVERS-FOLLOW-SHARE",
+      "reason": "Hand-line check servers move into the train's cheap-check pool as system_share_pct grows (waiting for active hand checks to finish) and return when the share drops."
+    }
+  }
+}

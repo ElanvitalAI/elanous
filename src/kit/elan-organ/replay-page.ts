@@ -36,8 +36,10 @@ export function replayModel(events: readonly Row[]) {
 }
 
 function sanitize(value: unknown, key = ''): unknown {
-  if (/(?:authorization|token|api[_-]?key|private[_-]?key|secret|password|credential)/i.test(key)) return '[redacted]';
+  if (/(?:authorization|cookie|token|api[_-]?key|private[_-]?key|secret|password|credential)/i.test(key)) return '[redacted]';
   if (typeof value === 'string') return redactSecretText(value)
+    // A cookie header carries the whole session: everything to the end of its line goes.
+    .replace(/\b((?:set-)?cookie)\s*[:=][^\r\n]+/gi, '$1=[redacted]')
     .replace(/https?:\/\/[^\s"'<>]+/gi, '[url]')
     .replace(/(?:~|\$HOME|\$\{HOME\})\/[^\s"'<>]+/g, '[path]')
     .replace(/(?:\/Users\/|\/home\/)[^\s"'<>]+|[A-Za-z]:\\Users\\[^\s"'<>]+/gi, '[path]')

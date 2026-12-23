@@ -48,12 +48,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const lookup = openPrNumberOf(false, '[]', 'unavailable');
       const checks = {
         laneRetry: o.laneAfterFirstPass.length === 1 && o.evidenceCalls === 1 && o.evidence.length === 1
-          && o.lane.filter(line => line.startsWith('950001|p0 head=aaaaaaaaaaaa ')).length === 1,
-        evidenceRetry: o.headMoved.laneAfterSecondPass[0]?.startsWith('950006|p0 head=666666666666 ')
+          && o.lane.filter(line => line.startsWith('950001|p0 mission-harvest SIM-MAH-SHIP · head=aaaaaaaaaaaa ')).length === 1,
+        evidenceRetry: o.headMoved.laneAfterSecondPass[0]?.startsWith('950006|p0 mission-harvest SIM-MAH-HEAD-MOVED · head=666666666666 ')
           && o.headMoved.evidence.length === 1 && o.headMoved.evidence[0]?.startsWith('mission-harvest: PR #950006 head=555555555555 ')
-          && o.lane.some(line => line.startsWith('950006|p0 head=555555555555 ')),
+          && o.lane.some(line => line.startsWith('950006|p0 mission-harvest SIM-MAH-HEAD-MOVED · head=555555555555 ')),
         stacked: o.stacked.afterFirstPass === 'pass' && o.stacked.readied && o.stacked.state === 'handled'
-          && o.lane.some(line => line.startsWith('950002|p1 head=bbbbbbbbbbbb ')),
+          && o.lane.some(line => line.startsWith('950002|p1 mission-harvest SIM-MAH-STACKED · head=bbbbbbbbbbbb ')),
         freshMain: o.lateLanded === 950950,
         parentLookup: lookup !== null && typeof lookup === 'object' && lookup.error === 'gh pr list: unavailable'
           && o.ghDown.shippedAtT1 === 0 && o.ghDown.unread[0] === 'parent PR lookup: gh pr list: answer is not a PR list'

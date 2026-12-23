@@ -1,5 +1,7 @@
 // RESOURCE-OPT-STEWARD — live wiring: SeatAssign through the CLI (`eln seat assign … --json` · #40072), routine requests
 // as one ledger mail each. Kept out of steward.ts so the steward stays pure (fixtures decide it).
+import { OWNER_IDLE_WAKE_MS } from '../seat/hand-pool.js';
+import { paneSeatOf } from '../seat/hand-pool-live.js';
 import { vetoOwner } from '../org/land-authority.js';
 import type { OrgDeps } from '../org/org-map.js';
 import { execFile } from 'node:child_process';
@@ -24,8 +26,26 @@ export function parseSeatAssignOutput(stdout: string, exitCode: number | null): 
   return { ok: false, code: STEWARD_UNAVAILABLE, reason: `seat assign gave no result (exit ${exitCode ?? 'signal'})` };
 }
 
-export function liveStewardAssign(actor = 'OP'): (row: AssignRow, version?: string) => Promise<StewardAssignResult> {
+/** SEAT-ASSIGN-ALERTS-TO-ASSIGNER: resource steward assigns as DSP (the federation assigner), never OP. */
+export const RESOURCE_STEWARD_ACTOR = 'DSP';
+
+export function liveStewardAssign(actor = RESOURCE_STEWARD_ACTOR, devices?: { panes: () => Promise<readonly { seat?: unknown; cwd?: unknown; status?: unknown }[] | null>; now: () => number; send: (row: AssignRow, version?: string) => Promise<StewardAssignResult> }): (row: AssignRow, version?: string) => Promise<StewardAssignResult> {
   return async (row, version) => {
+    if (row.priority === 'P0' && row.why === 'owner-idle') {
+      let panes: readonly { seat?: unknown; cwd?: unknown; status?: unknown }[] | null = null;
+      try { panes = await (devices ? devices.panes() : (await import('../els/federation-client.js')).federationPanesForPool()); } catch { /* unknown */ }
+      const matches = panes?.filter(p => paneSeatOf(p) === row.seat.toUpperCase()) ?? [];
+      const now = devices ? devices.now() : Date.now();
+      if (!matches.length || matches.some(p => {
+        const status = p.status as { state?: unknown; since?: unknown } | null;
+        return !status || typeof status.state !== 'string' || typeof status.since !== 'number' || !Number.isFinite(status.since) || status.since > now;
+      })) return { ok: false, code: 'owner-idle-unmeasured', reason: 'Cannot measure owner idle duration from live panes' };
+      if (matches.some(p => {
+        const status = p.status as { state: string; since: number };
+        return status.state !== 'IDLE' || now - status.since < OWNER_IDLE_WAKE_MS;
+      })) return { ok: false, code: 'owner-idle-too-short', reason: 'Owner is not idle for the minimum duration' };
+    }
+    if (devices) return devices.send(row, version);
     const { elanousInvocation } = await import('../instance/spawn-elanous.js');
     const inv = elanousInvocation(['seat', 'assign', row.seat, row.cell, '--from', actor, '--json', '--caller', 'resource-steward', ...(version ? ['--version', version] : []),
       '--why', `[steward ${row.id}] ${row.priority} ${row.why} · idle ${row.idleMin ?? '?'}m`]);

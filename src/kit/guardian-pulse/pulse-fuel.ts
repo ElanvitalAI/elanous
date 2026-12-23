@@ -38,6 +38,7 @@ export const liveFuelPhasePorts: BuildFuelPhasePorts = (stateRoot, memory, now, 
   return {
     creditBurn: {
       sources: (require('../resource-facts/codex-credit-usage.js') as typeof import('../resource-facts/codex-credit-usage.js')).liveCodexCreditSources(now, (require('../resource-facts/llm-accounts.js') as typeof import('../resource-facts/llm-accounts.js')).loadLlmAccountPack().pack?.levels.creditBurnAlertMin ?? 0),
+      autoPaid: day => (require('../resource-facts/auto-paid.js') as typeof import('../resource-facts/auto-paid.js')).liveAutoPaidHosts(day, now),
       incident: (require('../resource-facts/llm-state-watch.js') as typeof import('../resource-facts/llm-state-watch.js')).liveStateWatchIo(stateRoot, 'GUARDIAN'),
       alert: body => {
         const { sendTelegramDirect } = require('../../domains/outbound-alert.js') as typeof import('../../domains/outbound-alert.js');
@@ -51,6 +52,7 @@ export const liveFuelPhasePorts: BuildFuelPhasePorts = (stateRoot, memory, now, 
         } });
       },
     },
+    policyReach: (({ readReachRecord, startPolicyReachPush }) => ({ record: () => readReachRecord(stateRoot), send: () => { startPolicyReachPush(); } }))(require('../resource-facts/policy-reach.js') as typeof import('../resource-facts/policy-reach.js')),
     now, day: j.dayKey(now, tz), sent, mark,
     usage: () => {
       try {

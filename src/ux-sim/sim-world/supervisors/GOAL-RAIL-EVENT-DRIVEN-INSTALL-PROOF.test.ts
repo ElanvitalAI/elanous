@@ -16,8 +16,11 @@ import { DecisionLedger } from '../../../decisions/decision-ledger.js';
 import { loadIncidentPolicy, readIncidents } from '../../../kit/incident/index.js';
 import { liveFacts, liveRailInputs, railFacts } from '../../../loops/trigger-facts.js';
 import { defaultConditionProbes } from '../../../loops/trigger-conditions.js';
+import { defaultMsgStorePath, openMsgStore } from '../../../msg/msg-store.js';
+import { railHeld } from '../../../loops/rail-held.js';
 import { runLanding } from '../../../loops/rail-landing-node.js';
 import { triggerEventLedgerPath } from '../../../loops/trigger-events.js';
+import { canaryLedger } from '../../../worker/fleet-canary-ledger.js';
 import { listFires, openTriggerRegistry, readTriggerDecl, registerTrigger, setTriggerStage, tickTriggers } from '../../../loops/trigger-registry.js';
 
 const root = resolve(import.meta.dir, '../../../..');
@@ -30,6 +33,9 @@ const ops = 'src/kit/brain-supply/live.ts';
 export function mainCheck(dir: string, status: string, head: string) {
   mkdirSync(join(dir, 'land-rail'), { recursive: true });
   writeFileSync(join(dir, 'land-rail/main-status.json'), JSON.stringify({ status, head, checkedAt: '2026-12-22T00:00:00Z', failingChecks: status === 'red' ? ['ratchet'] : [], fixPr: 7 }));
+  if (status !== 'green') return;
+  const path = join(dir, 'land-rail/installable-main.json'), passed: string[] = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')).passed : [];
+  writeFileSync(path, JSON.stringify({ head, at: '2026-12-22T00:00:00Z', since: {}, passed: [...passed, head] }));
 }
 export function scene(remotes = 0, verified = true) {
   const dir = mkdtempSync(join(isInsideOpsRoot(tmpdir()) ? '/tmp' : tmpdir(), 'rail-landing-'));
@@ -70,8 +76,8 @@ export function scene(remotes = 0, verified = true) {
     const db = openTriggerRegistry(dir, root);
     try { return listFires(db, id); } finally { db.close(); }
   };
-  async function tick(m: number, options: { fetchFail?: boolean; updateFail?: boolean; regular?: boolean; unknown?: boolean; partial?: boolean; beforeFetch?: () => void } = {}) {
-    const phase = options.regular ? 'dev-normal' : 'gate-window';
+  async function tick(m: number, options: { fetchFail?: boolean; updateFail?: boolean; regular?: boolean; unknown?: boolean; partial?: boolean; hqFail?: string; beforeFetch?: () => void; onInstall?: () => void | Promise<void>; phase?: 'gate-window' | 'publish'; releaseStep?: () => Promise<string | null>; sleep?: (ms: number) => Promise<void> } = {}) {
+    const phase = options.regular ? 'dev-normal' : options.phase ?? 'gate-window';
     const shell: ShellPort = async (body, o) => {
       const ok = { rc: 0, stdout: '', stderr: '', timedOut: false };
       switch (o.env.OPS_NODE) {
@@ -92,10 +98,13 @@ export function scene(remotes = 0, verified = true) {
       let rc = 2;
       const stderr: string[] = [];
       run.action(async (argv, opts) => {
-        rc = await railLedgerRun(argv, { stateRoot: dir, host, env, err: line => stderr.push(line), installedCommit: () => options.unknown ? null : info.commit,
+        rc = await railLedgerRun(argv, { stateRoot: dir, host, env, err: line => stderr.push(line), now: () => now,
+          releaseStep: options.releaseStep ?? (async () => null), ...(options.sleep ? { sleep: options.sleep } : {}), installedCommit: () => options.unknown ? null : info.commit,
           worldPhase: () => ({ phase, source: 'ledger', rules: loadWorldPhasePolicy().phases[phase] }),
           readWorldFacts: () => world, installHost: async ({ sha, env, host: target }) => {
             if (options.partial && target === host + '-1') return { ok: false, installedSha: null, detail: 'offline', transportRc: 255 };
+            if (options.hqFail) return { ok: false, installedSha: null, detail: options.hqFail };
+            if (target === host) await options.onInstall?.();
             calls.push({ sha, actor: env.ELANOUS_ACTOR, why: env.ELANOUS_WHY });
             return { ok: true, installedSha: sha };
           } }, opts);
@@ -112,7 +121,7 @@ export function scene(remotes = 0, verified = true) {
         registerTrigger(db, decl, { now: at(-1), update: true, packageRoot: root });
         if (decl.graphId !== 'rail') setTriggerStage(db, decl.graphId, 'live', now);
       }
-      const facts = () => ({ ...liveFacts(dir, vars.seatState, now, liveRailInputs(vars.seatState, info), () => null),
+      const facts = () => ({ ...liveFacts(dir, vars.seatState, now, liveRailInputs(vars.seatState, info, dir, now), () => null),
         'release.cutAt': at(options.regular ? 240 : 0).toISOString(), 'release.publishAt': at(options.regular ? 330 : 90).toISOString() });
       for (const only of options.regular ? ['rail'] : ['rail-on-condition', 'rail']) await tickTriggers(db, {
         vars, now: () => now, probes: { ...defaultConditionProbes(), facts, now: () => now },
@@ -126,6 +135,12 @@ export function scene(remotes = 0, verified = true) {
                 : await runOpsStep(ctx, doc, { ...liveStepDeps(doc, env), raise: () => 'sim', shell, now: () => now });
               return { stdout: JSON.stringify(result), stderr: '', exitCode: 0 };
             } } });
+          // The played canary is green (healthyRailHandlers): its ledger says so for the builds this scene installed.
+          const canaries = canaryLedger(dir);
+          try { for (const c of calls) {
+            canaries.query("UPDATE installs SET fact='fleet-canary-open' WHERE installSha=?").run(c.sha);
+            canaries.query("INSERT OR IGNORE INTO results VALUES (?, 'implement-1', '{\"reason\":\"ok\"}')").run(c.sha);
+          } } finally { canaries.close(); }
           // File goals and cooldowns use mtime. Keep new writes on the same synthetic clock as the tick.
           for (const file of [done, join(dir, 'ops-graphs/rail.checked')]) {
             if (existsSync(file) && readFileSync(file, 'utf8').includes(runId)) utimesSync(file, now, now);
@@ -137,7 +152,7 @@ export function scene(remotes = 0, verified = true) {
     return events().length;
   }
   return { dir, info, cards, fires, rewind: (sha: string) => git('update-ref', 'refs/heads/main', sha), steps: () => rows(join(dir, 'ops-graphs/rail.jsonl')),
-    calls, results, main: () => git('rev-parse', 'HEAD'), land, tick, events, facts: () => railFacts(liveRailInputs(vars.seatState, info), now, dir), ledger, incidents: () => readIncidents(io),
+    calls, results, main: () => git('rev-parse', 'HEAD'), land, revert: () => { git('revert', '--no-edit', 'HEAD'); git('update-ref', 'refs/remotes/origin/main', 'HEAD'); if (verified) mainCheck(dir, 'green', git('rev-parse', 'HEAD')); }, tick, events, facts: () => railFacts(liveRailInputs(vars.seatState, info), now, dir), ledger, incidents: () => readIncidents(io),
     decisions: () => rows(join(dir, 'loops/rail-on-landing.jsonl')).map(r => r.decision) };
 }
 
@@ -164,6 +179,40 @@ test('docs only emit nothing', async () => {
   const s = scene(); s.land(0, 'docs/hand.md');
   expect(await s.tick(75)).toBe(0);
   expect(s.decisions()).toEqual(['skipped-docs-only']);
+}, 60000);
+/** The lines the handoff seat got about a waiting install. */
+function waits(dir: string): string[] {
+  const store = openMsgStore(defaultMsgStorePath(dir));
+  try { return store.list('OP').map(m => m.body).filter(b => b.startsWith('🚨 The next install waits')); } finally { store.close(); }
+}
+// RAIL-SAYS-WHY-IT-WAITS: 12-23 14:49 a GREEN build waited on a spacing nobody knew was back at 60 minutes.
+test('a GREEN build that waits for the spacing is told once, when the wait begins, and is installed on time', async () => {
+  const s = scene(); s.info.installedAt = at(0).toISOString();
+  s.land(3); expect(await s.tick(4)).toBe(0);
+  expect(waits(s.dir)).toEqual([expect.stringContaining('spacing_min is 60, so the next one starts at 10:00 at the earliest')]);
+  s.land(20); for (const m of [21, 40, 59]) expect(await s.tick(m)).toBe(0);
+  expect(waits(s.dir)).toHaveLength(1); expect(s.calls).toEqual([]);
+  expect(await s.tick(60)).toBe(1); expect(s.calls).toHaveLength(1);
+}, 60000);
+test('a short wait, a build that is not GREEN and documents alone are not told', async () => {
+  const s = scene(0, false); s.info.installedAt = at(0).toISOString();
+  s.land(3); await s.tick(4); expect(waits(s.dir)).toEqual([]);
+  mainCheck(s.dir, 'green', s.main()); await s.tick(55); expect(waits(s.dir)).toEqual([]);
+  const d = scene(); d.info.installedAt = at(0).toISOString();
+  d.land(3, 'docs/x.md'); await d.tick(4); expect(waits(d.dir)).toEqual([]);
+}, 60000);
+test('a stopped rail and a held request are told with their reason', async () => {
+  const s = scene(); s.info.installedAt = at(-300).toISOString(); s.land(0); await s.tick(1);
+  const db = openTriggerRegistry(s.dir, root), base = s.info.commit;
+  try {
+    const clocks = { due: +at(0), spacingMin: 5, sayMin: 10 };
+    db.run("INSERT INTO graph_trigger_fires (graph_id, window, stage, status, attempt, next_retry_at, error, updated_at) VALUES ('rail', ?, 'live', 'retry-wait', 1, ?, 'deferred: HQ load', ?)",
+      [at(5).toISOString(), at(17).toISOString(), at(5).toISOString()]);
+    expect(railHeld(s.dir, base, +at(10), clocks)).toBeNull();
+    expect(railHeld(s.dir, base, +at(16), clocks)!.text).toContain('did not run: deferred: HQ load. It is tried again at 09:17');
+    setTriggerStage(db, 'rail', 'retired', at(17));
+    expect(railHeld(s.dir, base, +at(17), clocks)!.text).toContain('the rail trigger is retired');
+  } finally { db.close(); }
 }, 60000);
 test('three landings coalesce, docs do not move the deadline or repeat the rail', async () => {
   const s = scene();

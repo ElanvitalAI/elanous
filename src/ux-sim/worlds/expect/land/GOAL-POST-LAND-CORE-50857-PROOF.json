@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-50857-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23 COREFIX-50857",
+      "reason": "Extension service worker completes code and account pairing welcome/denied without chrome.storage and surfaces storage.local.set errors explicitly."
+    }
+  }
+}

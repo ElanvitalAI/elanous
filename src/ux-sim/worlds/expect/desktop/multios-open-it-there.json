@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/MULTIOS-OPEN-IT-THERE": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Fake guests exercise the reversible caller, network verification, bounded view and snapshot failure."
+    }
+  }
+}

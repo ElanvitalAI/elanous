@@ -31,7 +31,7 @@ export type WorldVerb =
   | (VerbBase & { readonly via: 'mcp'; readonly tool: string; readonly args: Readonly<Record<string, string>> })
   | (VerbBase & { readonly via: 'cli'; readonly argv: readonly string[]; readonly detach: boolean })
   | (VerbBase & { readonly via: 'local'; readonly handler: 'shell' })
-  | (VerbBase & { readonly via: 'member-publish' | 'kr-docs' });
+  | (VerbBase & { readonly via: 'member-publish' | 'kr-docs' | 'kr-site-handoff' });
 
 export interface KrDocsPolicy {
   readonly certificatePhrases: readonly string[];
@@ -128,8 +128,9 @@ function parseVerb(raw: unknown, i: number): WorldVerb {
     if (consent !== 'each' || !base.needsInput) fail(`${where} must require a handle and consent for each publish`);
     return { ...base, via: 'member-publish' };
   }
+  if (v.via === 'kr-site-handoff' && consent === 'none') return { ...base, via: 'kr-site-handoff' };
   if (v.via === 'kr-docs' && consent === 'each') return { ...base, via: 'kr-docs' };
-  return fail(`${where}.via must be mcp · cli · local · member-publish · kr-docs (each consent)`);
+  return fail(`${where}.via must be mcp · cli · local · member-publish · kr-docs (each consent) · kr-site-handoff (none consent)`);
 }
 
 export function parseWorldPolicy(raw: unknown = policyPack): WorldPolicy {

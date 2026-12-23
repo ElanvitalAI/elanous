@@ -1,0 +1,9 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-BROWSER-SDK-TS-CLIENT-PROOF
+    module: src/ux-sim/sim-world/supervisors/browser-sdk-ts-client.ts
+  - id: BROWSER-SDK-TS-CLIENT-INVALID-INPUT
+    module: src/ux-sim/sim-world/supervisors/browser-sdk-ts-client.ts
+  - id: BROWSER-SDK-TS-CLIENT-HOST-LOSS
+    module: src/ux-sim/sim-world/supervisors/browser-sdk-ts-client.ts

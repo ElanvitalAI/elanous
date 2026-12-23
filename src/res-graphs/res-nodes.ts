@@ -19,6 +19,8 @@ import {
   burstPoolHosts, DRAIN_GRACE_MIN, READY_MAX_AGE_DAYS, dueLeases, isReady, issuePermit, loadLeases, markReady, mintLeaseId, receipt, registerBurstHost,
   releasePhase, resRoot, revokePermit, saveLeases, spentUsd, staleHosts, syncReservation, unregisterBurstHost, updateLease, withLeaseLock, writeBoard, type Lease,
 } from './burst.js';
+import { dueServices, loadServicePolicy, reconcileServices } from './service-host.js';
+import { serviceReconcileDeps } from './service-host-gcp.js';
 import { liveStepdownHold } from './od-stop-door.js';
 import { loadDrainStopPolicy } from './vm-actuator-one.js';
 import { approvedDailyCapUsd, loadVmRosterPolicy, rosterCollect, rosterJudge, rosterReport, rosterStop, type RosterDeps } from './vm-roster.js';
@@ -47,7 +49,7 @@ export interface NodeDeps {
     /** raise one «burst host not ready» incident (the same key merges) · returns the kit outcome */
     raise(input: { key: string; owner: string; coordinator: string; severity: string; detail: string; by: string; refs: string[] }, now: Date): string;
     /** close it when the host is ready again · returns resolved | none */
-    resolve(key: string, why: string, now: Date): string;
+    resolve?(key: string, why: string, now: Date): string;
   } | null; // Explicit null simulates an unavailable door without falling back to live mail.
 }
 type IncidentDoor = NonNullable<NodeDeps['incident']>;
@@ -210,7 +212,7 @@ export function readyMark(ctx: NodeContext, deps: NodeDeps = {}): Out {
   const now = deps.now?.() ?? new Date(); const run = loadRun(ctx);
   markReady(root(ctx), run.host, 'ready', `graph ${ctx.graphId} run ${ctx.runId} · start→sanitize→catchup→auth→smoke ok`, now);
   const inc = incidentSpec(ctx);
-  const closed = inc?.resolve ? incidentDoor(ctx, deps)?.resolve(burstIncidentKey(run.host), `ready again · graph ${ctx.graphId} run ${ctx.runId}`, now) ?? 'no-door' : null;
+  const closed = inc?.resolve ? incidentDoor(ctx, deps)?.resolve?.(burstIncidentKey(run.host), `ready again · graph ${ctx.graphId} run ${ctx.runId}`, now) ?? 'no-door' : null;
   // Golden image hook: TODO actuator — when `image: true` and the actuator implements `image`, snapshot after ready.
   if (ctx.nodeInput?.image === true) {
     const res = actuate(deps, 'image', run.host, run.leaseId);
@@ -244,6 +246,12 @@ function incidentSpec(ctx: NodeContext): { resolve: boolean; owner: string; coor
   const owner = s('owner'); const coordinator = s('coordinator'); const severity = s('severity');
   return owner && coordinator && severity ? { resolve: false, owner, coordinator, severity } : null; // a half-declared spec raises nothing (YAML lint is the caller's)
 }
+/** resolved = closed now · none = nothing open under this key · refused = still open (the ledger was busy or not written). */
+export function closeIncident(io: import('../kit/incident/index.js').IncidentIo, key: string, by: { by: string; why: string }, now: Date): 'resolved' | 'none' | 'refused' {
+  const k = require('../kit/incident/index.js') as typeof import('../kit/incident/index.js');
+  if (k.resolve(io, key, by, now)) return 'resolved';
+  return k.readIncidents(io).some(i => i.key === key && i.state !== 'resolved') ? 'refused' : 'none';
+}
 function incidentDoor(ctx: NodeContext, deps: NodeDeps): IncidentDoor | null {
   if (deps.incident !== undefined) return deps.incident;
   try {
@@ -253,7 +261,7 @@ function incidentDoor(ctx: NodeContext, deps: NodeDeps): IncidentDoor | null {
     if (!io) return null;
     return {
       raise: (input, now) => k.raise(io, input, now).outcome,
-      resolve: (key, why, now) => (k.resolve(io, key, { by: `graph:${ctx.graphId ?? 'res'}`, why }, now) ? 'resolved' : 'none'),
+      resolve: (key, why, now) => closeIncident(io, key, { by: `graph:${ctx.graphId ?? 'res'}`, why }, now),
     };
   } catch { return null; }
 }
@@ -270,7 +278,7 @@ function stopLease(ctx: NodeContext, run: RunRec, final: 'stopped' | 'failed', d
   // Failure count is durable before raise. A crash can leave the incident open without its marker.
   const resolveDrain = (why: string) => {
     if (!existing?.stopFailures && !existing?.stopEscalatedAt) return;
-    const incident = incidentDoor(ctx, deps)?.resolve(burstDrainStuckKey(run.leaseId), `${why} · graph ${ctx.graphId} run ${ctx.runId}`, now) ?? 'no-door';
+    const incident = incidentDoor(ctx, deps)?.resolve?.(burstDrainStuckKey(run.leaseId), `${why} · graph ${ctx.graphId} run ${ctx.runId}`, now) ?? 'no-door';
     receipt(r, { kind: 'lease-stop-resolution', lease: run.leaseId, host: run.host, incident }, now);
   };
   const isLocal = existing?.local === true;
@@ -377,6 +385,11 @@ export function runStop(ctx: NodeContext, deps: NodeDeps = {}): Out {
 
 // ── burst lease ──────────────────────────────────────────────────────────────
 export function leaseRoute(ctx: NodeContext, deps: NodeDeps = {}): Out {
+  if (live(ctx) && dueServices(root(ctx), loadServicePolicy()).length) return { outcome: 'service' };
+  return burstRoute(ctx, deps);
+}
+
+function burstRoute(ctx: NodeContext, deps: NodeDeps): Out {
   const now = deps.now?.() ?? new Date(); const r = root(ctx);
   const drainPolicy = loadDrainStopPolicy(typeof ctx.nodeInput?.policy === 'string' ? ctx.nodeInput.policy : undefined);
   const due = dueLeases(r, now, drainPolicy);
@@ -490,6 +503,12 @@ export function runNode(command: string, ctx: NodeContext, deps: NodeDeps = {}):
     case 'ready-mark': return readyMark(ctx, deps);
     case 'run-fail': return runFail(ctx, deps);
     case 'run-stop': return runStop(ctx, deps);
+    case 'service-tick': {
+      if (!live(ctx)) return { outcome: 'fail' };
+      const moved = reconcileServices(root(ctx), serviceReconcileDeps(stateRoot(ctx)));
+      // A pending Guardian delivery must not starve a simultaneous burst drain.
+      return { ...burstRoute(ctx, deps), busy: moved === null, moved };
+    }
     case 'lease-route': return leaseRoute(ctx, deps);
     case 'lease-start': return leaseStart(ctx, deps);
     case 'lease-register': return leaseRegister(ctx, deps);

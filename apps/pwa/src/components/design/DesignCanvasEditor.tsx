@@ -39,7 +39,8 @@ import {
   type SplitModeStorage,
 } from '../../../../../src/design/browser-split';
 
-import { exportDesignFrame, type DesignApplyClient } from '../../lib/design/design-boards-client';
+import { exportDesignFrame, requestDesignEdit, rereadDesignLayer, type DesignApplyClient } from '../../lib/design/design-boards-client';
+import { applyProposedEdits, parseProposal, type ProposedEdit } from '../../../../../src/design/propose-edit';
 import { DesignApplyCard } from './DesignApplyCard';
 import {
   designBrowserTarget, designBrowserTargets, designLayerForBrowserPick, readDesignBrowserLayout,
@@ -139,6 +140,13 @@ export function DesignCanvasEditor({ board: initialBoard, frameId, onSave, now, 
   const [saveState, setSaveState] = useState<SaveState>('clean');
   const [exporting, setExporting] = useState(false);
   const [exportNote, setExportNote] = useState('');
+  const [rereading, setRereading] = useState(false);
+  const [rereadNote, setRereadNote] = useState('');
+  const [editedPropsByLayer, setEditedPropsByLayer] = useState<Record<string, readonly LayerStyleProp[]>>({});
+  const chatInput = useRef<HTMLInputElement | null>(null);
+  const [chatBusy, setChatBusy] = useState(false);
+  const [chatNote, setChatNote] = useState('');
+  const [proposal, setProposal] = useState<{ frameId: string; edits: ProposedEdit[]; line: string } | null>(null);
   const inputs = useRef<Partial<Record<LayerStyleProp, HTMLInputElement | null>>>({});
   const onSaveRef = useRef(onSave);
   onSaveRef.current = onSave;
@@ -155,7 +163,7 @@ export function DesignCanvasEditor({ board: initialBoard, frameId, onSave, now, 
     });
   }
 
-  useEffect(() => { setBoard(initialBoard); setSaveState('clean'); setRefusal(null); }, [initialBoard]);
+  useEffect(() => { setBoard(initialBoard); setSaveState('clean'); setRefusal(null); setEditedPropsByLayer({}); }, [initialBoard]);
 
   // Another frame (or a selection that no longer exists in it) → select that frame's first layer.
   const selectedInFrame = frame && selectedId ? findDesignLayer(frame.layers, selectedId) : null;
@@ -211,7 +219,7 @@ export function DesignCanvasEditor({ board: initialBoard, frameId, onSave, now, 
       selectLayer(hit.layerId);
     });
   }, [shows.browser, browser, frameIdNow]);
-  useEffect(() => () => { void browser?.preview?.(null, {}); }, [browser, board, selectedId, mode]);
+  useEffect(() => () => { if (targetUrl) void browser?.preview?.(null, {}, targetUrl); }, [browser, board, selectedId, mode, targetUrl]);
   const explicitHex = hexChoice ?? Boolean(layer?.style?.fill);
   const tokenNames = useMemo(() => Object.keys(board.themeTokens).sort(), [board.themeTokens]);
 
@@ -236,6 +244,10 @@ export function DesignCanvasEditor({ board: initialBoard, frameId, onSave, now, 
     clearRefusalFor(prop);
     if (prop === 'fill') setHexChoice(null);
     saverRef.current!.noteEdit();
+    setEditedPropsByLayer((prev) => {
+      const existing = prev[layer.id] ?? [];
+      return existing.includes(prop) ? prev : { ...prev, [layer.id]: [...existing, prop] };
+    });
     setBoard(applied.value);
     setSaveState('dirty');
   };
@@ -257,6 +269,34 @@ export function DesignCanvasEditor({ board: initialBoard, frameId, onSave, now, 
     if (refusal) return; // a refused value is on screen: write nothing until it is fixed or replaced
     setSaveState('saving');
     saverRef.current!.request(board);
+  };
+
+  const propose = async (event: FormEvent) => {
+    event.preventDefault();
+    const chatText = chatInput.current?.value ?? '';
+    if (!applyClient || chatBusy) return;
+    if (!chatText.trim()) { setChatNote('Describe a change'); return; }
+    setProposal(null); setChatNote(''); setChatBusy(true);
+    try {
+      const response = await requestDesignEdit(applyClient, boardId, frameId, chatText);
+      if (!response || typeof response !== 'object') throw new Error('Invalid proposal');
+      const data = response as { ok?: unknown; edits?: unknown; contrast?: { line?: unknown } };
+      if (data.ok !== true || !Array.isArray(data.edits) || typeof data.contrast?.line !== 'string') throw new Error('Invalid proposal');
+      const raw = data.edits as ProposedEdit[];
+      const parsed = parseProposal(JSON.stringify({ edits: raw.map((e) => ({ layerId: e.layerId, property: e.property, value: e.after })) }), boardRef.current, frameId);
+      if (!parsed.ok || parsed.edits.some((e, i) => e.before !== raw[i]?.before || e.after !== raw[i]?.after)) throw new Error('The board changed; request a new preview');
+      setProposal({ frameId, edits: parsed.edits, line: data.contrast.line });
+    } catch (error) { setChatNote(error instanceof Error ? error.message : 'Could not get a proposal'); }
+    finally { setChatBusy(false); }
+  };
+  const applyProposal = () => {
+    if (!proposal || proposal.frameId !== frameId || refusal) { setChatNote('Resolve the current edit before applying'); return; }
+    const result = applyProposedEdits(boardRef.current, frameId, proposal.edits, now?.() ?? new Date().toISOString());
+    if (!result.ok) { setChatNote(result.why); return; }
+    saverRef.current!.noteEdit();
+    boardRef.current = result.board;
+    setBoard(result.board); setProposal(null); setChatNote(''); setSaveState('saving');
+    saverRef.current!.request(result.board);
   };
 
   const columns = mode === 'canvas' ? 'grid-cols-[220px_minmax(0,1fr)_300px]'
@@ -305,6 +345,20 @@ export function DesignCanvasEditor({ board: initialBoard, frameId, onSave, now, 
       )}
 
       <aside data-el="design.canvas.props" aria-label="속성" className="space-y-3 overflow-auto border-l border-border p-4">
+        {applyClient && <section aria-label="Edit with chat" className="space-y-2">
+          <form onSubmit={propose} className="space-y-2">
+            <label htmlFor="design-chat-edit">Describe a change</label>
+            <input id="design-chat-edit" data-el="design.chat.input" ref={chatInput} className="w-full border border-border bg-background p-2" />
+            <button type="submit" data-el="design.chat.propose" disabled={chatBusy} className="rounded border border-border px-2 py-1">{chatBusy ? 'Thinking…' : 'Preview change'}</button>
+          </form>
+          {chatNote && <p role="alert">{chatNote}</p>}
+          {proposal && proposal.frameId === frameId && <div data-el="design.chat.preview" className="space-y-2">
+            {proposal.edits.map((edit) => <p key={`${edit.layerId}:${edit.property}`}>{edit.layerId} · {edit.property}: {String(edit.before ?? 'unset')} → {String(edit.after)}</p>)}
+            <p role="status">{proposal.line}</p>
+            <button type="button" data-el="design.chat.apply" onClick={applyProposal} className="rounded border border-border px-2 py-1">Apply</button>{' '}
+            <button type="button" data-el="design.chat.cancel" onClick={() => { setProposal(null); setChatNote(''); }} className="rounded border border-border px-2 py-1">Cancel</button>
+          </div>}
+        </section>}
         <h2 className="text-sm font-semibold" data-el="design.canvas.props.title">
           속성{layer ? ` — ${layer.name}` : ''}
         </h2>
@@ -378,16 +432,50 @@ export function DesignCanvasEditor({ board: initialBoard, frameId, onSave, now, 
           )}
         </div>
         {exportNote && <p data-el="design.canvas.export-status" role="status" className="break-all text-xs text-muted-foreground">{exportNote}</p>}
+        {(!applyClient || !canApply) && (
+          <div className="space-y-1">
+            <button type="button" disabled data-el="design.canvas.apply.unavailable" aria-describedby="design-apply-unavailable-reason" className="rounded-md border border-border px-2 py-1 text-sm opacity-50">Review code diff</button>
+            <p id="design-apply-unavailable-reason" role="status" className="text-xs text-muted-foreground">{!applyClient ? 'Connect a project to apply changes to code.' : 'Link this layer to a CSS rule to apply changes.'}</p>
+          </div>
+        )}
         {applyClient && layer && dataEl && canApply && (
+          <div>
+            <button type="button" data-el="design.canvas.reread" className="rounded-md border px-2 py-1 text-sm disabled:opacity-50"
+              disabled={rereading || refusal !== null || (saveState !== 'clean' && saveState !== 'saved')}
+              onClick={async () => {
+                const original = board;
+                setRereading(true); setRereadNote('');
+                const result = await rereadDesignLayer(applyClient, board.id, dataEl);
+                if (boardRef.current !== original) setRereadNote('The board changed. Save it and try again.');
+                else if (!result.ok) setRereadNote(`Could not read CSS: ${result.reason}`);
+                else {
+                  const remote = buildDesignSourceMap(result.board)[dataEl];
+                  const remoteFrame = result.board.frames.find(item => item.id === frameId);
+                  const remoteLayer = remoteFrame && findDesignLayer(remoteFrame.layers, layer.id);
+                  const radius = remoteLayer?.style?.radius;
+                  if (!remote || JSON.stringify(remote.source) !== JSON.stringify(mapping?.source) || remote.frameId !== frameId || remote.layerId !== layer.id || typeof radius !== 'number') {
+                    setRereadNote('The layer mapping changed. Reload the board and try again.');
+                  } else {
+                    const updated = applyLayerStyleEdit(original, frameId, layer.id, { prop: 'radius', value: radius }, now?.() ?? new Date().toISOString());
+                    if (!updated.ok) setRereadNote(`Could not read CSS: ${updated.reason}`);
+                    else { saverRef.current!.noteEdit(); setBoard(updated.value); setSaveState('dirty'); setRereadNote('Read from CSS. Save the board to keep it.'); }
+                  }
+                }
+                setRereading(false);
+              }}>Read from code</button>
+            {rereadNote && <p role="status">{rereadNote}</p>}
           <DesignApplyCard
             key={JSON.stringify([board.id, frame.id, layer.id, mapping?.source])}
-            preview={browser?.preview ? () => browser.preview!(selector, layerCssProperties(board, layer), targetUrl) : undefined}
+            preview={browser?.preview ? () => (selector && targetUrl ? browser.preview!(selector, layerCssProperties(board, layer), targetUrl) : Promise.resolve(false)) : undefined}
+            clearPreview={browser?.preview && targetUrl ? () => browser.preview!(null, {}, targetUrl) : undefined}
+            refreshComputed={browser?.refreshComputed && selector && targetUrl ? () => browser.refreshComputed!(selector, 'border-radius', targetUrl) : undefined}
             client={applyClient}
             boardId={board.id}
             dataEl={dataEl}
-            properties={layerCssProperties(board, layer)}
+            properties={layerCssPropertiesForEdits(board, layer, editedPropsByLayer[layer.id])}
             disabled={refusal !== null}
           />
+          </div>
         )}
       </aside>
     </div>
@@ -433,6 +521,26 @@ function LayerTree({ layers, depth, selectedId, onSelect }: {
   );
 }
 
+const CSS_PROPS_BY_STYLE_PROP: Partial<Record<LayerStyleProp, readonly string[]>> = {
+  fill: ['background'],
+  radius: ['border-radius'],
+  padding: ['padding'],
+  font: ['font-family'],
+  variant: ['font-weight', 'font-size'],
+};
+
+function layerCssPropertiesForEdits(
+  board: DesignBoard,
+  layer: DesignLayer,
+  editedProps?: readonly LayerStyleProp[],
+): Record<string, string> {
+  const all = layerCssProperties(board, layer);
+  if (!editedProps?.length) return all;
+  const allowed = new Set(editedProps.flatMap((prop) => CSS_PROPS_BY_STYLE_PROP[prop] ?? []));
+  if (allowed.size === 0) return all;
+  return Object.fromEntries(Object.entries(all).filter(([key]) => allowed.has(key)));
+}
+
 function layerCssProperties(board: DesignBoard, layer: DesignLayer): Record<string, string> {
   return Object.fromEntries(Object.entries(layerCss(board, layer)).map(([key, value]) => [
     key.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`),
@@ -467,21 +575,27 @@ export function FramePreview({ board, frame, selectedId = null, onSelect, maxWid
         style={{ width: frame.width, height: frame.height, transform: `scale(${scale})`, transformOrigin: 'top left' }}
         className="overflow-hidden bg-white text-neutral-900 shadow-sm ring-1 ring-border"
       >
-        {frame.layers.map((l) => <PreviewLayer key={l.id} board={board} layer={l} selectedId={selectedId} onSelect={onSelect} />)}
+        {frame.layers.map((l) => <PreviewLayer key={l.id} board={board} layer={l} selectedId={selectedId} onSelect={onSelect} pins={frame.playtestPins ?? []} />)}
+        {(frame.playtestPins ?? []).filter((pin) => pin.layerId === null).map((pin, index) => <PlaytestPinMarker key={index} pin={pin} />)}
       </div>
     </div>
   );
 }
 
-function PreviewLayer({ board, layer, selectedId, onSelect }: {
-  board: DesignBoard; layer: DesignLayer; selectedId: string | null; onSelect?: (id: string) => void;
+function PlaytestPinMarker({ pin }: { pin: import('../../../../../src/design/playtest-pins').PlaytestPin }) {
+  const [open, setOpen] = useState(false);
+  return <span className="relative inline-block"><button type="button" aria-label={`Problem: ${pin.say}`} onClick={(event) => { event.stopPropagation(); setOpen(!open); }}>📍</button>{open && <span role="note">{pin.say} Step: {pin.step}</span>}</span>;
+}
+
+function PreviewLayer({ board, layer, selectedId, onSelect, pins }: {
+  board: DesignBoard; layer: DesignLayer; selectedId: string | null; onSelect?: (id: string) => void; pins: readonly import('../../../../../src/design/playtest-pins').PlaytestPin[];
 }) {
   const selected = layer.id === selectedId;
   // Same paint as the frame export (layerPaint): foreground colour and single-line body text, so preview = export.
   const paint = layerPaint(board, layer);
   let body: ReactNode = null;
   if (layer.children?.length) {
-    body = layer.children.map((c) => <PreviewLayer key={c.id} board={board} layer={c} selectedId={selectedId} onSelect={onSelect} />);
+    body = layer.children.map((c) => <PreviewLayer key={c.id} board={board} layer={c} selectedId={selectedId} onSelect={onSelect} pins={pins} />);
   } else if (paint.text !== null) {
     body = paint.text;
   }
@@ -505,6 +619,7 @@ function PreviewLayer({ board, layer, selectedId, onSelect }: {
       className={`${base} ${selected ? 'outline outline-2 outline-offset-2 outline-sky-500' : ''}`}
     >
       {body}
+      {pins.filter((pin) => pin.layerId === layer.id).map((pin, index) => <PlaytestPinMarker key={index} pin={pin} />)}
     </div>
   );
 }

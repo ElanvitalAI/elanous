@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ONE-49738-PROOF": {
+      "expect": "green",
+      "reason": "The owner ledger distinguishes changed heads from valid abbreviations and preserves unknown reviews.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-LATE-TIMER-IS-NOT-A-DEAD-SERVER-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-LATE-TIMER-IS-NOT-A-DEAD-SERVER-PROOF.ts }

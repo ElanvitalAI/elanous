@@ -1,5 +1,0 @@
-schema: 1
-world: supervisors
-scenarios:
-  - id: GOAL-WIN-TERMINAL-SHELL-NEEDS-GIT-BASH-PROOF
-    module: src/ux-sim/sim-world/supervisors/GOAL-WIN-TERMINAL-SHELL-NEEDS-GIT-BASH-PROOF.ts

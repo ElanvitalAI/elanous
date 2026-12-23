@@ -1,0 +1,17 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: MISSION-BLOCKED-SAME-SESSION
+    module: src/ux-sim/sim-world/supervisors/mission-blocked-claim.ts
+  - id: MISSION-BLOCKED-NO-SESSION
+    module: src/ux-sim/sim-world/supervisors/mission-blocked-claim.ts
+  - id: MISSION-BLOCKED-PROVEN
+    module: src/ux-sim/sim-world/supervisors/mission-blocked-claim.ts
+  - id: MISSION-BLOCKED-STUBBORN
+    module: src/ux-sim/sim-world/supervisors/mission-blocked-claim.ts
+  - id: MISSION-BLOCKED-WORKING
+    module: src/ux-sim/sim-world/supervisors/mission-blocked-claim.ts
+  - id: MISSION-BLOCKED-RELAY
+    module: src/ux-sim/sim-world/supervisors/mission-blocked-claim.ts
+  - id: MISSION-BLOCKED-RELAY-STUBBORN
+    module: src/ux-sim/sim-world/supervisors/mission-blocked-claim.ts

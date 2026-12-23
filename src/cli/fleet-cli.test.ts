@@ -12,9 +12,10 @@ test('registerFleetCommands preserves fleet subcommands, default list, and optio
   const fleet = program.commands.find((command) => command.name() === 'fleet');
   expect(fleet).toBeDefined();
   expect(fleet!.description()).toBe('멀티 elanous 인스턴스 통합 뷰(READ-ONLY 연합) — 등록 인스턴스·보유 스토어 매트릭스. `logs instances` 일반화(kubectl get nodes 등가). 연합 조회는 `session list --all-instances` 등.');
-  expect(fleet!.commands.map((command) => command.name())).toEqual(['union', 'list', 'resources', 'screen', 'run-capsule', 'batch', 'mission-harvest', 'pool', 'ws']);
-  const [union, list, resources, screen, , batch] = fleet!.commands;
-  expect(union!.commands.map(c => c.name())).toEqual(['plan', 'run', 'compose', 'receipts']);
+  // main (921e2d7266) added union; FAIL-CLOSE-REAPS-FU-GOALS adds goals after ws; BODY-BRAIN-RECORD adds bodies.
+  expect(fleet!.commands.map((command) => command.name())).toEqual(['union', 'list', 'resources', 'screen', 'run-capsule', 'hand-seat', 'check-seat', 'batch', 'bodies', 'mission-harvest', 'pool', 'ws', 'runs', 'park', 'goals']);
+  const [union, list, resources, screen] = fleet!.commands, batch = fleet!.commands.find(c => c.name() === 'batch');
+  expect(union!.commands.map(c => c.name())).toEqual(['plan', 'run', 'compose', 'captain', 'receipts']);
   expect(union!.commands[0]!.options.map(o => o.flags)).toEqual(['--cell <cell>', '--goal <file>', '--slices <file>', '--hosts <list>', '--avoid <list>', '--paths <glob>', '--body <body>', '--land']);
   expect((fleet as Command & { _defaultCommandName?: string })._defaultCommandName).toBe('list');
   expect(list!.description()).toBe('등록 인스턴스 나열 — name·alive·repo·state-dir·보유 스토어(logs/sessions/tasks/memory)');

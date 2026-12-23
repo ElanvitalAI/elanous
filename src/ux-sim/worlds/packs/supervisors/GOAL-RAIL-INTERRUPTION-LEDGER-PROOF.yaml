@@ -1,0 +1,11 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-RAIL-INTERRUPTION-LEDGER-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-RAIL-INTERRUPTION-LEDGER-PROOF.ts
+  - id: GOAL-RAIL-INTERRUPTION-LEDGER-CUT
+    module: src/ux-sim/sim-world/supervisors/GOAL-RAIL-INTERRUPTION-LEDGER-PROOF.ts
+  - id: GOAL-RAIL-INTERRUPTION-LEDGER-UNMEASURED
+    module: src/ux-sim/sim-world/supervisors/GOAL-RAIL-INTERRUPTION-LEDGER-PROOF.ts
+  - id: GOAL-RAIL-INTERRUPTION-LEDGER-UNCHECKED
+    module: src/ux-sim/sim-world/supervisors/GOAL-RAIL-INTERRUPTION-LEDGER-PROOF.ts

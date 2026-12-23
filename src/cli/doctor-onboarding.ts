@@ -24,6 +24,9 @@ import windowsPolicy from '../../graphs/policies/desktop-win-native-fallback.yam
 import { declaredPythonVersion, elanousVenvDir, REPO_ROOT, resolvePython, type PythonProbe } from '../python/resolve-python.js';
 import { nodeInstallCommand } from './doctor-node-lts.js';
 import { getElanousConfigDir } from '../elanous-config-dir.js';
+import { effectiveInstanceRoot } from '../instance/resolve.js';
+import { deviceSeatsFile, seatsFile } from '../kit/compute-grant/seat-state.js';
+import { inspectClassSession, type ClassSessionInspection } from '../onboarding/class-session-inspection.js';
 import { limitedModeLocale, windowsSetupText } from '../ui/windows-limited-mode.js';
 import { serviceFromScExit, wslPresenceFrom } from '../desktop/wsl-first-run.js';
 import { detectLocale } from '../expression/locale.js';
@@ -113,6 +116,8 @@ export interface OnboardingToolRow {
 export interface OnboardingReport { side: OnboardingSide; platform: PlatformKey; env: OnboardingEnvRow[]; tools: OnboardingToolRow[]; todo: number }
 
 export interface OnboardingDeps {
+  /** Tracked classroom artifacts on the side being inspected, not all session data. */
+  classSession?: () => ClassSessionInspection;
   /** Host path API. A probe may target another platform (e.g. WSL on Windows). */
   hostPath?: typeof nodePath;
   /** Explicit WSL setup, including an accepted feature request. */
@@ -792,6 +797,14 @@ function winNativeNodeRow(deps: OnboardingDeps, side: OnboardingSide): Onboardin
 export function buildOnboardingReport(deps: OnboardingDeps, policy: OnboardingPolicy = loadOnboardingPolicy()): OnboardingReport {
   const side = sideOf(deps);
   const env = envRows(deps, side, policy);
+  if (deps.classSession) {
+    let session: ClassSessionInspection;
+    try { session = side === 'wsl' && deps.platform === 'win32' ? 'unknown' : deps.classSession(); } catch { session = 'unknown'; }
+    env.push({ id: 'class-session', status: session === 'clear' ? 'ok' : 'human', value: session === 'clear'
+      ? 'No tracked class seats or managed class keys on this side; other session data was not checked.'
+      : session === 'tracked' ? 'Tracked class seat or managed class key remains on this side.'
+      : 'Class session state could not be read on this side.' });
+  }
   const wslRow = env.find((e) => e.id === 'wsl');
   const otherSide = side === 'wsl' || (deps.platform === 'win32' && wslRow?.status === 'ok');
   const tools = policy.tools.filter((t) => t.platforms.includes(deps.platform)).map((t) => {
@@ -1015,6 +1028,7 @@ export function liveOnboardingDeps(): OnboardingDeps {
   const env = shellPath === undefined ? process.env : { ...process.env, PATH: shellPath };
   return {
     platform, env, home: homedir(), exists: (p) => existsSync(p),
+    classSession: () => inspectClassSession({ home: homedir(), env }, seatsFile(effectiveInstanceRoot()), [deviceSeatsFile(homedir())]),
     isDirectory: p => { try { return statSync(p).isDirectory(); } catch { return false; } },
     run: liveProbe(env),
     ...(platform === 'win32' ? { pwshRuntime: () => livePwshRuntimeDoctor(env) } : {}),

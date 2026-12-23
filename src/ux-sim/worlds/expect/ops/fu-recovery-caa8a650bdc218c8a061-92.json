@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FU-RECOVERY-CAA8A650BDC218C8A061-92": {
+      "expect": "green",
+      "reason": "Main RED at a31051b7e1630873f11cd3a06dccf74d1556992b is already resolved on main; scene verifies Main RED reporting and green main-status recovery.",
+      "greenSince": "2026-12-23 FU-RECOVERY-CAA8A650BDC218C8A061-92"
+    }
+  }
+}

@@ -47,3 +47,31 @@ export function registerSplit(cells: readonly EdgeCell[], add: (cell: EdgeCell) 
   }
   return { added, exists, refused: null };
 }
+
+const REST = /(?:^|\s)REST: ([A-Z][A-Z0-9-]*) [—–-]+ (.+?)(?=\s+(?:REST: |MAIN_FAIL: |CHILD_RESULT |CAPSULE_SHIP )|\n|$)/gu;
+
+/** The pieces a finished body left over, as it wrote them, or null. */
+export const restLines = (summary: string): string | null =>
+  [...summary.replaceAll('\\n', '\n').matchAll(REST)].map(([, name, done]) => `REST: ${name} — ${done!.trim()}`).join('\n') || null;
+
+/** A body that finished one piece names the others: `REST: <NAME> — <done-when>` lines before its last line (a reply on one line too).
+ *  A piece may leave pieces of its own: each round delivered one, and the id says where it came from. */
+export function restCells(summary: string, goal: { readonly id: string; readonly version: string; readonly priority: string; readonly contract: EdgeCell['contract'] | null }, maxCells: number): readonly EdgeCell[] | { readonly error: string } | null {
+  const rows = [...summary.replaceAll('\\n', '\n').matchAll(REST)];
+  if (!rows.length) return null;
+  if (rows.length > maxCells) return { error: `${rows.length} remaining pieces, at most ${maxCells}` };
+  if (!goal.contract) return { error: 'the goal has no contract to give its remaining pieces' };
+  if (new Set(rows.map(([, name]) => name)).size !== rows.length) return { error: 'two remaining pieces share a name' };
+  const parent = goal.contract, device = parent.sim?.device ?? 'supervisors', security4 = parent.core.find(c => c.security4 !== 'none')?.security4 ?? 'none';
+  return rows.map(([, name, done]) => {
+    const id = `${goal.id}-REST-${name}`, proof = { kind: 'sim' as const, ref: `${device}/${id}`, status: 'new' as const };
+    return { id, version: goal.version, priority: goal.priority, title: `${name}: remaining piece of ${goal.id}`, done: done!.trim(), source: `rest of ${goal.id}`, edge: '',
+      contract: { contract: 'goal-contract@1', goal: id, sim: { device, status: 'exists' }, core: [{ id: 'C1', claim: done!.trim(), security4, proof }],
+        edges: [{ id: 'E1', case: `the piece of ${goal.id} already delivered stays as it is`, expect: 'pinned', proof }],
+        universe: [{ id: 'U1', universe: 'test', event: `a synthetic input for ${name} at the real entry point`, proof }] } };
+  });
+}
+
+/** What a body that stopped for a person asked, and of whom. */
+export const decisionAsked = (summary: string): string | null =>
+  /needs-decision:?\s+(.+?)(?=\s+(?:CAPSULE_SHIP|CHILD_RESULT) |\\n|\n|$)/iu.exec(summary)?.[1]?.trim() ?? null;

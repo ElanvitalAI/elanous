@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/USER-CONFIG-CAS-WRITTEN-TRUTH": {
+      "expect": "green",
+      "greenSince": "USER-CONFIG-CAS-WRITTEN-TRUTH",
+      "reason": "CAS write reports written-but-not-finalized when rename succeeds and directory fsync fails, and callers recognize the config changed."
+    }
+  }
+}

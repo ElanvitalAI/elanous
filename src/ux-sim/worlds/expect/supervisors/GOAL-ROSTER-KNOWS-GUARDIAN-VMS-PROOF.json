@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ROSTER-KNOWS-GUARDIAN-VMS-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22 ROSTER-KNOWS-GUARDIAN-VMS",
+      "reason": "A running server the guardian started raises no incident and closes the old one; one it already ended, or never started, is still reported."
+    }
+  }
+}

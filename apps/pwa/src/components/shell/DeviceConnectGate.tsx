@@ -16,7 +16,7 @@ import { readSetupLinkToken } from '@/lib/setup-link';
 
 type GateState = 'checking' | DeviceAuth;
 
-// 출처: polling screens ask every 8 s (ACTIVITY_POLL_MS); one re-check per 30 s keeps a screen whose own API keeps
+// 출처: polling screens ask every 15 s (ACTIVITY_POLL_MS); one re-check per 30 s keeps a screen whose own API keeps
 // answering 401 from turning every poll into a probe.
 const REPROBE_MIN_GAP_MS = 30_000;
 

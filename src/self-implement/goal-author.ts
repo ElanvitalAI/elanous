@@ -1202,7 +1202,7 @@ function isGenericRealWorldInspectionBoundary(boundary: string, ask: string): bo
 }
 
 /** Completion-boundary claims that cannot be a mergeable E4 gate. Live evidence can be proposed as a separate FU. */
-function unattainableCompletionReasons(boundary: string): string[] {
+export function unattainableCompletionReasons(boundary: string): string[] {
   const rules: ReadonlyArray<readonly [string, RegExp]> = [
     ['unconditional real-world E5', /\bE5\b|실물\s*E5/iu],
     ['long live run', /장시간\s*(?:실런|실행|실물|live|run)|long[- ](?:running|duration)\s+(?:live\s+)?run|\b\d+[- ]hour\s+live\s+run\b|\brun\s+live\s+for\s+\d+\s*(?:hours?|days?|weeks?)\b|soak\s+run/iu],

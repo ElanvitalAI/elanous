@@ -60,7 +60,7 @@ describe('cause · detail · first lines', () => {
   });
   test('bulletin first line: values · trend · cause · owner · open incident', () => {
     expect(kpiHeadLine([row(8, 2), row(5, 2)], T, true))
-      .toBe('KPI 착지 5/20h (▼3) · 초록 2/10h (→) · 가장 큰 하락 원인 hot-file-churn — churn 32 in 2h · 주인 authors · land graph · ⚠ KPI 하락 사건 열림(주인 OP)');
+      .toBe('KPI 착지 5/20h (▼3) · 초록 2/10h (→) · 가장 큰 하락 원인 hot-file-churn — churn 32 in 2h · 주인 authors · land graph · ⚠ KPI 하락 사건 열림');
     expect(kpiHeadLine([], null, false)).toBe('KPI 착지 ?/?h · 초록 ?/?h · 가장 큰 하락 원인 ? · 주인 ?');
   });
   test('pulse first line ⊕ the wake line for a machine lever · an OP lever has no wake line', () => {

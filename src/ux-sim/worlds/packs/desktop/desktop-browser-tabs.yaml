@@ -1,5 +1,0 @@
-schema: 1
-world: desktop
-scenarios:
-  - id: ELANOUS-BROWSER-TABS
-    module: src/ux-sim/sim-world/desktop/desktop-browser-tabs.ts

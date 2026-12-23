@@ -5,6 +5,7 @@
 //   K08 returns a malformed outcome · K09 a device more lenient than the recorded real gh shape → contract-violation (device-fidelity)
 //   K10 records an event whose getter throws → recorder finalize { ok:false } → infra-error · K11/K12 test-root isolation across await
 //   (K10–K12 are kept out of the default fixture rows)
+import assert from 'node:assert/strict';
 import { getTestStateRoot } from '../../nexus/paths.js';
 import { createFakeGh, type FakeGh } from '../fake-gh.js';
 import type { SimWorldDeviceDef, SimWorldScenario } from './types.js';
@@ -50,6 +51,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
   },
   { id: 'K02', title: 'example red', async run() { return { ok: false, diff: 'context.memory: expected 1 line, got 0\nsecond line', reason: 'memory fixed to []' }; } },
   { id: 'K03', title: 'example throw', async run() { throw new Error('scenario crashed'); } },
+  { id: 'K13', title: 'example assertion', async run() { assert.equal(1, 2, 'the bar is missing'); return { ok: true }; } },
+  { id: 'K14', title: 'example lost connection', async run() { throw Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }); } },
+  { id: 'K15', title: 'example assertion over a lost host', async run() { assert.equal('spawn ENOMEM: out of memory', '', 'the child said: spawn ENOMEM: out of memory'); return { ok: true }; } },
   { id: 'K04', title: 'example graph-only', engines: ['graph'], async run(ctx) { ctx.recorder.step('graph-only'); return { ok: true }; } },
   { id: 'K05', title: 'example missing device', devices: ['K-MISSING'], async run() { return { ok: true }; } },
   { id: 'K06', title: 'example wrong red reason', async run() { return { ok: false, diff: 'provider refused', reason: 'unknown provider' }; } },

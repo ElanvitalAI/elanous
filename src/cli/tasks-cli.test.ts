@@ -197,6 +197,8 @@ test('TA-LAND-COUNT-FROM-LEDGER fails closed when the just-launched parent ledge
     const first = await run(['tasks', 'hand', 'launch before parent ledger appears', '--ta-land', '--ta-land-max', '2', '--live', '--json'], deps);
     expect(first.code ?? 0).toBe(0);
     expect((JSON.parse(first.lines[0]!) as { card: TaskCard }).card.runId).toBeTruthy();
+    // The composition run now writes the parent ledger at launch; drop it so the test still models «parent ledger not ready yet».
+    rmSync(join(root, 'run-ledger'), { recursive: true, force: true });
 
     const second = await run(['tasks', 'hand', 'refuse until parent ledger exists', '--ta-land', '--ta-land-max', '2', '--live'], deps);
     expect(second.code).toBe(1);
@@ -1926,7 +1928,7 @@ test('index wires tasks instead of the retirement stub, and scheduler stays reti
   registerTasksCommands(program);
   const command = program.commands.find((entry) => entry.name() === 'tasks');
   expect(command?.aliases()).toContain('task');
-  expect(command?.commands.map((entry) => entry.name())).toEqual(['parent-host-contract', 'work-order', 'green-sweep', 'cover', 'repair-outcomes', 'outcomes', 'doctor', 'list', 'map', 'hand', 'tag', 'hand-move', 'live-verified', 'close', 'parents', 'land-count', 'adopt-pr', 'adopt-runs', 'board', 'advance', 'show', 'rejudge', 'regate-run', 'repair-run', 'approve']);
+  expect(command?.commands.map((entry) => entry.name())).toEqual(['parent-host-contract', 'work-order', 'preflight', 'green-sweep', 'cover', 'repair-outcomes', 'outcomes', 'doctor', 'list', 'map', 'hand', 'tag', 'hand-move', 'live-verified', 'close', 'parents', 'land-count', 'adopt-pr', 'adopt-runs', 'board', 'advance', 'show', 'rejudge', 'regate-run', 'repair-run', 'approve']);
   expect(command?.commands.find((entry) => entry.name() === 'map')?.commands.map((entry) => entry.name())).toEqual(['dry-run']);
   expect(command?.commands.find((entry) => entry.name() === 'work-order')?.commands.map((entry) => entry.name())).toEqual(['build']);
 });

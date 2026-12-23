@@ -41,5 +41,6 @@ golden_image:
     - curl
     - openssh-client
     - gh
+    - bubblewrap
   rebuild_node_pty: true
   enable_els_systemd: true

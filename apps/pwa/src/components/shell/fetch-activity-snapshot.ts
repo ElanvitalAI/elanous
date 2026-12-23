@@ -1,5 +1,6 @@
 import type { ObservatorySubject } from '@/components/observatory/subject-list';
 import { DaemonClient, type DaemonLogEntry } from '@/lib/daemon-client';
+import { progressFramesPath } from '@/lib/progress-frames-path';
 import { isBareWebChatOrigin, loadDaemonConfig } from '@/lib/daemon-config';
 import { buildActivitySnapshot, type ShellActivitySnapshot } from './activity-snapshot';
 
@@ -34,10 +35,9 @@ export async function fetchActivitySnapshot(
   const fetchTerminals = (): Promise<Response> => deps.fetchImpl ? deps.fetchImpl('/v1/terminals') : client!.fetchResponse('/v1/terminals');
   // Both requests take the same path: 401 = not connected (quiet, the connect card says it); any other failure is an
   // activity error the strip shows and the next poll retries (a progress-frame failure is no longer swallowed).
-  const progressPath = '/v1/logs?event=headless.progress-frame&limit=200';
   const listProgressFrames = deps.listProgressFrames
     ?? (async () => {
-      const progress = await (client ?? configuredClient()).fetchResponse(progressPath);
+      const progress = await (client ?? configuredClient()).fetchResponse(progressFramesPath());
       if (progress.status === 401) return null;
       if (!progress.ok) throw new Error(`GET /v1/logs (progress frames) failed (${progress.status})`);
       return progress.json() as Promise<{ logs?: DaemonLogEntry[] }>;

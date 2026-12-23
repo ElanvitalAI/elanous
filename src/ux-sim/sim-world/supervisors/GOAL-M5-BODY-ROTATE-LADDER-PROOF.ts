@@ -55,7 +55,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           const tried = result.evidence?.tried as { body: string; ended: string; why?: string }[];
           deepStrictEqual(tried.map(t => t.body), bodies.slice(0, count));
           deepStrictEqual(tried.map(t => t.ended), calls.map(door => door === winner ? 'ok' : failure));
-          for (const row of tried.filter(t => t.ended !== 'ok')) ok(row.why?.includes('Synthetic'));
+          for (const [i, row] of tried.entries()) {
+            if (row.ended !== 'ok') ok(row.why?.includes(`Synthetic ${failure} at ${calls[i]}`), `Expected Synthetic ${failure} at ${calls[i]}, got ${row.why}`);
+          }
           equal(result.outcome, winner === 'none' ? 'failed' : 'done');
           const receipt = result.result as Record<string, unknown> | undefined;
           if (winner === 'none') {

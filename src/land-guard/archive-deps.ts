@@ -4,7 +4,7 @@ const scanner = new Bun.Transpiler({ loader: 'ts' });
 
 /** The pathspecs fetch-main unpacks (`git archive "$M" <paths…> | tar`). */
 export function archivedPaths(text: string): string[] {
-  const m = /git archive "\$M" ([^|]+)\|/.exec(text);
+  const m = /git archive "\$M" ([^|>]+)[|>]/.exec(text);
   return m ? m[1]!.trim().split(/\s+/) : [];
 }
 /** The entry modules later nodes run from the unpacked main (`$OPS_RUN_DIR/main-src/<path>`). */

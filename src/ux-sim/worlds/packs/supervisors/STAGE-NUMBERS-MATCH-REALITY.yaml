@@ -1,0 +1,7 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: STAGE-NUMBERS-MATCH-REALITY
+    module: src/ux-sim/sim-world/supervisors/STAGE-NUMBERS-MATCH-REALITY.ts
+  - id: STAGE-NUMBERS-MATCH-REALITY-SHARE
+    module: src/ux-sim/sim-world/supervisors/STAGE-NUMBERS-MATCH-REALITY.ts

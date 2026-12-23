@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-47551-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-47551",
+      "reason": "The single desktop registration runs the relocated policy and recovery scene on the merged head."
+    }
+  }
+}

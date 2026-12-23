@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-61174A0E90EB48CA8B1F-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "runPrLand enforces the --exclude-active-run-files non-goal source guard while passing scope-revert-guard with git diff --name-only stubbed (#49973); and FU-MAIN-61174A0E90EB48CA8B1F re-places after first capsule abort and harvests with PR #49973 open."
+    }
+  }
+}

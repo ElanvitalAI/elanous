@@ -11,11 +11,11 @@ import { spotWorld } from '../fleet/guardian-spot-workers.js';
 const scene = 'supervisors/GOAL-SPOT-DESK-NEED-FIXES-PROOF';
 const policy = loadSpotPolicy();
 const offers = policy.offers.filter(o => o.market === 'spot');
-async function run(check: (w: ReturnType<typeof spotWorld>, rows: CapRow[]) => Promise<void>) {
+async function run(check: (w: ReturnType<typeof spotWorld>, rows: CapRow[]) => Promise<void>, available = offers) {
   const dir = mkdtempSync(join(tmpdir(), 'desk-need-'));
   const rows: CapRow[] = [];
   const w = spotWorld(dir, { deskRows: () => rows, stageSlots: () => null,
-    offerIds: offers.map(o => o.id), monthlyKrw: policy.budget.monthlyKrw,
+    offerIds: available.map(o => o.id), monthlyKrw: policy.budget.monthlyKrw,
     prices: Object.fromEntries(offers.map(o => [o.id, o.maxHourlyUsd / 2])) });
   try { w.setPressure(false); await check(w, rows); }
   finally { w.restoreEnv(); rmSync(dir, { recursive: true, force: true }); }
@@ -81,7 +81,8 @@ for (const loss of ['preempt', 'retire'] as const) test(scene + ` C2: ${loss} pr
 });
 
 test(scene + ' C3: scoped AWS hold permits a GCP replacement through nodeLaunch and expires in status', async () => {
-  await run(async (w, rows) => {
+  // Retain the original two-cloud control and exercise the entire current catalog.
+  for (const available of [offers.filter(o => o.provider === 'aws' || o.provider === 'gcp'), offers]) await run(async (w, rows) => {
     w.setPressure(true);
     await w.walk('guardian-spot-workers', { ...w.deps(), stageSlots: () => ({ stages: { test: { queueDepth: policy.demand.slotsPerWorker } } }) });
     const template = w.fleet().workers[0]!;
@@ -99,7 +100,14 @@ test(scene + ' C3: scoped AWS hold permits a GCP replacement through nodeLaunch 
     await nodeFacts(w.deps());
     const launched = await nodeLaunch({ ...w.deps(), ratesTsv: () => offers.map(o => `vm-spot\t${o.type}\t${o.region}\tlinux\t${o.maxHourlyUsd / 2}`).join('\n') });
     expect(launched.outcome, JSON.stringify(launched)).toBe('ok');
-    expect(w.fleet().workers.filter(x => x.state === 'joining').map(x => x.provider)).toEqual(['gcp', 'gcp']);
+    const replacements = w.fleet().workers.filter(x => x.state === 'joining');
+    expect(replacements).toHaveLength(2);
+    if (available !== offers) expect(replacements.map(x => x.provider)).toEqual(['gcp', 'gcp']);
+    expect(replacements.map(x => x.provider)).toContain('gcp');
+    for (const worker of replacements) {
+      expect(worker.provider).not.toBe('aws');
+      expect(available).toContainEqual(expect.objectContaining({ id: worker.offerId, provider: worker.provider }));
+    }
     let report = '';
     nodeStatus({ ...w.deps(), post: (_from, _to, body) => { report = body; return true; } });
     const scope = `${aws[0]!.provider}/${aws[0]!.region}`;
@@ -118,5 +126,5 @@ test(scene + ' C3: scoped AWS hold permits a GCP replacement through nodeLaunch 
     nodeStatus(w.deps());
     expect(status(w).heldScopes).toEqual({});
     expect(status(w).hold).toBeNull();
-  });
+  }, available);
 });

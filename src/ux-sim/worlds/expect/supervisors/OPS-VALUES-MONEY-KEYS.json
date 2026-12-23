@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/OPS-VALUES-MONEY-KEYS": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Money keys require signed writes, reject unsigned writes with audit, fail-close on stale/edited/absent snapshots, and OPS-VALUES-YAML-ONLY blocks YAML moves."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-48422-3": {
+      "expect": "green",
+      "greenSince": "2026-12-23 COREFIX-48422",
+      "reason": "The self-breach door selects only the actor's measured, permitted actions."
+    }
+  }
+}

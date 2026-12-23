@@ -13,6 +13,7 @@ import { parseQueue, serveQueue, type QueueLine, type ServeDeps } from './queue.
 const ROOT = resolve(import.meta.dir, '../../..');
 const yaml = readFileSync(join(ROOT, 'graphs/policies/land-train.yaml'), 'utf8');
 const live = parseLandTrainPolicy(yaml);
+live.check.unmeasuredLands = false; // a car leaves for its missing pre-check only when that holds it (UNMEASURED-DOES-NOT-HOLD switched off)
 const SIT = parseTrainSituations(readFileSync(join(ROOT, 'graphs/land/train-situations.yaml'), 'utf8'));
 
 const car = (pr: number, ...files: string[]): Car => ({ pr, head: pr.toString(16).padStart(40, 'a'), files, changedLines: 1, priorRefusals: 0, receipt: 'GREEN', reviewCleared: true });

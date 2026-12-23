@@ -21,14 +21,15 @@ export function verifiedHandCount(seats: ReadonlySet<string> | null, ladder: Par
   return active.size;
 }
 
-export async function liveStewardCaps(): Promise<StewardCaps | null> {
+/** `panes`: a caller that has already read the federated pane list passes it. One read waits up to 5 s for a host that does not answer. */
+export async function liveStewardCaps(panes?: () => ReturnType<typeof federationPanesForPool>): Promise<StewardCaps | null> {
   try {
     const root = effectiveInstanceRoot();
     const home = root === prodInstanceRoot() ? homedir() : root;
     const cwd = process.cwd();
     const seats = declaredFederationSeatsStrict({ stateRoot: resolveSeatStateRoot(), cwd, home });
     const ladder = loadFederationLadderStrict({ cwd, home });
-    const count = verifiedHandCount(seats, ladder, await federationPanesForPool());
+    const count = verifiedHandCount(seats, ladder, await (panes ?? federationPanesForPool)());
     return stewardCaps(loadStewardCapsPolicy(), count);
   } catch { return null; }
 }

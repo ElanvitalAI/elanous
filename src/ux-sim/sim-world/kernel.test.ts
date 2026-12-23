@@ -47,6 +47,17 @@ const TABLE = {
 };
 
 describe('SIM-WORLD-KERNEL', () => {
+  test('SCENE-ASSERT-IS-RED: an assertion that does not hold is a red scene; any other throw is still a runner failure', async () => {
+    const { run } = fixture({ 'memory/K13': GREEN, 'memory/K03': GREEN, 'memory/K14': GREEN, 'memory/K15': GREEN }, ['K13', 'K03', 'K14', 'K15']);
+    const summary = await run('assert');
+    expect(summary.scenarios.map((row) => [row.scenario, row.actual, row.verdict, row.diffFirstLine])).toEqual([
+      ['K13', 'fail', 'regression', 'the bar is missing'],
+      ['K03', 'infra-error', 'infra-error', 'scenario crashed'],
+      ['K14', 'infra-error', 'infra-error', 'read ECONNRESET'],
+      ['K15', 'infra-error', 'infra-error', 'the child said: spawn ENOMEM: out of memory'],
+    ]);
+  });
+
   test('judges every example scenario, records skips as events, and writes summary.json', async () => {
     const { root, run } = fixture(TABLE);
     const summary = await run('full');

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FU-RECOVERY-B57D5757392989BC79BB-344": {
+      "expect": "green",
+      "reason": "Already fixed on main (#49225, #50696, #52469, #52493): director-catch honors per-organ staleness windows (steward-mail 24m, stage-meter 30m, op-landing-auditor 120m), opens GUARDIAN restart-tick for steward-mail, and clears/closes once ticks recover.",
+      "greenSince": "2026-12-23 FU-RECOVERY-B57D5757392989BC79BB-344"
+    }
+  }
+}

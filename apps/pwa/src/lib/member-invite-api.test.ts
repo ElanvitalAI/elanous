@@ -22,7 +22,7 @@ test('invite client reads only a public member ID link and claims a one-time han
 test('invite client rejects a legacy code link in the default sharing slot', async () => {
   const fetchImpl = (async () => Response.json({ member: { handle: 'joosung80', canClaimHandle: false },
     inviteLink: 'https://app.example.test/app/signup?referralCode=old', referralCount: 0 })) as unknown as typeof fetch;
-  expect(createMemberInviteApi('https://api.example.test', fetchImpl).read()).rejects.toThrow('초대 링크 주소');
+  await expect(createMemberInviteApi('https://api.example.test', fetchImpl).read()).rejects.toThrow('초대 링크 주소');
 });
 
 test('unconfigured member service gives a recovery instruction without exposing the server body', async () => {

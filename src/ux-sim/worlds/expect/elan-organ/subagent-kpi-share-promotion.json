@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/GOAL-SUBAGENT-KPI-SHARE-PROMOTION-PROOF": {
+      "expect": "green",
+      "reason": "Terminal capsule rows project share, per-level promotion and over-isolation through fedKpi.",
+      "greenSince": "2026-12-21"
+    },
+    "elan-organ/GOAL-SUBAGENT-KPI-SHARE-PROMOTION-PROOF-NO-L3": {
+      "expect": "green",
+      "reason": "No L3 jobs gives n/a, not zero; replay and window boundaries do not inflate jobs.",
+      "greenSince": "2026-12-21"
+    },
+    "elan-organ/GOAL-SUBAGENT-KPI-SHARE-PROMOTION-PROOF-LOW-SHARE": {
+      "expect": "green",
+      "reason": "Share below the policy target produces WARN; justified L3 gives zero over-isolation.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

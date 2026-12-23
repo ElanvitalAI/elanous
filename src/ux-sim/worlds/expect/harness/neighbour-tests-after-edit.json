@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "harness/NEIGHBOUR-TESTS-AFTER-EDIT": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "An edit that breaks a test of other code is named before the gate, and the body is told to run that check after every edit."
+    }
+  }
+}

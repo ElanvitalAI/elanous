@@ -1,9 +1,0 @@
-schema: 1
-world: desktop
-scenarios:
-  - id: DESIGN-BROWSER-SPLIT-TOGGLE
-    module: src/ux-sim/sim-world/desktop/DESIGN-BROWSER-SPLIT-TOGGLE.ts
-    page: https://example.test/design-preview
-    cell: { x: 40, y: 60, width: 480, height: 640 }
-  - id: DESIGN-BROWSER-SPLIT-ROUNDTRIP
-    module: src/ux-sim/sim-world/desktop/design-browser-split-roundtrip.ts

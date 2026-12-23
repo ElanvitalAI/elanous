@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/NEXUS-RSS-GROWTH": {
+      "expect": "green",
+      "reason": "Partial evidence: Guardian receives the local Nexus memory fact; growth diagnosis and slope remain unverified.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

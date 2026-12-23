@@ -154,7 +154,7 @@ export function kpiHeadLine(rows: readonly TpRow[], targets: Targets | null, inc
   const v = (r: TpRow | null, k: KpiName) => (r ? valueOf(r, k) : null);
   const cause = cur?.verdict ? `${cur.verdict}${cur.signal ? ` — ${cur.signal.slice(0, 120)}` : ''}` : '?';
   return `KPI 착지 ${n(v(cur, 'lands'))}/${t('lands')}h${trend(v(cur, 'lands'), v(prev, 'lands'))} · 초록 ${n(v(cur, 'greens'))}/${t('greens')}h${trend(v(cur, 'greens'), v(prev, 'greens'))}`
-    + ` · 가장 큰 하락 원인 ${cause} · 주인 ${cur?.owner ?? '?'}${incidentOpen ? ' · ⚠ KPI 하락 사건 열림(주인 OP)' : ''}`;
+    + ` · 가장 큰 하락 원인 ${cause} · 주인 ${cur?.owner ?? '?'}${incidentOpen ? ' · ⚠ KPI 하락 사건 열림' : ''}`;
 }
 
 /**

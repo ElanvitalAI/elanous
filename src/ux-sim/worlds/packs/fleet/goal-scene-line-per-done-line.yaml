@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: GOAL-SCENE-LINE-PER-DONE-LINE
+    module: src/ux-sim/sim-world/fleet/goal-scene-line-per-done-line.ts

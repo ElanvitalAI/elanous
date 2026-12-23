@@ -6,7 +6,7 @@ import { dispatchReleaseStatus } from '../domains/release-tool.js';
 import { buildDashboardSlashRegistry, type DashboardSlashContext } from '../dashboard/slash-runtime/dashboard-handlers.js';
 import { setElanousConfigDir, resetElanousConfigDir } from '../elanous-config-dir.js';
 import { writeSchedule } from '../release-loop/feature-store.js';
-import { enableLandingFreeze } from '../release-loop/landing-freeze.js';
+import { enableLandingFreeze, landingFreezePath } from '../release-loop/landing-freeze.js';
 import { contextNow, releaseFactSummary, releaseRunContextSummary, type ContextFact, type ContextNowDeps } from './context-now.js';
 import { renderTelegramNow, renderTuiNow } from './context-now-surfaces.js';
 import { defaultTelegramCommands, parseTelegramSlash } from '../telegram-commands.js';
@@ -84,6 +84,18 @@ test('RLA-CONTEXT-BUS-RELEASE-STATUS: Telegram, TUI and release_status share one
       expectedPublishAt: '2026-11-06T08:00:00.000Z', etaMinutes: 120,
       auditCoverage: { uncoveredFiles: 1, totalFiles: 3 }, residualRuns: 1, sweepCertificateAgeMinutes: 0,
       failureCounts: { introduced: 2, preexisting: 1, undetermined: null } });
+
+    // #52165 gives freezes a default expiry; the observation must use its own clock.
+    const atExpiry = { ...deps, now: () => new Date('2026-11-06T04:00:00.000Z') };
+    expect(contextNow({ topic: '발행 상황' }, atExpiry).facts.find(fact => fact.kind === 'release'))
+      .toMatchObject({ landingFreeze: { state: 'off' } });
+    const freezeFile = landingFreezePath(root);
+    const freezeRecord = readFileSync(freezeFile, 'utf8');
+    writeFileSync(freezeFile, '{broken');
+    const brokenFreeze = contextNow({ topic: '발행 상황' }, deps).facts.find(fact => fact.kind === 'release');
+    expect(brokenFreeze).toMatchObject({ landingFreeze: { state: 'unknown' } });
+    expect(brokenFreeze?.ledgerErrors?.some(error => error.signal === 'landing-freeze')).toBe(true);
+    writeFileSync(freezeFile, freezeRecord);
 
     const telegram = await telegramReleaseReply(deps);
     const tuiLines = await tuiReleaseReply(deps);

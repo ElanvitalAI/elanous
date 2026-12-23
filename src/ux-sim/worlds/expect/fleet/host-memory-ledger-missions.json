@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/HOST-MEMORY-LEDGER-MISSIONS": {
+      "expect": "green",
+      "reason": "12-23: missions started without a seat, so the ledger called their memory free. RED before: no row while the agent ran.",
+      "greenSince": "2026-12-23 HOST-MEMORY-LEDGER-MISSIONS"
+    },
+    "fleet/HOST-MEMORY-LEDGER-MISSIONS-HAND": {
+      "expect": "green",
+      "reason": "A hand tab lives for days and held memory the ledger did not know. RED before: no row for the tab.",
+      "greenSince": "2026-12-23 HOST-MEMORY-LEDGER-MISSIONS"
+    }
+  }
+}

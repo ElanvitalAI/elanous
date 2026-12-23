@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SCENE-AUTHOR-A3E1723C083854B2BD6D0366": {
+      "expect": "green",
+      "reason": "The real director catch tick ignores split batches and identifies conflicting votes for the same batch.",
+      "greenSince": "2026-12-23 SCENE-AUTHOR-A3E1723C083854B2BD6D0366"
+    }
+  }
+}

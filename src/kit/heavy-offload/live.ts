@@ -20,6 +20,9 @@ const factHqHosts = (): string[] => {
   try { return (require('../resource-facts/route.js') as typeof import('../resource-facts/route.js')).hqHosts(); } catch { return []; }
 };
 
+/** Is this machine HQ? The role env of the policy decides, else its hosts and the world ledger. */
+export const onHq = (env: NodeJS.ProcessEnv = process.env): boolean => isHq(loadOffloadPolicy(), env, selfHostName(), factHqHosts());
+
 const realCwd = (cwd: string): string => { try { return realpathSync(cwd); } catch { return resolve(cwd); } };
 // ── snapshot ────────────────────────────────────────────────────────────────────────────────────────────────────────────
 export type Snapshot = { readonly ok: true; readonly repo: string; readonly commit: string; readonly rel: string; readonly dirty: boolean } | { readonly ok: false; readonly why: string };

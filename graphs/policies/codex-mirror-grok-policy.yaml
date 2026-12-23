@@ -4,3 +4,7 @@ grokMinMirrorLifetimeMs: 900000
 grokRefreshBelowMs: 7200000
 claudeMinMirrorLifetimeMs: 7200000
 neverCopyRefreshToken: true
+# MIRROR-PUSH-CHOOSES (12-23) — the subscription logins `eln codex mirror push` may copy beside Codex. A name that is not here is
+# never read and never sent, whoever asks. claude is out by the CEO's rule: Claude logins never move to another host. From 11-09 to
+# 12-08 this command copied one to four hosts because nothing here could say no. Adding claude is the CEO's decision.
+mirrorProviders: [grok]

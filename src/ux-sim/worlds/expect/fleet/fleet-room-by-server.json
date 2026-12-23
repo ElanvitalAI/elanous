@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/FLEET-ROOM-BY-SERVER": {
+      "expect": "green",
+      "reason": "Every server says its free seats or what closes it; the proof goal gets in.",
+      "greenSince": "2026-12-23 FLEET-ROOM-BY-SERVER"
+    }
+  }
+}

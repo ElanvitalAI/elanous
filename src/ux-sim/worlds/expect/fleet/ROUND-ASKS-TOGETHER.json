@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/ROUND-ASKS-TOGETHER": {
+      "expect": "green",
+      "greenSince": "2026-12-23 ROUND-ASKS-TOGETHER",
+      "reason": "A pass asks versions, loads, keys and lists at the same time with an end, reads the seats once, and two passes at once start each goal once."
+    }
+  }
+}

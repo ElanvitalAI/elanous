@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "browser/BROWSER-AGENT-PLAYTEST-NEXT": {
+      "expect": "green",
+      "greenSince": "BROWSER-AGENT-PLAYTEST-NEXT",
+      "reason": "A repeated reproduced bug registers one cell with its replay recipe, and rechecking after repair returns fixed."
+    }
+  }
+}

@@ -55,7 +55,6 @@ const PROBE_URL = 'https://example.test/win-probe';
 const PROBE_TITLE = 'Windows Native Probe';
 const PROBE_SNAPSHOT = 'heading "Windows Native Probe"\n  button "Open"';
 const EXPECTED_STATE = `browser pane open · ${PROBE_URL} «${PROBE_TITLE}»`;
-const EXPECTED_SNAPSHOT = `${PROBE_SNAPSHOT}\n(page · ${PROBE_URL} «${PROBE_TITLE}»)`;
 const DEAD_PID = 2147483647; // not-policy: synthetic non-existent 32-bit max PID for dead-discovery probe
 
 function safeErrorTag(err: unknown): string {
@@ -144,7 +143,16 @@ export async function runBrowserBridgeProbe(opts?: BrowserBridgeProbeOptions): P
     },
     'roundtrip-snapshot': async () => {
       const snapRes = await runTool('desktop_browser_snapshot', {});
-      const snapOk = snapRes.ok === true && snapRes.output === EXPECTED_SNAPSHOT;
+      let envelope: { trust?: unknown; data?: { snapshot?: unknown; url?: unknown; title?: unknown; truncated?: unknown } } | undefined;
+      try {
+        if (typeof snapRes.output === 'string') envelope = JSON.parse(snapRes.output);
+      } catch {
+        // Invalid output is a failed probe row, not an exception or a successful snapshot.
+      }
+      const snapOk = snapRes.ok === true && snapRes.trust === 'untrusted'
+        && envelope?.trust === 'untrusted' && envelope.data?.snapshot === PROBE_SNAPSHOT
+        && envelope.data?.url === PROBE_URL && envelope.data?.title === PROBE_TITLE
+        && envelope.data?.truncated === false;
       return snapOk ? { ok: true } : { ok: false, failReason: `unexpected snapshot (${String(snapRes.code ?? 'bad-output')})` };
     },
     'dead-pid-ignored': async () => {

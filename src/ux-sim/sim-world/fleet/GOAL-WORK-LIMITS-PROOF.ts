@@ -1,14 +1,15 @@
 // WORK-LIMITS: a value set once in the HQ ledger reaches a body on a host whose own ledger is empty, and no other clock cuts first.
-import { execFileSync, type ChildProcess } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fleetBatchScript } from '../../../kit/fleet-conductor/remote-fleet-batch.js';
 import { debug } from '../../../debug/log.js';
-import { setOpsValue } from '../../../kit/ops-values/door.js';
+import { setOpsValue, unsetOpsValue } from '../../../kit/ops-values/door.js';
 import { relayTryLoop } from '../../../llm/brain-relay/cli.js';
 import { readCapsulePhaseTimings } from '../../../worker/child-harness-graph.js';
 import { loadFleetBatchPolicy, runFleetBatch } from '../../../worker/fleet-batch.js';
+import { liveBatchRemote } from '../../../worker/fleet-batch-remote.js';
 import { createChildHarnessFleetDriver, type ChildHarnessHost } from '../../../worker/fleet-child-harness.js';
 import { createWorkerFleet, loadWorkerFleetPolicy } from '../../../worker/fleet.js';
 import { WorkerRegistryStore } from '../../../nexus/worker-registry/store.js';
@@ -133,6 +134,39 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     return same({ sent: JSON.parse(arrived || '{}').body_wall_min, start: child.start, clocks: clocks(spot, { [WORK_LIMITS_ENV]: child.got ?? '' }) },
       { sent: 240, start: [['received', 240, null]], clocks: { goalMin: 240, ownGoalMin: 240, missionMin: 240, overflowMin: 240, waitMin: 120,
         shellSec: [600, 7200], silentSec: 7200, relaySec: [600, 7200], implementMin: [235, 240] } });
+  },
+}, {
+  id: 'GOAL-WORK-LIMITS-PROOF-HANDED-ON',
+  title: 'A batch that hands its goal to another host hands the times on too, until they are taken back',
+  async run(ctx) {
+    // Real: the ledger, the remote door, and the script it sends, run by a login shell of the other host. That host's `eln` only writes down what it got.
+    const hq = join(ctx.universeRoot, 'hq-hand-on'), home = join(ctx.universeRoot, 'other-host'), got = join(home, 'got');
+    const origin = 'https://example.invalid/fleet/repo.git', checkout = join(home, loadRemoteUniversePolicy().repoDir.replace(/^~\//, ''));
+    for (const dir of [hq, checkout, join(home, 'bin')]) mkdirSync(dir, { recursive: true });
+    const git = (...args: string[]) => execFileSync('git', ['-C', checkout, '-c', 'core.hooksPath=/dev/null', '-c', 'user.name=SimKit', '-c', 'user.email=simkit@example.invalid', ...args], { stdio: 'ignore' });
+    git('init', '-q'); git('commit', '-q', '--allow-empty', '-m', 'Base'); git('remote', 'add', 'origin', origin);
+    writeFileSync(join(home, '.bash_profile'), 'export PATH="$HOME/bin:$PATH"\n');
+    writeFileSync(join(home, 'bin/eln'), `#!/bin/sh\nprintf '%s' "$${WORK_LIMITS_ENV}" > "$HOME/got"\n`, { mode: 0o755 });
+    const remote = liveBatchRemote(origin, 30_000, { artifactRoot: join(hq, 'artifacts'), exec: argv => spawn('bash', ['-c', argv.at(-1)!],
+      { env: { PATH: process.env.PATH, HOME: home } as unknown as NodeJS.ProcessEnv }) as ChildProcessWithoutNullStreams });
+    const before = process.env.ELANOUS_STATE_DIR, seen: string[] = [];
+    process.env.ELANOUS_STATE_DIR = hq;
+    try {
+      const send = async () => {
+        rmSync(got, { force: true });
+        if (await remote.ready('worker', new AbortController().signal)) await remote.run('worker', { id: 'one', goal: 'Work' }, new AbortController().signal);
+        seen.push(existsSync(got) ? readFileSync(got, 'utf8') : 'eln did not start');
+      };
+      await send();
+      for (const value of ['600', null]) {
+        const key = 'work-limits.yaml#command_default_sec', who = { by: 'OP', why: 'SUBAGENT-NO-LIMITS' };
+        const out = value ? await setOpsValue({ key, value, ...who }, { stateRoot: hq }) : await unsetOpsValue(key, who.by, who.why, { stateRoot: hq });
+        if (!out.ok) return simWorldFailure(`ledger refused ${value}: ${out.error}`);
+        await send();
+      }
+    } finally { if (before === undefined) delete process.env.ELANOUS_STATE_DIR; else process.env.ELANOUS_STATE_DIR = before; }
+    ctx.recorder.event('work-limits.handed-on', { seen });
+    return same(seen, ['', '{"command_default_sec":600}', '']);
   },
 }, {
   id: 'GOAL-WORK-LIMITS-PROOF-MISMATCH',

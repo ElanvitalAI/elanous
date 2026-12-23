@@ -1,5 +1,0 @@
-schema: 1
-world: desktop
-scenarios:
-  - id: DESKTOP-BROWSER-HOSTS
-    module: src/ux-sim/sim-world/desktop/desktop-browser-hosts.ts

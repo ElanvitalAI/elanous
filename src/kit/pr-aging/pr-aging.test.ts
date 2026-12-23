@@ -153,7 +153,7 @@ describe('PR triage policy (graphs/policies/pr-aging.yaml triage:)', () => {
       perRun: { ready: 30, close: 10, pregate: 3 }, pregateJobMaxMin: 75, duplicate: { minFileOverlap: 0.8 },
       kpi: { greenDraftPrsMax: 0, inactivePrsMax: 0, openPrsMax: 150 },
       readyHold: { bodyChars: 6000, markers: expect.any(Array) },
-      harvest: { agentBranchPrefixes: ['fleet/implement-', 'capsule/', 'self-impl/'], agentKeepLabels: ['elanous:keep'], idleHours: 2, abandonedHours: 72, proofPaths: expect.any(Array) },
+      harvest: { agentBranchPrefixes: ['fleet/', 'capsule/', 'self-impl/'], agentKeepLabels: ['elanous:keep'], idleHours: 2, abandonedHours: 72, proofPaths: expect.any(Array) },
     });
     // PR-TRIAGE-DRAFT-HARVEST: what counts as a proof file on a done agent draft
     expect(triage.harvest!.proofPaths.map(m => m.source)).toEqual(['\\.test\\.[cm]?[jt]sx?$', '\\.sim\\.test\\.', '(^|\\/)scenes?\\/', '(^|\\/)sim-world\\/', '\\.contract\\.yaml$']);

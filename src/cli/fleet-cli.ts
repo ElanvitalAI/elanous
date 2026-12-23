@@ -1,3 +1,4 @@
+import { greenAlready, redTestFile } from '../worker/already-green.js';
 import { registerFleetUnion } from './fleet-union-cli.js';
 import { parseRepairRecovery } from '../worker/repair-recovery.js';
 import { readFileSync, realpathSync } from 'node:fs';
@@ -129,6 +130,22 @@ export function registerFleetCommands(program: Command, batchHost?: import('../w
       } finally { store.close(); }
     });
 
+  // HOST-MEMORY-LEDGER: the launch line of a hand tab asks for its memory seat before it becomes the agent.
+  fleetCmd.command('hand-seat', { hidden: true }).requiredOption('--kind <runtime>').requiredOption('--mb <n>').requiredOption('--owner <seat>').requiredOption('--pid <n>')
+    .action(async (o: { kind: string; mb: string; owner: string; pid: string }) => {
+      const { handSeatRefusal } = await import('../worker/body-seat.js');
+      const why = handSeatRefusal({ owner: o.owner, kind: o.kind, mb: Number(o.mb), pid: Number(o.pid) });
+      if (why) { process.stdout.write(why + '\n'); process.exitCode = (await import('../kit/hand-spawn/index.js')).HAND_SEAT_FULL; }
+    });
+
+  // scripts/land/check-box.sh asks this before a landing or pregate check starts.
+  fleetCmd.command('check-seat', { hidden: true }).requiredOption('--mb <n>').requiredOption('--owner <id>').requiredOption('--pid <n>').requiredOption('--wait-sec <n>').requiredOption('--poll-sec <n>')
+    .action(async (o: { mb: string; owner: string; pid: string; waitSec: string; pollSec: string }) => {
+      const { checkSeatRefusal } = await import('../worker/body-seat.js');
+      const why = await checkSeatRefusal({ owner: o.owner, kind: 'land', mb: Number(o.mb), pid: Number(o.pid), waitMs: Number(o.waitSec) * 1000, tickMs: Number(o.pollSec) * 1000 });
+      if (why) { process.stdout.write(why + '\n'); process.exitCode = (await import('../kit/hand-spawn/index.js')).HAND_SEAT_FULL; }
+    });
+
   // CHILD-HARNESS-PARALLEL-BATCH — N goals as N capsules through the one fleet (src/worker/fleet-batch.ts).
   fleetCmd
     .command('batch')
@@ -156,8 +173,8 @@ export function registerFleetCommands(program: Command, batchHost?: import('../w
         ? dirname(dirname(realpathSync(entry)))
         : realpathSync(resolve(import.meta.dir, '../..'));
       const batch = await import('../worker/fleet-batch.js');
-      if (opts.kind === 'hand' ? !opts.graph || !opts.handBackend : opts.graph || opts.handBackend) {
-        console.error('eln fleet batch: --kind hand requires --graph and --hand-backend');
+      if (opts.kind === 'hand' ? Boolean(opts.graph) !== Boolean(opts.handBackend) : opts.graph || opts.handBackend) {
+        console.error('eln fleet batch: --kind hand graph jobs require both --graph and --hand-backend');
         process.exitCode = 1;
         return;
       }
@@ -166,24 +183,22 @@ export function registerFleetCommands(program: Command, batchHost?: import('../w
       try { rawGoals = parseGoalsText(text); } catch (e) { console.error(`eln fleet batch: ${e instanceof Error ? e.message : String(e)}`); process.exitCode = 1; return; }
       if (rawGoals.length === 0) { console.error('eln fleet batch: no goals in the goals file'); process.exitCode = 1; return; }
       const repo = resolve(opts.repo ?? process.cwd());
-      const { contractFromGoal } = await import('../kit/goal-contract/index.js');
-      const { principlesDoor } = await import('../kit/principles-lint/live.js');
-      const { testFileGap } = await import('../kit/goal-contract/test-file-gap.js');
+      const { preflightBatchGoal } = await import('../worker/fleet-batch-preflight.js');
       const refused: import('../worker/fleet-batch.js').BatchEnvelope[] = [];
+      const { buildHas, judgeLaunch } = await import('../worker/launch-door.js');
+      const installed = rawGoals.some(g => g.build) ? (await import('../version/build-stamp.js')).cliBuildIdentity().sha : '';
+      const { spawnSync } = await import('node:child_process');
+      const git = (args: readonly string[]) => spawnSync('git', [...args], { cwd: repo, stdio: 'ignore', timeout: 30_000 });
       const goals = rawGoals.flatMap((goal, i) => {
         const id = goal.id?.trim() || `g${i + 1}`;
-        const contract = contractFromGoal(goal);
-        try {
-          principlesDoor('launch', { subject: 'goal', id, evidenceTags: [], contract, goalText: goal.goal, targetPaths: goal.files, repoRoot: repo });
-          if ('error' in contract) throw new Error(contract.error);
-          // GOAL-LINT-TEST-FILE: whichever generator wrote it, a code goal with no declared *.test.* file never launches
-          const gap = goal.deliverable || goal.verb ? null : testFileGap(goal.goal, goal.files ?? []);
-          if (gap) throw new Error(`goal lint (test-file): ${gap}`);
-        } catch (e) {
-          refused.push({ id, goal: goal.goal, lane: 'launch', workerId: null, state: 'refused', summary: e instanceof Error ? e.message : String(e), left: [] });
+        const { contract, error, warnings } = preflightBatchGoal({ ...goal, id }, repo);
+        for (const warning of warnings) console.error(`⚠ ${warning}`);
+        const no = judgeLaunch({ goal: goal.goal, ...(error ? { missing: error } : {}) });
+        if (no || 'error' in contract) {
+          refused.push({ id, goal: goal.goal, lane: 'launch', workerId: null, state: 'refused', summary: no?.why ?? 'the goal has no contract', refusal: no?.code ?? 'no-input', left: [] });
           return [];
         }
-        return [{ ...goal, id, contract: contract.value }];
+        return [{ ...goal, id, contract: 'value' in contract ? contract.value : undefined }];
       });
       const host = batchHost ?? batch.liveBatchHost();
       const { liveFleetIdentity, batchCensus } = await import('../worker/fleet-hq.js');
@@ -200,10 +215,32 @@ export function registerFleetCommands(program: Command, batchHost?: import('../w
       const suppliedByHq = typeof receipt?.brainReceipt === 'string' && receipt.brainReceipt.trim().length > 0
         && typeof receipt.brainEnv?.ELANOUS_LLM_MODEL === 'string' && receipt.brainEnv.ELANOUS_LLM_MODEL.trim().length > 0;
       if (suppliedByHq) Object.assign(goals[0]!, { brainEnv: receipt.brainEnv, brainReceipt: receipt.brainReceipt });
+      // FLEET-LAUNCH-DOOR: who holds the cell, the build and the room are asked before a brain is paid or a goal is split. The host that runs the body
+      // answers for its own build and room: a batch this host only sends on carries `build` in the goal, and that host asks again.
+      const doorPolicy = batch.loadFleetBatchPolicy();
+      const here = opts.kind !== 'child-harness' || !!opts.localOnly || placedWorker || !(hqIdentity === 'hq' && doorPolicy.refuseLocalOnHq) && batch.batchSlots(host, doorPolicy).cpuSlots > 0;
+      const assigned = !opts.dryRun && goals.some(g => g.cellId) ? await liveCellDoor() : null;
+      const room = here && !opts.dryRun && opts.kind === 'child-harness' && !doorPolicy.slotWait ? batch.batchSlots(host, doorPolicy) : null;
+      goals.splice(0, goals.length, ...goals.filter(goal => {
+        const holder = goal.cellId ? assigned?.held(goal.cellId) ?? undefined : undefined;
+        const no = judgeLaunch({ goal: goal.goal, ...(holder !== undefined ? { holder: `cell ${goal.cellId} not claimed: ${holder}` } : {}),
+          ...(here && goal.build ? { build: { needs: goal.build, has: buildHas(goal.build, installed, git) } } : {}),
+          ...(room ? { room: { slots: room.slots, why: `no slot on ${host.hostname}: limited by ${room.limitedBy}` } } : {}) });
+        if (no) refused.push({ id: goal.id, goal: goal.goal, lane: 'launch', workerId: null, state: 'refused', summary: no.why, refusal: no.code, left: [] });
+        return !no;
+      }));
+      // MAIN-RED-ALREADY-GREEN: a goal that repairs one failing test asks the test first. Green = done, and neither a brain nor a body is asked.
+      if (here && !opts.dryRun) for (const goal of goals.filter(g => g.redTest && !g.pr)) {
+        const green = await greenAlready({ repo, file: goal.redTest!, goal: goal.id, ...(goal.base ? { base: goal.base } : {}), most: doorPolicy.goalTimeoutMin * 60 });
+        if (!green) continue;
+        goals.splice(goals.indexOf(goal), 1);
+        refused.push({ id: goal.id, goal: goal.goal, lane: 'launch', workerId: null, state: 'done', summary: green, left: [] });
+      }
       // LAUNCH-ON-LIVE-SUPPLY (CAPSULE-CHILD-BRAIN-LEASE · 대표 12-09): no capsule starts without a live brain receipt — one per
       // (shape · preferred brain) group: seed ⊕ one-tool ping, the next brain of the shape's ladder on a failed ping (same launch).
-      // A goal HQ sent over the wire needs one for any body: the captain refuses a CODE slice whose brain has no receipt.
-      if (!suppliedByHq && !opts.dryRun && (opts.kind === 'child-harness' || receipt) && goals.length > 0) {
+      // A goal HQ sent over the wire needs one for any body: the captain refuses a CODE slice whose brain has no receipt. So does any
+      // launch that names a brain: without a receipt an in-process body dropped the name and used the default brain, unsaid.
+      if (!suppliedByHq && !opts.dryRun && (opts.kind === 'child-harness' || receipt || opts.brain || goals.some(g => g.brain)) && goals.length > 0) {
         const supply = await import('../kit/brain-supply/index.js');
         const { liveBrainSupplyPort } = await import('../kit/brain-supply/live.js');
         const { hostname } = await import('node:os');
@@ -241,14 +278,17 @@ export function registerFleetCommands(program: Command, batchHost?: import('../w
         goals.splice(0, goals.length, ...supplied);
       }
       if (goals.length === 0) {
-        if (opts.json) await writeStdoutJson(JSON.stringify({ envelopes: refused }) + '\n');
-        else for (const e of refused) console.error(`[refused] ${e.id} · ${e.summary}`);
-        process.exitCode = 1;
+        if (opts.json) {
+          const { classifyCapsuleStage } = await import('../worker/capsule-stage.js');
+          await writeStdoutJson(JSON.stringify({ envelopes: refused.map(e => ({ ...e, ...classifyCapsuleStage(e) })) }) + '\n');
+        }
+        else for (const e of refused) console.error(`[${e.state}] ${e.id} · ${e.summary}`);
+        if (refused.some(e => e.state !== 'done')) process.exitCode = 1;
         return;
       }
       const { fakeBrainBatch, FAKE_BRAIN_REFUSAL } = await import('../worker/fleet-capsule-brain.js');
       if (fakeBrainBatch(opts.kind, process.env)) {
-        await writeStdoutJson(JSON.stringify({ plan: { slots: { slots: 0 } }, envelopes: goals.map(g => ({ id: g.id, goal: g.goal, lane: 'launch', workerId: null, state: 'refused', summary: FAKE_BRAIN_REFUSAL, left: [] })) }) + '\n');
+        await writeStdoutJson(JSON.stringify({ plan: { slots: { slots: 0 } }, envelopes: [...refused, ...goals.map(g => ({ id: g.id, goal: g.goal, lane: 'launch', workerId: null, state: 'refused', summary: FAKE_BRAIN_REFUSAL, left: [] }))] }) + '\n');
         process.exitCode = 1;
         return;
       }
@@ -269,16 +309,18 @@ export function registerFleetCommands(program: Command, batchHost?: import('../w
         const { loadFleetPoolPolicy } = await import('../worker/fleet-pool.js');
         policy = subagentBatchPolicy(policy, goals.some(g => { const body = batch.resolveBatchGoalBody(g, bodyKinds); return !body.ok || body.code; }), loadFleetPoolPolicy());
       }
+      policy = (await import('../worker/fleet-batch-capacity.js')).probeBatchPolicy(policy, goals);
       const onHq = hqIdentity === 'hq';
       const measureRemote = !placedWorker && opts.kind === 'child-harness' && contract.universe === 'prod'
         && ((onHq && policy.refuseLocalOnHq) || batch.batchSlots(host, policy).cpuSlots === 0);
       // REPAIR-PLACEMENT-NEEDS-PR-READ: prefer direct PR access. Only HQ can supply a bundle to a spot.
       const remoteMod = await import('../worker/fleet-batch-remote.js');
+      const { probeHost } = await import('../guardian-agent/hosts.js');
       const prAccess = remoteMod.batchNeedsPrAccess(goals);
       const prefer = remoteMod.batchPreferHost(goals);
       const avoid = remoteMod.batchAvoidHosts(goals);
       const facts = measureRemote ? (await import('../kit/resource-facts/index.js')).resourceFacts({ fresh: true }) : undefined;
-      const readRoom = () => remoteMod.batchRemoteRoom(host.hostname, policy, { facts, repairViaHq: onHq, admit: identity.remote, prAccess, ...(prefer ? { prefer } : {}), ...(avoid.length ? { avoid } : {}) });
+      const readRoom = () => remoteMod.batchRemoteRoom(host.hostname, policy, { facts, measure: probeHost, repairViaHq: onHq, admit: identity.remote, prAccess, ...(prefer ? { prefer } : {}), ...(avoid.length ? { avoid } : {}) });
       const remoteRoom = measureRemote ? readRoom() : undefined;
       const byHost = remoteRoom || placedWorker ? {}
         : await batchCensus(identity, async () => (await (await import('../worker/census.js')).liveWorkerCensus()).kpi.byHost);
@@ -304,9 +346,10 @@ export function registerFleetCommands(program: Command, batchHost?: import('../w
       // HQ already checked the governed snapshot for dispatched workers (spot hosts have no GitHub access).
       // A slice opens no pull request; its captain opens one for the whole union. A host without GitHub access would wait for that list until its time is up.
       const slice = receipt?.deliverable === 'code' && typeof receipt.branch === 'string';
-      const fileDoor = goals.some(g => g.files?.length) ? batchFileDoor(join(effectiveInstanceRoot(), 'fleet-file-lanes'),
+      const fileDoor = goals.some(g => g.files?.length || g.pr != null) ? batchFileDoor(join(effectiveInstanceRoot(), 'fleet-file-lanes'),
         () => conductorBatch || dispatchedForHarvest || suppliedByHq || slice ? [] : snapshotOpenPrSource(repo)) : undefined;
-      const common = { overlapRoot: effectiveInstanceRoot(), fileDoor, dispatchedForHarvest, remoteRoom, eligibleRemoteHosts, startVersionRoot, goals, kind: opts.kind, host, policy, llmSlots, hqHost, hqIdentity, byHost, accountGate,
+      const { takeBodySeats } = await import('../worker/body-seat.js');
+      const common = { bodySeats: takeBodySeats(), overlapRoot: effectiveInstanceRoot(), fileDoor, dispatchedForHarvest, remoteRoom, eligibleRemoteHosts, startVersionRoot, goals, kind: opts.kind, host, policy, llmSlots, hqHost, hqIdentity, byHost, accountGate,
         ...(capsuleBody ? { wallclockDeadlineAtMs: batchStartedAtMs + policy.goalTimeoutMin * 60_000 } : {}),
         params: { repo, ...(opts.graph ? { graph: resolve(opts.graph) } : {}) }, bodyKinds,
         ...(capsuleBody ? { workdir: { contract, policy: wpolicy } } : {}) };
@@ -327,31 +370,11 @@ export function registerFleetCommands(program: Command, batchHost?: import('../w
         const { watchLease } = await import('../worker/body-lease.js');
         const unwatchLease = conductorBatch ? watchLease(process.env.FLEET_BATCH_WORK!, why => abort.abort(why)) : () => {};
         try {
-          const drivers: import('../worker/fleet.js').FleetDriver[] = [createChildHarnessFleetDriver()];
-          if (opts.kind === 'subagent') drivers.push(await (await import('../worker/fleet-subagent-capsule.js')).liveSubagentCapsuleFleetDriver(goals.length > 1));
-          if (opts.kind === 'mission') drivers.push((await import('../worker/fleet-mission.js')).createMissionFleetDriver());
-          if (opts.kind === 'hand' && opts.handBackend) {
-            const { createHandFleetDriver, elsSocketRequester } = await import('../worker/fleet-hand.js');
-            const { createFleetAcpHand } = await import('../worker/fleet-hand-acp.js');
-            const hand = createFleetAcpHand(opts.handBackend, repo, join(nexusRootDir(), 'hand-handoffs'));
-            drivers.push(createHandFleetDriver(elsSocketRequester(), { hand }));
-          }
-          const fleet = createWorkerFleet({ store, drivers });
           const { createRemoteBatchFleet } = await import('../worker/fleet-batch-remote.js');
           const remoteFleet = (host: string) => createRemoteBatchFleet(host, { timeoutMs: 2 * policy.goalTimeoutMin * 60_000 });
           // FLEET-BATCH-CELL-CLAIM-DEDUPE — goals naming a cell claim it through the one assignment door (nexus lease ledger);
           // the door's stale-lease scan runs first so a batch that died holding a cell does not block it.
-          let cellDoor: import('../worker/fleet-batch.js').BatchCellDoor | undefined;
-          if (goals.some((g) => g.cellId)) {
-            const { fleetDoor, liveAssignParts, releaseStale } = await import('../worker/assign.js');
-            const parts = liveAssignParts();
-            if (parts.policy) {
-              let census = null;
-              try { census = await (await import('../worker/census.js')).liveWorkerCensus(); } catch { /* census absence cannot establish that a worker is gone */ }
-              releaseStale(parts.store, census, Date.now(), parts.policy);
-              cellDoor = fleetDoor({ policy: parts.policy, store: parts.store, silenceMin: parts.silenceMin, now: () => Date.now() });
-            }
-          }
+          const cellDoor = assigned?.door;
           const { hostname } = await import('node:os');
           // FLEET-GOAL-AUTO-DECOMPOSE — every goal walks graphs/work/goal-decompose.yaml first (where the batch runs here):
           // small / sub-cell → launched below · big → split and run as sub-cells · open questions → a decision card, no launch.
@@ -368,13 +391,29 @@ export function registerFleetCommands(program: Command, batchHost?: import('../w
               const { decomposeBatchGoals } = await import('../worker/fleet-decompose-batch.js');
               const { runGoalDecompose } = await import('../worker/fleet-decompose-graph.js');
               const { liveFleetDecomposePorts } = await import('../worker/fleet-decompose-live.js');
-              const ports = await liveFleetDecomposePorts({ policy: decPolicy, repo, eln: contract.eln.argv, signal: abort.signal });
+              const ports = await liveFleetDecomposePorts({ policy: decPolicy, repo, eln: contract.eln.argv, signal: abort.signal, hqTakesSplit: !!conductorBatch });
               // a non-code goal (or one refused for its kinds) is launched as is — its work graph is its plan, never a code split
               const asIs = (g: import('../worker/fleet-batch.js').BatchGoal): boolean => { const b = batch.resolveBatchGoalBody(g, bodyKinds); return !b.ok || !b.code; };
               return decomposeBatchGoals(toWalk, (g, onRouted) => runGoalDecompose(g, ports, { onRouted }), asIs);
             })
             : null;
           const launchGoals = await fleetLaunchGoals(goals, asOne, split);
+          const drivers: import('../worker/fleet.js').FleetDriver[] = [createChildHarnessFleetDriver()];
+          if (opts.kind === 'subagent') drivers.push(await (await import('../worker/fleet-subagent-capsule.js')).liveSubagentCapsuleFleetDriver(launchGoals.length > 1));
+          if (opts.kind === 'mission') drivers.push((await import('../worker/fleet-mission.js')).createMissionFleetDriver());
+          if (opts.kind === 'ta') drivers.push((await import('../worker/fleet-ta.js')).createTaFleetDriver());
+          if (opts.kind === 'hand') {
+            if (opts.handBackend) {
+              const { createHandFleetDriver, elsSocketRequester } = await import('../worker/fleet-hand.js');
+              const { createFleetAcpHand } = await import('../worker/fleet-hand-acp.js');
+              const hand = createFleetAcpHand(opts.handBackend, repo, join(nexusRootDir(), 'hand-handoffs'));
+              drivers.push(createHandFleetDriver(elsSocketRequester(), { hand }));
+            } else {
+              const { createHandSliceFleetDriver } = await import('../worker/fleet-hand.js');
+              drivers.push(createHandSliceFleetDriver());
+            }
+          }
+          const fleet = createWorkerFleet({ store, drivers });
           let remote: import('../worker/fleet-batch.js').BatchRemoteDispatch | undefined;
           const placedInProd = opts.kind === 'child-harness' && contract.universe === 'prod' && placement.mode === 'placed';
           if (placedInProd) {
@@ -389,7 +428,7 @@ export function registerFleetCommands(program: Command, batchHost?: import('../w
           const [launched, handled] = await Promise.all([
             launchGoals.length > 0 || !split ? batch.runFleetBatch({ ...common, goals: launchGoals, fleet, remote, remoteFleet: placedInProd ? undefined : remoteFleet, owner: 'cli', signal: abort.signal,
               // stdout stays one JSON document; a wait is still named while it lasts, or the batch looks hung.
-              onProgress: opts.json ? (line) => { if (line.startsWith('[waiting]')) console.error(line); } : (line) => { console.log(fleetBatchProgressLine(line)); },
+              onProgress: opts.json ? (line) => { if (line.startsWith('[waiting]') || line.startsWith('[started]')) console.error(line); } : (line) => { console.log(fleetBatchProgressLine(line)); },
               ...(cellDoor ? { cellDoor } : {}), claimSeat: `fleet-batch@${hostname().split('.')[0]}#${process.pid}` }) : null,
             split ? split.done : null,
           ]);
@@ -411,6 +450,8 @@ export function registerFleetCommands(program: Command, batchHost?: import('../w
           }));
         } finally { unwatchLease(); process.off('SIGINT', onSig); if (opts.kind === 'subagent') process.off('SIGTERM', onSig); store.close(); }
       }
+      const { nameOtherBrain } = await import('../worker/fleet-batch-cli-summary.js');
+      result = { ...result, envelopes: nameOtherBrain(result.envelopes, id => goals.find(g => g.id === id)?.brain ?? opts.brain) };
       result = { ...result, envelopes: [...refused, ...result.envelopes], summary: refused.length ? `${result.summary} · launch refused ${refused.length}` : result.summary };
       if (opts.json) { await writeStdoutJson(JSON.stringify({ ...result, runId: contract.run }, null, 2) + '\n'); }
       else {
@@ -425,6 +466,25 @@ export function registerFleetCommands(program: Command, batchHost?: import('../w
       if (result.envelopes.some((e) => e.state === 'failed' || e.state === 'refused' || e.state === 'timeout') || result.worktreesLeft > 0) process.exitCode = 1;
       // An in-process body may have started subscription workers. They outlive the call and would keep this command open.
       await (await import('../llm/acp-llm/route.js')).disposeAcpBrainPools().catch(() => {});
+    });
+
+  fleetCmd.command('bodies').description('What each body (mission · child harness · subagent) finished with each brain, from the conductor\'s batch records')
+    .option('--hours <n>', 'length of the second table (default: the policy\'s yield window) · the first counts only runs of the installed version').option('--from <sha>', 'count the first table from this version\'s install on (default: the newest install)').option('--runs', 'every run instead of the table').option('--json')
+    .action(async (opts: { hours?: string; from?: string; runs?: boolean; json?: boolean }) => {
+      const { liveBodyRuns, liveInstall, renderBodyTable } = await import('../kit/fleet-conductor/body-record-live.js');
+      const { bodyTable, runsOfInstall } = await import('../kit/fleet-conductor/body-record.js');
+      const hours = opts.hours === undefined ? undefined : Number(opts.hours);
+      if (hours !== undefined && !(hours > 0)) { console.error('fleet bodies: --hours needs a number above 0'); process.exitCode = 2; return; }
+      const install = liveInstall(opts.from);
+      if (opts.from && !install) { console.error(`fleet bodies: no install of ${opts.from} on file here`); process.exitCode = 2; return; }
+      const all = liveBodyRuns(hours, install?.at); const since = all.since;
+      const runs = all.runs.filter(r => r.endedAt >= since); const latest = install && runsOfInstall(all.runs, install);
+      if (opts.json || opts.runs) {
+        const rows = opts.runs ? (r: typeof runs) => r : bodyTable;
+        await writeStdoutJson(JSON.stringify({ install, latest: latest && rows(latest), since, window: rows(runs) }, null, 2) + '\n'); return;
+      }
+      console.log(install ? renderBodyTable(bodyTable(latest!), `Since version ${install.shas[0]!.slice(0, 12)} was installed (${install.at})`, bodyTable(runs)) : 'Installed version: no install on file');
+      console.log(`\n${renderBodyTable(bodyTable(runs), `For comparison, every version since ${since}`)}`);
     });
 
   // MISSION-AUTO-HARVEST — the supervisor that launches an agent mission for a board cell registers it once; the fleet conductor's
@@ -487,18 +547,84 @@ export function registerFleetCommands(program: Command, batchHost?: import('../w
       const { snapshotInventory } = await import('../worker/capsule-snapshot-pool.js');
       await writeStdoutJson(JSON.stringify(snapshotInventory(), null, 2) + '\n');
     });
+
+  fleetCmd.command('runs').description('Every run on one page: goal, body, server, brain, step, last progress — with the servers, limits, checks and waiting goals beside it')
+    .option('--json', 'Print JSON')
+    .action(async (opts: { json?: boolean }) => {
+      const { readRunTable } = await import('../kit/run-table/index.js');
+      const { elanousStateRoot } = await import('../autopilot/state-paths.js');
+      const t = readRunTable(elanousStateRoot(), new Date());
+      if (opts.json) { await writeStdoutJson(JSON.stringify(t, null, 2) + '\n'); return; }
+      ui.header(`Runs (${t.runs.length} running · ${t.waits.length} waiting · ${t.seats ?? '?'} free seats · read in ${t.tookMs} ms)`);
+      for (const r of t.runs) ui.info(`${r.goal} · ${r.body} on ${r.host ?? '?'} · ${r.brain ?? 'brain unknown'} · ${r.step}${r.pr ? ` · #${r.pr}` : ''} · last progress ${r.progressAt ?? 'not measured'}${r.quiet ? ' · quiet' : ''}${r.alsoOnPr.length ? ` · same PR: ${r.alsoOnPr.join(', ')}` : ''}`);
+      if (t.walks) {
+        const share = Object.entries(t.walks.ended).map(([body, n]) => `${body} ${n.walked}/${n.all}`).join(' · ');
+        ui.header(`Bodies that ended and walked their graph (${share || 'none'})`);
+        for (const w of t.walks.rows) ui.info(`${w.at.slice(0, 16)} · ${w.goal} · ${w.body} on ${w.host} · ${w.end} at ${w.last} · sent back: ${w.back.map(b => `${b.step}/${b.code}${b.fixed ? '' : ' (stayed)'}`).join(', ') || 'never'} · ${w.repairs} repairs · ${w.pr ? `#${w.pr}${w.landed ? ' landed' : w.landed === null ? ' landing not read' : ''}` : 'no PR'} · ${w.minutes === null ? 'time not measured' : `${Math.round(w.minutes * 60)} s`}`);
+        for (const r of t.walks.rates) ui.info(`${r.reason}: went on ${r.fixed} of ${r.times}${r.said.length ? ` · ${r.said.join(' | ')}` : ''}`);
+      }
+      for (const [name, part] of Object.entries(t.parts)) if (part.late) ui.info(ui.dim(`${name}: ${part.at ? `measured ${part.at}` : 'not measured'}${part.why ? ` · ${part.why}` : ''}`));
+    });
+
+  fleetCmd.command('park <server>').description('Empty a server now: its bodies save and stop, and their goals go on elsewhere from there. It gets no new work until --open')
+    .option('--reason <text>', 'Why (needed to park)')
+    .option('--minutes <n>', 'How long a body may take to save and stop', '5')
+    .option('--open', 'Give the server work again')
+    .action(async (server: string, opts: { reason?: string; minutes: string; open?: boolean }) => {
+      const { elanousStateRoot } = await import('../autopilot/state-paths.js'), root = elanousStateRoot();
+      if (opts.open) {
+        const { endPark, spotDrain } = await import('../worker/spot-park.js'); endPark(root, server);
+        const left = spotDrain(root, server);
+        await writeStdoutJson(JSON.stringify({ outcome: left ? 'closed' : 'open', host: server, ...(left ? { why: left.signal } : {}) }) + '\n');
+        if (left) process.exitCode = 1;
+        return;
+      }
+      const minutes = Number(opts.minutes);
+      if (!opts.reason?.trim() || !(minutes >= 1 && minutes <= 30)) { ui.error('Give --reason, and --minutes from 1 to 30'); process.exitCode = 2; return; }
+      const { liveDeps } = await import('../kit/fleet-conductor/graph-nodes.js'), { parkServer } = await import('../kit/fleet-conductor/park-server.js');
+      const fresh = () => liveDeps({ runId: `park-${process.pid}`, input: { vars: { stateRoot: root } } } as unknown as Parameters<typeof liveDeps>[0]);
+      const r = await parkServer(fresh, root, fresh().policy.move, server, opts.reason, minutes);
+      await writeStdoutJson(JSON.stringify(r) + '\n');
+      if (r.outcome !== 'parked') process.exitCode = 1;
+    });
+
+  fleetCmd.command('goals').description('Read fleet goals and recovery goals whose source failure is closed')
+    .option('--orphans', 'Only unfinished recovery goals linked to closed failures')
+    .option('--json', 'Print JSON')
+    .action(async (opts: { orphans?: boolean }) => {
+      const { fleetGoals, orphanRecoveryGoals } = await import('../kit/failure-inbox/recovery-goals.js');
+      const { failures } = await import('../kit/failure-inbox/index.js');
+      const { elanousStateRoot } = await import('../autopilot/state-paths.js');
+      const root = elanousStateRoot();
+      const rows = opts.orphans ? orphanRecoveryGoals(root, failures(root)) : fleetGoals(root);
+      await writeStdoutJson(JSON.stringify(rows, null, 2) + '\n');
+    });
+}
+
+/** The one assignment door of this host's cells. The stale-lease scan runs first, so a batch that died holding a cell does not block it. */
+async function liveCellDoor(): Promise<{ door: import('../worker/fleet-batch.js').BatchCellDoor | undefined; held(cell: string): string | null }> {
+  const { fleetDoor, liveAssignParts, offerable, releaseStale } = await import('../worker/assign.js');
+  const { policy, store, silenceMin } = liveAssignParts();
+  if (!policy) return { door: undefined, held: () => null };
+  let census = null;
+  try { census = await (await import('../worker/census.js')).liveWorkerCensus(); } catch { /* census absence cannot establish that a worker is gone */ }
+  releaseStale(store, census, Date.now(), policy);
+  return { door: fleetDoor({ policy, store, silenceMin, now: () => Date.now() }), held: cell => {
+    const got = offerable({ id: cell, version: 'fleet' }, { rows: store.read(), nowMs: Date.now(), silenceMin, policy });
+    return got.ok ? null : got.detail;
+  } };
 }
 
 /** A goals file: a JSON array of {goal, files?, id?, cell?|cellId?, parent?, pr?, indivisible?, deliverable?, completion?} (or strings), else one goal
  *  per non-empty line (# = comment). */
-export function parseGoalsText(text: string): { isolationLevel?: import('../worker/capsule-isolation.js').IsolationLevel; isolationTags?: string[]; expectedMinutes?: number; security4?: string; goal: string; files?: string[]; id?: string; cellId?: string; parent?: string; pr?: number; preferHost?: string; recovery?: import('../worker/repair-recovery.js').RepairRecovery; timeoutMin?: number; avoidHosts?: string[]; pastFailures?: number; indivisible?: boolean; deliverable?: string; completion?: string; verb?: string; base?: string; branch?: string; seat?: string; correlation?: string; askRunId?: string; brain?: string; brains?: string[]; difficulty?: string; priority?: string; contract?: unknown }[] {
+export function parseGoalsText(text: string): { isolationLevel?: import('../worker/capsule-isolation.js').IsolationLevel; isolationTags?: string[]; expectedMinutes?: number; expectedRamMb?: number; security4?: string; goal: string; files?: string[]; id?: string; cellId?: string; parent?: string; pr?: number; preferHost?: string; recovery?: import('../worker/repair-recovery.js').RepairRecovery; timeoutMin?: number; avoidHosts?: string[]; pastFailures?: number; indivisible?: boolean; probe?: boolean; redTest?: string; deliverable?: string; completion?: string; verb?: string; base?: string; start?: string; build?: string; branch?: string; seat?: string; correlation?: string; askRunId?: string; brain?: string; brains?: string[]; difficulty?: string; priority?: string; contract?: unknown }[] {
   const t = text.trim();
   if (t.startsWith('[')) {
     const arr = JSON.parse(t) as unknown[];
     return arr.flatMap((x) => {
       if (typeof x === 'string') return x.trim() ? [{ goal: x.trim() }] : [];
       if (!x || typeof x !== 'object' || typeof (x as { goal?: unknown }).goal !== 'string') return [];
-      const o = x as { isolationLevel?: unknown; isolationTags?: unknown; expectedMinutes?: unknown; security4?: unknown; goal: string; brains?: unknown; files?: unknown; id?: unknown; cell?: unknown; cellId?: unknown; parent?: unknown; pr?: unknown; preferHost?: unknown; recovery?: unknown; timeoutMin?: unknown; avoidHosts?: unknown; pastFailures?: unknown; indivisible?: unknown; deliverable?: unknown; completion?: unknown; verb?: unknown; base?: unknown; branch?: unknown; seat?: unknown; correlation?: unknown; askRunId?: unknown; brain?: unknown; difficulty?: unknown; priority?: unknown; contract?: unknown };
+      const o = x as { redTest?: unknown; isolationLevel?: unknown; isolationTags?: unknown; expectedMinutes?: unknown; expectedRamMb?: unknown; security4?: unknown; goal: string; brains?: unknown; files?: unknown; id?: unknown; cell?: unknown; cellId?: unknown; parent?: unknown; pr?: unknown; preferHost?: string; recovery?: unknown; timeoutMin?: unknown; avoidHosts?: unknown; pastFailures?: unknown; indivisible?: unknown; probe?: unknown; deliverable?: unknown; completion?: unknown; verb?: unknown; base?: unknown; start?: unknown; build?: unknown; branch?: unknown; seat?: unknown; correlation?: unknown; askRunId?: unknown; brain?: unknown; difficulty?: unknown; priority?: unknown; contract?: unknown };
       // a named deliverable/completion that is not a non-empty word is refused before any claim or spawn — never silently a code goal
       const word = (v: unknown, field: string): string | undefined => {
         if (v === undefined) return undefined;
@@ -506,14 +632,15 @@ export function parseGoalsText(text: string): { isolationLevel?: import('../work
         throw new Error(`goals file: ${field} must be a non-empty string (goal: ${o.goal.slice(0, 60)})`);
       };
       const deliverable = word(o.deliverable, 'deliverable'); const completion = word(o.completion, 'completion'); const verb = word(o.verb, 'verb'); const brain = word(o.brain, 'brain');
-      for (const [name, value] of [['base', o.base], ['branch', o.branch], ['seat', o.seat], ['correlation', o.correlation], ['askRunId', o.askRunId]] as const) {
+      for (const [name, value] of [['base', o.base], ['start', o.start], ['build', o.build], ['branch', o.branch], ['seat', o.seat], ['correlation', o.correlation], ['askRunId', o.askRunId]] as const) {
         if (value !== undefined && (typeof value !== 'string' || !value.trim())) throw new Error(`goals file: ${name} must be a non-empty string`);
       }
       const cell = typeof o.cell === 'string' && o.cell.trim() ? o.cell.trim() : typeof o.cellId === 'string' && o.cellId.trim() ? o.cellId.trim() : undefined;
       if (o.isolationTags !== undefined && (!Array.isArray(o.isolationTags) || !o.isolationTags.every(t => typeof t === 'string'))) throw new Error('goals file: isolationTags must be strings');
       if (o.expectedMinutes !== undefined && (typeof o.expectedMinutes !== 'number' || !Number.isFinite(o.expectedMinutes) || o.expectedMinutes < 0)) throw new Error('goals file: expectedMinutes must be finite and nonnegative');
+      if (o.expectedRamMb !== undefined && (typeof o.expectedRamMb !== 'number' || !Number.isFinite(o.expectedRamMb) || o.expectedRamMb < 0)) throw new Error('goals file: expectedRamMb must be finite and nonnegative');
       if (o.isolationLevel !== undefined && !['L0', 'L1', 'L2a', 'L2b', 'L3'].includes(String(o.isolationLevel))) throw new Error('Invalid isolation level');
-      return [{ isolationLevel: o.isolationLevel as import('../worker/capsule-isolation.js').IsolationLevel | undefined, isolationTags: o.isolationTags as string[] | undefined, expectedMinutes: o.expectedMinutes as number | undefined, security4: word(o.security4, 'security4'), goal: o.goal, ...(o.contract === undefined ? {} : { contract: o.contract }), ...(Array.isArray(o.files) ? { files: o.files.filter((f): f is string => typeof f === 'string') } : {}), ...(typeof o.id === 'string' ? { id: o.id } : {}),
+      return [{ isolationLevel: o.isolationLevel as import('../worker/capsule-isolation.js').IsolationLevel | undefined, isolationTags: o.isolationTags as string[] | undefined, expectedMinutes: o.expectedMinutes as number | undefined, ...(o.expectedRamMb !== undefined ? { expectedRamMb: o.expectedRamMb as number } : {}), security4: word(o.security4, 'security4'), goal: o.goal, ...(o.contract === undefined ? {} : { contract: o.contract }), ...(Array.isArray(o.files) ? { files: o.files.filter((f): f is string => typeof f === 'string') } : {}), ...(typeof o.id === 'string' ? { id: o.id } : {}),
         ...(typeof o.difficulty === 'string' ? { difficulty: o.difficulty } : {}),
         ...(typeof o.priority === 'string' ? { priority: o.priority } : {}),
         ...(cell ? { cellId: cell } : {}), ...(typeof o.parent === 'string' && o.parent.trim() ? { parent: o.parent.trim() } : {}),
@@ -523,10 +650,10 @@ export function parseGoalsText(text: string): { isolationLevel?: import('../work
         ...(typeof o.timeoutMin === 'number' && Number.isInteger(o.timeoutMin) && o.timeoutMin > 0 ? { timeoutMin: o.timeoutMin } : {}),
         ...(Array.isArray(o.avoidHosts) ? ((hs) => (hs.length ? { avoidHosts: hs } : {}))(o.avoidHosts.filter((h): h is string => typeof h === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u.test(h))) : {}),
         ...(typeof o.pastFailures === 'number' && Number.isSafeInteger(o.pastFailures) && o.pastFailures > 0 ? { pastFailures: o.pastFailures } : {}),
-        ...(o.indivisible === true ? { indivisible: true } : {}),
+        ...(o.indivisible === true ? { indivisible: true } : {}), ...(o.probe === true ? { probe: true } : {}), ...(redTestFile(o.redTest) ? { redTest: redTestFile(o.redTest)! } : {}),
         ...(deliverable ? { deliverable } : {}), ...(completion ? { completion } : {}), ...(verb ? { verb } : {}), ...(brain ? { brain } : {}),
         ...(Array.isArray(o.brains) ? { brains: o.brains.filter((b): b is string => typeof b === 'string' && !!b.trim()) } : {}),
-        ...(typeof o.base === 'string' ? { base: o.base } : {}), ...(typeof o.branch === 'string' ? { branch: o.branch } : {}), ...(typeof o.seat === 'string' ? { seat: o.seat } : {}),
+        ...(typeof o.base === 'string' ? { base: o.base } : {}), ...(typeof o.start === 'string' ? { start: o.start } : {}), ...(typeof o.build === 'string' ? { build: o.build } : {}), ...(typeof o.branch === 'string' ? { branch: o.branch } : {}), ...(typeof o.seat === 'string' ? { seat: o.seat } : {}),
         ...(typeof o.correlation === 'string' ? { correlation: o.correlation } : {}), ...(typeof o.askRunId === 'string' ? { askRunId: o.askRunId } : {}) }];
     });
   }

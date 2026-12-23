@@ -8,18 +8,18 @@ import type { GitInstallPlan } from './git-install-plan.js';
 import { createInterface } from 'node:readline/promises';
 import { getElanousConfigDir } from '../elanous-config-dir.js';
 import { fixPrivateFiles, scanPrivateFiles } from './doctor-private-files.js';
-import { windowsPython, type WindowsPythonRun } from '../platform/windows-uv.js';
+import { freezeVenvBeforeReplace, windowsPython, type WindowsPythonRun } from '../platform/windows-uv.js';
 import { checkPythonEnv, runPythonSetup } from './python-cli.js';
 import { remediesFor, toolInstallLine } from './doctor-distro.js';
 import { installManagedPython, installStaticTool, linuxArch, staticToolBinDir, STATIC_TOOLS, type StaticToolName } from './doctor-static-tools.js';
-import { declaredPythonVersion, PYTHON_MIN_SUPPORTED } from '../python/resolve-python.js';
-import { ensureWinUserGit } from '../platform/win-user-git.js';
+import { declaredPythonVersion, elanousVenvDir, PYTHON_MIN_SUPPORTED } from '../python/resolve-python.js';
+import { ensureWinUserGit, type WinUserGitDeps } from '../platform/win-user-git.js';
 import { randomUUID } from 'node:crypto';
 import { appendFileSync, chmodSync, closeSync, constants, existsSync, fchmodSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
 import { homedir, tmpdir } from 'node:os';
-import { dirname, join, resolve, win32 } from 'node:path';
-import { checkInstallPath, checkReadiness, ghVersionAtLeast, serviceSecretEntries, SERVICE_VERSION_FOLDER, type ReadinessDeps, type ReadinessItem } from './doctor-readiness.js';
+import { dirname, join, posix, resolve, win32 } from 'node:path';
+import { checkInstallPath, checkReadiness, compareToolVersions, ghVersionAtLeast, serviceSecretEntries, SERVICE_VERSION_FOLDER, type ReadinessDeps, type ReadinessItem } from './doctor-readiness.js';
 import { isUsableExternalWinNode, relativeWinPathEntries, verifyWinNodePaths, detectWinNativeNode, installWinNativeNode, loadWinNativeNodePolicy, winNativeNodeArch, winNativeNodeInstallDir, type WinNodeInstallDeps } from '../platform/win-node-install.js';
 
 export interface GitInstallResult {
@@ -46,6 +46,7 @@ export async function applyGitInstall(plan: GitInstallPlan, deps: {
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
   fetchArchive?: (url: string) => Promise<Response>;
+  winGit?: Partial<WinUserGitDeps>;
   waitForGitMs?: number;
   pollMs?: number;
 } = {}): Promise<GitInstallResult> {
@@ -144,7 +145,7 @@ export async function applyGitInstall(plan: GitInstallPlan, deps: {
 async function installMinGit(
   command: string[],
   run: (command: string, args: readonly string[]) => { status: number | null },
-  deps: { env?: NodeJS.ProcessEnv; fetchArchive?: (url: string) => Promise<Response> },
+  deps: { env?: NodeJS.ProcessEnv; fetchArchive?: (url: string) => Promise<Response>; winGit?: Partial<WinUserGitDeps> },
 ): Promise<GitInstallResult> {
   const env = deps.env ?? process.env;
   const system = env.SystemRoot ?? env.SYSTEMROOT;
@@ -155,6 +156,7 @@ async function installMinGit(
     smoke: exe => smokeCheck('git', exe, run),
     extract: (archive, into) => run(win32.join(system, 'System32', command[0]!), [...command.slice(1), archive, '-C', into]).status === 0,
     ...(deps.fetchArchive ? { fetchArchive: deps.fetchArchive } : {}),
+    ...deps.winGit,
   });
   return { ran: true, ok: result.ok, detail: result.ok ? `${result.detail} · git init verified` : result.detail };
 }
@@ -602,7 +604,8 @@ export function staticToolsNeeded(readiness: ReadinessDeps, setupTools = false):
   // node 를 깔 줄이 있으면 codex 는 npm 길(sudo)로 — 없을 때만 정적 바이너리(node 불필요).
   if (readiness.codexOnPath === false && (setupTools || (readiness.nodeOnPath === false && !toolInstallLine('node', family)))) tools.push('codex');
   // codex 바이너리는 있는데 짝이 없다 — 한 벌로 다시 깐다(elanous bin 이 PATH 앞이라 그쪽이 쓰인다).
-  else if (readiness.codexOnPath === true && readiness.codexCodeModeHost === false) tools.push('codex');
+  else if (readiness.codexOnPath === true && readiness.codexCodeModeHost === false && readiness.codexVersion &&
+    (compareToolVersions(readiness.codexVersion, STATIC_TOOLS.codex.version) ?? 1) <= 0) tools.push('codex');
   // gh 가 없거나 낡았다(배포판 gh 가 GH_MIN_VERSION 미만) — 고정 판 정적 gh(elanous bin 이 PATH 앞이라 그쪽이 쓰인다).
   if (readiness.ghOnPath === false || (readiness.ghVersion && !ghVersionAtLeast(readiness.ghVersion))) tools.push('gh');
   return tools;
@@ -993,11 +996,18 @@ export function applyDoctorFixes(deps: DoctorFixDeps = {}, yes = false, only?: R
         }
         const got = (deps.installManagedPython ?? ((minor) => installManagedPython(minor, { env: fs.env, home: fs.home })))(managedPythonMinor());
         if (!got.python) { items.push({ ...item, result: 'failed', reason: got.detail }); continue; }
+        // python-managed means the base Python was missing or too old, so `python setup` recreates an existing venv:
+        // record its packages first (WIN-MANAGED-VENV-FREEZE-BEFORE-REPLACE · same as the Windows renameSync path).
+        const venv = elanousVenvDir(fs.env, fs.home, fs.readiness.platform);
+        const oldPython = posix.join(venv, 'bin', 'python');
+        const frozen = fs.exists(venv)
+          ? ` · ${freezeVenvBeforeReplace({ venv, python: oldPython, env: fs.env, run: fs.exists(oldPython) ? deps.runWindowsPython : () => null, readPolicy: fs.readFile }).line}`
+          : '';
         const code = (deps.pythonSetup ?? (() => runPythonSetup({ yes: true }, { out: { log: () => {}, error: () => {} } })))();
         const after = (deps.recheckPythonEnv ?? (() => checkPythonEnv(false).status))();
-        items.push({ ...item, result: code === 0 && after === 'ok' ? 'fixed' : 'failed', reason: code === 0 && after === 'ok'
+        items.push({ ...item, result: code === 0 && after === 'ok' ? 'fixed' : 'failed', reason: (code === 0 && after === 'ok'
           ? `${got.detail} · elanous venv ready — required modules import`
-          : `${got.detail} · elanous python setup exit ${code} · python-env ${after} after setup` });
+          : `${got.detail} · elanous python setup exit ${code} · python-env ${after} after setup`) + frozen });
       } else if (item.id === 'service-secrets') {
         items.push(migrateServiceSecrets(fs, item));
       } else if (item.id === 'service-file') {

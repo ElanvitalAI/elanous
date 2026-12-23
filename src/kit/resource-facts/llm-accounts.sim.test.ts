@@ -56,7 +56,7 @@ describe('pack — lint and the live values of 11-27', () => {
     expect(codex.accounts.team!.credits).toBe(false);
     expect(codex.accounts.third!.credits).toBe(false);
     expect(codex.accounts.default!.credits).toBe(true);
-    expect([codex.accounts.team!.capPercent, codex.accounts.third!.capPercent, codex.accounts.default!.capPercent]).toEqual([100, 100, 100]);
+    expect([codex.accounts.team!.capPercent, codex.accounts.third!.capPercent, codex.accounts.default!.capPercent]).toEqual([95, 95, 85]);
     expect(l.pack!.providers.grok!.weeklyCapPercent).toBe(80); // CEO 12-01 23:2x «grok 은 80% 이상 못씁니다»
     expect(l.pack!.fallback).toEqual(['codex-credits', 'openrouter']);
     expect(l.pack!.phases.map(p => p.name)).toEqual(['maintenance', 'fallback-openrouter', 'credits-default', 'subscription-tight', 'budget-tight']); // FUEL-BUDGET-ENFORCE 0.4.2
@@ -169,7 +169,7 @@ describe('YAML edit (credits off) → the next decision stops credits, no restar
       expect(Date.now() - t0).toBeLessThan(30_000);
       expect(loadLlmAccountPack().revision).not.toBe(rev0);
       expect(decidedCodexQuotaPolicy()).toBe('fallback');
-      expect(decidedRotationThresholds()).toEqual({ team: 100, third: 100, default: 100 });
+      expect(decidedRotationThresholds()).toEqual({ team: 95, third: 95, default: 85 });
     });
   }
 });
@@ -503,5 +503,12 @@ describe('GUARDIAN-STATE-STALE-CREDITS — a frozen guardian state is unknown, n
     const raw = parse(REPO_PACK_TEXT()) as { levels: Record<string, unknown> };
     raw.levels.state_max_age_min = 0;
     expect(lintPack(raw).errors).toContain('levels.state_max_age_min must be a number > 0');
+  });
+  test('reset_ticket that is empty, a word or a list is refused by name, never a crash', () => {
+    for (const bad of [null, 'on', [90]]) {
+      const raw = parse(REPO_PACK_TEXT()) as { providers: Record<string, Record<string, unknown>> };
+      raw.providers['openai-codex']!.reset_ticket = bad;
+      expect(lintPack(raw).errors.filter(e => e.includes('reset_ticket needs'))).toHaveLength(1);
+    }
   });
 });

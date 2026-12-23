@@ -13,7 +13,7 @@
 //          (never an empty «ok») · the hands get the work through the supply member's own door, never this body.
 import { appendFileSync, existsSync as existsSyncFs, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { appendRx, appendRxOnce, readRx, rxRow, sweepRxFile, type RxRow } from '../elan-ledger/index.js';
+import { appendRx, appendRxOnce, fileProbe, readRx, rxRow, sweepRxFile, type RxRow } from '../elan-ledger/index.js';
 import { liveOrganFacts } from './sources.js';
 import { defaultMsgStorePath as defaultMsgStorePathOf } from '../../msg/msg-path.js';
 import { loadOrgans, type OrganSpec } from './spec.js';
@@ -61,7 +61,7 @@ export interface CoordinatorObservation {
   /** OWNER-LIVENESS-GATE: rows whose whole owner chain is silent this tick (red · one COS card) */
   readonly ownerless?: readonly string[];
   /** TC-ACT-DOORS: the organ's own L2 acts this tick (door · acted · capped · undo file) */
-  readonly acts?: { readonly door: string; readonly acted: number; readonly failed: number; readonly capped: number; readonly yellowSeen: number; readonly undoFile: string | null; readonly remembered?: number; readonly breaker?: boolean };
+  readonly acts?: { readonly door: string; readonly acted: number; readonly failed: number; readonly capped: number; readonly yellowSeen: number; readonly stopped?: import('./act-doors.js').DoorStop; readonly undoFile: string | null; readonly remembered?: number; readonly breaker?: boolean };
   /** TC-ELAN-ACTS-ON-MAIL: task slots the organ split with no body bound → one COS card each (once per unit). */
   readonly unbound?: readonly string[];
   /** TC-STAGE-JAM-PRESCRIBE: the first short pipeline stage this tick ⊕ its cause ⊕ what was written (stage-jam.ts) */
@@ -272,6 +272,7 @@ export async function observeCoordinatorOrgan(o: { stateRoot: string; agentId: s
     obs = { ...j, captain: tick.state.captain?.role ?? null };
     const p = prescriptionsPath(o.stateRoot, spec.id);
     const pol = mailPolicy();
+    console.error('before owner', Date.now());
     const { resolveLiveOwnerBody } = await import('../elan-ledger/owner-liveness.js');
     // the live body passes the shared reader (elan-organ.observe runner) · absent / false = no gate (scenes that test other things)
     const lv = o.liveness || null;
@@ -341,6 +342,7 @@ export async function observeCoordinatorOrgan(o: { stateRoot: string; agentId: s
       } catch (e) { obs = { ...obs, outcome: 'unknown', why: `${obs.why} · conductor failed: ${String(e)}` }; }
     }
     // a split that opened no body = delegation failed → one card per unit to the card owner (once per unit · the row records it)
+    console.error('before unbound', Date.now());
     const bound = new Set(tick.moves.filter(m => m.kind === 'bind' && m.slot).map(m => m.slot!));
     // read from the tick's moves (never the end state — a same-tick dissolve resets the slots)
     const unbound = tick.moves.filter(m => (m.kind === 'split' || m.kind === 'resplit') && m.slot && !bound.has(m.slot)).flatMap(m => m.units ?? []);
@@ -362,6 +364,7 @@ export async function observeCoordinatorOrgan(o: { stateRoot: string; agentId: s
       catch { posted = false; }
       if (posted) { appendRx(p, [{ ...row, status: 'verified', why: `cos-card posted for ${unit}` }], extra); carded.push(unit); }
     }
+    console.error('after unbound', Date.now(), unbound.length, retry.length);
     if (carded.length) obs = { ...obs, unbound: carded };
     // TC-STALE-PRESCRIPTION-CLOSE: a front-red row whose subject left the hand door closes BEFORE the sweep (never climbs the ladder
     // on a cell no hand can take) — the next red gets its own row below on the same tick
@@ -382,7 +385,7 @@ export async function observeCoordinatorOrgan(o: { stateRoot: string; agentId: s
     // TC-ELAN-ACT-ZERO: pre-ladder rows are read on the ladder (legacyLadderView · no rewrite) — the sweep hands them on like any row
     // (read failure → no re-reading: an unreadable source leaves the old rows on their stored clock)
     const view = self.pending ? legacyLadderView(spec, organLedgerPolicy(pol).rx.successionTail) : undefined;
-    const swept = j.outcome !== 'off' && !halt ? sweepRxFile(p, now, read, organLedgerPolicy(pol), undefined,
+    const swept = j.outcome !== 'off' && !halt ? sweepRxFile(p, now, read, organLedgerPolicy(pol), fileProbe(o.stateRoot),
       r => r.id.startsWith('tc:conductor:') ? null : view ? view(r) : r) : [];
     // TC-ELAN-ACT-ZERO: the ledger climb is the act (any front-red hand-off · even onto a legacy self rung) — the wake lines are apart:
     // every owed rung is (re)woken each tick until its keyed line is sent once (a failed send on the climb tick is retried, never lost)
@@ -444,7 +447,9 @@ export async function observeCoordinatorOrgan(o: { stateRoot: string; agentId: s
     if (j.outcome !== 'off' && o.actPort !== false && !halt) {
       try {
         const ad = await import('./act-doors.js');
-        const door = ad.loadActDoors(spec.id).find(d => d.id === 'mail-drain');
+        const { doors, leftOut } = ad.readActDoors(spec.id);
+        if (leftOut.length) obs = { ...obs, why: `${obs.why} · act door left out: ${leftOut.map(x => x.id).join(' ')}` };
+        const door = doors.find(d => d.id === 'mail-drain');
         if (door) {
           // m4: the query selects only cells whose title names a machine sender (no head-of-queue starvation by person cells)
           // the drain closes only declared machine senders' cells — a derived sender's cell came from a request (kept)
@@ -483,7 +488,13 @@ export async function observeCoordinatorOrgan(o: { stateRoot: string; agentId: s
           const cells = { length: seenCells };
           // REFUSAL-MEMORY: remembered = items refused this hour (not retried) · breaker = the door refused its hourly cap (stopped)
           obs = { ...obs, acts: { door: door.id, acted: r.acted.filter(x => x.ok).length, failed: r.acted.filter(x => !x.ok).length, capped: r.capped, yellowSeen: cells.length, undoFile: r.undoFile,
-            ...(r.remembered ? { remembered: r.remembered } : {}), ...(r.breaker ? { breaker: true } : {}) } };
+            ...(r.remembered ? { remembered: r.remembered } : {}), ...(r.breaker ? { breaker: true } : {}), ...(r.stopped ? { stopped: r.stopped } : {}) } };
+          if (r.stopped) {
+            const s = r.stopped, line = `${s.door} stopped: refused ${s.count} times with «${s.reason}» · ${s.waiting} waiting · ${s.to} can act on them`;
+            obs = { ...obs, why: `${obs.why} · ${line}` };
+            ad.keepStopCard(o.stateRoot, spec.id, s, `[${spec.id.toUpperCase()} → COS] ${line} · ${s.sample.join(' ')}`, now);
+          }
+          ad.sendStopCards(o.stateRoot, spec.id, (card, stopped) => !!o.mail?.cosCard?.(spec.id.toUpperCase(), card, `organ:${spec.id}:door-stopped:${stopped}`));
         }
       } catch (e) { obs = { ...obs, why: `${obs.why} · act door failed: ${e instanceof Error ? e.message : String(e)}` }; }
     }

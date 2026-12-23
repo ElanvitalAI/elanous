@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/IMMUNE-OTHER-FAILURE-CLASSIFY": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Main already implements failure-inbox kind_rules classification (#49699): 10 recognized failures classify into disk/brain-login/host and route to HEAL, unknown/ambiguous/targetless stay other (other drops from 11/11 to 1/11), and deduplication preserves count=2."
+    }
+  }
+}

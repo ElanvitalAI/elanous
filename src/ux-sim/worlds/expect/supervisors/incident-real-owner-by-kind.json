@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/INCIDENT-REAL-OWNER-BY-KIND": {
+      "expect": "green",
+      "reason": "Partial evidence: flood roll-up belongs to its detector.",
+      "greenSince": "2026-12-23 flood ownership only"
+    }
+  }
+}

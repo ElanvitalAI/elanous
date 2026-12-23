@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: RAIL-NEXUS-RESTART-DECOUPLE
+    module: src/ux-sim/sim-world/supervisors/rail-nexus-restart-decouple.ts

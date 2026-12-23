@@ -16,7 +16,7 @@ import { coreProofSettled, openCore, readReviewProof, reviewScenePass, type Revi
 //          (never records success or projects legacy files) · concurrent same PR×head serialized via lock (deduped) ·
 //          mid-review crash/restart reclaims stale holder and converges all readers to one state.
 import { queueAgeMinutes } from '../stage-slots/index.js';
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { acceptReviewRecord } from '../resource-facts/index.js';
 import { portableByLayout } from '../host-paths/index.js';
@@ -224,6 +224,33 @@ function readReviewRows(path: string, label: string): ReviewLedgerReadResult {
   return { ok: true, rows };
 }
 
+// REVIEW-LEDGER-SURVIVES-ROTATION (12-23): readers saw the live file only, so at each rotation (12-22 21:54) every open request and every
+// finished review written before it vanished. The newest rotated file is read too; it never changes, so once per process is enough.
+let previous: { key: string; read: ReviewLedgerReadResult } | null = null;
+function readLedgerAcrossRotation(ledgerPath: string, afterLive?: () => void): ReviewLedgerReadResult {
+  const rotated = `${ledgerPath}.1`;
+  const stamp = () => {
+    const st = statSync(rotated, { throwIfNoEntry: false });
+    return st && `${rotated}:${st.ino}:${st.size}:${st.mtimeMs}`;
+  };
+  try {
+    // A rotation between the two reads would drop or double the rows it moved, so the read starts over. Three in a row is a failed read.
+    for (let rotations = 0; rotations < 3; rotations++) {
+      const key = stamp();
+      const live = readReviewRows(ledgerPath, 'review ledger');
+      if (!live.ok) return live;
+      afterLive?.();
+      if (key && previous?.key !== key) previous = { key, read: readReviewRows(rotated, 'rotated review ledger') };
+      if (stamp() !== key) continue;
+      if (!key) return live;
+      return previous!.read.ok ? { ok: true, rows: [...previous!.read.rows, ...live.rows] } : previous!.read;
+    }
+    return { ok: false, rows: [], error: `review ledger rotated three times while it was read (${ledgerPath})` };
+  } catch (e) {
+    return { ok: false, rows: [], error: `rotated review ledger unreadable (${rotated}): ${e instanceof Error ? e.message : String(e)}` };
+  }
+}
+
 /** Merge the gap rows into the ledger rows by time — the ledger keeps its own order; a gap row goes before the first ledger row
  *  written after it (ties: the ledger row first). An unreadable gap file fails the read (a lost gap row would read fail-open). */
 export function mergeGapRows(ledger: readonly StageRow[], gaps: readonly StageRow[]): StageRow[] {
@@ -240,12 +267,12 @@ export function mergeGapRows(ledger: readonly StageRow[], gaps: readonly StageRo
 }
 
 /** Real filesystem store backed by `<stateRoot>/stage-ledger/review.jsonl` (⊕ its gap file). Read errors are surfaced explicitly. */
-export function fileReviewLedgerStore(stateRoot: string): ReviewLedgerStore {
+export function fileReviewLedgerStore(stateRoot: string, probe: { /** scenes rotate the ledger here */ afterLiveRead?: () => void } = {}): ReviewLedgerStore {
   const ledgerPath = stageLedgerPath(stateRoot, REVIEW_STAGE);
   const gapPath = reviewGapLedgerPath(stateRoot);
   return {
     read(): ReviewLedgerReadResult {
-      const main = readReviewRows(ledgerPath, 'review ledger');
+      const main = readLedgerAcrossRotation(ledgerPath, probe.afterLiveRead);
       if (!main.ok) return main;
       const gaps = readReviewRows(gapPath, 'review gap ledger');
       if (!gaps.ok) return gaps;

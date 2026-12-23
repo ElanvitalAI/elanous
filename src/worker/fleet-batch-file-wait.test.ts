@@ -42,3 +42,47 @@ test('a stop during the wait ends the batch at once', async () => {
   const { envelope } = await run(1000, stop.signal, () => queueMicrotask(() => stop.abort()));
   expect(envelope.state).toBe('stopped');
 }, 5000);
+
+test('mixed lane: a blocked new goal does not stop its repair', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'mixed-repair-'));
+  const file = 'src/shared.ts';
+  const spawned: string[] = [];
+  try {
+    const policy = loadFleetBatchPolicy();
+    const result = await runFleetBatch({
+      goals: [{ id: 'fresh', goal: 'fresh', files: [file] }, { id: 'repair', goal: 'repair', files: [file], pr: 11 }],
+      kind: 'subagent', owner: 'test', host: { hostname: 'synthetic', totalRamMb: 65536, freeRamMb: 65536, cpus: 16 },
+      policy: { ...policy, refuseLocalOnHq: false, slotWait: { ...policy.slotWait!, maxMin: 0 } }, // 출처: #51576 immediate-timeout test boundary
+      fileDoor: batchFileDoor(root, () => [{ number: 12, state: 'OPEN', files: [{ path: file }] }]),
+      fleet: { spawn: async (input: { goal: string }) => { spawned.push(input.goal); throw Error('synthetic spawn'); }, collect: async () => null, stop: async () => ({ ok: true }) },
+    } as unknown as RunFleetBatchInput);
+    expect(spawned).toEqual(['repair']);
+    expect(result.envelopes.map(e => [e.id, e.state])).toEqual([['fresh', 'refused'], ['repair', 'refused']]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('repair batch ignores a failed PR list but still waits for a running file lock', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'repair-unread-'));
+  const file = 'src/shared.ts';
+  const spawned: string[] = [];
+  const door = batchFileDoor(root, () => { throw Error('synthetic read failure'); });
+  const policy = loadFleetBatchPolicy();
+  const runRepair = () => runFleetBatch({ goals: [{ id: 'repair', goal: 'repair', files: [file], pr: 11 }],
+    kind: 'subagent', owner: 'test', host: { hostname: 'synthetic', totalRamMb: 65536, freeRamMb: 65536, cpus: 16 },
+    policy: { ...policy, refuseLocalOnHq: false, slotWait: { ...policy.slotWait!, maxMin: 0 } }, fileDoor: door, // 출처: #51576 immediate-timeout test boundary
+    fleet: { spawn: async (input: { goal: string }) => { spawned.push(input.goal); throw Error('synthetic spawn'); }, collect: async () => null, stop: async () => ({ ok: true }) },
+  } as unknown as RunFleetBatchInput);
+  try {
+    expect((await runRepair()).envelopes[0]!.summary).toContain('synthetic spawn');
+    const lock = await batchFileDoor(root, () => []).enter([{ files: [file] }]);
+    expect(typeof lock).toBe('function');
+    if (typeof lock !== 'function') throw Error(lock);
+    try {
+      const held = (await runRepair()).envelopes[0]!;
+      expect(held.state).toBe('refused');
+      expect(held.summary).toContain('running batch');
+    } finally { lock(); }
+    expect((await runRepair()).envelopes[0]!.summary).toContain('synthetic spawn');
+    expect(spawned).toEqual(['repair', 'repair']);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "worker/LIGHT-FOLDER-ONE-ROW": {
+      "expect": "green",
+      "reason": "No other body's folder is measured; the tree is looked at once; the time of each step is kept.",
+      "greenSince": "2026-12-23 LIGHT-FOLDER-FAST"
+    },
+    "worker/LIGHT-FOLDER-LINK-LEAVES": {
+      "expect": "green",
+      "reason": "A link that leaves the tree is still refused.",
+      "greenSince": "2026-12-23 LIGHT-FOLDER-FAST"
+    }
+  }
+}

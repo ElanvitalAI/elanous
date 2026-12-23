@@ -1,8 +1,14 @@
 # One job's concurrency and admission bounds; clamp values on read.
+keepFreeMb: 8192
+maxGuests: 4
 throttleLimit: 2
 maxTargets: 64
 maxSteps: 32
+perPcTimeoutMs: 30000
+stopPollMs: 50
 limits:
   throttleLimit: 16
   maxTargets: 256
   maxSteps: 128
+  perPcTimeoutMs: 300000
+  stopPollMs: 1000

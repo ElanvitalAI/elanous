@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import { simSceneIndex } from '../kit/requirement-judge/sim-evidence.js';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { PrCellBinding } from '../land-graph/cell-link.js';
@@ -317,6 +317,9 @@ describe('JUDGE-DOOR-BEFORE-FRESH-1: door pre-check & non-target behavior parity
       answerHand: () => null,
       escalateHand: () => null,
       simSummaries: () => [],
+      // #51530 requires a head source reader; this fixture models the cited head containing the real scene.
+      simSourceAt: (head, path, pr) => head === hDoor && pr === prDoor && path === 'src/ux-sim/sim-world/supervisors/judge-evidence-accept-sim-run.ts'
+        ? readFileSync(new URL('../ux-sim/sim-world/supervisors/judge-evidence-accept-sim-run.ts', import.meta.url), 'utf8') : null,
     };
 
     const view = (nowMs: number): ButlerView => ({

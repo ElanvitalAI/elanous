@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/OPS-VALUE-DIVERGENT-COPIES": {
+      "expect": "green",
+      "reason": "Ledger values reach allocation, account and review readers, and invalid writes are refused.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

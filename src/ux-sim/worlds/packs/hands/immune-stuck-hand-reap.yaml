@@ -1,0 +1,5 @@
+schema: 1
+world: hands
+scenarios:
+  - id: IMMUNE-STUCK-HAND-REAP
+    module: src/ux-sim/sim-world/hands/immune-stuck-hand-reap.ts

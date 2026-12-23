@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-FU-RECOVERY-AFA9AA85F253E3E77760-1326-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-FU-RECOVERY-AFA9AA85F253E3E77760-1326-PROOF.ts

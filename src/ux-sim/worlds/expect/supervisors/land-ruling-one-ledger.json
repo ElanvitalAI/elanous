@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-RULING-ONE-LEDGER": {
+      "expect": "green",
+      "greenSince": "2026-12-23 LAND-RULING-ONE-LEDGER",
+      "reason": "One ruling by DIRECTOR/CROWN in review-waivers.jsonl releases both landing lines for that exact head only."
+    }
+  }
+}

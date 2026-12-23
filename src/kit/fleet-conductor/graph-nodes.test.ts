@@ -7,11 +7,15 @@ import { expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { capsuleLaunchEnv, dropGoalText, hostBatchRoom, loadFleetConductorPolicy, reviveInfraCarded, missionStartupFailure, nodePass, nodeHarvest, nodePlace, nodeRead, nodeRoute, nodeVerify, nodeWrite, readLedger, registerManualShipBatch, type BatchGoalRow, type ConductorDeps, type ConductorPorts, type GoalRow, type Ledger } from './graph-nodes.js';
+import { nodeShipRound } from './ship-round.js';
+import { capsuleLaunchEnv, dropGoalText, hostBatchRoom, loadFleetConductorPolicy, reviveInfraCarded, missionStartupFailure, nodeHarvest, nodePlace, nodeRead, nodeReport, nodeRoute, nodeVerify, nodeWrite, readLedger, registerManualShipBatch, type BatchGoalRow, type ConductorDeps, type ConductorPorts, type GoalRow, type Ledger } from './graph-nodes.js';
+import { ENVIRONMENT_REFUSAL } from './body-environment.js';
 import { loadFleetBatchPolicy, type BatchHost } from '../../worker/fleet-batch.js';
-import { classifyEnvelope, inheritedContract, pickCandidates, salvageRepairOf, verifyGoal, writeGoal } from './index.js';
+import { classifyEnvelope, evidenceDone, inheritedContract, pickCandidates, salvageRepairOf, verifyGoal, writeGoal } from './index.js';
+import { simWorldScenarios } from '../../ux-sim/sim-world/supervisors/goal-conductor-evidence-marker-hides-cell-door-proof.js';
 import { measureGoalTimeout } from './execution-yield.js';
 import { simWorldScenarios as reauthorScene } from '../../ux-sim/sim-world/supervisors/reauthor-inherits-goal-contract.js';
+import { simWorldScenarios as postlandScene } from '../../ux-sim/sim-world/supervisors/GOAL-MISSION-HARVEST-POSTLAND-BUNDLE-FU-PROOF.js';
 import { contractFromDocument } from '../goal-contract/index.js';
 import { simCellContract } from '../../ux-sim/sim-world/fleet/cell-contract.js';
 import { simWorldScenarios as spotGoalContract } from '../../ux-sim/sim-world/worker/fleet-conductor-spot-goal-contract.js';
@@ -59,7 +63,7 @@ test('FLEET-GOAL-TIMEOUT-90-YIELD: the dominant phase of a 90-minute capsule is 
   expect(measureGoalTimeout([{ phase: 'agent', minutes: Number.NaN }])).toEqual({ error: 'invalid duration for agent' });
 });
 
-test('manual ship batch is registered once and harvested through the HQ ship port', () => {
+test('manual ship batch is registered once and harvested through the HQ ship port', async () => {
   const dir = conductorTestDir('fleet-manual-');
   try {
     const now = new Date('2026-12-11T09:00:00Z');
@@ -73,14 +77,45 @@ test('manual ship batch is registered once and harvested through the HQ ship por
     const input = { id: 'manual', host: 'spot', env: policy.ship.env, goals: [{ id: 'goal', title: 'goal' }] };
     expect(registerManualShipBatch(d, input)).toBe(true);
     expect(registerManualShipBatch(d, input)).toBe(false);
-    expect(nodeHarvest(d).queued).toEqual([123]);
+    nodeHarvest(d);
+    expect((await nodeShipRound(d)).queued).toEqual([123]);
     expect(calls).toEqual(['capsule/test']);
     expect(readLedger(d).goals.goal?.status).toBe('done');
     expect(registerManualShipBatch(d, { ...input, id: 'other', env: {} })).toBe(false);
     expect(registerManualShipBatch(d, { ...input, id: 'other', goals: [{ id: 'goal', title: 'collision' }] })).toBe(false);
-    expect(nodeHarvest(d).queued).toEqual([]);
+    nodeHarvest(d);
+    expect((await nodeShipRound(d)).queued).toEqual([]);
     expect(calls).toEqual(['capsule/test']);
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('cell-door plans are candidates, conductor pass evidence is not', () => {
+  const policy = loadFleetConductorPolicy();
+  const row = (id: string, doneCriterion: string) => ({ id, title: id, status: 'yellow', priority: 'P1', doneCriterion, contract: simCellContract(id) });
+  const items = [
+    row('PLAN-CELL', 'Works · 완료 경계 증거 명령: eln sim run supervisors/GOAL-PLAN-CELL-PROOF --cell PLAN-CELL'),
+    row('PASSED-CELL', 'Works · 완료 증거 명령: eln sim run supervisors/GOAL-PASSED-CELL-PROOF --cell PASSED-CELL (sim 장면 PR #123 · 착지 뒤 유효)'),
+  ];
+  expect(pickCandidates('0.4.25', items, new Set(), policy, 10).map(x => x.id)).toEqual(['PLAN-CELL']);
+});
+
+test('only a completed PR proof counts, including after a planned proof', async () => {
+  const policy = loadFleetConductorPolicy();
+  const plan = 'Works · 완료 경계 증거 명령: eln sim run supervisors/GOAL-PLAN-CELL-PROOF --cell PLAN-CELL';
+  expect(evidenceDone(plan, 'PLAN-CELL', 'supervisors', 42, policy)).toContain('sim 장면 PR #42');
+  expect(evidenceDone(`${plan} · 완료 증거 명령: eln sim run supervisors/PLAN-CELL --cell PLAN-CELL (sim 장면 PR #42 · 착지 뒤 유효)`, 'PLAN-CELL', 'supervisors', 42, policy)).toBeNull();
+  for (const bad of ['', 'unknown', 'timeout', 'eln sim run x (sim 장면 PR #unknown)', 'eln sim run x (sim 장면 PR #)', '완료 경계 증거 명령: eln sim run x']) {
+    const item = { id: 'EDGE-CELL', title: 'edge', status: 'yellow', priority: 'P1', doneCriterion: bad, contract: simCellContract('EDGE-CELL') };
+    expect(pickCandidates('0.4.25', [item], new Set(), policy, 10).map(x => x.id)).toEqual(['EDGE-CELL']);
+  }
+});
+
+test('nodeRead applies refill exclusions in the isolated conductor scene', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'conductor-evidence-'));
+  try {
+    const ctx = { universeRoot: root, recorder: { event: () => undefined } } as unknown as import('../../ux-sim/sim-world/types.js').SimWorldScenarioContext;
+    expect(await simWorldScenarios[0]!.run(ctx)).toEqual({ ok: true });
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 // FLEET-CONDUCTOR-SPOT-GOAL-CONTRACT (12-11: 27 hand missions ⊕ every capsule LAND-REPAIR goal refused at launch by principles-lint
@@ -129,6 +164,7 @@ test('contract: ledger goals written before the contract take it from the board 
     let hosts: string[] = [];   // tick 1: no host at all → want 0 (a full queue) — the boards are still read for the contracts
     const ports = {
       boards: () => ['0.4.12'], throughput: () => ({ lands: 9, target: 30 }), boardList: () => board.map(x => ({ ...x })), boardSet: () => true,
+      comebackInstallAt: () => '2026-12-11T15:30:00Z', boardDedup: () => ({ mainLog: '', openPrCells: new Set<string>() }),
       brain: async () => null, hosts: (purpose: string) => (purpose === 'ta-launch' ? hosts : []), preemptible: () => true, accountPin: () => ({ account: null, why: 'test' }),
       launch: (_h: string, _b: string, goals: ReadonlyArray<{ id: string; goal?: string }>) => { launched.push(...goals.map(g => `${g.id}:${'error' in contractFromDocument(g.goal ?? '') ? 'no-contract' : 'contract'}`)); return { ok: true, detail: 'ok' }; },
       readBatch: () => null, pregateStart: () => ({ ok: true, detail: 'test' }), pregatePoll: () => null, prView: () => null, prReady: () => false, mail: () => false,
@@ -469,6 +505,7 @@ test('REAUTHOR-INHERITS-GOAL-CONTRACT: a row whose goal text carries contract A 
     writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals: { [row.id]: row, [spent.id]: spent }, batches: {}, pregates: {} }));
     const board = [{ id: 'AB-ROW', title: 't', status: 'yellow', priority: 'P0', doneCriterion: 'd', owner: 'TC', dispatchKind: 'code', contract: B }];
     const ports = { boards: () => ['0.4.13'], throughput: () => ({ lands: 9, target: 30 }), boardList: () => board.map(x => ({ ...x })), boardSet: () => true,
+      comebackInstallAt: () => '2026-12-12T04:30:00Z', boardDedup: () => ({ mainLog: '', openPrCells: new Set<string>() }),
       brain: async () => null, hosts: () => [], preemptible: () => true, accountPin: () => ({ account: null, why: 'test' }), launch: () => ({ ok: false, detail: 'no host' }),
       readBatch: () => null, pregateStart: () => ({ ok: true, detail: 'test' }), pregatePoll: () => null, prView: () => null, prReady: () => false, mail: () => false } as unknown as ConductorPorts;
     const d = { dir, now: new Date('2026-12-12T05:00:00Z'), policy, ports, runId: 'reauthor-ab' };
@@ -555,5 +592,115 @@ test('harvest route shell lease excludes fleet and duplicate landings count once
       expect(runDoor(['row', ...shell, '--event', event], now).code).toBe(0);
     }
     expect(runDoor(['kpi', '--state', dir], now).out).toMatchObject({ shell: { picked: 1, landed: 1, landRate: 1 } });
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('mission landing proof keeps merge-only work pending when main has the ordinary patch', async () => {
+  const universeRoot = mkdtempSync(join(tmpdir(), 'fleet-postland-'));
+  try {
+    const ctx = { universeRoot, recorder: { event: () => undefined } } as unknown as SimWorldScenarioContext;
+    expect(await postlandScene[0]!.run(ctx)).toEqual({ ok: true });
+  } finally { rmSync(universeRoot, { recursive: true, force: true }); }
+});
+
+test('BODY-ENVIRONMENT-ERROR-R2: nodeReport excludes environment errors from goals_to_pr_ratio and top_drops', () => {
+  const dir = conductorTestDir('env-yield-');
+  try {
+    const policy = loadFleetConductorPolicy();
+    const start = '2026-12-22T03:00:00.000Z';
+    const now = new Date(Date.parse(start) + 10 * 60_000);
+    const goal = (id: string, batch: string): GoalRow => ({
+      id, title: id, version: '0.4.24', kind: 'implement', world: 'fleet', priority: 'P0',
+      done: '', route: 'goal', why: '', status: 'placed', attempts: 0, at: start, triedHosts: [], batch,
+    });
+    writeFileSync(join(dir, 'ledger.json'), JSON.stringify({
+      pregates: {},
+      goals: { e1: goal('e1', 'all-env'), e2: goal('e2', 'mixed'), r1: goal('r1', 'mixed') },
+      batches: {
+        'all-env': { id: 'all-env', host: 'pad-1', goals: ['e1'], at: start, state: 'placed', account: null, executionPath: 'capsule', hostClass: 'local' },
+        mixed: { id: 'mixed', host: 'pad-2', goals: ['e2', 'r1'], at: start, state: 'placed', account: null, executionPath: 'capsule', hostClass: 'local' },
+      },
+    }));
+    const replies: Record<string, string> = {
+      'all-env': JSON.stringify({ plan: { slots: { slots: 1 } }, envelopes: [{ id: 'e1', state: 'refused', summary: ENVIRONMENT_REFUSAL }] }),
+      mixed: JSON.stringify({ plan: { slots: { slots: 1 } }, envelopes: [
+        { id: 'e2', state: 'refused', summary: ENVIRONMENT_REFUSAL },
+        { id: 'r1', state: 'failed', summary: 'tests are red', measurement: { minutes: 5 } },
+      ] }),
+    };
+    const ports = { mail: () => true, readBatch: (_host: string, id: string) => replies[id]! } as unknown as ConductorPorts;
+    nodeHarvest({ dir, now, runId: 'r-harvest', policy, ports });
+    nodeReport({ dir, now, runId: 'r-report', policy });
+    const tick = JSON.parse(readFileSync(join(dir, 'last-tick.json'), 'utf8')) as {
+      kpi: { runs: number; goals_to_pr_ratio: number | null };
+      top_drops: Array<{ cls: string; n: number }>;
+    };
+    expect(tick.kpi.runs).toBe(1);
+    expect(tick.kpi.goals_to_pr_ratio).toBe(0);
+    expect(tick.top_drops.some(d => d.cls === 'environment')).toBe(false);
+    expect(tick.top_drops).toEqual([{ cls: 'unclassified', n: 1 }]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('BODY-ENVIRONMENT-ERROR-R2: repeated refused launches record environment outcomes and open the breaker', () => {
+  const dir = conductorTestDir('env-refusal-');
+  try {
+    const policy = loadFleetConductorPolicy();
+    const start = '2026-12-22T03:00:00.000Z';
+    const goal = (id: string): GoalRow => ({
+      id, title: id, version: '0.4.24', kind: 'implement', world: 'fleet', priority: 'P0',
+      done: '', route: 'goal', why: '', status: 'verified', attempts: 0, at: start, triedHosts: [],
+      goal: `Synthetic ${id}`, isolationTags: ['verb:make'],
+    });
+    writeFileSync(join(dir, 'ledger.json'), JSON.stringify({
+      pregates: {}, batches: {},
+      goals: { g1: goal('g1'), g2: goal('g2'), g3: goal('g3') },
+    }));
+    let launchCalls = 0;
+    const ports = {
+      hosts: () => ['pad-1'],
+      batchHost: () => null,
+      accountPin: () => ({ account: null, why: 'sim' }),
+      launch: () => { launchCalls++; return { ok: false, notStarted: true, detail: ENVIRONMENT_REFUSAL }; },
+      mergedOnMain: () => false,
+    } as unknown as ConductorPorts;
+    const first = nodePlace({ dir, now: new Date(Date.parse(start) + 60_000), runId: 'r-1', policy, ports });
+    expect(first.outcome).toBe('refused');
+    expect(launchCalls).toBe(1);
+    const ledger = readLedger({ dir });
+    const refused = Object.values(ledger.batches);
+    expect(refused).toHaveLength(1);
+    expect(refused[0]!.state).toBe('refused');
+    expect(refused[0]!.outcomes?.every(o => o.class === 'environment')).toBe(true);
+    const second = nodePlace({ dir, now: new Date(Date.parse(start) + 120_000), runId: 'r-2', policy, ports });
+    expect(launchCalls).toBe(1);
+    expect((second.holds as Array<{ code: string }> | undefined)?.some(h => h.code === 'body-environment')).toBe(true);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('BODY-ENVIRONMENT-ERROR-R2: mission startup failure caused by environment guard is classified as environment', () => {
+  const dir = conductorTestDir('env-mission-');
+  try {
+    const policy = loadFleetConductorPolicy();
+    const start = '2026-12-22T03:00:00.000Z';
+    const now = new Date(Date.parse(start) + 60_000);
+    const summary = missionStartupFailure(`failed\n${ENVIRONMENT_REFUSAL}`)!;
+    expect(summary).toBe(`mission startup failed before receipt: ${ENVIRONMENT_REFUSAL}`);
+    writeFileSync(join(dir, 'ledger.json'), JSON.stringify({
+      pregates: {},
+      goals: { m1: { id: 'm1', title: 'm1', version: '0.4.24', kind: 'implement', world: 'fleet', priority: 'P0', done: '', route: 'goal', why: '', status: 'placed', attempts: 0, at: start, triedHosts: [], batch: 'bm1' } },
+      batches: { bm1: { id: 'bm1', host: 'pad-1', goals: ['m1'], at: start, state: 'placed', account: null, executionPath: 'mission', hostClass: 'local' } },
+    }));
+    const ports = {
+      mail: () => true,
+      readMission: () => ({ status: 'failed' as const, summary }),
+    } as unknown as ConductorPorts;
+    nodeHarvest({ dir, now, runId: 'r-m', policy, ports });
+    const l = readLedger({ dir });
+    expect(l.goals.m1!.status).toBe('verified');
+    expect(l.goals.m1!.cls).toBe('environment');
+    expect(l.goals.m1!.attempts).toBe(0);
+    expect(l.batches.bm1!.state).toBe('refused');
+    expect(l.batches.bm1!.outcomes?.map(o => o.class)).toEqual(['environment']);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse } from 'yaml';
 import { gitAt, type GitRun } from '../../git-fs/smart-run.js';
-import { landTrainQueuePath, parseQueue } from '../../land-graph/train/queue.js';
+import { landTrainQueuePath, parseQueue, trainAsidesPath, type TrainAsides } from '../../land-graph/train/queue.js';
 import { mainStatus } from '../../land-graph/train/main-status.js';
 import { opsNumber, policiesDir } from '../ops-values/reader.js';
 import { appendJsonl, readJson, writeJsonAtomic } from '../homeostasis/ledger.js';
@@ -13,29 +13,42 @@ import { acquireTickLock } from '../tick-lock/index.js';
 import { liveTrainRepo } from '../host-paths/live.js';
 import { readOpenPrSnapshotFile } from '../gh-governor/open-pr-snapshot.js';
 
-import { watchHeal } from './heal.js';
+import { settleCuts, watchHeal, watchHealPolicy } from './heal.js';
+import type { SurgeryPorts } from './surgery.js';
 import { observeAxes, type Inventory } from './axes.js';
 
 const minute = 60_000;
 const yaml = (file: string) => parse(readFileSync(join(policiesDir(), file + '.yaml'), 'utf8'));
 type Sample = { at: number; count: number };
+/** What a stop is read from. While that can be read and the stop is not seen in it, it is over.
+ *  A stop missing here never closes: two batch requeues of 12-23 10:24 stood «escalated» all day and got a new repair every 25 minutes. */
+const LINES = ['train', 'queue'];
+export const READS: Readonly<Record<string, readonly string[]>> = {
+  'Main RED': ['origin/main'], 'Main status stale': ['origin/main'], 'Main log unreadable': ['origin/main'], 'Landing rate below target': ['origin/main', 'git count'],
+  'Gate capacity low': [], 'Landing freeze unreadable': [], 'Loop windows folded': ['loop windows'],
+  'Open PR growth': ['open-prs'], 'PR inventory below target': ['open-prs'], 'PR triage does not finish': ['open-prs'],
+  'Train stalled': LINES, 'Unmeasured train checks': LINES, 'Host environment suspected': LINES, 'Batch requeue': LINES, 'Receipt regate spike': LINES,
+};
 type Hit = { line: string; ref: string; evidence: string };
 type State = {
-  started: number; samples: Sample[]; sent: string[]; alerts: string[]; digestAt: number; summary: string[];
-  pending: Record<string, Hit>; urgent: Record<string, string>;
+  started: number; organStarted?: Record<string, number>; samples: Sample[]; sent: string[]; alerts: string[]; digestAt: number; summary: string[];
+  pending: Record<string, Hit>; urgent: Record<string, string>; muteSince?: number;
 };
 type Ports = {
-  git: GitRun; door: ActRunner; snapshot: (Sample & { prs?: Inventory }) | null; hosts(lane: string): string[];
+  git: GitRun; door: ActRunner; post?(body: string): void; surgery?: SurgeryPorts; snapshot: (Sample & { prs?: Inventory }) | null; hosts(lane: string): string[];
   decisions: { id: string; category: string; refs?: string[] }[];
 };
 
 function organPeriods(): Record<string, number> {
   const periods: Record<string, number> = {};
   for (const id of ['op-landing-auditor', 'op-ceo-tick', 'pipeline-council', 'capacity-council', 'stage-meter']) {
-    const { goal, trigger } = yaml('../triggers/' + id).loop;
+    const { goal, trigger, failure } = yaml('../triggers/' + id).loop;
     const step = /^(?:\*\/(\d+)|\d+) \* \* \* \*$/.exec(trigger.cron);
     if (!step) throw Error('Unknown organ period ' + id);
-    periods[goal.path.replace('{stateRoot}/', '')] = Number(step[1] ?? 60);
+    const cronMin = Number(step[1] ?? 60);
+    const deadlineMin = typeof failure?.goal_deadline_min === 'number' && Number.isFinite(failure.goal_deadline_min)
+      ? failure.goal_deadline_min : 0;
+    periods[goal.path.replace('{stateRoot}/', '')] = Math.max(cronMin, deadlineMin);
   }
   for (const id of ['steward-mail']) {
     const agent = yaml('../loop-agents/' + id + '/agent');
@@ -58,6 +71,8 @@ export function catchTick(root: string, now: number, io: Ports) {
     const hits = new Map<string, Hit>(), alerts = new Map<string, string>();
     const hit = (line: string, ref: string, evidence: string) =>
       hits.set(line + ':' + ref, { line, ref, evidence });
+    // REPAIR-CELL-CARRIES-ITS-EVIDENCE: the ledger is a file of HQ; a hand on another host reads only what the cell says. So the rows go along.
+    const quote = (rows: Iterable<Record<string, unknown>>) => [...rows].slice(-4).map(r => '\nrow ' + JSON.stringify(r).slice(0, 420)).join('');
     const age = (r: Record<string, unknown>) => (now - Date.parse(String(r.at))) / minute;
     const tail = (path: string) => existsSync(path) ? readTailRows(path, p('tail_bytes')).filter(r => !r.synthetic && age(r) >= 0) : [];
     const train = join(root, 'land-graph/train.jsonl');
@@ -65,9 +80,10 @@ export function catchTick(root: string, now: number, io: Ports) {
     const queue = landTrainQueuePath(root);
     const waiting = existsSync(queue) ? parseQueue(readFileSync(queue, 'utf8')).filter(q => !/\bparked:/i.test(q.note) && !q.note.includes('reboard-wait:')) : [];
     const green = new Set<number>();
-    const stall = p('stall_min'), receipt = p('receipt_min'), checks = p('checks_min'), hostWindow = p('host_min');
-    const requests = new Map<string, number>();
-    const votes = new Map<string, { refs: string[]; hosts: Map<string, string> }>();
+    const stall = p('stall_min'), receipt = p('receipt_min'), checks = p('checks_min'), hostWindow = p('host_min'), wakeMin = p('train_wake_min');
+    const requests = new Map<string, Record<string, unknown>[]>();
+    const votes = new Map<string, { refs: string[]; hosts: Map<string, string>; rows: Map<string, Record<string, unknown>> }>();
+    const unmeasured: Record<string, unknown>[] = [];
     const batchLimit = p('batch');
     let landed = false, total = 0, unknown = 0;
     for (const r of rows) {
@@ -77,16 +93,16 @@ export function catchTick(root: string, now: number, io: Ports) {
       if ((r.event === 'train.landed' || r.event === 'individual.landed') && mins <= stall) landed = true;
       if (r.event === 'train.receipt-regate' && r.action === 'requested' && mins <= receipt && pr && r.head) {
         const key = pr + '@' + (r.from ?? r.head);
-        requests.set(key, (requests.get(key) ?? 0) + 1);
+        requests.set(key, [...(requests.get(key) ?? []), r]);
       }
       if (r.event === 'train.check' && mins <= checks && ['red', 'green', 'unmeasured'].includes(String(r.verdict))) {
         total++;
-        if (r.verdict === 'unmeasured') unknown++;
+        if (r.verdict === 'unmeasured') { unknown++; unmeasured.push(r); }
       }
       if (r.event === 'train.serve-done' && mins <= checks && Array.isArray(r.requeued)) {
         const groups = Array.isArray(r.requeueGroups) ? r.requeueGroups : [r.requeued];
         for (const cars of groups) if (Array.isArray(cars) && new Set(cars).size > batchLimit)
-          hit('Batch requeue', String(r.run ?? r.at) + '/' + cars[0], train + ' cars=' + cars.join(','));
+          hit('Batch requeue', String(r.run ?? r.at) + '/' + cars[0], train + ' cars=' + cars.join(',') + quote([r]));
       }
       if (r.event === 'train.shard-attempt' && mins <= hostWindow && typeof r.host === 'string' && (r.verdict === 'red' || r.verdict === 'green')) {
         // A row of an older version names no main: nothing proves two such rows measured the same code, so it is no vote.
@@ -101,19 +117,33 @@ export function catchTick(root: string, now: number, io: Ports) {
           if (!Array.isArray(cars)) continue;
           const refs = cars.filter(car => Array.isArray(car) && car[0] && car[1])
             .map(car => car[0] + '@' + car[1] + '/' + r.shard);
-          batch = { refs, hosts: new Map() };
+          batch = { refs, hosts: new Map(), rows: new Map() };
           votes.set(key, batch);
         }
-        batch.hosts.set(r.host, r.verdict);
+        batch.hosts.set(r.host, r.verdict); batch.rows.set(r.host, r);
       }
     }
-    if (!landed && existsSync(train) && waiting.some(q => green.has(q.pr) || q.note.includes('green-intake')))
-      hit('Train stalled', 'land', train + ' no landings in ' + stall + 'm');
+    if (!landed && existsSync(train) && waiting.some(q => green.has(q.pr) || q.note.includes('green-intake'))) {
+      // Someone else can land it too: main moving is landing (12-23: this stood while main took 20 pull requests in 40 min).
+      const moved = io.git(['rev-list', '--first-parent', '--count', '--since=' + new Date(now - stall * minute).toISOString(), 'origin/main']);
+      if (moved.status !== 0 || !(Number(moved.stdout) > 0)) hit('Train stalled', 'land', train + ' no landings in ' + stall + 'm');
+    }
+    // TRAIN-WAKES-WHILE-IT-PICKS: read from what the train holds now. A long wait has left the end of the ledger, and a PR called back from a
+    // review hold says nothing about those that wait for a check.
+    const asides = (() => { try { return JSON.parse(readFileSync(trainAsidesPath(root), 'utf8')) as TrainAsides; } catch { return null; } })();
+    const old = (at: string) => now - Date.parse(at) >= wakeMin * minute;
+    const waits = (asides?.waiting ?? []).filter(w => old(w.since)).map(w => w.pr);
+    if (waits.length && (!asides!.called || old(asides!.called))) hit('Train wakes nobody', 'land', `${trainAsidesPath(root)} ${waits.length} PRs stand aside for a check for ${wakeMin}m or more, none was called back: ${waits.slice(0, 10).join(',')}`);
     const limit = p('requests');
-    for (const [key, n] of requests) if (n > limit) hit('Receipt regate spike', key, train + ' requests=' + n);
-    if (total && unknown * 100 > total * p('unmeasured_pct')) hit('Unmeasured train checks', 'land', train + ' ' + unknown + '/' + total);
-    for (const { refs, hosts } of votes.values()) if (new Set(hosts.values()).size > 1)
-      for (const ref of refs) hit('Host environment suspected', ref, train + ' ' + JSON.stringify([...hosts]));
+    for (const [key, asked] of requests) if (asked.length > limit) hit('Receipt regate spike', key, train + ' requests=' + asked.length + quote(asked));
+    // FAIL-STRUCT-AA5A00AA9F5ADEAFAD4E-256: a quiet window with one unmeasured car is not a
+    // signal — the train re-checks unmeasured cars on the next pool hosts (LAND-NO-SPIN b),
+    // so a single row flashes 100% > 30% and re-submitted the same loop failure 11 times.
+    // The signal now needs at least unmeasured_min unmeasured rows in the window, like the
+    // other absolute guards (batch: 3, requests: 3, eligible: 2) in this policy.
+    if (unknown >= p('unmeasured_min') && unknown * 100 > total * p('unmeasured_pct')) hit('Unmeasured train checks', 'land', train + ' ' + unknown + '/' + total + quote(unmeasured));
+    for (const { refs, hosts, rows: seen } of votes.values()) if (new Set(hosts.values()).size > 1)
+      for (const ref of refs) hit('Host environment suspected', ref, train + ' ' + JSON.stringify([...hosts]) + quote(['green', 'red'].flatMap(v => [...seen.values()].filter(r => r.verdict === v).slice(-2)))); // both sides, or the rows prove no disagreement
 
     const head = io.git(['rev-parse', '--verify', 'origin/main']);
     const sha = head.stdout.trim(), window = p('rate_min');
@@ -149,12 +179,17 @@ export function catchTick(root: string, now: number, io: Ports) {
     } else missing.push('open-prs');
     const axes = observeAxes(root, now, missing.includes('open-prs') ? null : s, decrease, p, hit, missing);
     const multiple = p('periods');
+    // A trigger can change its goal while the watcher is running. Only count
+    // time spent watching this path, dropping retired goals on each pass.
+    const organStarted: Record<string, number> = {};
     for (const [path, minutes] of Object.entries(organPeriods())) {
       const stamp = statSync(join(root, path), { throwIfNoEntry: false })?.mtimeMs;
+      organStarted[path] = state.organStarted?.[path] ?? now;
       if (!stamp) missing.push(path);
-      if (now - (stamp ?? state.started) > minutes * multiple * minute)
+      if (now - (stamp ?? organStarted[path]) > minutes * multiple * minute)
         hit('Organ tick stale', path, stamp ? 'last=' + new Date(stamp).toISOString() : 'No tick since watcher start');
     }
+    state.organStarted = organStarted;
     for (const d of io.decisions) if (['money', 'security', 'secret', 'irreversible'].includes(d.category) || d.refs?.includes('gap:policy'))
       alerts.set(d.id, (d.category === 'money' ? 'Cost approval' : 'CEO decision') + ' required ' + d.id);
     for (const r of tail(join(root, 'elan/organs/op/decisions.jsonl')))
@@ -169,14 +204,15 @@ export function catchTick(root: string, now: number, io: Ports) {
     const timeout = p('door_ms');
     // WATCH-SECOND-ROUTE: what the watch saw always reaches someone. A door killed at its time limit has no answer (rc null): on
     // 12-22 14:12 the digest had arrived and the tick still failed as «refused» and sent it again. Unconfirmed or refused, the same
-    // text goes once to the Director's mailbox; the tick fails only when both routes do, and it says what each answered.
+    // text goes once to the Director's mailbox, written in this process: a second command took over 10 s on the same loaded HQ and was killed too.
     const said = (r: { rc: number | null; out: string }) => r.rc === null ? `no answer in ${timeout} ms` : `rc ${r.rc} ${r.out}`.trim();
-    let undelivered = '';
+    let undelivered = '', heard = false;
     const send = (...args: string[]) => {
       const first = io.door(args, timeout);
-      if (first.rc === 0) return true;
+      if (first.rc === 0) return heard = true;
+      if (io.post) try { io.post(args.at(-1)!); return heard = true; } catch (e) { undelivered = ` · notify ${said(first)} · mail ${String(e).slice(0, 120)}`; return false; }
       const second = io.door(['msg', 'post', '--from', 'FED-AUDITOR', '--to', 'DIRECTOR', '--kind', 'report', '--body', args.at(-1)!], timeout);
-      if (second.rc === 0) return true;
+      if (second.rc === 0) return heard = true;
       undelivered = ` · notify ${said(first)} · mail ${said(second)}`;
       return false;
     };
@@ -195,14 +231,14 @@ export function catchTick(root: string, now: number, io: Ports) {
       if (h.line === 'Fleet canary below target') return n.canary_decided_open === 1 ? true : n.canary_pass_ratio === null ? null : n.canary_pass_ratio! >= p('canary_pass_ratio');
       if (h.line === 'Fleet placement below target') return n.placed_per_30m === null ? null : n.placed_per_30m! >= p('placed_per_30m');
       if (h.line === 'Fleet wave paused') return n.outcome_fail_ratio_1h === null ? null : n.outcome_fail_ratio_1h! <= p('outcome_fail_ratio_1h');
+      if (h.line === 'Train wakes nobody') return asides ? true : null; // the train has not said who waits: not healed, unknown
       if (h.ref === 'dispatch') return n.stale_owned_cells === null ? null : n.stale_owned_cells! <= p('stale_owned_cells');
       if (h.line === 'Open PR growth' && decrease === null) return null;
       if (h.line === 'Main RED' && [...hits.values()].some(f => f.line === 'Main status stale' || f.line === 'Main RED')) return null;
-      if (!['Main RED', 'Main status stale', 'Landing rate below target', 'Gate capacity low', 'Open PR growth', 'Train stalled'].includes(h.line)) return null;
-      const unread = h.line.startsWith('Main ') ? ['origin/main'] : h.line === 'Landing rate below target' ? ['origin/main', 'git count'] :
-        h.line === 'Gate capacity low' ? [] : h.line === 'Open PR growth' ? ['open-prs'] : ['train', 'queue'];
+      const unread = READS[h.line];
+      if (!unread) return null;
       return unread.some(key => missing.includes(key)) ? null : true;
-    }, io.door, timeout);
+    }, io.door, timeout, io.surgery);
     for (const [k, h] of Object.entries(state.pending)) { state.sent.push(k); state.summary.push(h.line); }
     state.pending = {}; save();
     const pending = axes.pending + Object.keys(state.pending).length + Object.keys(state.urgent).length;
@@ -210,9 +246,17 @@ export function catchTick(root: string, now: number, io: Ports) {
     if (due && send('notify', '--kind', 'op-report', `FED-AUDITOR · ${state.summary.length} recorded · ${hits.size} active · ${pending} pending · ${missing.length} unread · ${[...new Set(state.summary)].join(', ')}`)) {
       state.digestAt = now; state.summary = []; save();
     }
-    const result = { at: new Date(now).toISOString(), numbers: { ...axes.numbers, ...healing }, active: [...hits.keys()], missing, pending };
+    // A watch that looked and healed but could not speak did its work: 83 of its 91 failures in the 24 h to 12-23 11:33 were this, and
+    // the real deaths went unseen among them. It fails only when nobody has heard anything from it
+    // for mute_min. A loop it wants to run and nobody registered is another matter: that fails at once.
+    const letters = Object.keys(state.urgent).length + Number(due && state.digestAt !== now), mute = letters > 0;
+    if (!mute) delete state.muteSince; else if (heard) state.muteSince = now; else state.muteSince ??= now;
+    save();
+    const muteMs = mute ? now - state.muteSince! : 0, mute_min = Math.floor(muteMs / minute), why = pending ? 'delivery pending' : 'digest not delivered';
+    const numbers: Record<string, number | null> & { undelivered: number; mute_min: number } = { ...axes.numbers, ...(healing ?? undefined), undelivered: letters, mute_min };
+    const result = { at: new Date(now).toISOString(), numbers, ...(mute ? { undelivered: `${why}${undelivered}` } : {}), active: [...hits.keys()], missing, pending };
     appendJsonl(join(home, 'ticks.jsonl'), result);
-    return { outcome: pending || (due && state.digestAt !== now) ? 'fail' : 'ok', reason: pending ? `WATCH delivery pending${undelivered}` : due && state.digestAt !== now ? `WATCH digest not delivered${undelivered}` : undefined, result };
+    return { outcome: axes.pending || muteMs >= p('mute_min') * minute ? 'fail' : 'ok', reason: mute || pending ? `WATCH ${why} for ${mute_min} min${undelivered}` : undefined, result };
   } finally { lock.release(); }
 }
 
@@ -224,10 +268,24 @@ if (import.meta.main) {
   const root = effectiveInstanceRoot(), now = Date.now(), cwd = liveTrainRepo();
   const snapshot = readOpenPrSnapshotFile(root, { cwd, slug: null });
   const registry = deskRegistryHosts(now);
-  console.log(JSON.stringify(catchTick(root, now, {
+  const { createHash } = await import('node:crypto');
+  const { openMsgStore } = await import('../../msg/msg-store.js');
+  const { appendOnce } = await import('../../msg/append-once.js');
+  const { liveSurgery } = await import('./surgery-live.js');
+  const surgery = liveSurgery(root, watchHealPolicy(), 'OP');
+  const result = catchTick(root, now, {
+    surgery,
     git: gitAt(cwd), door: await installedRunner(),
+    post: body => {
+      const store = openMsgStore(join(root, 'msg/messages.db'));
+      try { appendOnce(store, `watch-says:${now}:${createHash('sha256').update(body).digest('hex')}`, () => ({ from: 'FED-AUDITOR', to: 'DIRECTOR', kind: 'report', body })); }
+      finally { store.close(); }
+    },
     snapshot: snapshot && !snapshot.skipped?.length ? { at: snapshot.fetchedAt, count: snapshot.prs.length, prs: snapshot.prs } : null,
     hosts: lane => liveLaneHosts(lane, now).filter(h => h.ok).map(h => h.host).filter(h => registry.has(h)),
     decisions: new DecisionLedger({ stateDir: root }).list({ status: 'open' }),
-  })));
+  });
+  const refused = await surgery.settled();
+  settleCuts(root, now, refused);
+  console.log(JSON.stringify(refused.length ? { ...result, refused } : result));
 }

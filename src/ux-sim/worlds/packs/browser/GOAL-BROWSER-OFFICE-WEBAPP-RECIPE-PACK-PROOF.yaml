@@ -1,0 +1,9 @@
+schema: 1
+world: browser
+scenarios:
+  - id: GOAL-BROWSER-OFFICE-WEBAPP-RECIPE-PACK-PROOF
+    module: src/ux-sim/sim-world/browser/GOAL-BROWSER-OFFICE-WEBAPP-RECIPE-PACK-PROOF.ts
+  - id: BROWSER-OFFICE-WEBAPP-LAYOUT-SELF-HEAL
+    module: src/ux-sim/sim-world/browser/GOAL-BROWSER-OFFICE-WEBAPP-RECIPE-PACK-PROOF.ts
+  - id: BROWSER-OFFICE-WEBAPP-SESSION-RELOGIN
+    module: src/ux-sim/sim-world/browser/GOAL-BROWSER-OFFICE-WEBAPP-RECIPE-PACK-PROOF.ts

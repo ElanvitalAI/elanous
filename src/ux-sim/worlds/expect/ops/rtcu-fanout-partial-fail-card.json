@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/RTCU-FANOUT-PARTIAL-FAIL-CARD": {
+      "expect": "green",
+      "greenSince": "2026-12-22 RTCU-FANOUT-PARTIAL-FAIL-CARD",
+      "reason": "Two-device RTCU fan-out with one device down produces a partial-results card (1 success, 1 failure)."
+    }
+  }
+}

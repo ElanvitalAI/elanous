@@ -18,7 +18,8 @@ const identity = { GIT_AUTHOR_NAME: 'sim', GIT_AUTHOR_EMAIL: 'sim@example.invali
 const world = `
 import { spyOn } from 'bun:test';
 import { execFileSync, spawn } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as batch from '${tree}/src/worker/fleet-batch.ts';
 import * as hq from '${tree}/src/worker/fleet-hq.ts';
@@ -26,6 +27,9 @@ import * as supply from '${tree}/src/kit/brain-supply/live.ts';
 import * as child from '${tree}/src/worker/fleet-child-harness.ts';
 import * as sub from '${tree}/src/worker/fleet-subagent-capsule.ts';
 import * as mission from '${tree}/src/worker/fleet-mission.ts';
+import * as handMod from '${tree}/src/worker/fleet-hand.ts';
+import * as ta from '${tree}/src/worker/fleet-ta.ts';
+import { gzipSync } from 'node:zlib';
 import { createMissionOutStore } from '${tree}/src/agent-mission/mission-out.ts';
 import { AgentRegistry } from '${tree}/src/agent/registry.ts';
 import { testFakeLlmProvider } from '${tree}/src/ux-sim/fake-llm.ts';
@@ -64,6 +68,50 @@ spyOn(mission, 'createMissionFleetDriver').mockImplementation(() => realMission(
   await store.setPids(id, { workerPid: process.pid });
   return { missionId: id };
 }, 20));
+const realHandSlice = handMod.createHandSliceFleetDriver;
+spyOn(handMod, 'createHandSliceFleetDriver').mockImplementation(() => realHandSlice(child.realChildHarnessHost, options, {
+  platform: 'linux',
+  runResident: async body => {
+    work(body.cwd, body.workdir.body.artifactsDir);
+    return { exitCode: 0, pid: process.pid, out: JSON.stringify({ sessionId: 'H1', answeredBy: { provider: 'sim-maker', model: 'sim-model' }, reply: 'CHILD_HARNESS_END done part' }) };
+  },
+}));
+const taJobs = new Map();
+spyOn(ta.taPodBoundary, 'kubectl').mockImplementation((args, input) => {
+  if (args[0] === 'apply' && input) {
+    const doc = JSON.parse(input);
+    if (doc.kind === 'Job') {
+      const name = doc.metadata.name, launch = doc.metadata.labels?.['elanous.launch'] ?? name;
+      const cmdArgs = doc.spec?.template?.spec?.containers?.[0]?.args ?? [];
+      const metaMatch = /ELANOUS_TA_META=([A-Za-z0-9_-]+)/.exec(cmdArgs.join(' '));
+      const meta = JSON.parse(Buffer.from(metaMatch[1], 'base64url').toString('utf8'));
+      const originUrl = git(join(process.env.HOME, 'fleet-repo'), 'remote', 'get-url', 'origin');
+      const dir = mkdtempSync(join(tmpdir(), 'door-ta-'));
+      let head, branch = meta.branch, base = meta.base;
+      try {
+        execFileSync('git', ['clone', '-q', originUrl, dir], { encoding: 'utf8' });
+        git(dir, 'checkout', '-q', '-B', branch, base);
+        writeFileSync(join(dir, 'part'), 'done\\n');
+        git(dir, 'config', 'user.name', 'sim'); git(dir, 'config', 'user.email', 'sim@example.invalid');
+        git(dir, 'commit', '-qam', 'part');
+        git(dir, 'push', '-q', 'origin', 'HEAD:refs/heads/' + branch);
+        head = git(dir, 'rev-parse', 'HEAD');
+      } finally { rmSync(dir, { recursive: true, force: true }); }
+      const chunk = (p, c) => 'ELANOUS_POD_ARTIFACT ' + Buffer.from(p, 'utf8').toString('base64url') + ' 1/1 ' + gzipSync(Buffer.from(c, 'utf8')).toString('base64');
+      const logs = [
+        chunk('code-deliverable.json', JSON.stringify({ kind: 'CODE', branch, base, head, files: ['part'], tests: { head, command: 'grep done part', exitCode: 0, receipt: '1' } })),
+        chunk('answered-by.json', JSON.stringify({ provider: 'sim-maker', model: 'sim-model' })),
+        'ELANOUS_POD_RESULT_MARKER ' + launch + ' rc=0',
+      ].join('\\n') + '\\n';
+      taJobs.set(name, logs);
+    }
+    return { status: 0, stdout: 'created', stderr: '' };
+  }
+  if (args[0] === '-n' && args[2] === 'get' && args[3] === 'job') return taJobs.has(args[4]) ? { status: 0, stdout: 'Complete', stderr: '' } : { status: 1, stdout: '', stderr: 'not found' };
+  if (args[0] === '-n' && args[2] === 'logs') { const l = taJobs.get(args[3].replace(/^job\\//, '')); return l ? { status: 0, stdout: l, stderr: '' } : { status: 1, stdout: '', stderr: 'not found' }; }
+  if (args[0] === '-n' && args[2] === 'delete' && args[3] === 'job') { taJobs.delete(args[4]); return { status: 0, stdout: 'deleted', stderr: '' }; }
+  return { status: 0, stdout: '', stderr: '' };
+});
 `;
 
 export const simWorldScenarios: readonly SimWorldScenario[] = loadHeteroBodyContract().codeSlice.map(body => ({
@@ -91,14 +139,14 @@ process.on('SIGINT', () => child.kill('SIGINT')); child.on('close', code => proc
       room: () => ({ slots: { worker: 1 }, skipped: [] }),
       remote: liveBatchRemote(origin, 120_000, { exec: argv => {
         const child = spawn('bash', ['-c', argv.at(-1)!.replace('bash -lc', 'bash -c')], { stdio: ['pipe', 'pipe', 'pipe'],
-          env: { ...Object.fromEntries(kept), ...identity, HOME: home, PATH: `${root}/bin:${process.env.PATH}` } });
+          env: { ...Object.fromEntries(kept), ...identity, HOME: home, PATH: `${root}/bin:${process.env.PATH}` } as unknown as NodeJS.ProcessEnv });
         child.stdout.on('data', chunk => { answer += chunk; }); child.stderr.on('data', chunk => { said += chunk; });
         return child;
       } }, { bodyKinds: await loadBatchBodyKinds(), implementBase: base, runId: 'door' }),
     });
     const goal = `Write done in the file part.\nUnion door: make. Work from ${base}. Never open or merge a PR.`;
     const handle = await start({ organ: 'door', lease: 'door-1', role: 'make', template: 'dev-mission', lane: null, goal, brain: { model: 'sim-model' } as never,
-      units: [{ id: 'make-1', goal, role: 'make', files: ['part'], verb: 'make', deliverable: 'code', base, body, timeoutMin: 5 }] });
+      units: [{ id: 'make-1', goal, role: 'make', files: ['part'], verb: 'make', deliverable: 'code', base, body, timeoutMin: 5, ...(body === 'ta' ? { isolationTags: ['size:large'] } : {}) }] });
     assert.ok(!('refused' in handle), JSON.stringify(handle));
     const end = await handle.done;
     ctx.recorder.event('union.worker-door', { body, end });

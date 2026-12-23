@@ -64,6 +64,7 @@ test('saturated HQ and both survival slots still admit the facts runner within o
       alive: () => true, stop: () => 'stopped',
       async start(row) { return { pid: 1000 + starts.push(row.graphId), pidStartedAt: now.toISOString() }; },
     } }, repo, root);
+  deps.tickShort = undefined; // these loops stand for long runs: one queue
   try {
     for (const id of [...holders, 'guardian-vm-lease', 'guardian-survival', 'guardian', 'ordinary']) {
       const source = id.startsWith('guardian') ? id : 'guardian-vm-lease';

@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-HOST-ROOM-HEALS-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-HOST-ROOM-HEALS-PROOF.ts }

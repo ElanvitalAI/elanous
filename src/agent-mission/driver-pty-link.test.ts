@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { AGENT_MISSION_TAKEOVER_WAIT_MS, codexBackend, runAgentMission } from './driver.js';
+import { AGENT_MISSION_TAKEOVER_WAIT_MS, agyBackend, runAgentMission } from './driver.js';
 import type { PtyHandle } from '../pty-shell/registry.js';
 import type { AgentMissionDeps } from './driver.js';
 import { debug } from '../debug/log.js';
@@ -36,7 +36,7 @@ async function runFixture(termination: 'success' | 'cancelled', unavailable = fa
       startPty: (opts) => {
         ptyId = opts.id!;
         return {
-          id: ptyId, kind: 'codex', nickname: 'fixture', accessMode: 'auto',
+          id: ptyId, kind: 'agy', nickname: 'fixture', accessMode: 'auto',
           isAlive: () => true, canWrite: () => true, drainDelta: () => '', renderScreen: async () => 'ready',
           renderScreenPng: async () => null, write: (s: string) => { writes.push(s); }, kill: () => { kills++; },
         } as unknown as PtyHandle;
@@ -46,7 +46,7 @@ async function runFixture(termination: 'success' | 'cancelled', unavailable = fa
         return { termination: termination === 'success' ? { kind: 'success', reason: 'done' } : { kind: 'cancelled' }, steps: 1 };
       },
     };
-    const spec = { mission: 'done', repo: dir, branch: 'fixture', agent: codexBackend,
+    const spec = { mission: 'done', repo: dir, branch: 'fixture', agent: agyBackend,
       evidence: { kind: 'doc' as const, dirRel: 'docs', glob: /fixture/ }, memory: false, commit: false,
       screensDir: join(dir, 'screens'),
     };
@@ -64,6 +64,7 @@ async function runFixture(termination: 'success' | 'cancelled', unavailable = fa
 
 test('PTY spawn prints one stderr direct link, logs it, waits up to 30 minutes for ownership, and returns URL and id', async () => {
   const actual = await runFixture('success');
+  if (actual.error) throw actual.error;
   expect(AGENT_MISSION_TAKEOVER_WAIT_MS).toBe(1_800_000);
   expect(actual.waitMs).toBe(1_800_000);
   const webUrl = `https://host.ts.net/app/term?pty=${actual.ptyId}`;

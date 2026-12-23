@@ -20,8 +20,11 @@ export interface GraphLoopBudgetLedger {
 
 /** A finite, non-negative `costUsd` in a node's JSON output; anything else is unmeasured. */
 export function reportedCostUsd(output: unknown): { costUsd: number } | { invalid: boolean } {
-  const value = lastJsonObject(output)?.costUsd;
-  if (value === undefined) return { invalid: false };
+  const object = lastJsonObject(output);
+  const cost = object?.exit === 'done' && object.cost && typeof object.cost === 'object' && !Array.isArray(object.cost)
+    ? (object.cost as Record<string, unknown>).usd : undefined;
+  const value = object?.costUsd === undefined ? cost : object.costUsd;
+  if (value === undefined || (value === null && object?.costUsd === undefined && object?.exit === 'done')) return { invalid: false };
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? { costUsd: value } : { invalid: true };
 }
 

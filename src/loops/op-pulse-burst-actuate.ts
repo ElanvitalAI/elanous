@@ -22,7 +22,7 @@ import { parse } from 'yaml';
 import { opsValuesSig, withOpsValuesText } from '../kit/ops-values/reader.js';
 import { BURST_LANES, recordLaunch, type BurstLane, type BurstLaunch, type BurstState, type LaneConfig, type ScaleDecision } from './op-pulse-burst.js';
 
-export type BurstDoor = 'seat-open' | 'hosts-start' | 'none';
+export type BurstDoor = 'seat-open' | 'hosts-start' | 'pregate-submit' | 'land-wake' | 'none';
 
 export interface BurstActuatorPolicy {
   readonly stallAfterMin: number;
@@ -36,7 +36,7 @@ export interface BurstActuatorPolicy {
 
 export const burstActuatorPolicyPath = (root = resolve(import.meta.dir, '../..')): string => join(root, 'graphs', 'policies', 'burst-actuators.yaml');
 
-const DOORS: ReadonlySet<string> = new Set(['seat-open', 'hosts-start', 'none']);
+const DOORS: ReadonlySet<string> = new Set(['seat-open', 'hosts-start', 'pregate-submit', 'land-wake', 'none']);
 
 function parsePlacement(row: Record<string, unknown>, lane: string): NonNullable<BurstActuatorPolicy['lanes'][BurstLane]['placement']> {
   const int = (key: string, min: number): number => {
@@ -62,14 +62,15 @@ export function parseBurstActuatorPolicy(text: string): BurstActuatorPolicy {
     const row = rawLanes[lane];
     const door = row?.door ?? 'none';
     if (typeof door !== 'string' || !DOORS.has(door)) throw new Error(`burst-actuators policy: invalid lanes.${lane}.door`);
+    if ((door === 'pregate-submit' && lane !== 'pregate') || (door === 'land-wake' && lane !== 'land')) throw new Error(`burst-actuators policy: invalid lanes.${lane}.door`);
     const seatsDir = row?.seats_dir;
     if (door === 'seat-open' && (typeof seatsDir !== 'string' || !seatsDir || seatsDir.includes('/'))) throw new Error(`burst-actuators policy: lanes.${lane} seat-open needs seats_dir (one folder name)`);
     lanes[lane] = {
       door: door as BurstDoor,
       ...(typeof seatsDir === 'string' ? { seatsDir } : {}),
       ...(door === 'seat-open' ? { readbackMin: num(row, 'readback_min', `lanes.${lane}.readback_min`, 1) } : {}),
-      // A wired door must say how long one launch may take (no code default).
-      ...(door !== 'none' ? { timeoutSec: num(row, 'timeout_sec', `lanes.${lane}.timeout_sec`, 1) } : {}),
+      // Subprocess doors bound their wait; queue and wake doors hand off in process.
+      ...(door === 'seat-open' || door === 'hosts-start' ? { timeoutSec: num(row, 'timeout_sec', `lanes.${lane}.timeout_sec`, 1) } : {}),
       ...(door === 'seat-open' && row?.local_max !== undefined ? { placement: parsePlacement(row, lane) } : {}),
     };
   }
@@ -202,7 +203,14 @@ export async function actuateBurst(input: {
     for (const u of units) {
       // recordLaunch refuses a unit past the budget ceiling; the door already ran, so the unit is named in the note for OP
       // to close by id (the ledger must not hide a running unit).
-      try { state = recordLaunch(state, { lane: d.lane, id: u.id, ...(u.host ? { host: u.host } : {}) }, input.now, unitCost); ids.push(u.id); }
+      try {
+        // A queued request is a handoff. Its downstream owner manages its lifecycle and concurrency.
+        const kind = input.policy.lanes[d.lane].door;
+        const handedOff = kind === 'pregate-submit' || kind === 'land-wake';
+        state = recordLaunch(state, { lane: d.lane, id: u.id, ...(u.host ? { host: u.host } : {}),
+          ...(handedOff ? { closedAt: input.now.toISOString() } : {}) }, input.now, unitCost);
+        ids.push(u.id);
+      }
       catch (e) { note = `${note ? `${note} · ` : ''}${u.id} launched but not recorded (${msg(e)}) — close it by id`; }
     }
     unitsLeft -= ids.length;

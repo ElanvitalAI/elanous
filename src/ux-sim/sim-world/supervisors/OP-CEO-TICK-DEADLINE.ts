@@ -85,7 +85,8 @@ async function drive(ctx: SimWorldScenarioContext, mode: Mode, frozenClock: bool
   if (!decisions.some(line => JSON.parse(line).key === 'breach:JUDGE-BUTLER')) violations.push(`${mode}: no decision-ledger row for breach:JUDGE-BUTLER`);
   const judge = verifyTick(root, live.mandate, nowMs + elapsed, 15);
   const status = graph.edges.find((e: { from: string }) => e.from === 'verify').map[String(judge.outcome)];
-  if (status !== 'done') violations.push(`${mode}: verify → ${String(status)} (${judge.outcome})`);
+  const wantStatus = mode === 'spent' || mode === 'probe' ? 'failed' : 'done';
+  if (status !== wantStatus) violations.push(`${mode}: verify → ${String(status)} (${judge.outcome})`);
   return { mode, violations, calls, elapsed, rows: rows.length, decisions: decisions.length, status };
 }
 

@@ -36,7 +36,9 @@ export interface LiveUnit {
   readonly testArgv?: readonly string[];
   /** The fleet body that takes this unit (hetero-body.yaml code_slice). */ readonly body?: string; /** Minutes it may work there. */ readonly timeoutMin?: number;
   /** The brain of its first attempt: a route of the LLM catalog, or `hq:<backend>` for HQ's own session. */ readonly brain?: string;
-  readonly verb?: string; readonly deliverable?: string; readonly base?: string; readonly avoidHosts?: readonly string[];
+  readonly verb?: string; readonly deliverable?: string; readonly base?: string; /** A commit that already holds part of this slice: its first body starts there. */ readonly start?: string; readonly avoidHosts?: readonly string[];
+  /** The one server its first attempt runs on. A later attempt may go anywhere else, since that server may be the reason. */ readonly host?: string;
+  readonly expectedRamMb?: number; readonly isolationTags?: readonly string[];
   readonly id: string; readonly role?: string; readonly goal: string; readonly files?: readonly string[];
   /** A short name for the board card and the tile (the goal can be a whole brief) — absent = the goal. */
   readonly title?: string;
@@ -62,7 +64,7 @@ export interface LiveElanRequest {
   readonly upstream?: readonly Pick<LiveArtifact, 'id' | 'path' | 'facts'>[];
 }
 /** A started Elan: its instance id and the promise of its end (a rejection = the Elan died). */
-export interface LiveElanHandle { readonly body?: string; readonly host?: string | null; readonly branch?: string; readonly base?: string; readonly elan: string; readonly done: Promise<LiveElanEnd>; stop?(reason: string): void }
+export interface LiveElanHandle { /** What the body has committed, read once it ended: HQ has it, also when the body died. */ readonly made?: () => string | null; readonly body?: string; readonly host?: string | null; readonly branch?: string; readonly base?: string; readonly elan: string; readonly done: Promise<LiveElanEnd>; stop?(reason: string): void }
 
 export interface LiveOrganDeps {
   /** The one assignment door: lease the need on the door's ledger and open the body by running `start` (live = assignWork ·
@@ -132,6 +134,7 @@ export interface OrganHumanAsk {
 }
 
 export interface LiveOrganInput {
+  readonly sourceFormation?: string;
   readonly startDormant?: boolean;
   readonly spec: OrganSpec;
   readonly units: readonly LiveUnit[];
@@ -146,6 +149,7 @@ export interface LiveOrganInput {
 export interface CaptainPlacement {
   readonly branch?: string;
   readonly base?: string;
+  /** The commit of an earlier body it went on from. */ readonly start?: string;
   readonly slot: string;
   readonly units: readonly string[];
   readonly body: string;
@@ -521,7 +525,7 @@ export async function driveLiveOrgan(input: LiveOrganInput, deps: LiveOrganDeps)
     const pending = units.filter(u => !done.has(u.id)).map(u => ({ id: u.id, since, ...(u.files ? { files: [...u.files] } : {}), ...(u.role ? { role: u.role } : {}) }));
     let res: OrganTickResult;
     try {
-      res = await deps.tick({ pending, members, stages, failureReasons, liveUnits: units, hands: null }, now, { assign, ownerGeneration, ownerPhase, ...(deps.decide ? { decide: deps.decide } : {}), ...(undelivered ? { undelivered } : {}) });
+      res = await deps.tick({ sourceFormation: input.sourceFormation, pending, members, stages, failureReasons, liveUnits: units, hands: null }, now, { assign, ownerGeneration, ownerPhase, ...(deps.decide ? { decide: deps.decide } : {}), ...(undelivered ? { undelivered } : {}) });
     } catch (e) {
       if (!(e instanceof OrganGenerationFenced)) throw e;
       emit([{ v: 1, seq: seq + 1, at: now.toISOString(), organ: spec.id, gen, type: 'organ.fenced', say: 'Driver stopped: organ generation changed.' }]);

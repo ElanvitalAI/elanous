@@ -1,0 +1,9 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-RTCU-SUPERVISOR-METRICS-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-RTCU-SUPERVISOR-METRICS-PROOF.ts
+  - id: RTCU-SUPERVISOR-METRICS-EMPTY
+    module: src/ux-sim/sim-world/supervisors/GOAL-RTCU-SUPERVISOR-METRICS-PROOF.ts
+  - id: RTCU-SUPERVISOR-METRICS-CORRUPT-AND-WINDOW
+    module: src/ux-sim/sim-world/supervisors/GOAL-RTCU-SUPERVISOR-METRICS-PROOF.ts

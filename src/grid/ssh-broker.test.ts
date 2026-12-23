@@ -7,7 +7,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from 'bun:test';
 import { createFakeSsh } from '../ux-sim/fake-ssh.js';
-import { createGridSshBroker, gridSshControlOptions, gridSshControlPath } from './ssh-broker.js';
+import { createGridSshBroker, gridSshControlOptions, gridSshControlPath, gridSshWrapperControlLines } from './ssh-broker.js';
+import { remoteHandWrapper } from '../kit/remote-hand/index.js';
 
 test('grid ssh brokers keep 60 fake-ssh requests below MaxSessions across instances', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'grid-ssh-broker-'));
@@ -62,7 +63,8 @@ async function waitForSshd(port: number, child: ReturnType<typeof spawn>): Promi
 }
 
 sshdTest('default ssh transport runs real OpenSSH against an instrumented sshd for 60 channels', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'grid-ssh-broker-sshd-'));
+  // Leave room for OpenSSH's temporary socket suffix even with a deeply nested mission TMPDIR.
+  const dir = mkdtempSync('/tmp/grid-sshd-');
   const port = await freeLocalPort();
   const user = process.env.USER ?? 'ubuntu';
   const hostAlias = 'broker-test';
@@ -85,14 +87,17 @@ sshdTest('default ssh transport runs real OpenSSH against an instrumented sshd f
 state='${stateFile}'
 lock='${lockFile}'
 bump() {
-  exec 9>"$lock"
-  flock -x 9
+  # Atomic directory creation also works on macOS, which ships without flock.
+  until mkdir "$lock" 2>/dev/null; do
+    [ -f "$state" ] || exit 1
+    sleep 0.01
+  done
   read active peak calls < "$state"
   active=$((active + $1))
   calls=$((calls + ($1 > 0 ? 1 : 0)))
   if [ "$active" -gt "$peak" ]; then peak=$active; fi
   printf '%s %s %s\n' "$active" "$peak" "$calls" > "$state"
-  flock -u 9
+  rmdir "$lock"
 }
 bump 1
 /bin/sh
@@ -148,7 +153,7 @@ LogLevel ERROR
     expect(peak).toBeLessThanOrEqual(9);
     expect(brokers.flatMap(broker => broker.snapshot(hostAlias)).reduce((sum, row) => sum + row.refused, 0)).toBe(0);
   } finally {
-    spawnSync('ssh', ['-F', clientConfig, '-o', 'ControlPath=' + gridSshControlPath(hostAlias, join(dir, 'control')), '-O', 'exit', hostAlias], { stdio: 'ignore' });
+    spawnSync('ssh', ['-F', clientConfig, '-o', 'ControlPath=' + gridSshControlPath(hostAlias, join(dir, 'control'), ['-F', clientConfig]), '-O', 'exit', hostAlias], { stdio: 'ignore' });
     server?.kill('SIGTERM');
     rmSync(dir, { recursive: true, force: true });
   }
@@ -363,4 +368,39 @@ test('grid ssh broker reserves one server session and rejects invalid limits', (
   expect(() => createGridSshBroker({ maxSessions: 1 })).toThrow('grid-ssh-invalid-max-sessions');
   expect(() => createGridSshBroker({ maxSessions: 10, maxChannels: 10 }))
     .toThrow('grid-ssh-channel-limit-must-be-below-max-sessions');
+});
+
+// HQ-REMOTE-HANDS-403-SSH-FALLBACK — when HQ Nexus answers 403 the hands use the ssh door for every call.
+// Each call must ride one shared OpenSSH master (the broker's control dir) instead of a new sshd-session each.
+test('wrapper control options share the broker control dir and one master per HQ host', () => {
+  const lines = gridSshWrapperControlLines().join('\n');
+  expect(lines).toContain('ControlMaster=auto');
+  expect(lines).toContain('-o ControlPersist=60');
+  expect(lines).toContain('"$HOME/.ssh/elanous-control"');
+  expect(lines).toContain('cm-%C');
+  expect(lines).not.toMatch(/-S\b/);
+});
+
+test('remote hand wrapper runs every ssh hop (gate hop and CLI door) through the shared control master', () => {
+  const dir = mkdtempSync('/tmp/w-'); // short HOME: the control socket path must fit sun_path
+  try {
+    const bin = join(dir, 'bin'); mkdirSync(bin);
+    const log = join(dir, 'ssh.log');
+    writeFileSync(join(bin, 'ssh'), `#!/bin/sh\necho "ssh $*" >> '${log}'\necho 'via ssh'\n`, { mode: 0o755 });
+    const wrapper = join(dir, 'eln');
+    writeFileSync(wrapper, remoteHandWrapper('mshq', 'HAND-01', '/Users/x/elanous-hq/seats'), { mode: 0o755 });
+    const p = spawnSync('bash', [wrapper, 'work', 'next'], {
+      env: { PATH: `${bin}:/usr/bin:/bin`, HOME: dir, ELANOUS_HQ_HOLDER: 'mshq', ELANOUS_HQ_WAIT_SECONDS: '0' },
+      encoding: 'utf8',
+    });
+    expect(p.status).toBe(0);
+    const hops = readFileSync(log, 'utf8').trim().split('\n');
+    expect(hops.length).toBeGreaterThanOrEqual(2);
+    for (const hop of hops) {
+      expect(hop).toContain('-o ControlMaster=auto');
+      expect(hop).toContain(`ControlPath=${dir}/.ssh/elanous-control/cm-%C`);
+    }
+    expect(hops.some(hop => hop.includes('curl -sSG'))).toBe(true);
+    expect(hops.some(hop => hop.includes('bin/eln'))).toBe(true);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

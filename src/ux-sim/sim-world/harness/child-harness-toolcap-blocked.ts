@@ -28,6 +28,9 @@ interface TrialSummary {
   readonly worktreeExists: boolean;
 }
 
+/** What a done line owes next to its PR (doneArtifactGap): the pushed commit and the check result. */
+const DELIVERED = `sha ${'0123456789'.repeat(4)} receipt /sim/receipt.json`;
+
 async function runDriverTrial(
   ctx: SimWorldScenarioContext,
   name: string,
@@ -71,7 +74,7 @@ async function runDriverTrial(
   });
   const policy = loadWorkerFleetPolicy().drivers['child-harness']!;
   const taskSpec = {
-    goal: `cell ${name}`,
+    goal: `cell ${name}. The owner decides which account pays.`,
     owner: 'sim',
     params: { repo, runtime },
   };
@@ -142,7 +145,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       ctx.recorder.step('toolcap-exhaustion-continues-same-session');
       const koToolCap = await runDriverTrial(ctx, 'toolcap-ko', `S-ko-${ctx.seed}`, [
         '도구 사용 예산 소진으로 도구 호출 중단\nCHILD_HARNESS_END blocked 도구 한도에 닿아 중단',
-        'CHILD_HARNESS_END done PR #42901 opened',
+        `CHILD_HARNESS_END done PR #42901 ${DELIVERED}`,
       ]);
       check(
         'Korean tool-limit exhaustion in END blocked must be treated as interim and resumed via CONTINUE',
@@ -166,7 +169,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
 
       const enToolCap = await runDriverTrial(ctx, 'toolcap-en', `S-en-${ctx.seed}`, [
         'CHILD_HARNESS_END blocked this seat turn reached its tool limit (100 tools)',
-        'CHILD_HARNESS_END done PR #42902 opened',
+        `CHILD_HARNESS_END done PR #42902 ${DELIVERED}`,
       ]);
       check(
         'English tool-limit exhaustion in END blocked must be treated as interim and resumed via CONTINUE',
@@ -196,7 +199,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           directCalls.push([...argv]);
           const reply = directCalls.length === 1
             ? 'CHILD_HARNESS_END blocked tool budget exhausted'
-            : 'CHILD_HARNESS_END done PR #42904 opened';
+            : `CHILD_HARNESS_END done PR #42904 ${DELIVERED}`;
           return { out: JSON.stringify({ sessionId: `S-direct-${ctx.seed}`, reply }), exitCode: 0 };
         },
       });
@@ -218,7 +221,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
 
       ctx.recorder.step('genuine-failure-stays-blocked');
       const genuineBlocked = await runDriverTrial(ctx, 'genuine-blocked', `S-fail-${ctx.seed}`, [
-        'CHILD_HARNESS_END blocked missing credentials',
+        'CHILD_HARNESS_END blocked decision: «The owner decides which account pays.»',
         'CHILD_HARNESS_END done PR #99999 should never run',
       ]);
       check(
@@ -234,7 +237,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         },
         {
           state: 'blocked',
-          reason: 'missing credentials',
+          reason: 'blocked on decision: The owner decides which account pays.',
           turns: 1,
           starts: 1,
           resumedSameSession: false,
@@ -244,7 +247,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       );
 
       const historicalMention = await runDriverTrial(ctx, 'historical-mention', `S-hist-${ctx.seed}`, [
-        'Earlier: 도구 사용 예산 소진\nCHILD_HARNESS_END blocked waiting for owner approval',
+        'Earlier: 도구 사용 예산 소진\nCHILD_HARNESS_END blocked decision: «The owner decides which account pays.»',
         'CHILD_HARNESS_END done PR #99998 should never run',
       ]);
       check(
@@ -257,7 +260,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         },
         {
           state: 'blocked',
-          reason: 'waiting for owner approval',
+          reason: 'blocked on decision: The owner decides which account pays.',
           turns: 1,
           starts: 1,
         },
@@ -265,9 +268,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
 
       ctx.recorder.step('normal-completion-finishes-immediately');
       const normalDone = await runDriverTrial(ctx, 'normal-done', `S-done-${ctx.seed}`, [
-        'CHILD_HARNESS_END done PR #42903 opened',
+        `CHILD_HARNESS_END done PR #42903 ${DELIVERED}`,
       ]);
-      const parsedDone = childHarnessEndLine('CHILD_HARNESS_END done PR #42903 opened');
+      const parsedDone = childHarnessEndLine(`CHILD_HARNESS_END done PR #42903 ${DELIVERED}`);
       check(
         'Normal END done completion must finish in 1 turn without CONTINUE',
         {

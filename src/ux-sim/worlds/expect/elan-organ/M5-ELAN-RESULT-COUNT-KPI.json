@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/M5-ELAN-RESULT-COUNT-KPI": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Elan repaired PRs KPI counts distinct verified PRs with a pushed head and matching PASS receipt, and a zero-commit body rotates to the next body for one commit."
+    }
+  }
+}

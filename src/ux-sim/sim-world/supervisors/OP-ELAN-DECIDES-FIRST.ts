@@ -130,14 +130,14 @@ function org(ctx: SimWorldScenarioContext, p: OpDecidePolicy): SimWorldScenarioO
 
 const OLD = min(-24 * 60); const RECENT = min(-30);
 const WTS: WorktreeFact[] = [
-  { path: '/hq/seats/OP/.claude/wt/landed-a', branch: 'OP/landed-a', clean: true, lastUsedMs: OLD, cwdInside: false, primary: false },
-  { path: '/hq/seats/OP/.claude/wt/landed-b', branch: 'OP/landed-b', clean: true, lastUsedMs: OLD - 60_000, cwdInside: false, primary: false },
-  { path: '/hq/seats/OP/.claude/wt/dirty', branch: 'OP/dirty', clean: false, lastUsedMs: OLD, cwdInside: false, primary: false },
-  { path: '/hq/seats/OP/.claude/wt/recent', branch: 'OP/recent', clean: true, lastUsedMs: RECENT, cwdInside: false, primary: false },
-  { path: '/hq/seats/OP/.claude/wt/busy', branch: 'OP/busy', clean: true, lastUsedMs: OLD, cwdInside: true, primary: false },
-  { path: '/hq/seats/OP/.claude/wt/detached', branch: null, clean: true, lastUsedMs: OLD, cwdInside: false, primary: false },
-  { path: '/hq/seats/OP/.claude/wt/unread', branch: 'OP/unread', clean: null, lastUsedMs: OLD, cwdInside: false, primary: false },
-  { path: '/hq/seats/OP', branch: 'OP/seat-main', clean: true, lastUsedMs: OLD, cwdInside: false, primary: true },
+  { path: '/hq/seats/OP/.claude/wt/landed-a', branch: 'OP/landed-a', clean: true, lastUsedMs: OLD, cwdInside: false, settled: true, primary: false },
+  { path: '/hq/seats/OP/.claude/wt/landed-b', branch: 'OP/landed-b', clean: true, lastUsedMs: OLD - 60_000, cwdInside: false, settled: true, primary: false },
+  { path: '/hq/seats/OP/.claude/wt/dirty', branch: 'OP/dirty', clean: false, lastUsedMs: OLD, cwdInside: false, settled: true, primary: false },
+  { path: '/hq/seats/OP/.claude/wt/recent', branch: 'OP/recent', clean: true, lastUsedMs: RECENT, cwdInside: false, settled: true, primary: false },
+  { path: '/hq/seats/OP/.claude/wt/busy', branch: 'OP/busy', clean: true, lastUsedMs: OLD, cwdInside: true, settled: true, primary: false },
+  { path: '/hq/seats/OP/.claude/wt/detached', branch: null, clean: true, lastUsedMs: OLD, cwdInside: false, settled: true, primary: false },
+  { path: '/hq/seats/OP/.claude/wt/unread', branch: 'OP/unread', clean: null, lastUsedMs: OLD, cwdInside: false, settled: true, primary: false },
+  { path: '/hq/seats/OP', branch: 'OP/seat-main', clean: true, lastUsedMs: OLD, cwdInside: false, settled: true, primary: true },
 ];
 
 function worktrees(ctx: SimWorldScenarioContext, p: OpDecidePolicy): SimWorldScenarioOutcome | null {

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COS-INTAKE-STALE-90M": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "An incident appended after a valid unterminated intake row leaves both rows readable and the replay deduplicated."
+    }
+  }
+}

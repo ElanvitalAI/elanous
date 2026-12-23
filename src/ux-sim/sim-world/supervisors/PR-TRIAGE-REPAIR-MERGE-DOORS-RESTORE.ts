@@ -46,7 +46,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
             calls.push([...argv]);
             if (argv[1] === 'smart-merge') return { ok: true, stdout: JSON.stringify({ result: 'merged', newHead: head(9) }) };
             if (argv[1] === 'repair') return { ok: true, stdout: JSON.stringify({ pr: 2, head: head(2), result: 'repaired' }) };
-            return { ok: retry, why: retry ? undefined : 'Gate unavailable' };
+            return { ok: retry, why: retry ? undefined : 'Gate unavailable', stdout: JSON.stringify({ key: 'job', kind: 'pregate-light', status: 'queued', params: { pr: '1', head: head(9) } }) };
           },
         },
       }, { seatRoot: root, cellOf: () => null });

@@ -21,7 +21,7 @@ mkdirSync(boardDir, { recursive: true });
 const cell = (name, extra = {}) => ({ id: 'FU-RECOVERY-' + name, title: name,
   status: 'yellow', evidence: 'Original evidence', updatedBy: 'fixture', updatedAt: '2026-12-20T00:00:00Z', ...extra });
 const items = [cell('closed'), cell('open'), cell('missing'), cell('alias'), cell('canonical'),
-  cell('contract', { contract: elanGoalContract('FU-RECOVERY-contract', 'Prove recovery') }),
+  cell('contract', { contract: elanGoalContract('FU-RECOVERY-contract', 'Prove recovery', { edge: 'The worker stops again', event: 'The worker is asked for its result' }) }),
   cell('invalid'), cell('signed', { status: 'green' }), cell('ambiguous'),
   { ...cell('unrelated'), id: 'UNRELATED' }];
 // Exercise a full historical-sized batch without deriving expected verdicts from the classifier.

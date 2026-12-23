@@ -56,11 +56,13 @@ describe('resolveGrokCredential — ⭐ 구독 1순위 / API 키 2순위', () =>
     const home = homeWithAuth({
       'https://auth.x.ai::client-uuid': { key: 'sub-token', expires_at: '2026-09-01T00:00:00Z', user_id: 'u1' },
     });
-    expect(resolveGrokCredential({ home, env: KEY_ENV, model: 'grok-4.6', prefer: 'api_key' }))
+    const preferApiKey = { home, env: KEY_ENV, model: 'grok-4.6', prefer: 'api_key' as const };
+    expect(resolveGrokCredential(preferApiKey))
       .toMatchObject({ kind: 'api_key', source: 'XAI_API_KEY', token: 'xai-test-key' });
     expect(resolveGrokCredential({ home, env: KEY_ENV, model: 'grok-4.6' }))
       .toMatchObject({ kind: 'subscription', source: 'auth.json', token: 'sub-token' });
-    expect(resolveGrokCredential({ home, env: {} as NodeJS.ProcessEnv, model: 'grok-4.6', prefer: 'api_key' }))
+    const preferApiKeyNoEnv = { home, env: {} as NodeJS.ProcessEnv, model: 'grok-4.6', prefer: 'api_key' as const };
+    expect(resolveGrokCredential(preferApiKeyNoEnv))
       .toMatchObject({ kind: 'subscription', source: 'auth.json', token: 'sub-token' });
   });
 
@@ -73,7 +75,8 @@ describe('resolveGrokCredential — ⭐ 구독 1순위 / API 키 2순위', () =>
     process.env.XAI_API_KEY = 'different-env-key';
     _resetKeyCacheForTests();
     try {
-      const credential = resolveGrokCredential({ env: process.env, home: EMPTY_HOME(), prefer: 'api_key' });
+      const cacheOpts = { env: process.env, home: EMPTY_HOME(), prefer: 'api_key' as const };
+      const credential = resolveGrokCredential(cacheOpts);
       expect(credential).toMatchObject({ kind: 'api_key', token: 'cached-xai-key', source: 'xai_api_key-cache' });
     } finally {
       if (priorCacheDir === undefined) delete process.env.ELANOUS_KEY_CACHE_DIR;

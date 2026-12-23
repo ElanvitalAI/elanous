@@ -4,7 +4,7 @@ import { afterEach, expect, test } from 'bun:test';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { collect, deskRepeatDiagnosis, dispatchOnce, fileDeskStore, finish, infraHostObservation, isInfraOutcome, launchKey, launchZeroIncidents, nextLaunchZero, parseJobKinds, requeueBusy, submit } from './index.js';
+import { cancelStaleHeadJobs, collect, deskRepeatDiagnosis, dispatchOnce, fileDeskStore, finish, infraHostObservation, isInfraOutcome, launchKey, launchZeroIncidents, nextLaunchZero, parseJobKinds, requeueBusy, submit } from './index.js';
 import { recordTestStageSignal, runPregateLightJob, runPrFactsJob } from './live.js';
 import { readStageSignals, stageSignalsPath } from '../stage-slots/live.js';
 import { findSameHeadPregateReceipt, readPregateReceipt } from '../receipt/index.js';
@@ -691,6 +691,16 @@ test('empty pool separates a held spot, an unfilled ask, budget and an empty cat
   expect([threshold(''), threshold('refusal_card_after: 0'), threshold('refusal_card_after: 5')]).toEqual([3, 1, 5]);
 });
 
+test('a question about a landed pull request is not ended because that pull request is closed (LANDED-QUESTION-STAYS)', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'gate-desk-landed-')); dirs.push(dir);
+  const store = fileDeskStore(dir, () => 0);
+  const ask = (by: string, pr: string) => submit(store, kinds, { kind: 'cheap-check', by, params: { pr, head: pr.repeat(40), main: '9'.repeat(40) } }, 0).job.key;
+  const landed = ask('landed-red', '1'), train = ask('land-train', '2');
+  const ended = cancelStaleHeadJobs(store, kinds, () => ({ fetchedAtMs: 1_000, heads: new Map() }), 2_000, 'hq0', () => {});
+  expect(ended.map(e => e.key)).toEqual([train]);
+  expect(store.read(landed)?.status).toBe('queued');
+});
+
 test('cheap-check runs at most one check per server at a time through desk placement', () => {
   const dir = mkdtempSync(join(tmpdir(), 'gate-desk-cheap-one-')); dirs.push(dir);
   const store = fileDeskStore(dir, () => 0);
@@ -702,4 +712,14 @@ test('cheap-check runs at most one check per server at a time through desk place
   expect(first.launched[0]?.host).toBe('srv-1');
   const second = dispatchOnce(store, kinds, { ...deps, nowMs: 2_000 });
   expect(second.launched).toHaveLength(0);
+});
+
+test('e4BusyWhy separates pure busy from push-failed, mixed, and non-door errors', () => {
+  const { e4BusyWhy } = require('./live.js') as typeof import('./live.js');
+  expect(e4BusyWhy('등록 시험 호스트 어디에도 닿지 않았다 — 실행·기록·근거 0: spot1(busy (2 slots))')).toBe('host busy: spot1(busy (2 slots))');
+  expect(e4BusyWhy('등록 시험 호스트 어디에도 닿지 않았다 — 실행·기록·근거 0: spot1(busy)')).toBe('host busy: spot1(busy)');
+  expect(e4BusyWhy('등록 시험 호스트 어디에도 닿지 않았다 — 실행·기록·근거 0: spot1(push-failed rc=128)')).toBeNull();
+  expect(e4BusyWhy('등록 시험 호스트 어디에도 닿지 않았다 — 실행·기록·근거 0: spot1(push-failed) · spot2(busy (2 slots))')).toBeNull();
+  expect(e4BusyWhy('Reserved test host unavailable')).toBeNull();
+  expect(e4BusyWhy('')).toBeNull();
 });

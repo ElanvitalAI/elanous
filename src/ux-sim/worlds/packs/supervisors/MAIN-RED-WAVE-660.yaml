@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: MAIN-RED-WAVE-660, module: src/ux-sim/sim-world/supervisors/MAIN-RED-WAVE-660.ts }

@@ -139,7 +139,8 @@ describe('REVIEW-TURNAROUND-1: live delta-to-full fallback', () => {
       reviewInputChars: 3000, reviewDurationMs: 3000,
     }));
 
-    const h = harness({ review: { verdict: 'pass', reviewed: true, mustFix: [], shouldFix: [] } });
+    // REVIEW-DELTA-FROM-R2 (#45169): the merge-base fallback still judges the saved review's findings, so the reviewer answers them.
+    const h = harness({ review: { verdict: 'pass', reviewed: true, mustFix: [], shouldFix: [], requirements: ['DELTA-FINDING 1: FIXED | src/full.ts:1 the bug is gone'] } });
     const baseGh = h.deps.gh;
     h.deps.gh = (args, timeout) => {
       if (args[0] === 'api' && (args[1] ?? '').includes('/compare/')) {

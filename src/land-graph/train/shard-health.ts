@@ -4,7 +4,14 @@ import { withOpsValues } from '../../kit/ops-values/live.js';
 import type { WorldHostObservationEvent, WorldLedgerEvent } from '../../resource-ledger/world-ledger-events.js';
 import { readResourceLedgerShared, recordWorldEventsWith, resourceLedgerPath, type ResourceLedgerEvent } from '../../resource-ledger/resource-ledger.js';
 
-type Limits = { after: number; windowMin: number };
+type Limits = { after: number; windowMin: number; slotFullMin?: number };
+
+/** The bench as it stands now: the shipped policy under the ops ledger. */
+export function benchLimits(stateRoot: string, defaults: Limits): Required<Limits> {
+  const doc = { check: { host_unmeasured_bench: { after: defaults.after, window_min: defaults.windowMin, slot_full_min: defaults.slotFullMin ?? defaults.windowMin } } };
+  const cfg = (withOpsValues('land-train-check.yaml', doc, { stateRoot }) as typeof doc).check.host_unmeasured_bench;
+  return { after: cfg.after, windowMin: cfg.window_min, slotFullMin: Math.min(cfg.slot_full_min, cfg.window_min) };
+}
 
 /** A capacity hold belongs to train placement only. Guardian remains the sole writer of registry health. */
 export function shardHealth(events: readonly (ResourceLedgerEvent | WorldHostObservationEvent)[], now: number, limits: Limits) {
@@ -27,10 +34,9 @@ export function shardHealth(events: readonly (ResourceLedgerEvent | WorldHostObs
 
 export function trainShardHealth(stateRoot: string, defaults: Limits, clock = Date.now) {
   const path = resourceLedgerPath(stateRoot);
-  const doc = { check: { host_unmeasured_bench: { after: defaults.after, window_min: defaults.windowMin } } };
-  const cfg = (withOpsValues('land-train-check.yaml', doc, { stateRoot }) as typeof doc).check.host_unmeasured_bench;
-  const limits = { after: cfg.after, windowMin: cfg.window_min };
+  const limits = benchLimits(stateRoot, defaults);
   return {
+    slotFullMin: limits.slotFullMin,
     blocked() {
       const states = shardHealth(readResourceLedgerShared(path), clock(), limits);
       return new Set([...states].filter(([, s]) => s.until).map(([host]) => host));

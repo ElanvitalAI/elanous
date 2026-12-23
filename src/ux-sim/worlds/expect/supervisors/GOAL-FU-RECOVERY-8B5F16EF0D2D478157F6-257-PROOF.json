@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-8B5F16EF0D2D478157F6-257-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23 FU-RECOVERY-8B5F16EF0D2D478157F6-257",
+      "reason": "Shared main-red parks instead of batch requeue, and a failed recovery capsule is placed again pinned and harvested with its PR open."
+    }
+  }
+}

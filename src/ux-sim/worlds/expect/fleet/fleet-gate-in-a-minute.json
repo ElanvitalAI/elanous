@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/FLEET-GATE-IN-A-MINUTE": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "FLEET-GATE-IN-A-MINUTE: in one window of the ship loop, without a conductor round, a pull request is opened, gated once, its answer is read and it is made ready; a round that holds the ledger is never disturbed; a held pull request stays a draft and is not asked again at every look."
+    }
+  }
+}

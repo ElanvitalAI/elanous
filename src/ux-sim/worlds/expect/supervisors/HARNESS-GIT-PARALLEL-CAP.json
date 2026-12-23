@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HARNESS-GIT-PARALLEL-CAP": {
+      "expect": "green",
+      "greenSince": "HARNESS-GIT-PARALLEL-CAP",
+      "reason": "Harness tool-driven git children (grep, fetch, log) run through one limiter bounded by host policy and drop to 1 when guardian reports memory pressure."
+    }
+  }
+}

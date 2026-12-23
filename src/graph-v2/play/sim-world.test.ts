@@ -32,3 +32,31 @@ describe('sim world', () => {
     expect(classifyPlayOutput('n', 'c@1', { n: 1 }, max).kind).toBe('json');
   });
 });
+
+test('grid: a boundary on the selected slow device advances only the fake clock', async () => {
+  const w = world({ name: 'grid', grid: { worker: { state: 'slow', latencyMs: policy.sim.stepMs } } });
+  w.enterNode('work');
+  const start = w.clock.nowMs();
+  await w.deps.runBash!('work', {});
+  expect(w.clock.nowMs() - start).toBe(policy.sim.stepMs);
+});
+
+test('grid: a lost Pod releases capacity and the next attempt uses the healthy VM', async () => {
+  const w = world({ name: 'grid', grid: { pod: { kind: 'pod', state: 'reclaimed' }, vm: { kind: 'vm', state: 'up' } } });
+  w.enterNode('work');
+  const first = await w.deps.runBash!('work', {});
+  expect(JSON.parse(first.stdout).outcome).toBe('rework');
+  expect(w.calls).toHaveLength(0);
+  expect((await w.deps.runBash!('work', {})).exitCode).toBe(0);
+  expect(w.calls).toHaveLength(1);
+  expect(w.grid?.snapshot()).toMatchObject({
+    activeLeases: 0, costUsd: 0,
+    events: [
+      { device: 'pod', phase: 'leased' },
+      { device: 'pod', phase: 'pod-death' },
+      { device: 'pod', phase: 'released' },
+      { device: 'vm', phase: 'leased' },
+      { device: 'vm', phase: 'released' },
+    ],
+  });
+});

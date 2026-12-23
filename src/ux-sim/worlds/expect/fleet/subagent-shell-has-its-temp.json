@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SUBAGENT-SHELL-HAS-ITS-TEMP": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A subagent that may write code runs its everyday commands in the real sandbox of its server: files in /tmp last from one command to the next, stay its own, and a folder of somebody else is refused."
+    }
+  }
+}

@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: LAND-RELEASE-MUST-FIRST
+    module: src/ux-sim/sim-world/supervisors/LAND-RELEASE-MUST-FIRST.ts

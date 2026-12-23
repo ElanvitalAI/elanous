@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LOAD-HOLD-RETURNS-BY-LOAD-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23 LOAD-HOLD-RETURNS-BY-LOAD",
+      "reason": "A busy server is not closed. One that an older version closed for load opens on the next pass, unless its disk is full. Closing and opening stay in the COS ledger. A person hears once about a server that is still closed after 30 minutes."
+    }
+  }
+}

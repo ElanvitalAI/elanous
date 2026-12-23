@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ROOM-HOLD-BEFORE-THE-LIST": {
+      "expect": "green",
+      "greenSince": "2026-12-23 ROOM-HOLD-BEFORE-THE-LIST",
+      "reason": "Room readings and holds are saved before the slow clean-up list; if the list is cut short, the readings and holds remain and the next pass lists the next server."
+    }
+  }
+}

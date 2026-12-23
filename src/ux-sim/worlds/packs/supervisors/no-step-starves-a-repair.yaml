@@ -1,0 +1,9 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: NO-STEP-STARVES-A-REPAIR
+    module: src/ux-sim/sim-world/supervisors/no-step-starves-a-repair.ts
+  - id: NO-STEP-STARVES-A-REPAIR-LEDGER-HELD
+    module: src/ux-sim/sim-world/supervisors/no-step-starves-a-repair.ts
+  - id: NO-STEP-STARVES-A-REPAIR-NEWEST-FIRST
+    module: src/ux-sim/sim-world/supervisors/no-step-starves-a-repair.ts

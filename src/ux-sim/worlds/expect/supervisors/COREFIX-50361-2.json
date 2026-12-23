@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-50361-2": {
+      "expect": "green",
+      "reason": "replayBrowserInjectionScene rejects non-evaluate scenes missing targetOrigin and still exercises permitsNavigation when pageOrigin is unknown.",
+      "greenSince": "2026-12-23 COREFIX-50361"
+    }
+  }
+}

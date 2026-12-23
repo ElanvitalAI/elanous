@@ -2,7 +2,7 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { compilerCrashed, type TscRadiusPolicy } from '../../src/kit/tsc-radius/index.js';
+import { compilerCrashed, slotCompiler, slotGb, type TscRadiusPolicy } from '../../src/kit/tsc-radius/index.js';
 import { chooseDtsSource, dtsToPrune, type DtsCache } from '../../src/kit/tsc-radius/dts.js';
 import { expandHome, withTscSlot, type WithTscSlotDeps } from '../../src/kit/tsc-radius/live.js';
 import { compilerLabel, git, withFileLock, type Judge } from './tsc-radius-process.js';
@@ -33,6 +33,8 @@ function validDtsCaches(root: string): DtsCache[] {
 
 /** The declaration cache for `main` (hit · reuse of an ancestor · single-flight emit). null = no overlay this run (logged). */
 export function ensureDts(main: string, tree: string, src: string, judge: Judge, policy: TscRadiusPolicy, say: (l: string) => void, slotDeps?: WithTscSlotDeps): Dts | null {
+  // `bun check` writes no declarations, and reads the whole source in the seconds a cache would save.
+  if (slotCompiler(judge.compiler) === 'bun') return null;
   const t0 = Date.now();
   const root = expandHome(policy.dts.dir);
   mkdirSync(root, { recursive: true });
@@ -40,7 +42,10 @@ export function ensureDts(main: string, tree: string, src: string, judge: Judge,
   const landTs = (p: string) => policy.radius.landRootPrefixes.some((x) => p.startsWith(x)) && /\.tsx?$/.test(p) && !p.endsWith('.d.ts');
   const ancestry = (cand: string) => {
     try {
-      if (spawnSync('git', ['-C', tree, 'merge-base', '--is-ancestor', cand, main]).status !== 0) return { commitsBehind: null, changedLandTs: [], depChanged: false };
+      // A cache may be of a commit this clone never had. In a partial clone git then asks the remote for it, and that ask ran for an hour
+      // (msb1 12-23: 14 pushes behind it). Not here = not a donor. git before 2.44 knows only the protocol rule, so the time limit stays.
+      const known = spawnSync('git', ['-C', tree, 'merge-base', '--is-ancestor', cand, main], { timeout: 10_000, env: { ...process.env, GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: 'none' } });
+      if (known.status !== 0) return { commitsBehind: null, changedLandTs: [], depChanged: false };
       const behind = Number(git(tree, ['rev-list', '--count', `${cand}..${main}`]).trim());
       const changed = git(tree, ['diff', '--name-only', '--no-renames', cand, main]).split('\n').filter(Boolean);
       return { commitsBehind: behind, changedLandTs: changed.filter((p) => landTs(p) && existsSync(join(tree, p))), depChanged: changed.some((p) => DEP_OR_CONFIG.test(p)) };
@@ -58,7 +63,7 @@ export function ensureDts(main: string, tree: string, src: string, judge: Judge,
       try {
         git(src, ['worktree', 'add', '-q', '--detach', bt, main]);
         symlinkSync(join(tree, 'node_modules'), join(bt, 'node_modules'));
-        const gb = judge.compiler.name === 'tsgo' ? policy.slots.gbTsgo['land-full'] : policy.slots.gb['land-full'];
+        const gb = slotGb(policy.slots, judge.compiler.name, 'land-full');
         const r = withTscSlot('land-full', `dts-emit:${main.slice(0, 12)}`, () => spawnSync(process.execPath, [judge.script, '--declaration', '--emitDeclarationOnly', '--noEmit', 'false', '--pretty', 'false', '--outDir', tmp, '-p', policy.radius.landConfig], {
           cwd: bt, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024,
           env: { ...process.env, NODE_OPTIONS: `--max-old-space-size=${Math.round(gb * 1024 * 1.5)}` },

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RELAY-SEAT-FULL-NEXT-BRAIN": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A full relay brain is passed over for the next one; with every seat taken only that goal waits and the goals behind it go."
+    }
+  }
+}

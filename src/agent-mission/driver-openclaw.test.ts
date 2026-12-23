@@ -103,6 +103,8 @@ test('AGENT-ENV-OSS: all four backends ground an unfamiliar CLI screen and finis
         }, {
           createWorktree: (() => ({ path: repo, branch: `fixture-${cmd}`, base: 'HEAD' })) as never,
           recordWorktreeProvenance: () => {},
+          codexModel: () => 'fixture-model',
+          codexHomePorts: { accounts: () => [], pace: () => ({}), hasLogin: () => false, home: () => repo },
           checkClaudeSubscription: (() => ({ ok: true, authMethod: 'subscription', apiProvider: null, reason: null })) as never,
           startPty: startChildPty as never,
           runControlLoop: (brain, controlDeps, opts) => runPtyControlLoop(brain, {
@@ -130,7 +132,13 @@ test('AGENT-ENV-OSS: all four backends ground an unfamiliar CLI screen and finis
         expect(inputs).toContain('Confirm provider connection');
         expect(prompts.some((prompt) => prompt.includes(groundedText))).toBe(true);
         const invocation = JSON.parse(readFileSync(invocationLog, 'utf8')) as { argv: string[]; workspace: string };
-        expect(invocation.argv.slice(0, backend.args.length)).toEqual(backend.args);
+        const expectedArgs = {
+          openclaw: ['chat'],
+          hermes: [],
+          codex: ['-m', 'fixture-model', '--yolo', '-c', 'check_for_update_on_startup=false'],
+          claude: ['--dangerously-skip-permissions'],
+        }[cmd];
+        expect(invocation.argv.slice(0, expectedArgs.length)).toEqual(expectedArgs);
         expect(realpathSync(invocation.workspace)).toBe(realpathSync(repo));
         expect(inputs).toContain('Connect through official provider setup, then print the backend smoke marker.');
       } finally {

@@ -1,0 +1,8 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-MISSION-WORKDIR-GC-REGISTER-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-MISSION-WORKDIR-GC-REGISTER-PROOF.ts }
+  - { id: MISSION-WORKDIR-GC-GIT-MAINTENANCE-MTIME, module: src/ux-sim/sim-world/supervisors/GOAL-MISSION-WORKDIR-GC-REGISTER-PROOF.ts }
+  - { id: MISSION-WORKDIR-GC-CONCURRENT-AND-CRASH, module: src/ux-sim/sim-world/supervisors/GOAL-MISSION-WORKDIR-GC-REGISTER-PROOF.ts }
+  - { id: MISSION-WORKDIR-GC-KEEPS-IGNORED-FILES, module: src/ux-sim/sim-world/supervisors/GOAL-MISSION-WORKDIR-GC-REGISTER-PROOF.ts }
+  - { id: MISSION-WORKDIR-GC-FULL-COPY-KEEPS-EVERY-BRANCH, module: src/ux-sim/sim-world/supervisors/GOAL-MISSION-WORKDIR-GC-REGISTER-PROOF.ts }

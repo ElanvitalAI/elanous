@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ONE-50177-PROOF": {
+      "expect": "green",
+      "reason": "A dead holder snapshot retains the exit outcome and final screen; unknown transport loss remains unknown.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

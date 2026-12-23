@@ -1,0 +1,8 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GUARDIAN-POD-POOL-AUTO-RESTORE, module: src/ux-sim/sim-world/supervisors/GUARDIAN-POD-POOL-AUTO-RESTORE.ts }
+fixtures:
+  initial: 'base:1,a@alpha:3#reg,b@beta,c@gamma:0'
+  down: 'base:1,a@alpha:0#reg,b@beta:0,c@gamma:0'
+  partial: 'base:1,a@alpha:3#reg,b@beta:0,c@gamma:0'

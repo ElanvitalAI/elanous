@@ -39,9 +39,9 @@ const pulse = (window: string, doors?: BurstActuators, stage = 'live') =>
 const start = () => writeBurst(burstPath(), startBurst({ goal: 'land', until: STOP_AT, scope: ['ALL'], by: 'OP', now: T0, preset: preset4h }, null));
 
 describe('burst-actuators policy (graphs/policies/burst-actuators.yaml)', () => {
-  test('shipped doors: hands = the els seat door · vm = eln hosts start · every other lane unwired', () => {
+  test('shipped doors: hands and VMs launch · pregate and land hand off to their existing owners', () => {
     expect(Object.entries(policy.lanes).map(([l, v]) => `${l}=${v.door}`).sort())
-      .toEqual(['hands=seat-open', 'judge=none', 'land=none', 'pregate=none', 'remote=none', 'review=none', 'ta=none', 'vm=hosts-start']);
+      .toEqual(['hands=seat-open', 'judge=none', 'land=land-wake', 'pregate=pregate-submit', 'remote=none', 'review=none', 'ta=none', 'vm=hosts-start']);
     expect(policy.stallAfterMin).toBe(15);
     expect(policy.pressureTargets).toEqual({ gateWaitMin: 10, reviewWaitMin: 20, landQueue: 6, readyPerHandDefault: 2, judgeWaitMinDefault: 30 });
   });

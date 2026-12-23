@@ -67,12 +67,12 @@ export function writeRouterState(stateRoot: string, s: RouterState): void {
 
 /** The one swap point for account facts (CEO 11-27 10:5x «원장에 의해 라우팅»): today the status line's usage snapshot;
  *  when kit/resource-facts (built from the guardian world registry) lands, this adapter reads it instead. */
-export function readAccountFacts(): UsageSnapshotIn | null { return readUsage(); }
+export function readAccountFacts(stateRoot?: string): UsageSnapshotIn | null { return readUsage(stateRoot); }
 
-function readUsage(): UsageSnapshotIn | null {
+function readUsage(stateRoot?: string): UsageSnapshotIn | null {
   try {
     const { llmUsageCachePath, parseLlmUsageSnapshot } = require('../statusline/sources/llm-usage.js') as typeof import('../statusline/sources/llm-usage.js');
-    const snap = parseLlmUsageSnapshot(readFileSync(llmUsageCachePath(), 'utf8'));
+    const snap = parseLlmUsageSnapshot(readFileSync(llmUsageCachePath(stateRoot), 'utf8'));
     return snap ? { ts: snap.ts, accounts: snap.accounts, ...(snap.logins ? { logins: snap.logins } : {}) } : null;
   } catch { return null; }
 }
@@ -93,7 +93,7 @@ export function liveRouterPorts(stateRoot: string, opts: { post?: (to: string, t
     policy, overrideError: warnings.find(w => !w.startsWith('default used')) ?? null,
     now: () => Date.now(),
     readUsage: readAccountFacts, refreshUsage,
-    veto: (def) => brainDoorVeto(def) ?? accountPolicyVeto(def),
+    veto: (def) => loginElsewhere(def) ?? brainDoorVeto(def) ?? accountPolicyVeto(def),
     receptor: (route, error) => {
       try {
         const def = policy.routes[route];
@@ -131,6 +131,13 @@ const POLICY_PROVIDER: Readonly<Record<string, string>> = { codex: 'openai-codex
 
 /** A route is vetoed when every account it draws from is refused by the account decision: a credits route whose
  *  accounts may not spend credits, or a subscription route whose accounts are skipped without credits. */
+/** Every account of this codex route keeps its login on another host (llm/accounts.yaml only_on) → why, else null. */
+function loginElsewhere(def: import('./router.js').RouteDef): string | null {
+  if ((POLICY_PROVIDER[def.provider] ?? def.provider) !== 'openai-codex' || !def.accounts.length) return null;
+  const { codexOwnerOnlyRefusal } = require('../kit/resource-facts/codex-account-refusal.js') as typeof import('../kit/resource-facts/codex-account-refusal.js');
+  const away = def.accounts.map(a => codexOwnerOnlyRefusal(a));
+  return away.every(Boolean) ? away[0]! : null;
+}
 export function accountPolicyVeto(def: import('./router.js').RouteDef): string | null {
   const { llmAccountDecision } = require('../kit/resource-facts/llm-decide.js') as typeof import('../kit/resource-facts/llm-decide.js');
   const d = llmAccountDecision('llm-route');

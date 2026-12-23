@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-A493C21270E51D7EC9DB-218-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23 FU-RECOVERY-A493C21270E51D7EC9DB-218",
+      "reason": "Pinning repair-base at mission launch keeps git merge-base --is-ancestor passing when origin/main advances mid-run, while a stale head without main is still refused."
+    }
+  }
+}

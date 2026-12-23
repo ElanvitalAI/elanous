@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ELAN-TRAIN-MANAGER-CLEAR-49402-1DFE4BDDCBCE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23 ELAN-TRAIN-MANAGER-CLEAR-49402-1DFE4BDDCBCE",
+      "reason": "APP-TRY-CHANGE passes on both legacy and graph engines through the real simulator verdict path and fails RED when mutated, and failed capsule re-places pinned and harvests its open PR."
+    }
+  }
+}

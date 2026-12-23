@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVIEW-NO-WAIVER-CARD-WHEN-NO-REVIEWER": {
+      "expect": "green",
+      "greenSince": "REVIEW-NO-WAIVER-CARD-WHEN-NO-REVIEWER",
+      "reason": "When no reviewer is available, review-loop creates no waiver-card, keeps PRs waiting, triggers fleet-scale reviewer recovery, and dispatches reviews once a reviewer recovers."
+    }
+  }
+}

@@ -250,6 +250,12 @@ test('PR observation failure aborts the ratio instead of reporting zero', async 
   expect(f.remoteHead()).toBe(f.headBefore);
 });
 
+test('1021 open pull requests are a complete list (12-23)', async () => {
+  const f = fixture();
+  const runGh = () => JSON.stringify(Array.from({ length: 1021 }, (_, i) => ({ number: i + 1, headRefName: `work/${i}`, mergeable: 'MERGEABLE', isDraft: true, labels: [] })));
+  expect(await runResyncShadow(3, { repoRoot: f.work, instanceRoot: f.state, runGh })).toMatchObject({ candidates: 0, tried: 0 });
+});
+
 test('zero candidates never invokes the resolver and reports null ratio', async () => {
   const f = fixture();
   const summary = await runResyncShadow(0, { repoRoot: f.work, instanceRoot: f.state, runGh: f.runGh,

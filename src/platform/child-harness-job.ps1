@@ -49,7 +49,8 @@ public static class CapsuleJob {
 }
 '@
   [CapsuleJob]::Enter()
-  $request = [Console]::In.ReadToEnd() | ConvertFrom-Json
+  # The driver writes UTF-8; [Console]::In would decode it with the PC's console code page (949 on Korean Windows).
+  $request = [IO.StreamReader]::new([Console]::OpenStandardInput(), [Text.UTF8Encoding]::new($false)).ReadToEnd() | ConvertFrom-Json
   $info = [System.Diagnostics.ProcessStartInfo]::new()
   $info.FileName = $request.argv[0]
   $info.WorkingDirectory = $request.cwd
@@ -59,6 +60,7 @@ public static class CapsuleJob {
   $child.WaitForExit()
   exit $child.ExitCode
 } catch {
-  [Console]::Error.WriteLine("child-harness Windows Job failed: " + $_.Exception.Message)
+  $message = [Text.Encoding]::UTF8.GetBytes("child-harness Windows Job failed: " + $_.Exception.Message + "`n")
+  [Console]::OpenStandardError().Write($message, 0, $message.Length)
   exit 1
 }

@@ -12,7 +12,7 @@
  * Also renders the Linux golden-image bake script and policy loader for `graphs/policies/cloud-vm-hand-ready.yaml`.
  */
 import { existsSync, readFileSync } from 'node:fs';
-import { spawnSync } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { DEFAULT_SEAT_STATE_SEGMENTS } from '../resource-facts/defaults.js';
@@ -131,12 +131,18 @@ export function loadSourceTreePolicy(policyPath = CLOUD_VM_POLICY_PATH): SourceT
 }
 
 export type SourceTreeExec = (host: string, script: string, args: readonly string[]) => { status: number | null; stdout: string; stderr: string };
+type SourceTreeRun = ReturnType<SourceTreeExec>;
+const sourceTreeSsh = (host: string, args: readonly string[]) => ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', host,
+  `bash -s -- ${args.map(s => `'${s.replace(/'/g, "'\\''")}'`).join(' ')}`];
 const sshSourceTree: SourceTreeExec = (host, script, args) => {
-  const quote = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
-  const r = spawnSync('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', host,
-    `bash -s -- ${args.map(quote).join(' ')}`], { input: script, encoding: 'utf8', timeout: 600_000 });
+  const r = spawnSync('ssh', sourceTreeSsh(host, args), { input: script, encoding: 'utf8', timeout: 600_000 });
   return { status: r.status, stdout: r.stdout ?? '', stderr: `${r.stderr ?? ''}${r.error ? `\n${String(r.error)}` : ''}` };
 };
+const sshSourceTreeAsync = (host: string, script: string, args: readonly string[]): Promise<SourceTreeRun> => new Promise(done => {
+  const child = execFile('ssh', sourceTreeSsh(host, args), { encoding: 'utf8', timeout: 600_000 }, (error, stdout, stderr) =>
+    done({ status: error ? (typeof error.code === 'number' ? error.code : null) : 0, stdout, stderr: error && typeof error.code !== 'number' ? `${stderr}\n${String(error)}` : stderr }));
+  child.stdin?.on('error', () => undefined).end(script);
+});
 /** SPOT-FAIL-REAL-REASON: why a source-tree run failed. A reason the script named («lock-mismatch», «node-pty-build-failed: …») wins; else the last lines of stderr
  *  (a clone fills it with «Updating files: 30%» first — keeping the head hid the real error, 12-22 spot 78113e96). */
 export function sourceTreeFailure(r: { status: number | null; stdout: string; stderr: string }): string {
@@ -153,7 +159,7 @@ repo="$HOME/$1"; origin="$2"; max="$3"; lock="$4"; stamp="$5"
 [ -d "$repo/.git" ] || { echo source-tree-missing; exit 1; }
 status=$(git -C "$repo" status --porcelain --untracked-files=normal) || { echo status-failed; exit 1; }
 [ -z "$status" ] || { echo dirty-tree; exit 1; }
-[ "$(git -C "$repo" remote get-url origin)" = "$origin" ] || { echo origin-mismatch; exit 1; }
+[ "$(git -C "$repo" config --get remote.origin.url)" = "$origin" ] || { echo origin-mismatch; exit 1; }
 head=$(git -C "$repo" rev-parse HEAD)
 remote=$(git -C "$repo" ls-remote --exit-code "$origin" refs/heads/main | cut -f1)
 [ -n "$remote" ] || exit 1
@@ -180,14 +186,32 @@ if [ ! -e "$repo" ]; then
   git clone --branch main "$origin" "$repo"
   touch "$repo/.git/elanous-source-tree-managed"
 fi
-[ -d "$repo/.git" ] && [ -f "$repo/.git/elanous-source-tree-managed" ] || { echo unmanaged-or-worktree; exit 1; }
-[ "$(git -C "$repo" remote get-url origin)" = "$origin" ] || { echo origin-mismatch; exit 1; }
+# SPOT-X86-IMAGE-TREE: an image can ship the clone without our marker (every x86 spot stopped here). Take it over only when each
+# fact below is read and says that nothing here is anyone's work; a fact that cannot be read refuses too.
+adopt() {
+  local url dirty hidden stash count said own
+  url=$(git -C "$repo" config --get remote.origin.url) && [ "$url" = "$origin" ] || { echo origin; return 1; }
+  dirty=$(git -C "$repo" status --porcelain --untracked-files=all) && [ -z "$dirty" ] || { echo changes; return 1; }
+  # status does not show a change behind an assume-unchanged or skip-worktree mark
+  hidden=$(git -C "$repo" ls-files -v) && ! grep -q '^[a-zS]' <<<"$hidden" || { echo hidden; return 1; }
+  stash=$(git -C "$repo" for-each-ref refs/stash) && [ -z "$stash" ] || { echo stash; return 1; }
+  count=$(git -C "$repo" worktree list --porcelain) && [ "$(grep -c '^worktree ' <<<"$count")" = 1 ] || { echo worktrees; return 1; }
+  said=$(git -C "$repo" fetch -q origin +refs/heads/main:refs/remotes/origin/main 2>&1) || { echo "fetch: $(tail -n 1 <<<"$said")"; return 1; }
+  own=$(git -C "$repo" rev-list -n 1 HEAD --branches --not refs/remotes/origin/main) && [ -z "$own" ] || { echo commits; return 1; }
+  # An ignored file is not in status either, and a plain checkout would write a newly tracked file over it.
+  git -C "$repo" checkout -q --no-overwrite-ignore --detach refs/remotes/origin/main 2>/dev/null || { echo ignored-file; return 1; }
+  touch "$repo/.git/elanous-source-tree-managed"
+}
+[ -d "$repo/.git" ] && [ ! -L "$repo/.git" ] || { echo unmanaged-or-worktree; exit 1; }
+[ -f "$repo/.git/elanous-source-tree-managed" ] || why=$(adopt) || { echo "unmanaged-or-worktree: $why"; exit 1; }
+[ "$(git -C "$repo" config --get remote.origin.url)" = "$origin" ] || { echo origin-mismatch; exit 1; }
 worktrees=$(git -C "$repo" worktree list --porcelain | awk '/^worktree / {n++} END {print n+0}')
 [ "$worktrees" = 1 ] || { echo linked-worktrees-present; exit 1; }
 status=$(git -C "$repo" status --porcelain --untracked-files=normal) || { echo status-failed; exit 1; }
 [ -z "$status" ] || { echo dirty-tree; exit 1; }
 git -C "$repo" fetch origin main
-git -C "$repo" checkout --detach origin/main
+# main may have moved since adopt, and a tree of ours can hold an ignored file too
+said=$(git -C "$repo" checkout -q --no-overwrite-ignore --detach origin/main 2>&1) || { echo "checkout-refused: $(head -n 2 <<<"$said" | tr -d '\n')"; exit 1; }
 cd "$repo"
 export PATH="$HOME/.bun/bin:$PATH"
 mkdir -p "$(dirname "$stamp")"
@@ -209,14 +233,30 @@ echo source-tree-prepared
 
 /** Probe, prepare only Linux, then re-probe. Neither a successful SSH exit nor install alone proves freshness. */
 export function sanitizeSourceTree(host: string, platform: RemoteHandPlatform, policy = loadSourceTreePolicy(), run: SourceTreeExec = sshSourceTree): CloudVmCheckResult {
+  const steps = sourceTreeSteps(host, platform, policy);
+  let next = steps.next();
+  while (!next.done) next = steps.next(run(host, ...next.value));
+  return next.value;
+}
+
+/** The same check for a caller that prepares several machines in one process: a clone takes about 50 s, and the others go on meanwhile. */
+export async function sanitizeSourceTreeAsync(host: string, platform: RemoteHandPlatform, policy = loadSourceTreePolicy(),
+  run: (...ask: Parameters<SourceTreeExec>) => SourceTreeRun | Promise<SourceTreeRun> = sshSourceTreeAsync): Promise<CloudVmCheckResult> {
+  const steps = sourceTreeSteps(host, platform, policy);
+  let next = steps.next();
+  while (!next.done) next = steps.next(await run(host, ...next.value));
+  return next.value;
+}
+
+function* sourceTreeSteps(host: string, platform: RemoteHandPlatform, policy: ReturnType<typeof loadSourceTreePolicy>):
+  Generator<[script: string, args: readonly string[]], CloudVmCheckResult, SourceTreeRun> {
   if (!HOST_RE.test(host)) throw new Error(`cloud-vm sanitize: invalid host ${host}`);
   const args = [policy.checkout, policy.origin, String(policy.maxBehindMinutes), policy.lockFile, policy.installStamp];
-  const probe = () => run(host, SOURCE_PROBE, args);
-  let r = probe();
+  let r = yield [SOURCE_PROBE, args];
   let remediated = false;
   if (r.status !== 0 && platform === 'linux') {
-    const preparation = run(host, SOURCE_PREPARE, args);
-    if (preparation.status === 0) { r = probe(); remediated = r.status === 0; }
+    const preparation = yield [SOURCE_PREPARE, args];
+    if (preparation.status === 0) { r = yield [SOURCE_PROBE, args]; remediated = r.status === 0; }
     else r = preparation;
   }
   return { id: 'source_tree_fresh', ok: r.status === 0, remediated, detail: redactSecrets(r.status === 0 ? r.stdout.trim().slice(0, 300) : sourceTreeFailure(r)) };

@@ -39,6 +39,38 @@ function fixture() {
 }
 
 describe('first run', () => {
+  test('one hidden OpenRouter key reaches Solar Pro chat and implementation on a fresh config', async () => {
+    const f = fixture();
+    const key = 'single-paste-secret';
+    const secrets = new Map<string, string>();
+    const lines: string[] = [];
+    const solar = OPENROUTER_MODEL_PICKS.find(entry => entry.label.startsWith('Solar Pro'))!;
+    let probedModel: string | undefined;
+    let prompts = 0;
+    try {
+      const result = await runFirstRun({
+        path: f.path, config: buildUserConfig(f.path), env: {}, isTTY: true,
+        detectProviders: async () => [], chooseProvider: async () => 'openrouter',
+        promptSecret: async () => ++prompts === 1 ? key : undefined,
+        getSecretAsync: async id => secrets.get(id),
+        setSecretAsync: async (id, value) => { secrets.set(id, value); },
+        probeKey: async provider => {
+          probedModel = provider.defaultModel;
+          return { success: true, durationMs: 0, model: provider.defaultModel };
+        },
+        chooseOpenRouterModel: async () => solar, print: line => lines.push(line),
+      });
+      expect(result.outcome).toBe('ready');
+      expect(prompts).toBe(1);
+      expect(probedModel).toBe(solar.model);
+      expect([...secrets.values()]).toEqual([key]);
+      const saved = buildUserConfig(f.path);
+      expect(saved.llm.model).toBe(solar.model);
+      expect(saved.roleLlm?.implement).toEqual({ provider: 'openrouter', model: solar.model });
+      expect(lines.join('') + readFileSync(f.path, 'utf8')).not.toContain(key);
+    } finally { f.cleanup(); }
+  });
+
   test('manual OpenRouter selection also persists the catalog model for role defaults', async () => {
     const f = fixture();
     try {

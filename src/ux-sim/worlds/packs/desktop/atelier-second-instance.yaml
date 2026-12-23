@@ -1,5 +1,0 @@
-schema: 1
-world: desktop
-scenarios:
-  - id: ATELIER-CODE-ENTRY-SECOND-INSTANCE
-    module: src/ux-sim/sim-world/desktop/atelier-second-instance.ts

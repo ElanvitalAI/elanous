@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/M5-UNION-UMBRELLA-0424": {
+      "expect": "green",
+      "reason": "The memo routes to evidence, the mission records hint-free completion, and quota recovery resumes after reset.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

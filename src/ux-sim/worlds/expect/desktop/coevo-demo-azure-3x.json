@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/COEVO-DEMO-REHEARSAL-AZURE-3X": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Azure x64 3x consecutive co-evolution rehearsal produces 3 receipts and 1 redacted recording backup, with single-product SimKit fallback, RED on secret frame, and invalidation on remote access."
+    }
+  }
+}

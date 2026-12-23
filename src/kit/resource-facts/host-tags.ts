@@ -36,6 +36,8 @@ export interface HostTagSchema {
   /** GUARDIAN-CAPACITY-KNOBS-IN-LEDGER: knob name → allowed range (`per_purpose` = written as `<name>.<route purpose>`) · the values
    *  live in the registry row (meta.capacity) · optional so hand-built schemas (tests · sims) stay valid. */
   readonly capacityKnobs?: Readonly<Record<string, CapacityKnobRule>>;
+  /** HOST-POOL-SEPARATION-LEDGER: the host pools (gate · implementation …) in ledger order · optional so hand-built schemas stay valid. */
+  readonly hostPools?: readonly HostPoolRule[];
   readonly axes: Readonly<Record<string, { values?: readonly string[]; pattern?: RegExp }>>;
   readonly implies: Readonly<Record<string, readonly string[]>>;
   readonly purposeTags: Readonly<Record<string, string>>;
@@ -50,6 +52,9 @@ export interface HostTagSchema {
     /** GUARDIAN-GCP-SA: the GCP census door — projects read as GUARDIAN's own SA (`{project}` in impersonate) through the callers in order. */
     readonly gcpCensus?: GcpCensusDoor };
 }
+
+/** One host pool row: its members carry `tag` · a member over `loadMax` (load1 / cores) is overloaded · `minHosts` a lender keeps. */
+export interface HostPoolRule { readonly id: string; readonly tag: string; readonly loadMax: number; readonly minHosts: number }
 
 export interface CapacityKnobRule { readonly min: number; readonly max: number; readonly perPurpose: boolean; readonly integer?: boolean; readonly means: string }
 
@@ -121,6 +126,7 @@ export function parseHostTagSchema(text: string, path = hostRegistryPolicyPath()
       return [k, { min: r.min, max: r.max, perPurpose: r.per_purpose === true, integer: r.integer === true, means: typeof r.means === 'string' ? r.means : '' }];
     })),
     axes, implies, purposeTags, topics,
+    ...(d.host_pools === undefined ? {} : { hostPools: parseHostPools(d.host_pools, axes) }),
     reconcile: {
       providers: strs(r.providers ?? [], 'reconcile.providers'),
       presentStates: strs(r.present_states ?? [], 'reconcile.present_states'),
@@ -158,6 +164,20 @@ export function parseHostTagSchema(text: string, path = hostRegistryPolicyPath()
       })()),
     },
   };
+}
+
+function parseHostPools(v: unknown, axes: HostTagSchema['axes']): HostPoolRule[] {
+  const pools = Object.entries(rec(v, 'host_pools')).map(([id, raw]) => {
+    const r = rec(raw, `host_pools.${id}`);
+    if (typeof r.tag !== 'string') throw new Error(`host-registry policy: host_pools.${id}.tag must be a tag`);
+    const bad = tagError(r.tag, { axes } as HostTagSchema);
+    if (bad) throw new Error(`host-registry policy: host_pools.${id}.tag ${bad}`);
+    const minHosts = r.min_hosts ?? 0;
+    if (typeof minHosts !== 'number' || !Number.isInteger(minHosts) || minHosts < 0) throw new Error(`host-registry policy: host_pools.${id}.min_hosts must be an integer ≥ 0`);
+    return { id, tag: r.tag, loadMax: positive(r.load_max, `host_pools.${id}.load_max`), minHosts };
+  });
+  if (pools.length < 2 || new Set(pools.map(p => p.tag)).size !== pools.length) throw new Error('host-registry policy: host_pools needs at least two pools with distinct tags');
+  return pools;
 }
 
 let cached: { path: string; schema: HostTagSchema } | null = null;
@@ -251,7 +271,7 @@ export function ratchetGateHosts(hosts: readonly HostFact[], schema: HostTagSche
     /^[a-z0-9][a-z0-9_.-]*$/iu.test(h.host)
     && !h.hq && (!h.paid || h.paidApproved)
     && matchesSelector({ host: h.host, tags: effectiveTags(h.tags ?? [], h.roles, schema),
-      state: h.state ?? 'active', registryHealth: h.registryHealth ?? registryHealthOf(null, h.health, schema) }, schema.purposeTags.tsc ?? 'role:gate', schema))
+      state: h.state ?? 'active', registryHealth: registryHealthOf(h.registryHealth, h.health, schema) }, schema.purposeTags.tsc ?? 'role:gate', schema))
     .map(h => h.host));
   return requested === undefined ? [...eligible] : [...new Set(requested)].filter(h => eligible.has(h));
 }

@@ -29,8 +29,11 @@ test('all inventory joins graph cron once and adds seat, shell and orchestrator 
     ].join('\n') + '\n' });
     db.run("UPDATE schedule_registry SET category = 'monitor' WHERE command LIKE '%--seat TC'");
     const opts = { root, stateRoot: root, now: new Date('2026-10-04T12:00:00Z'), schedules: listSchedules(db),
-      wakeDeps: { listPtys: () => [{ id: 'tui:7', nickname: 'tc', alive: true }],
-        readPane: (path: string) => path.endsWith(join('MK', 'herdr.pane')) ? 'wJ:p3' : null } };
+      // #36092 / #36373: live pane census replaces legacy pty nicknames and seat files.
+      wakeDeps: { readRegistry: () => ({ status: 'absent' as const }), listHerdrPanes: () => [
+        { paneId: 'wJ:p2', title: 'eln | TC', cwd: '/x/seats/TC', status: 'idle' },
+        { paneId: 'wJ:p3', title: 'eln | MK', cwd: '/x/seats/MK', status: 'idle' },
+      ] } };
     const before = listLoops(opts);
     const all = listAllLoops(opts);
     expect(listLoops(opts)).toEqual(before);
@@ -44,7 +47,7 @@ test('all inventory joins graph cron once and adds seat, shell and orchestrator 
     }
     // Seat rows are addressed by their seat and show the wake path resolved on this host — or «모름».
     const seatRow = (seat: string) => all.find(loop => loop.kind === 'seat' && loop.owner === seat);
-    expect(seatRow('TC')).toMatchObject({ msgAddress: 'TC', replyBody: 'agent', wake: 'pty-inject', wakeSource: 'pty-name' });
+    expect(seatRow('TC')).toMatchObject({ msgAddress: 'TC', replyBody: 'agent', wake: 'herdr', wakeSource: 'herdr.pane' });
     expect(seatRow('MK')).toMatchObject({ msgAddress: 'MK', replyBody: 'agent', wake: 'herdr', wakeSource: 'herdr.pane' });
     expect(seatRow('OP')).toMatchObject({ msgAddress: 'OP', replyBody: 'agent', wake: 'none', wakeSource: 'unresolved' });
     expect(all.find(loop => loop.kind === 'graph')).toMatchObject({ host: hostname(), observationCategory: 'graph.runner' });

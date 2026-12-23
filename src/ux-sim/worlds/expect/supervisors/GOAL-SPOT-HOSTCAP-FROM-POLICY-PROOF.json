@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SPOT-HOSTCAP-FROM-POLICY-PROOF": {
+      "expect": "green",
+      "greenSince": "SPOT-HOSTCAP-FROM-POLICY",
+      "reason": "Onboarded spots write policy slots (bounded by RAM) to the world ledger, and gate-remote and gate-desk read them without config hostCaps literals."
+    }
+  }
+}

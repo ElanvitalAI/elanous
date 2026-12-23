@@ -163,7 +163,7 @@ describe('REVIEW-DELTA-OWN-DIFF synthetic E4: PR-own diff comparison excludes ma
         const actual = args[0] === '-C' ? args.slice(2) : args;
         if (actual[0] === 'show' && actual.includes('--remerge-diff') && actual.includes(forged)) return { status: 0, stdout: '', stderr: '' };
         if (actual[0] === 'fetch') return { status: 0, stdout: '', stderr: '' };
-        if (actual.join(' ') === 'rev-parse --verify FETCH_HEAD^{commit}') return { status: 0, stdout: repo.newBase + '\n', stderr: '' };
+        if (actual.join(' ').startsWith('rev-parse --verify refs/elanous/review-base/')) return { status: 0, stdout: repo.newBase + '\n', stderr: '' };
         return repo.git(actual);
       };
       expect(deltaDiffWithoutMainMerges('41135', repo.oldHead, forged, h.deps)).toEqual({ error: 'main-merge-tree-mismatch' });
@@ -171,6 +171,33 @@ describe('REVIEW-DELTA-OWN-DIFF synthetic E4: PR-own diff comparison excludes ma
     } finally {
       rmSync(repo.repoDir, { recursive: true, force: true });
     }
+  });
+
+  test('two reviews that read main at once both keep their delta, also when the remerge diff is cut off', () => {
+    const repo = initSyntheticPrRepo(), origin = mkdtempSync(join(tmpdir(), 'review-delta-origin-'));
+    try {
+      const must = (args: string[]) => { const r = repo.git(args); if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr}`); return r.stdout.trim(); };
+      must(['clone', '-q', '--bare', repo.repoDir, join(origin, 'o.git')]);
+      must(['remote', 'add', 'origin', join(origin, 'o.git')]);
+      must(['update-ref', 'refs/remotes/origin/main', repo.oldBase]);
+      // The other review holds the tracking ref while this one reads the base.
+      writeFileSync(join(repo.repoDir, '.git/refs/remotes/origin/main.lock'), '');
+      expect(repo.git(['fetch', 'origin', 'refs/heads/main']).status).not.toBe(0);
+      const h = harness();
+      h.deps.reviewRepositoryPath = repo.repoDir;
+      h.deps.git = args => {
+        const actual = args[0] === '-C' ? args.slice(2) : args;
+        const done = actual.includes('--remerge-diff') ? { status: null, stdout: '', stderr: 'timeout' } : repo.git(actual);
+        // Another review's fetch lands right after this one's: the one file both would write now names an older commit.
+        if (actual[0] === 'fetch') writeFileSync(join(repo.repoDir, '.git/FETCH_HEAD'), `${repo.oldBase}\t\tbranch 'main' of origin\n`);
+        return done;
+      };
+      expect(deltaDiffWithoutMainMerges('41135', repo.oldHead, repo.headMainMergeOnly, h.deps)).toMatchObject({ diff: '' });
+      must(['checkout', '-q', '--detach', repo.oldHead]);
+      const forged = must(['commit-tree', must(['write-tree']), '-p', repo.oldHead, '-p', repo.newBase, '-m', 'main without its file']);
+      expect(deltaDiffWithoutMainMerges('41135', repo.oldHead, forged, h.deps)).toEqual({ error: 'main-merge-resolution-unknown' });
+      expect(must(['for-each-ref', 'refs/elanous/'])).toBe('');
+    } finally { rmSync(repo.repoDir, { recursive: true, force: true }); rmSync(origin, { recursive: true, force: true }); }
   });
 
   test('commit-tree mismatch triggers CLI merge-base review and explains why', async () => {
@@ -201,7 +228,7 @@ describe('REVIEW-DELTA-OWN-DIFF synthetic E4: PR-own diff comparison excludes ma
         const actual = args[0] === '-C' ? args.slice(2) : args;
         if (actual[0] === 'show' && actual.includes('--remerge-diff') && actual.includes(forged)) return { status: 0, stdout: '', stderr: '' };
         if (actual[0] === 'fetch') return { status: 0, stdout: '', stderr: '' };
-        if (actual.join(' ') === 'rev-parse --verify FETCH_HEAD^{commit}') return { status: 0, stdout: repo.newBase + '\n', stderr: '' };
+        if (actual.join(' ').startsWith('rev-parse --verify refs/elanous/review-base/')) return { status: 0, stdout: repo.newBase + '\n', stderr: '' };
         return repo.git(actual);
       };
       const originalGh = h.deps.gh;

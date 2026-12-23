@@ -904,6 +904,14 @@ describe('REVIEW-POOL-NO-VERDICT — the body bounds no-result runs per key and 
     expect(w2.started).toEqual([other]);
   });
 
+  test('POST-LAND-FAIL-OPENS-REPAIR: the repair pass runs on a tick with nothing to review, and its failure stops no review', async () => {
+    const pr = 51405; let asked = 0;
+    const empty = world([]); empty.deps.repairLanded = () => { asked++; };
+    await empty.tick(); expect(asked).toBe(1);
+    const w = world([{ pr, head: headOf(pr) }]); w.deps.repairLanded = () => { throw new Error('no board'); };
+    await w.tick(); expect(w.started).toEqual([pr]);
+  });
+
   test('the start re-reads the cap: a key charged to the cap after the plan (another writer) is not started', async () => {
     const pr = 51404; const head = headOf(pr);
     const w = world([{ pr, head }]);

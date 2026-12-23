@@ -1,7 +1,5 @@
 'use strict';
 
-const { spawnWindowsPowerShell } = require('../src/platform/win-powershell-child.cjs');
-
 const { spawn, spawnSync } = require('node:child_process');
 const { chmodSync, readdirSync } = require('node:fs');
 const { join } = require('node:path');
@@ -37,7 +35,8 @@ function killProcessTree(child, platform = process.platform, kill = process.kill
     if (result.error || result.status !== 0) {
       const script = `$ErrorActionPreference='Stop';$p=${Number(child.pid)};$all=Get-CimInstance Win32_Process;$ids=@($p);$front=@($p);while($front.Count){$next=@($all|Where-Object{$front -contains [int]$_.ParentProcessId}|ForEach-Object{[int]$_.ProcessId});$ids+= $next;$front=$next};[array]::Reverse($ids);foreach($id in $ids){Stop-Process -Id $id -Force -ErrorAction SilentlyContinue}`;
       let fallback;
-      try { fallback = spawnWindowsPowerShell((file, args, env) => run(file, args, { env, stdio: 'ignore', windowsHide: true, timeout: 5000 }), ['-NoProfile', '-NonInteractive', '-Command', script], process.env, 'powershell.exe'); }
+      // Loaded only on the Windows fallback path: the gate-deps bake stages this script alone (no src/), so a top-level require broke the Docker bake.
+      try { const { spawnWindowsPowerShell } = require('../src/platform/win-powershell-child.cjs'); fallback = spawnWindowsPowerShell((file, args, env) => run(file, args, { env, stdio: 'ignore', windowsHide: true, timeout: 5000 }), ['-NoProfile', '-NonInteractive', '-Command', script], process.env, 'powershell.exe'); }
       catch { fallback = { error: true, status: 1 }; }
       if (fallback.error || fallback.status !== 0) try { child.kill('SIGKILL'); } catch { /* best-effort, caller always stops waiting */ }
     }

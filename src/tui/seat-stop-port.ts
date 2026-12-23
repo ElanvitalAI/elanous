@@ -91,9 +91,11 @@ export interface SeatControlLike {
  * stuck behind it. `stopping` is set synchronously (before any await) when a stop starts: at an idle request, or at the
  * turn end of a waiting quit/migrate. A failed checkpoint lifts it again (the seat keeps working).
  */
-export function createSeatStopDriver(deps: { control: SeatControlLike; busy: () => boolean; capsulesActive?: () => boolean }) {
+export function createSeatStopDriver(deps: { control: SeatControlLike; busy: () => boolean; capsulesActive?: () => boolean; now?: () => number }) {
   let waiting = false;
   let stopping = false;
+  let waitingSinceMs: number | null = null;
+  let deadlineCardSent = false;
   // CTL requestId (JUD-B #38765 ⓜ): the requestId of the stop that owns the door. It is pinned at registration and
   // a refused request (already-requested · missing-session · a failed attempt) restores the in-flight one — a
   // rejected duplicate never rewrites the restart metadata of the request that was actually taken on. A request
@@ -108,7 +110,10 @@ export function createSeatStopDriver(deps: { control: SeatControlLike; busy: () 
       liveRequestId = request.requestId;
       try {
         const result = await deps.control.request(request.mode, busy, session);
-        if (result === 'waiting') waiting = true;
+        if (result === 'waiting') {
+          waiting = true;
+          if (waitingSinceMs === null) waitingSinceMs = deps.now?.() ?? Date.now();
+        }
         if (result === 'missing-session' || result === 'already-requested') { stopping = before; liveRequestId = beforeRequestId; }
         return result;
       } catch (error) {
@@ -125,6 +130,29 @@ export function createSeatStopDriver(deps: { control: SeatControlLike; busy: () 
       waiting = false;
       stopping = true;
       try { await deps.control.turnEnded(); } catch (error) { stopping = false; throw error; }
+    },
+    /**
+     * Record a `turn-held` (`source=queue` or `internal`) while a boundary stop/migrate is waiting.
+     * If `source === 'queue'` keeps the boundary away past `deadlineMin`, emits one deadline card
+     * signal to RUN-DOCTOR and never force-aborts the working turn.
+     */
+    recordTurnHeld(source: 'queue' | 'internal', nowMs: number, sinceMs?: number, deadlineMin?: number): {
+      readonly deadlineExceeded: boolean;
+      readonly emitDeadlineCard: boolean;
+      readonly forceAbort: false;
+    } {
+      if (source !== 'queue' || (!waiting && !stopping)) {
+        return { deadlineExceeded: false, emitDeadlineCard: false, forceAbort: false };
+      }
+      const heldSince = sinceMs ?? waitingSinceMs ?? nowMs;
+      if (waitingSinceMs === null) waitingSinceMs = heldSince;
+      const validDeadline = typeof deadlineMin === 'number' && Number.isFinite(deadlineMin) && deadlineMin > 0;
+      const deadlineExceeded = validDeadline && Number.isFinite(heldSince) && Number.isFinite(nowMs) && (nowMs - heldSince >= deadlineMin * 60_000);
+      if (deadlineExceeded && !deadlineCardSent) {
+        deadlineCardSent = true;
+        return { deadlineExceeded: true, emitDeadlineCard: true, forceAbort: false };
+      }
+      return { deadlineExceeded, emitDeadlineCard: false, forceAbort: false };
     },
     allowsNewTurn: (): boolean => !stopping,
   };

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/WAITING-IS-NOT-DOWN": {
+      "expect": "green",
+      "reason": "The CEO tick records an Elan whose last run ended well and whose next run waits for a slot as waiting. One that stopped, failed or never ran still counts as down.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

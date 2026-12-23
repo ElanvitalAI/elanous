@@ -100,6 +100,28 @@ export function msgStoreMail(from: string): ((...args: Parameters<IncidentMail>)
   return Object.assign(post.bind(null, false), { accept: post.bind(null, true) });
 }
 
+export function deliverOpIncidentNotice(
+  stateRoot: string,
+  n: IncidentNotice,
+  opts: { intakeSender?: string; intake?: boolean; now?: Date } = {},
+): { to: string; body: string; row: import('../cos-capacity/index.js').IntakeRow | null } {
+  const now = opts.now ?? new Date();
+  const health = n.to === 'OP' && n.role === 'owner' ? recordFedHealthObserve(stateRoot, n.key, n.body, n.dedupeKey, now) : null;
+  // the intake still records the row, but a health incident's OP line is never rerouted away from OP (review core
+  // health-intake-reroute): the joint ledger owns its owner (GUARDIAN prescribes) and the COS door passes it to the Director
+  const row = n.to === 'OP' && n.role === 'owner' && opts.intake !== false ? recordIntake(stateRoot, {
+    id: n.dedupeKey, at: now.getTime(), source: 'incident', sender: opts.intakeSender ?? 'INCIDENT',
+    kind: n.key, incident_key: n.key, body: n.body,
+  }) : null;
+  // An incident notice is never dropped by the intake (#43721): the ledger row only chooses the recipient. A fold
+  // (same incident re-detected inside the dedupe window) still reaches the owner, citing the earlier row; an
+  // unregistered owner (including a stale intake decision) keeps the original recipient instead of an unread placeholder inbox.
+  const to = incidentMailRecipient(n.to, row, health !== null);
+  const related = row?.decision === 'fold' && row.related ? ` (related: ${row.related})` : '';
+  const body = to === n.to ? n.body : `Forwarded from OP${related}: ${n.body}`;
+  return { to, body, row };
+}
+
 /** The live incident io: policy.yaml ⊕ the instance state root ⊕ mail / card ports. Null when the policy does not parse. */
 export function liveIncidentIo(
   stateRoot: string,
@@ -117,20 +139,12 @@ export function liveIncidentIo(
         } else {
           // FED-HEALTH-JOINT-LEDGER: a health incident bound for OP is one observe row of the OP⊕GUARDIAN joint ledger (GUARDIAN's
           // sweep prescribes it) — its mail below carries `incident:<key>`, which the COS door never folds (cos-door health_exempt)
-          const now = opts.now?.() ?? new Date();
-          const health = n.to === 'OP' && n.role === 'owner' ? recordFedHealthObserve(stateRoot, n.key, n.body, n.dedupeKey, now) : null;
-          // the intake still records the row, but a health incident's OP line is never rerouted away from OP (review core
-          // health-intake-reroute): the joint ledger owns its owner (GUARDIAN prescribes) and the COS door passes it to the Director
-          const row = n.to === 'OP' && n.role === 'owner' && opts.intake !== false ? recordIntake(stateRoot, {
-            id: n.dedupeKey, at: now.getTime(), source: 'incident', sender: opts.intakeSender ?? 'INCIDENT',
-            kind: n.key, incident_key: n.key, body: n.body,
-          }) : null;
-          // An incident notice is never dropped by the intake (#43721): the ledger row only chooses the recipient. A fold
-          // (same incident re-detected inside the dedupe window) still reaches the owner, citing the earlier row; an
-          // unregistered owner (including a stale intake decision) keeps the original recipient instead of an unread placeholder inbox.
-          const to = incidentMailRecipient(n.to, row, health !== null);
-          const related = row?.decision === 'fold' && row.related ? ` (related: ${row.related})` : '';
-          const accepted = (mail.accept ?? mail)(n.dedupeKey, to, to === n.to ? n.body : `Forwarded from OP${related}: ${n.body}`, {
+          const { to, body } = deliverOpIncidentNotice(stateRoot, n, {
+            intakeSender: opts.intakeSender,
+            intake: opts.intake,
+            now: opts.now?.() ?? new Date(),
+          });
+          const accepted = (mail.accept ?? mail)(n.dedupeKey, to, body, {
             mailKind: n.mailKind,
             actionRequired: n.actionRequired,
             ...(n.deadlineAt ? { deadlineAt: n.deadlineAt } : {}),

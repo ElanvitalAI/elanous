@@ -76,6 +76,7 @@ export interface InjectedFailureObservation {
   readonly redReceipt: Record<string, unknown> | null;
   readonly redReceiptPath: string | null;
   readonly sshInvoked: boolean;
+  readonly workerInvoked: boolean;
 }
 
 export interface ChildHarnessPregateObservation {
@@ -233,7 +234,18 @@ function setupUniverse(universeRoot: string, seed: number): UniverseLayout {
     join(fakeBin, 'ssh'),
     [
       '#!/bin/sh',
+      'for arg do remote_command=$arg; done',
+      'case "$remote_command" in',
+      '  *"ls-remote --get-url origin"|*"git cat-file -e"*"echo asked")',
+      '    printf "preflight %s\\n" "$*" >> "${SIM_SSH_LOG:?}"',
+      '    exec sh -c "$remote_command" ;;',
+      'esac',
       'printf "ssh %s\\n" "$*" >> "${SIM_SSH_LOG:?}"',
+      'for arg do command=$arg; done',
+      'case "$command" in',
+      '  *"ls-remote --get-url origin") exec git -C "$HOME/elanous-hq/repo.git" ls-remote --get-url origin ;;',
+      '  *"git cat-file -e"*"echo asked") exec sh -c "$command" ;;',
+      'esac',
       'printf "ssh: connect to host %s port 22: %s\\n" "$1" "${SIM_SSH_ERROR:?}" >&2',
       'exit 255',
       '',
@@ -245,7 +257,7 @@ function setupUniverse(universeRoot: string, seed: number): UniverseLayout {
       '#!/bin/sh',
       'printf "scp %s\\n" "$*" >> "${SIM_SSH_LOG:?}"',
       'case "$2" in',
-      '  *:/tmp/*) exit 0 ;;',
+      '  *:/tmp/*) if [ "${SIM_FAIL_SCP:-}" = 1 ]; then printf "%s\\n" "${SIM_SSH_ERROR:?}" >&2; exit 255; fi; exit 0 ;;',
       'esac',
       'printf "scp: lost connection\\n" >&2',
       'exit 255',
@@ -664,6 +676,7 @@ async function runInjectedFailure(
   host: ChildHostName,
   fixture: PrFixture,
   policy: ReturnType<typeof loadCapsulePregatePolicy>,
+  failScp = false,
 ): Promise<InjectedFailureObservation> {
   const greenRoot = join(layout.evidenceDir, 'PREGATE-GREEN');
   mkdirSync(greenRoot, { recursive: true });
@@ -679,7 +692,7 @@ async function runInjectedFailure(
         pr: fixture.pr,
         checkout: fixture.checkout,
         policy,
-        env: { ...layout.baseEnv, PREGATE_SELF_HOST: host, PREGATE_FAKE_HOSTNAME: host },
+        env: { ...layout.baseEnv, PREGATE_SELF_HOST: host, PREGATE_FAKE_HOSTNAME: host, ...(failScp ? { SIM_FAIL_SCP: '1' } : {}) },
         hostname: `${host}.c.project.internal`,
         hqHost: simHqHost,
         home: layout.hostHome,
@@ -705,6 +718,7 @@ async function runInjectedFailure(
       redReceipt: existsSync(redReceipt) ? JSON.parse(readFileSync(redReceipt, 'utf8')) : null,
       redReceiptPath: existsSync(redReceipt) ? redReceipt : null,
       sshInvoked: sshAfter > sshBefore,
+      workerInvoked: existsSync(layout.sshLogPath) && readFileSync(layout.sshLogPath, 'utf8').split('\n').filter(Boolean).slice(sshBefore).some(line => line.startsWith('ssh ') && line.includes('RES_ADMITTED_HOSTS=')),
     };
   } finally {
     if (kind === 'ledger-write-failure') rmSync(blockedLane, { force: true });
@@ -743,16 +757,29 @@ function validateObservation(obs: ChildHarnessPregateObservation): { ok: true } 
       };
     }
   }
+  const expectedSshFailure = ['host-timed-out', 'host-unreachable', 'host-refused'][Math.abs(Math.floor(obs.seed)) % 3]!;
+  const hasRedReceipt = (failure: InjectedFailureObservation, expectedReason: string) =>
+    Boolean(
+      failure.redReceiptPath &&
+      failure.redReceipt &&
+      failure.redReceipt.status === 'ERROR' &&
+      failure.redReceipt.host === failure.host &&
+      failure.redReceipt.pr === failure.pr &&
+      failure.redReceipt.head === failure.head &&
+      failure.redReceipt.failure === expectedReason,
+    );
   if (
     obs.sshFailure.exitCode === 0 ||
     obs.sshFailure.outcome.state !== 'draft' ||
     !obs.sshFailure.prDraftAfter ||
     obs.sshFailure.greenReceiptExists ||
-    !obs.sshFailure.sshInvoked
+    obs.sshFailure.gateStatus !== 'RECEIPT_SYNC_RED' ||
+    !obs.sshFailure.sshInvoked ||
+    !hasRedReceipt(obs.sshFailure, expectedSshFailure)
   ) {
     return {
       ok: false,
-      reason: 'injected gate-host SSH failure did not fail closed without a green receipt',
+      reason: 'injected gate-host SSH failure did not fail closed with RECEIPT_SYNC_RED and matching RED receipt',
       diff: JSON.stringify(obs.sshFailure),
     };
   }
@@ -761,11 +788,12 @@ function validateObservation(obs: ChildHarnessPregateObservation): { ok: true } 
     obs.ledgerWriteFailure.outcome.state !== 'draft' ||
     !obs.ledgerWriteFailure.prDraftAfter ||
     obs.ledgerWriteFailure.greenReceiptExists ||
-    obs.ledgerWriteFailure.gateStatus !== 'RECEIPT_SYNC_RED'
+    obs.ledgerWriteFailure.gateStatus !== 'RECEIPT_SYNC_RED' ||
+    !hasRedReceipt(obs.ledgerWriteFailure, 'receipt-sync-red:lane-mkdir-FileExistsError')
   ) {
     return {
       ok: false,
-      reason: 'injected ledger-write failure did not fail closed with RECEIPT_SYNC_RED and zero green receipts',
+      reason: 'injected ledger-write failure did not fail closed with RECEIPT_SYNC_RED, zero green receipts, and matching RED receipt',
       diff: JSON.stringify(obs.ledgerWriteFailure),
     };
   }
@@ -774,7 +802,7 @@ function validateObservation(obs: ChildHarnessPregateObservation): { ok: true } 
 
 /** Deterministic synthetic pregate scene exercising gcp4, gcp3, aws1, and injected SSH/ledger failures. */
 export async function runChildHarnessPregateScene(
-  ctx: Pick<SimWorldScenarioContext, 'universeRoot' | 'seed' | 'recorder'> & { random?: () => number },
+  ctx: Pick<SimWorldScenarioContext, 'universeRoot' | 'seed' | 'recorder'> & { random?: () => number; failScp?: boolean },
 ): Promise<SimWorldScenarioOutcome & { readonly observation?: ChildHarnessPregateObservation }> {
   const layout = setupUniverse(ctx.universeRoot, ctx.seed);
   try {
@@ -794,7 +822,7 @@ export async function runChildHarnessPregateScene(
     }
 
     const sshFixture = createPrFixture(layout, 'ssh-fail', basePr + 8);
-    const sshFailure = await runInjectedFailure(layout, 'ssh-failure', simGcp3, sshFixture, policy);
+    const sshFailure = await runInjectedFailure(layout, 'ssh-failure', simGcp3, sshFixture, policy, ctx.failScp);
     ctx.recorder.event('injected-failure', { cell: CELL, seed: ctx.seed, ...sshFailure });
 
     const ledgerFixture = createPrFixture(layout, 'ledger-fail', basePr + 9);

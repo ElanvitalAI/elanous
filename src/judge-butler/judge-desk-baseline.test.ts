@@ -30,6 +30,24 @@ test('every failure is also on main (desk names) → the focused stage does not 
   expect(judge({ newRed: [], preexisting: others, mainSha: 'b'.repeat(40) })).toMatchObject({ kind: 'sign', why: expect.stringContaining('preexisting-only') });
 });
 
+test('a focused RED with no comparison is still read as having no baseline', () => {
+  const root = mkdtempSync(join(tmpdir(), 'judge-desk-baseline-'));
+  roots.push(root);
+  const dir = join(root, 'PREGATE-RED', `${PR}-${head.slice(0, 12)}-host`);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'receipt.json'), JSON.stringify({ pr: PR, head, host: 'host', status: 'RED', focused: ['src/x.test.ts'], steps: [{ name: 'focused', exit: 1 }] }));
+  expect(readPregateReceipt(dir, { red: true, expectedPr: PR })!.focusedBaseline).toBeUndefined();
+});
+
+test('a focused RED whose every failure is also on main keeps that comparison', () => {
+  const root = mkdtempSync(join(tmpdir(), 'judge-desk-baseline-'));
+  roots.push(root);
+  const dir = join(root, 'PREGATE-RED', `${PR}-${head.slice(0, 12)}-host`);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'receipt.json'), JSON.stringify({ pr: PR, head, host: 'host', status: 'RED', focused: ['src/x.test.ts'], focusedBaseline: { mine: 1, onMain: 1, newFailures: [] }, steps: [{ name: 'focused', exit: 1 }] }));
+  expect(readPregateReceipt(dir, { red: true, expectedPr: PR })!.focusedBaseline).toEqual({ mine: 1, onMain: 1, newFailures: [] });
+});
+
 test('a new failure still holds the cell and is named', () => {
   const v = judge({ newRed: ['src/x.test.ts > broken by this PR'], preexisting: others }, { status: 'RED', failure: 'focused', steps: [{ name: 'focused', exit: 1 }] });
   expect(v).toMatchObject({ kind: 'missing', why: expect.stringContaining('baseline new 1 (src/x.test.ts > broken by this PR)') });
@@ -52,6 +70,25 @@ test.each([
 
 test('0 new in the focused stage of a receipt that is RED elsewhere → still held', () => {
   expect(judge({ newRed: [], preexisting: others }, { status: 'RED', failure: 'ratchet', steps: [{ name: 'focused', exit: 0 }, { name: 'ratchet', exit: 1 }] }).kind).toBe('missing');
+});
+
+test('0 new with unmeasured focused (exit: null or missing) when another stage failed → comparison stays hidden', () => {
+  const readBaseline = (focusedBaseline: unknown, steps: unknown[]) => {
+    const root = mkdtempSync(join(tmpdir(), 'judge-desk-baseline-'));
+    roots.push(root);
+    const dir = join(root, 'PREGATE-RED', `${PR}-${head.slice(0, 12)}-host`);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'receipt.json'), JSON.stringify({ pr: PR, head, host: 'host', status: 'RED', failure: 'ratchet', focused: ['src/x.test.ts'], focusedBaseline, steps }));
+    return readPregateReceipt(dir, { red: true, expectedPr: PR })!.focusedBaseline;
+  };
+  for (const focusedStep of [{ name: 'focused', exit: null }, { name: 'focused' }, { name: 'focused', exit: 0 }]) {
+    const steps = [focusedStep, { name: 'ratchet', exit: 1 }];
+    expect(readBaseline({ newRed: [], preexisting: others }, steps)).toBeUndefined();
+    expect(readBaseline({ mine: 1, onMain: 1, newFailures: [] }, steps)).toBeUndefined();
+    expect(readBaseline({ mine: 1, onMain: 1, newFailures: [], newRed: [], preexisting: others }, steps)).toBeUndefined();
+  }
+  expect(judge({ newRed: [], preexisting: others }, { status: 'RED', failure: 'ratchet', steps: [{ name: 'focused', exit: null }, { name: 'ratchet', exit: 1 }] }).kind).toBe('missing');
+  expect(judge({ newRed: [], preexisting: others }, { status: 'RED', failure: 'ratchet', steps: [{ name: 'focused' }, { name: 'ratchet', exit: 1 }] }).kind).toBe('missing');
 });
 
 test('both spellings that agree, as the desk writes them now → read', () => {

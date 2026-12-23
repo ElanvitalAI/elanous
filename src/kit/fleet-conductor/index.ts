@@ -1,9 +1,10 @@
+import { walkLine } from '../run-table/walks.js';
 import { implementAbortClass } from '../../self-implement/implement-budget.js';
 import { atLeast } from '../../worker/work-limits.js';
 import { readResidence, type ResidenceReceipt } from '../../worker/residence.js';
 import type { SchedulerInput } from './subagent-scheduler.js';
 import { capsuleBaseSyncPolicy } from '../../worker/fleet-child-harness-worktree.js';
-import { readShare, stageOrder, type StageShare } from './stage-share.js';
+import { boardFirst, namedFirst, readShare, stageOrder, type BoardFirst, type StageShare } from './stage-share.js';
 import { classifyCapsuleStage, type CapsuleCode } from '../../worker/capsule-stage.js';
 import { failureHead } from '../../worker/last-answer.js';
 // FLEET-CONDUCTOR-AS-ELAN (0.4.5 P0 · 대표 12-04) — the fleet conductor's pure verbs (no I/O). The graph
@@ -90,6 +91,7 @@ export interface FailureClassRule { readonly outcome?: FailureOutcome; readonly 
   readonly avoidHost?: boolean }
 
 export interface FleetConductorPolicy {
+  readonly sceneFollowup: { readonly readMaxPerHarvest: number; readonly unreadRetryMin: number };
   readonly pregateFailureNodeId?: string;
   readonly board: {
     /** future boards read after the working board (release line order · the same walk `eln work next` uses) */
@@ -116,6 +118,8 @@ export interface FleetConductorPolicy {
     readonly priorities: readonly string[];
     readonly statuses: readonly string[];
     /** id prefixes of follow-up work, placed after the release line's own cells */ readonly followUpPrefixes: readonly string[];
+    /** ids of goals that repair main as a whole: before every other goal, outside the limits for single red tests */ readonly mainBrokenIds: readonly RegExp[];
+    /** BOARD-FIRST: cells that stand first among new work, and how much of it they may hold */ readonly first?: BoardFirst;
     /** id prefixes held until their cause is known · empty while the switch is off */ readonly causeFirst: readonly string[];
     readonly evidenceMarker: string;
     readonly skip: readonly string[];
@@ -139,8 +143,9 @@ export interface FleetConductorPolicy {
   };
   readonly route: { readonly rules: readonly RouteRule[]; readonly default: Route };
   readonly cards: { readonly from: string; readonly to: string };
-  readonly write: { readonly role: string; readonly briefLinesMax: number; readonly instruction: string; readonly perTick: number; readonly concurrency: number; readonly brainTimeoutSec: number; readonly factsMaxChars: number };
-  readonly verify: { readonly mustContain: readonly string[] };
+  readonly harvestFunnel: { readonly recountHours: number; readonly keepHours: number };
+  readonly write: { readonly role: string; readonly instruction: string; readonly perTick: number; readonly concurrency: number; readonly brainTimeoutSec: number; readonly factsMaxChars: number; readonly oldStep: { readonly starts: string; readonly says: string } };
+  readonly verify: { readonly mustContain: readonly string[]; readonly rejected: { readonly after: number; readonly windowHours: number; readonly owner: string; readonly severity: string } };
   readonly placement: {
     readonly purpose: string;
     readonly batchGoalsUnmeasured: number;
@@ -157,6 +162,12 @@ export interface FleetConductorPolicy {
     readonly repoUrl: string;
     /** a launch that failed moves to the next host; no new host is started past this many seconds of the place node */
     readonly placeBudgetSec: number;
+    /** what a pass reads before its first start may take this long; the budget above counts from that start */
+    readonly prepMaxSec: number;
+    /** A load reading older than this is taken again on that host before a start there. */
+    readonly loadMaxAgeMin: number;
+    /** a cap or a freeze that cannot be read any more counts as read last for this many minutes */
+    readonly lastReadMaxMin: number;
     /** one goal per failure cause: how long an open PR of the first one holds the others */
     readonly sameFailureWaitHours: number;
     /** SPOT-HAND-FLEET-BODY: on a spot, batch room may follow RAM (÷ spotGibPerBatch) when that exceeds the CPU room. */
@@ -168,7 +179,10 @@ export interface FleetConductorPolicy {
     readonly sshArgv: readonly string[];
     readonly scpArgv: readonly string[];
     readonly launchTimeoutSec: number;
+    readonly launchConcurrency: number;
     readonly readTimeoutSec: number;
+    /** HARVEST-READS-AHEAD: questions one host answers at the same time · no new question after this long */
+    readonly readAhead: { readonly perHost: number; readonly budgetSec: number };
     readonly spawnMaxBufferBytes: number;
     /** FLEET-SPOT-IDLE-LOST-BATCH: a placed batch whose host left the route purpose (a reclaimed spot) and is older than this is lost —
      *  its goals are placed again without an attempt and its host is never read again */
@@ -179,6 +193,8 @@ export interface FleetConductorPolicy {
     readonly unreachableTicks: number;
     /** FLEET-ROOM-EXCLUDE-STUCK: a place-stuck list older than this (a few place ticks) no longer counts — the goals take room again */
     readonly stuckTtlMin: number;
+    /** LAUNCH-WAIT: a goal says why it was not launched after sayAfterMin; at most firstMax goals somebody waits for go first at a time */
+    readonly launchWait: { readonly sayAfterMin: number; readonly firstMax: number };
     /** BODY-WRAP-SHIP: seconds for one host's «which bodies ended» read (the minute node) */
     readonly endedReadSec: number;
     /** FLEET-CANDIDATES-TRUTH: hold code → the owner who clears it and that owner's door */
@@ -197,6 +213,8 @@ export interface FleetConductorPolicy {
     readonly noTypecheckRewrite: readonly { readonly match: RegExp; readonly replace: string }[];
     readonly cwd: string;
     readonly gitSsh: string;
+    /** The most that HQ sends to a host for one light repair */ readonly repairSeedMaxBytes: number;
+    /** How long a conflict waits for a host whose main shows it */ readonly repairMainWaitMin: number;
     readonly fetchRefPrefix: string;
     readonly remote: string;
     readonly base: string;
@@ -208,12 +226,22 @@ export interface FleetConductorPolicy {
     readonly timeoutSec: number;
     /** FLEET-SPOT-IDLE-LOST-BATCH: no new ship starts past this many seconds of the harvest node (the rest ship next tick) */
     readonly budgetSec: number;
+    readonly concurrency: number;
+    readonly loopSec: number;
+    readonly everySec: number;
+    readonly ticketStaleSec: number;
+    readonly retryWaitSec: number;
+    /** FLEET-GATE-IN-A-MINUTE: how often the ship loop looks at the gates, and about how long one look holds the ledger */
+    readonly gateEverySec: number;
+    readonly gateHoldSec: number;
   };
   /** recardPerTick: carded goals the current classes re-route per tick (FLEET-UNCLASSIFIED-RECLASSIFY) */
-  readonly autopsy: { readonly classes: readonly FailureClassRule[]; readonly defaultAction: FailureAction; readonly recardPerTick: number; /** CARDED-NO-PR-RECARD: main subjects an on_main class reads */ readonly onMainScan: number; readonly splitWhenSpent: readonly string[]; readonly splitNow: readonly string[]; /** FLEET-GOAL-PREREQ-GATE · absent = off */ readonly prerequisite?: PrereqPolicy;
+  readonly autopsy: { readonly causeUnnamedRetryHours: number; readonly classes: readonly FailureClassRule[]; readonly defaultAction: FailureAction; readonly recardPerTick: number; /** CARDED-NO-PR-RECARD: main subjects an on_main class reads */ readonly onMainScan: number; readonly splitWhenSpent: readonly string[]; readonly splitNow: readonly string[]; /** FLEET-GOAL-PREREQ-GATE · absent = off */ readonly prerequisite?: PrereqPolicy;
     /** REAUTHOR-INHERITS-GOAL-CONTRACT: autopsy.reauthor_max — re-authorings (recard · rewrite_on_retry) one goal row (one cell · one
      *  LAND-REPAIR PR) gets in total. Cumulative: a revive or a new head never resets it · spent = a card. Absent = unbounded. */
-    readonly reauthorMax?: number };
+    readonly reauthorMax?: number;
+    /** CUT-BODY-GOES-ON: bodies that may go on with a cut body's work before the goal becomes a repair item. Absent = nobody goes on. */
+    readonly takeoverMax?: number };
   /** FLEET-INFRA-FAILURE-NO-ATTEMPT: a capsule that died of its host (disk full · git spawn · ssh) is a host failure, not a goal
    *  failure — it never spends `placement.retry_max`, the host leaves placement for `hostCooldownMin`, the goal is placed again
    *  (at most `requeueMax` such re-places, then one card). */
@@ -245,13 +273,69 @@ export interface FleetConductorPolicy {
   readonly mix: { readonly featureShare: number; readonly stageShare?: StageShare };
   readonly pass: { readonly evidenceLine: string };
   readonly notify: { readonly from: string; readonly to: string };
-  readonly lock: { readonly staleMin: number };
+  readonly lock: { readonly staleMin: number; /** the longest a ledger node waits for its turn (turn.ts) */ readonly turnWaitSec: number };
+  readonly breaker: { readonly window: number; readonly failRatio: number };
+  /** FLEET-PLACE-IN-TWO-MINUTES (refill.ts) */
+  readonly move: import('./spot-move.js').MovePolicy;
+  readonly refill: { readonly loopSec: number; readonly everySec: number; readonly roomSec: number; readonly placeBudgetSec: number; readonly turnWaitSec: number; readonly launchWaitSec: number; readonly leavingSec: number; readonly probeTimeoutSec: number; readonly probeMaxWaitSec: number; readonly jobsSec: number; readonly aheadWaitSec: number; readonly aheadSide: number };
+  /** GRID-CAPTAIN-BORROWS-RESIDENCES: how long a seat is lent at a time, and how many */
+  readonly grid: { readonly seatMin: number; readonly captainShare: number; readonly allShare: number; readonly residencePlaces: number };
   /** FLEET-YIELD-KPI: the implement funnel the report node writes for the owner's KPI (agent home `home` · file `file`) */
-  readonly missionDoor: { readonly probeTimeoutSec: number; readonly depsTimeoutSec: number; readonly historyDays: number; readonly leaseArgv: readonly string[] };
-  readonly yield: { readonly windowMin: number; readonly shortWindowMin: number; readonly explorationShare: number; readonly subagentShare: number; readonly subagentCodeMax: number; readonly subagentBatchMax: number; readonly subagentHostMax: number; readonly subagentBrainMax: number; readonly subagentKinds: readonly string[]; readonly flipMargin: number; readonly noReplyMin: number; readonly maxSilentMissions: number; readonly missionDeadlineMin: number; readonly missionRelay: boolean; readonly relayMissionsMax: number; readonly forcedCapsule: boolean; readonly home: string; readonly file: string };
+  readonly missionDoor: { readonly probeTimeoutSec: number; readonly launchWaitSec: number; readonly depsTimeoutSec: number; readonly historyDays: number; readonly leaseArgv: readonly string[] };
+  readonly yield: { readonly windowMin: number; readonly prWindowMin: number; readonly shortWindowMin: number; readonly explorationShare: number; readonly subagentShare: number; readonly subagentHardEvery: number; readonly subagentHardMax: number; readonly subagentCodeMax: number; readonly subagentBatchMax: number; readonly spotSubagentFirst: boolean; readonly spotBatchMax: number; readonly subagentHostMax: number; readonly subagentBrainMax: number; readonly subagentKinds: readonly string[]; readonly flipMargin: number; readonly noReplyMin: number; readonly maxSilentMissions: number; readonly missionDeadlineMin: number; readonly missionRelay: boolean; readonly relayMissionsMax: number; readonly forcedCapsule: boolean; readonly home: string; readonly file: string };
+  readonly milestones: MilestonesPolicy;
   readonly templates: Readonly<Record<string, string>>;
   /** FLEET-NO-PUSH-FOREIGN-PR: who may push to a repaired PR's branch (src/kit/fleet-conductor/foreign-pr.ts) */
   readonly foreignPr: ForeignPrPolicy;
+}
+
+export type MilestoneSource = 'yield' | 'fleet_lead' | 'throughput';
+export type MilestoneOp = 'at_least' | 'at_most';
+export type MilestoneStatus = 'met' | 'not met' | 'not measured';
+
+export interface MilestoneSpec {
+  readonly id: string;
+  readonly source: MilestoneSource;
+  readonly metric: string;
+  readonly op: MilestoneOp;
+  readonly target: number;
+  readonly whenMet: string;
+  readonly whenNotMet: string;
+  readonly whenNotMeasured: string;
+}
+
+export interface MilestonesPolicy {
+  readonly freshMin: number;
+  readonly ledgerFile: string;
+  readonly lastFile: string;
+  readonly items: readonly MilestoneSpec[];
+}
+
+export interface MilestoneJudgementItem {
+  readonly id: string;
+  readonly source: MilestoneSource;
+  readonly metric: string;
+  readonly op: MilestoneOp;
+  readonly target: number;
+  readonly measured: number | null;
+  readonly status: MilestoneStatus;
+  readonly nextAction: string;
+  readonly reason: string;
+}
+
+export interface FleetMilestoneJudgement {
+  readonly schema: 1;
+  readonly hour: string;
+  readonly at: string;
+  readonly run: string;
+  readonly judge: 'fleet-conductor';
+  readonly claudeUsed: false;
+  readonly summary: {
+    readonly met: number;
+    readonly notMet: number;
+    readonly notMeasured: number;
+  };
+  readonly milestones: readonly MilestoneJudgementItem[];
 }
 
 // ── policy ──────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -331,6 +415,7 @@ export function parseFleetConductorPolicy(doc: unknown, layout?: HostLayout): Fl
   const c = rec(d.cards, 'cards');
   const w = rec(d.write, 'write');
   const v = rec(d.verify, 'verify');
+  const rj = rec(v.rejected, 'verify.rejected');
   const p = rec(d.placement, 'placement');
   const acc = rec(p.account, 'placement.account');
   const sh = rec(d.ship, 'ship'), hq = rec(sh.hq_fault, 'ship.hq_fault');
@@ -347,9 +432,10 @@ export function parseFleetConductorPolicy(doc: unknown, layout?: HostLayout): Fl
     branchLines: strs(sh, 'branch_lines', 'ship').map((x, i) => re(x, `ship.branch_lines[${i}]`)),
     refusedLine: re(str(sh, 'refused_line', 'ship'), 'ship.refused_line'),
     goalRewrite: rewrites('goal_rewrite'), noTypecheckRewrite: rewrites('no_typecheck_rewrite'),
-    cwd: str(sh, 'cwd', 'ship'), gitSsh: str(sh, 'git_ssh', 'ship'), fetchRefPrefix: str(sh, 'fetch_ref_prefix', 'ship'), remote: str(sh, 'remote', 'ship'),
+    cwd: str(sh, 'cwd', 'ship'), gitSsh: str(sh, 'git_ssh', 'ship'), repairSeedMaxBytes: num(sh, 'repair_seed_max_bytes', 'ship'), repairMainWaitMin: num(sh, 'repair_main_wait_min', 'ship'), fetchRefPrefix: str(sh, 'fetch_ref_prefix', 'ship'), remote: str(sh, 'remote', 'ship'),
     base: str(sh, 'base', 'ship'), labels: strs(sh, 'labels', 'ship', true), titlePrefix: str(sh, 'title_prefix', 'ship'),
     retryMax: num(sh, 'retry_max', 'ship'), timeoutSec: num(sh, 'timeout_sec', 'ship'), budgetSec: num(sh, 'budget_sec', 'ship'),
+    concurrency: num(sh, 'concurrency', 'ship'), loopSec: num(sh, 'loop_sec', 'ship'), everySec: num(sh, 'every_sec', 'ship'), ticketStaleSec: num(sh, 'ticket_stale_sec', 'ship'), retryWaitSec: num(sh, 'retry_wait_sec', 'ship'), gateEverySec: num(sh, 'gate_every_sec', 'ship'), gateHoldSec: num(sh, 'gate_hold_sec', 'ship'),
     hqFault: { owner: str(hq, 'owner', 'ship.hq_fault'), patterns: strs(hq, 'patterns', 'ship.hq_fault').map((x, i) => re(x, `ship.hq_fault.patterns[${i}]`)),
       prAbsent: re(str(hq, 'pr_absent', 'ship.hq_fault'), 'ship.hq_fault.pr_absent'), readWaitMin: num(hq, 'read_wait_min', 'ship.hq_fault') },
   };
@@ -390,15 +476,17 @@ export function parseFleetConductorPolicy(doc: unknown, layout?: HostLayout): Fl
     board: {
       lookahead: num(b, 'lookahead', 'board', false), goalsPerTickMax: num(b, 'goals_per_tick_max', 'board'), confirmClosedPerTick: num(b, 'confirm_closed_per_tick', 'board'), retakenHistoryMax: num(b, 'retaken_history_max', 'board'), throughputFreshMin: num(b, 'throughput_fresh_min', 'board'), eligible: eligibleOf(rec(b.eligible, 'board.eligible')),
       setArgv: strs(b, 'set_argv', 'board'), env,
-      timeoutSec: num(b, 'timeout_sec', 'board'), priorities: strs(b, 'priorities', 'board'), statuses: strs(b, 'statuses', 'board'), followUpPrefixes: strs(b, 'follow_up_prefixes', 'board', true),
+      timeoutSec: num(b, 'timeout_sec', 'board'), priorities: strs(b, 'priorities', 'board'), statuses: strs(b, 'statuses', 'board'), mainBrokenIds: strs(b, 'main_broken_ids', 'board').map(x => new RegExp(x, 'u')), followUpPrefixes: strs(b, 'follow_up_prefixes', 'board', true),
       evidenceMarker: str(b, 'evidence_marker', 'board'), skip: strs(b, 'skip', 'board', true), causeFirst: rec(b.cause_first, 'board.cause_first').on === true ? strs(rec(b.cause_first, 'board.cause_first'), 'prefixes', 'board.cause_first') : [],
       kinds, defaultKind, worlds, defaultWorld: str(b, 'default_world', 'board'),
       roster: rosterOf(b.roster),
+      first: boardFirst(String(rec(b.first ?? {}, 'board.first').cells ?? ''), Number(rec(b.first ?? {}, 'board.first').share ?? 0)),
     },
     route: { rules, default: routeDefault },
     cards: { from: str(c, 'from', 'cards'), to: str(c, 'to', 'cards') },
-    write: { role: str(w, 'role', 'write'), briefLinesMax: num(w, 'brief_lines_max', 'write'), instruction: str(w, 'instruction', 'write'), perTick: num(w, 'per_tick', 'write'), concurrency: num(w, 'concurrency', 'write'), brainTimeoutSec: num(w, 'brain_timeout_sec', 'write'), factsMaxChars: num(w, 'facts_max_chars', 'write') },
-    verify: { mustContain: strs(v, 'must_contain', 'verify') },
+    harvestFunnel: { recountHours: num(rec(d.harvest_funnel, 'harvest_funnel'), 'recount_hours', 'harvest_funnel'), keepHours: num(rec(d.harvest_funnel, 'harvest_funnel'), 'keep_hours', 'harvest_funnel') },
+    write: { role: str(w, 'role', 'write'), instruction: str(w, 'instruction', 'write'), perTick: num(w, 'per_tick', 'write'), concurrency: num(w, 'concurrency', 'write'), brainTimeoutSec: num(w, 'brain_timeout_sec', 'write'), factsMaxChars: num(w, 'facts_max_chars', 'write'), oldStep: { starts: str(rec(w.old_step, 'write.old_step'), 'starts', 'write.old_step'), says: str(rec(w.old_step, 'write.old_step'), 'says', 'write.old_step') } },
+    verify: { mustContain: strs(v, 'must_contain', 'verify'), rejected: { after: num(rj, 'after', 'verify.rejected'), windowHours: num(rj, 'window_hours', 'verify.rejected'), owner: str(rj, 'owner', 'verify.rejected'), severity: str(rj, 'severity', 'verify.rejected') } },
     placement: {
       purpose: str(p, 'purpose', 'placement'), batchGoalsUnmeasured: num(p, 'batch_goals_unmeasured', 'placement'), retryMax: num(p, 'retry_max', 'placement', false),
       account: { env: str(acc, 'env', 'placement.account'), use: str(acc, 'use', 'placement.account'), provider: str(acc, 'provider', 'placement.account'),
@@ -406,17 +494,20 @@ export function parseFleetConductorPolicy(doc: unknown, layout?: HostLayout): Fl
           modelEnv: str(pe, 'model_env', 'placement.account.preemptible'),
           ...(pe.fallback_provider !== undefined ? { fallbackProvider: str(pe, 'fallback_provider', 'placement.account.preemptible') } : {}) }))(rec(acc.preemptible, 'placement.account.preemptible')), },
       remoteRepo: resolveHostRef(p.remote_repo, 'fleet-conductor policy: placement.remote_repo', layout), repoUrl: str(p, 'repo_url', 'placement'),
-      placeBudgetSec: num(p, 'place_budget_sec', 'placement'), sameFailureWaitHours: num(p, 'same_failure_wait_hours', 'placement'),
+      placeBudgetSec: num(p, 'place_budget_sec', 'placement'), prepMaxSec: num(p, 'prep_max_sec', 'placement'), loadMaxAgeMin: num(p, 'load_max_age_min', 'placement'), lastReadMaxMin: num(p, 'last_read_max_min', 'placement'), sameFailureWaitHours: num(p, 'same_failure_wait_hours', 'placement'),
       hostBatchesMax: fleet.batches_max, spotGibPerBatch: fleet.spot_gib_per_batch, hostCoresPerBatch: fleet.cores_per_batch, remoteWork: resolveHostRef(p.remote_work, 'fleet-conductor policy: placement.remote_work', layout),
       sshArgv: strs(p, 'ssh_argv', 'placement'), scpArgv: strs(p, 'scp_argv', 'placement'),
-      launchTimeoutSec: num(p, 'launch_timeout_sec', 'placement'), readTimeoutSec: num(p, 'read_timeout_sec', 'placement'),
+      launchTimeoutSec: num(p, 'launch_timeout_sec', 'placement'), launchConcurrency: num(p, 'launch_concurrency', 'placement'), readTimeoutSec: num(p, 'read_timeout_sec', 'placement'),
+      readAhead: { perHost: num(rec(p.read_ahead, 'placement.read_ahead'), 'per_host', 'placement.read_ahead'), budgetSec: num(rec(p.read_ahead, 'placement.read_ahead'), 'budget_sec', 'placement.read_ahead') },
       spawnMaxBufferBytes: num(p, 'spawn_max_buffer_bytes', 'placement'), lostAfterMin: num(p, 'lost_after_min', 'placement'), bodyLease, unreachableTicks: num(p, 'unreachable_ticks', 'placement'), stuckTtlMin: num(p, 'stuck_ttl_min', 'placement'), endedReadSec: num(p, 'ended_read_sec', 'placement'),
+      launchWait: { sayAfterMin: num(rec(p.launch_wait, 'placement.launch_wait'), 'say_after_min', 'placement.launch_wait'), firstMax: num(rec(p.launch_wait, 'placement.launch_wait'), 'first_max', 'placement.launch_wait') },
       holdOwners: Object.fromEntries(Object.entries(rec(p.hold_owners, 'placement.hold_owners')).map(([code, v]) => { const at = `placement.hold_owners.${code}`; const o = rec(v, at); return [code, { owner: str(o, 'owner', at), door: str(o, 'door', at) }]; })),
     },
     ship,
-    autopsy: { classes, defaultAction, recardPerTick: num(a, 'recard_per_tick', 'autopsy'), onMainScan: num(a, 'on_main_scan', 'autopsy'), splitWhenSpent: strs(a, 'split_when_spent', 'autopsy', true), splitNow: strs(a, 'split_now', 'autopsy', true),
+    autopsy: { causeUnnamedRetryHours: num(a, 'cause_unnamed_retry_hours', 'autopsy'), classes, defaultAction, recardPerTick: num(a, 'recard_per_tick', 'autopsy'), onMainScan: num(a, 'on_main_scan', 'autopsy'), splitWhenSpent: strs(a, 'split_when_spent', 'autopsy', true), splitNow: strs(a, 'split_now', 'autopsy', true),
       ...(a.prerequisite === undefined ? {} : { prerequisite: prereqPolicyOf(a.prerequisite as Rec) }),
-      ...(a.reauthor_max === undefined ? {} : { reauthorMax: num(a, 'reauthor_max', 'autopsy', false) }) },
+      ...(a.reauthor_max === undefined ? {} : { reauthorMax: num(a, 'reauthor_max', 'autopsy', false) }),
+      ...(a.takeover_max === undefined ? {} : { takeoverMax: num(a, 'takeover_max', 'autopsy', false) }) },
     infraFailure: ((x) => ({ patterns: strs(x, 'patterns', 'infra_failure').map((v, i) => re(v, `infra_failure.patterns[${i}]`)),
       noHoldPatterns: (x.no_hold_patterns === undefined ? [] : strs(x, 'no_hold_patterns', 'infra_failure', true))
         .map((v, i) => re(v, `infra_failure.no_hold_patterns[${i}]`)),
@@ -436,7 +527,13 @@ export function parseFleetConductorPolicy(doc: unknown, layout?: HostLayout): Fl
     mix: { featureShare: share, stageShare: readShare(rec(d.mix, 'mix').stage_share) },
     pass: { evidenceLine: str(ps, 'evidence_line', 'pass') },
     notify: { from: str(n, 'from', 'notify'), to: str(n, 'to', 'notify') },
-    lock: { staleMin: num(l, 'stale_min', 'lock') },
+    lock: { staleMin: num(l, 'stale_min', 'lock'), turnWaitSec: num(l, 'turn_wait_sec', 'lock') },
+    grid: (g => ({ seatMin: num(g, 'seat_min', 'grid'), captainShare: num(g, 'captain_share', 'grid'), allShare: num(g, 'all_share', 'grid'), residencePlaces: num(g, 'residence_places', 'grid') }))(rec(d.grid, 'grid')),
+    refill: (r => ({ loopSec: num(r, 'loop_sec', 'refill'), everySec: num(r, 'every_sec', 'refill'), roomSec: num(r, 'room_sec', 'refill'), placeBudgetSec: num(r, 'place_budget_sec', 'refill'), turnWaitSec: num(r, 'turn_wait_sec', 'refill'), launchWaitSec: num(r, 'launch_wait_sec', 'refill'), leavingSec: num(r, 'leaving_sec', 'refill'), probeTimeoutSec: num(r, 'probe_timeout_sec', 'refill'), probeMaxWaitSec: num(r, 'probe_max_wait_sec', 'refill'), jobsSec: num(r, 'jobs_sec', 'refill'), aheadWaitSec: num(r, 'ahead_wait_sec', 'refill'), aheadSide: num(r, 'ahead_side', 'refill') }))(rec(d.refill, 'refill')),
+    move: (m => ({ loopSec: num(m, 'loop_sec', 'move'), handoverSec: num(m, 'handover_sec', 'move'), saveSec: num(m, 'save_sec', 'move'), retrySec: num(m, 'retry_sec', 'move'), afterSec: num(m, 'after_sec', 'move'), turnSec: num(m, 'turn_sec', 'move'), silentSec: num(m, 'silent_sec', 'move'),
+      restart: num(m, 'restart', 'move'), perHour: (Array.isArray(m.per_hour) && m.per_hour.length ? m.per_hour : [Number.NaN]).map(Number), goodToWiden: num(m, 'good_to_widen', 'move'),
+      ...(m.aws ? { aws: (a => ({ region: str(a, 'region', 'move.aws'), queue: str(a, 'queue', 'move.aws'), waitSec: num(a, 'wait_sec', 'move.aws'), retrySec: num(a, 'retry_sec', 'move.aws'), lostSec: num(a, 'lost_sec', 'move.aws'),
+        staleSec: num(a, 'stale_sec', 'move.aws'), noticeSec: num(a, 'notice_sec', 'move.aws'), adviceMin: num(a, 'advice_min', 'move.aws') }))(rec(m.aws, 'move.aws')) } : {}) }))(rec(d.move, 'move')),
     yield: ((y) => {
       const file = str(y, 'file', 'yield'); const home = str(y, 'home', 'yield');
       if (!/^[A-Za-z0-9][A-Za-z0-9_.-]*\.json$/.test(file) || !/^[a-z][a-z0-9-]*$/.test(home)) throw new Error('fleet-conductor policy: yield.home must be an agent id and yield.file a JSON file name');
@@ -447,12 +544,14 @@ export function parseFleetConductorPolicy(doc: unknown, layout?: HostLayout): Fl
       // FLEET-ROUTE-MISSION-FIRST: absent = true (a goal a host cannot run as a mission still goes there as a capsule, as before).
       const forcedCapsule = y.forced_capsule ?? true;
       if (typeof forcedCapsule !== 'boolean') throw new Error('fleet-conductor policy: yield.forced_capsule must be boolean');
-      const explorationShare = num(y, 'exploration_share', 'yield', true);
+      const explorationShare = num(y, 'exploration_share', 'yield', false);
       const subagentShare = typeof y.subagent_share === 'number' && Number.isFinite(y.subagent_share) ? Math.max(0, Math.min(1, y.subagent_share)) : 0;
       const subagentCodeMax = typeof y.subagent_code_max === 'number' && Number.isFinite(y.subagent_code_max) ? Math.max(0, Math.trunc(y.subagent_code_max)) : 0;
       const subagentBatchMax = typeof y.subagent_batch_max === 'number' && Number.isFinite(y.subagent_batch_max) ? Math.max(1, Math.trunc(y.subagent_batch_max)) : 1;
+      const spotSubagentFirst = y.spot_subagent_first === true, spotBatchMax = typeof y.spot_batch_max === 'number' && Number.isFinite(y.spot_batch_max) ? Math.max(1, Math.trunc(y.spot_batch_max)) : 1;
       const share = (v: unknown): number => typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.trunc(v)) : 0;
       const subagentHostMax = share(y.subagent_host_max), subagentBrainMax = share(y.subagent_brain_max);
+      const subagentHardEvery = share(y.subagent_hard_every), subagentHardMax = share(y.subagent_hard_max);
       const subagentKinds = Array.isArray(y.subagent_kinds) ? y.subagent_kinds.filter((v): v is string => typeof v === 'string') : [];
       const flipMargin = num(y, 'flip_margin', 'yield');
       if (explorationShare >= 0.5 || flipMargin > 1) throw new Error('fleet-conductor policy: invalid exploration share or flip margin');
@@ -461,20 +560,95 @@ export function parseFleetConductorPolicy(doc: unknown, layout?: HostLayout): Fl
       const noReplyMin = num(y, 'no_reply_min', 'yield', true);
       const missionDeadlineMin = atLeast(num(y, 'mission_deadline_min', 'yield', true), 'body_wall_min');
       if (missionDeadlineMin <= noReplyMin) throw new Error('fleet-conductor policy: mission deadline must exceed no-reply threshold');
-      return { windowMin: num(y, 'window_min', 'yield', true), shortWindowMin: num(y, 'short_window_min', 'yield'),
-        explorationShare, subagentShare, subagentCodeMax, subagentBatchMax, subagentHostMax, subagentBrainMax, subagentKinds, flipMargin, noReplyMin, maxSilentMissions, missionDeadlineMin, missionRelay, relayMissionsMax, forcedCapsule, home, file };
+      return { windowMin: num(y, 'window_min', 'yield', true), prWindowMin: num(y, 'pr_window_min', 'yield', true), shortWindowMin: num(y, 'short_window_min', 'yield'),
+        explorationShare, subagentShare, subagentHardEvery, subagentHardMax, subagentCodeMax, subagentBatchMax, spotSubagentFirst, spotBatchMax, subagentHostMax, subagentBrainMax, subagentKinds, flipMargin, noReplyMin, maxSilentMissions, missionDeadlineMin, missionRelay, relayMissionsMax, forcedCapsule, home, file };
     })(rec(d.yield, 'yield')),
     missionDoor: ((door) => {
       const leaseArgv = strs(door, 'lease_argv', 'mission_door');
       if (leaseArgv.filter(arg => arg === '{host}').length !== 1 || leaseArgv[0] === '{host}') {
         throw new Error('fleet-conductor policy: mission_door.lease_argv requires a {host} argument');
       }
-      return { leaseArgv, probeTimeoutSec: num(door, 'probe_timeout_sec', 'mission_door'), depsTimeoutSec: num(door, 'deps_timeout_sec', 'mission_door', true), historyDays: num(door, 'history_days', 'mission_door', true) };
+      return { leaseArgv, probeTimeoutSec: num(door, 'probe_timeout_sec', 'mission_door'), launchWaitSec: num(door, 'launch_wait_sec', 'mission_door', true), depsTimeoutSec: num(door, 'deps_timeout_sec', 'mission_door', true), historyDays: num(door, 'history_days', 'mission_door', true) };
     })(rec(d.mission_door, 'mission_door')),
     templates,
+    milestones: ((m) => {
+      if (m === undefined) return { freshMin: 60, ledgerFile: 'milestone-judgements.jsonl', lastFile: 'last-milestone-judgement.json', items: [] };
+      const r = rec(m, 'milestones');
+      const itemsRaw = Array.isArray(r.items) ? r.items : [];
+      const items: MilestoneSpec[] = itemsRaw.map((entry, i) => {
+        const at = `milestones.items[${i}]`;
+        const o = rec(entry, at);
+        const source = str(o, 'source', at) as MilestoneSource;
+        if (source !== 'yield' && source !== 'fleet_lead' && source !== 'throughput') {
+          throw new Error(`fleet-conductor policy: ${at}.source must be yield|fleet_lead|throughput`);
+        }
+        const op = str(o, 'op', at) as MilestoneOp;
+        if (op !== 'at_least' && op !== 'at_most') {
+          throw new Error(`fleet-conductor policy: ${at}.op must be at_least|at_most`);
+        }
+        return {
+          id: str(o, 'id', at),
+          source,
+          metric: str(o, 'metric', at),
+          op,
+          target: num(o, 'target', at, false),
+          whenMet: str(o, 'when_met', at),
+          whenNotMet: str(o, 'when_not_met', at),
+          whenNotMeasured: str(o, 'when_not_measured', at),
+        };
+      });
+      return {
+        freshMin: num(r, 'fresh_min', 'milestones'),
+        ledgerFile: str(r, 'ledger_file', 'milestones'),
+        lastFile: str(r, 'last_file', 'milestones'),
+        items,
+      };
+    })(d.milestones),
+    sceneFollowup: ((s) => ({ readMaxPerHarvest: num(s, 'read_max_per_harvest', 'scene_followup', true), unreadRetryMin: num(s, 'unread_retry_min', 'scene_followup', true) }))(rec(d.scene_followup, 'scene_followup')),
     foreignPr: parseForeignPrPolicy(d.foreign_pr),
+    breaker: ((b) => {
+      const rawWin = isRec(b) && typeof b.window === 'number' && Number.isFinite(b.window) ? Math.floor(b.window) : 10;
+      const rawRatio = isRec(b) && typeof b.fail_ratio === 'number' && Number.isFinite(b.fail_ratio) ? b.fail_ratio : 0.5;
+      return { window: Math.max(1, Math.min(200, rawWin)), failRatio: Math.max(0.05, Math.min(1, rawRatio)) };
+    })(d.breaker),
     ...(d.pregate_failure_node_id === undefined ? {} : { pregateFailureNodeId: str(d, 'pregate_failure_node_id', 'root') }),
   };
+}
+
+const FAILURE_SHAPES: readonly (readonly [RegExp, string])[] = [
+  [/terminal aborted/i, 'terminal aborted'],
+  [/no commit reached/i, 'no commit reached'],
+  [/stranded/i, 'stranded'],
+  [/fetch timed out|timed out|timeout/i, 'fetch timed out'],
+  [/gate-failed/i, 'gate-failed'],
+];
+
+/** Short failure-shape key for breaker cards and events. */
+export function failureShapeKey(summary: string): string {
+  for (const [pattern, key] of FAILURE_SHAPES) if (pattern.test(summary)) return key;
+  return 'other';
+}
+
+/** Rolling-window breaker evaluation over recent goal outcomes. */
+export function evaluateBreaker(
+  outcomes: readonly { readonly ok: boolean; readonly shape?: string }[],
+  breaker: FleetConductorPolicy['breaker'],
+): { tripped: boolean; failRatio: number; total: number; failed: number; topShape: string } {
+  const win = outcomes.slice(-breaker.window);
+  if (!win.length) return { tripped: false, failRatio: 0, total: 0, failed: 0, topShape: 'other' };
+  const failedRows = win.filter(o => !o.ok);
+  const failed = failedRows.length;
+  const failRatio = failed / win.length;
+  const tripped = (win.length >= breaker.window || failed > breaker.window * breaker.failRatio) && failRatio > breaker.failRatio;
+  const counts = new Map<string, number>();
+  for (const row of failedRows) {
+    const key = row.shape || 'other';
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  let topShape = 'other';
+  let topCount = 0;
+  for (const [key, n] of counts) if (n > topCount) { topShape = key; topCount = n; }
+  return { tripped, failRatio, total: win.length, failed, topShape };
 }
 
 /** RELEASE-LINE-SINGLE-SOURCE: board tokens (`{board.working}` · `{board.next:N}` …) resolve at load against the one release line
@@ -491,7 +665,7 @@ export function kindOf(id: string, p: FleetConductorPolicy): GoalKind {
 export function repairPrOf(id: string, p: FleetConductorPolicy): number | null {
   const k = p.board.kinds.find(x => id.startsWith(x.prefix));
   if (!k?.repairsPr) return null;
-  const m = /^(\d+)$/.exec(id.slice(k.prefix.length));
+  const m = /^(\d+)(?:-SCENE-[A-Za-z0-9_-]+)?$/.exec(id.slice(k.prefix.length));
   return m ? Number(m[1]) : null;
 }
 export function worldOf(id: string, p: FleetConductorPolicy): string {
@@ -515,9 +689,19 @@ export function ineligibleWhy(x: BoardItem, p: FleetConductorPolicy, nowMs: numb
 /** CAUSE-FIRST-HOLD: this id names a repeated failure whose cause is not known yet. */
 export const causeFirst = (id: string, p: FleetConductorPolicy): boolean => (p.board.causeFirst ?? []).some(s => id.startsWith(s));
 
+function hasPassEvidence(done: string, marker: string, sceneRef?: string): boolean {
+  return done.split(/\r?\n| · (?=완료)/u).some(part => part.includes(marker) && /\(sim 장면 PR #\d+\b[^)]*\)/u.test(part)
+    && (sceneRef === undefined || Array.from(part.matchAll(/eln sim run[ \t]+([^\s]+)/gu)).some(match => match[1] === sceneRef)));
+}
+
+/** BOARD-FIRST: a cell named in the order is read whatever its priority is; the priority itself stays the owner's. */
+const priorityRead = (x: BoardItem, p: FleetConductorPolicy): boolean => p.board.priorities.includes(x.priority ?? '') || namedFirst(x.id, p.board.first);
+/** A priority outside the list comes after the listed ones, never before P0. */
+const priorityPlace = (priority: string | null | undefined, p: FleetConductorPolicy): number => { const i = p.board.priorities.indexOf(priority ?? ''); return i < 0 ? p.board.priorities.length : i; };
+
 export function boardCandidateEligible(x: BoardItem, taken: ReadonlySet<string>, p: FleetConductorPolicy, nowMs: number): boolean {
-  return p.board.priorities.includes(x.priority ?? '') && p.board.statuses.includes(x.status ?? '')
-    && !(x.doneCriterion ?? '').includes(p.board.evidenceMarker)
+  return priorityRead(x, p) && p.board.statuses.includes(x.status ?? '')
+    && !hasPassEvidence(x.doneCriterion ?? '', p.board.evidenceMarker)
     && !taken.has(x.id) && !causeFirst(x.id, p) && !p.board.skip.some(s => x.id.includes(s)) && ineligibleWhy(x, p, nowMs) === null;
 }
 
@@ -525,14 +709,44 @@ export const CONTRACTLESS_CELL_REASON = 'Skipped (missing contract)';
 /** GOAL-CONTRACT-AT-REGISTRATION: the reason a skipped contractless cell carries on candidates.json — the BRD supply queue's name */
 export const NEEDS_CONTRACT_REASON = 'needs-contract';
 
+export type ExcludedContractCandidate = { id: string; reason: string };
+
+const HOLD_DISPOSITIONS = new Set(['security hold', 'hold', 'block', 'move']);
+
+/** A safety/coordinator hold or a decision/umbrella cell stays with its owner — never an automatic BRD release. */
+export function autoReleaseExcluded(reason: string, item?: Pick<BoardItem, 'disposition' | 'dispatchKind'>): boolean {
+  if (item?.dispatchKind === 'decision' || item?.dispatchKind === 'umbrella') return false;
+  if (item?.disposition && HOLD_DISPOSITIONS.has(item.disposition)) return false;
+  return !/^disposition (security hold|hold|block|move)$/.test(reason)
+    && !/^dispatch kind (decision|umbrella)$/.test(reason);
+}
+
+/** Report contractless cells excluded before admission without changing dispatch eligibility. */
+export function excludedContractCandidates(items: readonly BoardItem[], taken: ReadonlySet<string>, p: FleetConductorPolicy, nowMs: number): ExcludedContractCandidate[] {
+  const out: ExcludedContractCandidate[] = [];
+  for (const item of items) {
+    if (boardCandidateEligible(item, taken, p, nowMs)) continue;
+    if (cellContractOf(item) || inheritedContract({ id: item.id, kind: kindOf(item.id, p) }, p)) continue;
+    const reason = ineligibleWhy(item, p, nowMs)
+      ?? (!p.board.priorities.includes(item.priority ?? '') ? `priority ${item.priority ?? 'unset'}`
+        : !p.board.statuses.includes(item.status ?? '') ? `status ${item.status ?? 'unset'}`
+          : (item.doneCriterion ?? '').includes(p.board.evidenceMarker) ? 'evidence-complete'
+            : taken.has(item.id) ? 'already-taken'
+              : p.board.skip.some(s => item.id.includes(s)) ? 'policy-skip'
+                : 'ineligible');
+    out.push({ id: item.id, reason });
+  }
+  return out;
+}
+
 /** SUPPLY-KPI-PICKABLE-PER-IDLE — why the read node does not pick one board cell (its OWN admission, in the order it applies) · null =
  *  pickable on the board (the busy check — a live claim / an open PR — is the read node's, on top). `taken:<status>` names the
  *  conductor ledger goal holding the cell (a done / carded goal holds it too — the DSP-KPI-PICKABLE-HONEST input). Pure. */
 export type BoardCellWhy = 'status' | 'priority' | 'evidence' | `taken:${string}` | 'skip-id' | `ineligible:${string}` | 'contract';
 export function boardCellWhy(x: BoardItem, goals: Readonly<Record<string, { readonly status?: string }>> | ReadonlySet<string>, p: FleetConductorPolicy, nowMs: number): BoardCellWhy | null {
-  if (!p.board.priorities.includes(x.priority ?? '')) return 'priority';
+  if (!priorityRead(x, p)) return 'priority';
   if (!p.board.statuses.includes(x.status ?? '')) return 'status';
-  if ((x.doneCriterion ?? '').includes(p.board.evidenceMarker)) return 'evidence';
+  if (hasPassEvidence(x.doneCriterion ?? '', p.board.evidenceMarker)) return 'evidence';
   const held = goals instanceof Set ? (goals.has(x.id) ? 'goal' : null) : (goals as Record<string, { status?: string }>)[x.id] ? ((goals as Record<string, { status?: string }>)[x.id]!.status ?? 'goal') : null;
   if (held) return `taken:${held}`;
   if (causeFirst(x.id, p) || p.board.skip.some(s => x.id.includes(s))) return 'skip-id';
@@ -544,9 +758,10 @@ export function boardCellWhy(x: BoardItem, goals: Readonly<Record<string, { read
 
 /** Reject otherwise eligible code cells before either the general or feature candidate slots are assigned. `needsContract` names
  *  every skipped cell (GOAL-CONTRACT-AT-REGISTRATION — a bare count hid which cells BRD has to supply). */
-export function admitBoardCells(items: readonly BoardItem[], taken: ReadonlySet<string>, p: FleetConductorPolicy, nowMs: number): { eligible: BoardItem[]; contractless: number; needsContract: string[] } {
+export function admitBoardCells(items: readonly BoardItem[], taken: ReadonlySet<string>, p: FleetConductorPolicy, nowMs: number): { eligible: BoardItem[]; contractless: number; needsContract: string[]; excludedContractCandidates: ExcludedContractCandidate[] } {
   const eligible: BoardItem[] = [];
   const needsContract: string[] = [];
+  const excluded = excludedContractCandidates(items, taken, p, nowMs);
   let contractless = 0;
   for (const item of items) {
     // the one admission (boardCellWhy) — the supply KPI reads the same verdicts (SUPPLY-KPI-PICKABLE-PER-IDLE)
@@ -555,7 +770,7 @@ export function admitBoardCells(items: readonly BoardItem[], taken: ReadonlySet<
     if (why !== null) continue;
     eligible.push(item);
   }
-  return { eligible, contractless, needsContract };
+  return { eligible, contractless, needsContract, excludedContractCandidates: excluded };
 }
 
 // A decomposition lane owns this goal until harvest. Supply refill must not inject a second, generic goal for it.
@@ -585,7 +800,7 @@ export function rosterCmp(rank: ReadonlyMap<string, number> | undefined, a: stri
 
 /** Rank board cells within the given limit. The read node admits cells before ranking. */
 export function pickCandidates(version: string, items: readonly BoardItem[], taken: ReadonlySet<string>, p: FleetConductorPolicy, limit: number, nowMs = Date.now(), rank?: ReadonlyMap<string, number>): Candidate[] {
-  const prio = (x: BoardItem): number => p.board.priorities.indexOf(x.priority ?? '');
+  const prio = (x: BoardItem): number => priorityPlace(x.priority ?? undefined, p);
   const kindRank = (x: BoardItem): number => { const k = p.board.kinds.findIndex(k => x.id.startsWith(k.prefix)); return k < 0 ? p.board.kinds.length : k; };
   const ordered = items
     .filter(x => boardCandidateEligible(x, taken, p, nowMs))
@@ -598,7 +813,7 @@ export function pickCandidates(version: string, items: readonly BoardItem[], tak
       const split = splitOf(x);
       const rr = rank?.get(x.id);
       const minutes = /^Expected minutes:\s*(\d+(?:\.\d+)?)$/mi.exec(x.body ?? '')?.[1];
-      return { isolationTags: x.isolationTags ?? /^Isolation tags:\s*(.+)$/mi.exec(x.body ?? '')?.[1]?.split(',').map(t => t.trim()).filter(Boolean), verb: x.verb, expectedMinutes: x.expectedMinutes ?? (minutes ? Number(minutes) : undefined), ...(split ? { split } : {}), ...(rr !== undefined ? { rosterRank: rr } : {}), id: x.id, version, priority: x.priority ?? '', title: (x.title ?? '').trim(), done: (x.doneCriterion ?? '').trim(),
+      return { ...(x.difficulty === 'hard' || /^Difficulty:\s*hard$/mi.test(x.body ?? '') ? { difficulty: 'hard' as const } : {}), isolationTags: x.isolationTags ?? /^Isolation tags:\s*(.+)$/mi.exec(x.body ?? '')?.[1]?.split(',').map(t => t.trim()).filter(Boolean), verb: x.verb, expectedMinutes: x.expectedMinutes ?? (minutes ? Number(minutes) : undefined), ...(split ? { split } : {}), ...(rr !== undefined ? { rosterRank: rr } : {}), id: x.id, version, priority: x.priority ?? '', title: (x.title ?? '').trim(), done: (x.doneCriterion ?? '').trim(),
         kind: kindOf(x.id, p), world: worldOf(x.id, p), ...(contract ? { contract } : {}) };
     });
 }
@@ -638,7 +853,7 @@ export function inheritedContract(g: { id: string; kind: string; goal?: string; 
 /** Candidates from several boards (working board first, then the future boards in release order) → one list: priority first
  *  across every board (all P0 before any P1), then board order, then each board's own order · ≤ limit. Each keeps its board. */
 export function mergeBoards(perBoard: ReadonlyArray<readonly Candidate[]>, p: FleetConductorPolicy, limit: number, rank?: ReadonlyMap<string, number>): Candidate[] {
-  const prio = (c: Candidate): number => p.board.priorities.indexOf(c.priority);
+  const prio = (c: Candidate): number => priorityPlace(c.priority, p);
   const seen = new Set<string>();
   const ordered = perBoard.flatMap((cs, b) => cs.map((c, i) => ({ c, b, i })))
     .sort((x, y) => rosterCmp(rank, x.c.id, y.c.id) || prio(x.c) - prio(y.c) || x.b - y.b || x.i - y.i)
@@ -726,17 +941,24 @@ export function fillTemplate(template: string, vars: Readonly<Record<string, str
   return template.replace(/\{\{([a-z][a-z0-9_]*)\}\}/g, (m, k: string) => (Object.hasOwn(vars, k) ? vars[k]! : m));
 }
 
-/** The brain's brief, cut to the policy's line budget · empty/absent → the cell's own title (never an empty Task line). */
-export function briefOf(brain: string | null, c: Pick<Candidate, 'title' | 'done'>, p: FleetConductorPolicy): string {
-  const lines = (brain ?? '').split('\n').map(l => l.trim()).filter(Boolean).slice(0, p.write.briefLinesMax);
+/** The brain's brief on one line · empty/absent → the cell's own title (never an empty Task line). */
+export function briefOf(brain: string | null, c: Pick<Candidate, 'title' | 'done'>): string {
+  const lines = (brain ?? '').split('\n').map(l => l.trim()).filter(Boolean);
   return lines.length ? lines.join(' ') : (c.title || c.done || '(no title)');
 }
 
-// A scene supply item has its own board id but implements the original contract's scene.
+// The core sim proof names the scene for both the goal and the post-merge evidence.
 function sceneRefFor(cell: string, world: string, contract?: GoalContract | null): string {
   const proof = contract?.core[0]?.proof;
-  return cell.startsWith('SCENE-AUTHOR-') && proof?.kind === 'sim' && /^[a-z0-9-]+\/[A-Z][A-Z0-9-]*$/u.test(proof.ref)
+  return proof?.kind === 'sim' && /^[a-z0-9-]+\/[A-Z][A-Z0-9-]*$/u.test(proof.ref)
     ? proof.ref : `${world}/${cell}`;
+}
+
+/** The contract as goal `id` carries it. A PR repair takes over the claims and proofs of the cell that made the PR, but answers under
+ *  its own id: with the original's name on it verify refused every such goal (12-20 → 12-23: 410 repairs, all silent). So does a piece of a
+ *  split goal, `<goal>-<n>`: it carries the claims of the whole, and no piece ever started (12-23). */
+export function contractFor(id: string, contract: GoalContract, p: FleetConductorPolicy): GoalContract {
+  return contract.goal && contract.goal !== id && (repairPrOf(id, p) !== null || id.startsWith(`${contract.goal}-`) && /^\d+$/.test(id.slice(contract.goal.length + 1))) ? { ...contract, goal: id } : contract;
 }
 
 export function writeGoal(c: Candidate, brief: string, p: FleetConductorPolicy, hint = ''): string {
@@ -748,7 +970,15 @@ export function writeGoal(c: Candidate, brief: string, p: FleetConductorPolicy, 
   const goal = [fillTemplate(p.templates[c.kind] ?? p.templates[p.board.defaultKind]!, vars), hint].filter(Boolean).join('\n\n');
   // FLEET-CONDUCTOR-SPOT-GOAL-CONTRACT (12-11: 27 hand missions and every capsule LAND-REPAIR goal refused at launch by
   // principles-lint core-edge-proof «Add one ## CONTRACT section» — the cell had the contract, the goal text dropped it)
-  return c.contract ? `${goal.trimEnd()}\n\n${contractDocumentBlock(c.contract)}\n` : goal;
+  return c.contract ? `${goal.trimEnd()}\n\n${contractDocumentBlock(contractFor(c.id, c.contract, p))}\n` : goal;
+}
+
+/** OLD-GOAL-TEXT-STOPS-BODIES: a goal keeps the text it was written with, so one written before a step of the template changed still tells
+ *  its body the old rule. That one step is replaced by the template's step of today; every other line stays. null = nothing old in it. */
+export function withCurrentStep(id: string, goal: string, p: Pick<FleetConductorPolicy, 'write' | 'templates'>): string | null {
+  const { starts, says } = p.write.oldStep, old = goal.split('\n').find(line => line.startsWith(starts) && line.includes(says));
+  const now = Object.values(p.templates).flatMap(t => t.split('\n')).find(line => line.startsWith(starts));
+  return old && now && !now.includes(says) ? goal.replace(old, () => fillTemplate(now, { id })) : null;
 }
 
 // ── verify (goal contract) ──────────────────────────────────────────────────────────────────────────────────────────
@@ -770,8 +1000,9 @@ export function verifyGoal(id: string, goal: string, p: FleetConductorPolicy): s
 }
 
 // ── harvest (parse.py · harvest.sh) ─────────────────────────────────────────────────────────────────────────────────
-export interface BatchEnvelopeLite extends Partial<CapsuleCode> { readonly id: string; readonly state: string; readonly summary: string; readonly body?: string; readonly residence?: ResidenceReceipt; readonly rssPeakMb?: number; readonly measurement?: { driver?: string; rss_mb?: number | null; minutes?: number };
-  /** the brain-supply receipt's brain name: what the capsule really thought with */ readonly brainRan?: string }
+export interface BatchEnvelopeLite extends Partial<CapsuleCode> { readonly id: string; readonly state: string; readonly summary: string; readonly refusal?: string; readonly body?: string; readonly residence?: ResidenceReceipt; readonly rssPeakMb?: number; readonly measurement?: { driver?: string; rss_mb?: number | null; body_mb?: number; check_mb?: number; minutes?: number };
+  /** the launcher ran the goal's test on main itself: the envelope came from no brain */ readonly testedGreen?: true;
+  /** the brain-supply receipt's brain name: what the capsule really thought with */ readonly brainRan?: string; /** what it did on its graph */ readonly walk?: string }
 export interface BatchOut { readonly slots: number | null; readonly envelopes: readonly BatchEnvelopeLite[] }
 
 /** `eln fleet batch --json` output (noise before the first `{` allowed) → slots ⊕ envelopes · null = not a batch result. */
@@ -784,7 +1015,7 @@ export function parseBatchOut(text: string): BatchOut | null {
   const plan = isRec(d.plan) ? d.plan : {};
   const slotsRec = isRec(plan.slots) ? plan.slots : {};
   const slots = typeof slotsRec.slots === 'number' ? slotsRec.slots : null;
-  const envelopes = d.envelopes.filter(isRec).map(e => ({ ...classifyCapsuleStage(e), body: typeof e.body === 'string' ? e.body : undefined, ...(isRec(e.selectedBrain) && typeof e.selectedBrain.name === 'string' ? { brainRan: e.selectedBrain.name } : {}), rssPeakMb: typeof e.rssPeakMb === 'number' ? e.rssPeakMb : undefined, measurement: isRec(e.measurement) ? e.measurement : undefined, residence: readResidence(e.residence), id: String(e.id ?? ''), state: String(e.state ?? ''), summary: String(e.summary ?? '') }));
+  const envelopes = d.envelopes.filter(isRec).map(e => ({ ...classifyCapsuleStage(e), body: typeof e.body === 'string' ? e.body : undefined, ...(e.testedGreen === true || (e.lane === 'launch' && e.workerId === null) ? { testedGreen: true as const } : {}), ...(isRec(e.selectedBrain) && typeof e.selectedBrain.name === 'string' ? { brainRan: e.selectedBrain.name } : {}), rssPeakMb: typeof e.rssPeakMb === 'number' ? e.rssPeakMb : undefined, measurement: isRec(e.measurement) ? e.measurement : undefined, residence: readResidence(e.residence), ...(typeof e.refusal === 'string' ? { refusal: e.refusal } : {}), ...(walkLine(e.reply) ? { walk: walkLine(e.reply)! } : {}), id: String(e.id ?? ''), state: String(e.state ?? ''), summary: String(e.summary ?? '') }));
   return { slots, envelopes };
 }
 
@@ -820,7 +1051,7 @@ export function refusedShipment(summary: string, p: FleetConductorPolicy): { bra
 export function shipBranchOf(summary: string, p: FleetConductorPolicy): string | null {
   for (const r of p.ship.branchLines) {
     const b = r.exec(summary)?.[1];
-    if (b && safeBranch(b)) return b;
+    if (b && b !== 'none' && b !== 'HEAD' && safeBranch(b)) return b;   // «branch=none» is a body saying it left nothing
   }
   return null;
 }
@@ -865,7 +1096,7 @@ export function fleetAbortRows(envelopes: readonly BatchEnvelopeLite[]) {
  *  batches ran. The owner (liaison-map 구현-공급 · DSP) reads `kpi.*` as its KPI; a breach names the top class (the prescription the
  *  autopsy classes already act on). null ratio = no run in the window (unmeasured, never a false zero). */
 export function fleetYield(input: { events: ReadonlyArray<{ ts?: string; kind?: string; batch?: string; envelopes?: number; aborts?: ReturnType<typeof fleetAbortRows> }>;
-  batches: Readonly<Record<string, { goals: readonly string[] }>>; goals: Readonly<Record<string, { cls?: string; pr?: number | null }>>;
+  batches: Readonly<Record<string, { goals: readonly string[]; outcomes?: ReadonlyArray<{ goal: string; class: string; failureClass?: string }> }>>; goals: Readonly<Record<string, { cls?: string; pr?: number | null }>>;
   pregates: ReadonlyArray<{ at?: string }> }, p: FleetConductorPolicy, now: Date) {
   const since = (min: number): string => new Date(now.getTime() - min * 60_000).toISOString();
   const w = since(p.yield.windowMin); const s = since(p.yield.shortWindowMin);
@@ -879,12 +1110,89 @@ export function fleetYield(input: { events: ReadonlyArray<{ ts?: string; kind?: 
     reasons[row.reason] = (reasons[row.reason] ?? 0) + 1;
   }
   const drops: Record<string, number> = {};
-  for (const e of harvested) for (const id of input.batches[e.batch ?? '']?.goals ?? []) {
-    const g = input.goals[id]; if (!g || g.pr) continue;
-    const k = g.cls ?? 'unclassified'; drops[k] = (drops[k] ?? 0) + 1;
+  for (const e of harvested) {
+    const batch = input.batches[e.batch ?? ''];
+    for (const id of batch?.goals ?? []) {
+      const g = input.goals[id]; if (!g || g.pr) continue;
+      const outcome = batch?.outcomes?.find(o => o.goal === id);
+      if (outcome ? outcome.class === 'environment' : g.cls === 'environment') continue;
+      const k = outcome ? outcome.failureClass ?? 'unclassified' : g.cls ?? 'unclassified';
+      drops[k] = (drops[k] ?? 0) + 1;
+    }
   }
   const top = Object.entries(drops).sort((a, b) => b[1] - a[1]).slice(0, 5).map(([cls, n]) => ({ cls, n }));
   return { at: now.toISOString(), windowMin: p.yield.windowMin, kpi: { goals_to_pr_ratio: runs > 0 ? Math.round((prs / runs) * 1000) / 1000 : null, prs_short: prs30, runs, prs, abort_reasons_by_body: abortsByBody, abort_batches_measured: harvested.filter(e => e.aborts !== undefined).length }, top_drops: top };
+}
+
+/** FLEET-MILESTONE-JUDGED-BY-CONDUCTOR: compare measured fleet results with each policy milestone without calling Claude. */
+export function judgeMilestones(
+  specs: readonly MilestoneSpec[],
+  measures: Partial<Record<MilestoneSource, Readonly<Record<string, unknown>> | null>>,
+  targets: Partial<Record<string, number | null>>,
+  now: Date,
+  runId: string,
+): FleetMilestoneJudgement {
+  let met = 0;
+  let notMet = 0;
+  let notMeasured = 0;
+  const milestones: MilestoneJudgementItem[] = specs.map((spec) => {
+    const sourceMap = measures[spec.source] ?? null;
+    const raw = sourceMap ? sourceMap[spec.metric] : null;
+    const measured = typeof raw === 'number' && Number.isFinite(raw) ? raw : null;
+    const override = targets[spec.id];
+    const target = typeof override === 'number' && Number.isFinite(override) && override > 0 ? override : spec.target;
+    if (measured === null) {
+      notMeasured++;
+      return {
+        id: spec.id,
+        source: spec.source,
+        metric: spec.metric,
+        op: spec.op,
+        target,
+        measured: null,
+        status: 'not measured',
+        nextAction: spec.whenNotMeasured,
+        reason: `${spec.source}.${spec.metric} unavailable`,
+      };
+    }
+    const ok = spec.op === 'at_least' ? measured >= target : measured <= target;
+    if (ok) {
+      met++;
+      return {
+        id: spec.id,
+        source: spec.source,
+        metric: spec.metric,
+        op: spec.op,
+        target,
+        measured,
+        status: 'met',
+        nextAction: spec.whenMet,
+        reason: `${measured} ${spec.op === 'at_least' ? '>=' : '<='} ${target}`,
+      };
+    }
+    notMet++;
+    return {
+      id: spec.id,
+      source: spec.source,
+      metric: spec.metric,
+      op: spec.op,
+      target,
+      measured,
+      status: 'not met',
+      nextAction: spec.whenNotMet,
+      reason: `${measured} ${spec.op === 'at_least' ? '<' : '>'} ${target}`,
+    };
+  });
+  return {
+    schema: 1,
+    hour: now.toISOString().slice(0, 13),
+    at: now.toISOString(),
+    run: runId,
+    judge: 'fleet-conductor',
+    claudeUsed: false,
+    summary: { met, notMet, notMeasured },
+    milestones,
+  };
 }
 
 /** FLEET-SALVAGE-TO-REPAIR (12-06 23:2x 대표 «공급도 무한하게»: 17 salvaged drafts sat carded to a person — the capsule had pushed its
@@ -898,7 +1206,7 @@ export function salvageRepairOf(g: Pick<Candidate, 'id' | 'version' | 'priority'
   return {
     id, version: g.version, priority: g.priority, kind: k.kind, world: g.world,
     title: `${cls} #${pr} of ${g.id} — ${g.title}`.slice(0, 300),
-    done: `#${pr} passes the light pregate at its head and leaves draft · ${g.id} done-when: ${g.done}`.slice(0, 1200),
+    done: `#${pr} passes the light pregate at its head and leaves draft · ${g.id} done-when: ${g.done}`,
     // the same contract a LAND-REPAIR cell carries on the board (land-graph repair-cell) — the launch lint asks for it
     contract: repairCellContract(id, pr, cls),
   };
@@ -964,7 +1272,7 @@ export function nextPregateHost(eligible: readonly string[], tried: readonly str
 /** setproof.sh: the board done-criterion with the evidence command appended · null = it already names it. */
 export function evidenceDone(current: string, cell: string, world: string, pr: number, p: FleetConductorPolicy, contract?: GoalContract | null): string | null {
   const ref = sceneRefFor(cell, world, contract);
-  if (current.includes(`eln sim run ${ref}`)) return null;
+  if (hasPassEvidence(current, 'eln sim run', ref)) return null;
   const line = fillTemplate(p.pass.evidenceLine, { world, cell, scene_ref: ref, pr: String(pr) });
   return current.trim() ? `${current.trim()} · ${line}` : line;
 }
@@ -1034,6 +1342,9 @@ function fleetCheckoutBody(p: FleetConductorPolicy, hqRepo = `~/${DEFAULT_HQ_REP
   const main = `'+refs/heads/main:refs/remotes/origin/main'`;
   const githubRepo = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+?)(?:\.git)?$/.exec(p.placement.repoUrl)?.[1];
   return [
+    // The lock here holds back our own launches only. Another program that fetches into the same repository moves origin/main under
+    // this fetch («cannot lock ref … is at X but expected Y», 12-23 minim5); the next fetch finds the moved ref and passes.
+    'fleet_fetch() { git "$@" || git "$@" || git "$@"; }',
     // An SSH agent can authenticate a headless checkout, including Git's own
     // lazy fetch subprocesses. Scope the rewrite to this repository and launch.
     // Only when the host's own HTTPS login fails: a forwarded agent dies with the launching ssh, and on a partial clone the
@@ -1048,12 +1359,12 @@ function fleetCheckoutBody(p: FleetConductorPolicy, hqRepo = `~/${DEFAULT_HQ_REP
     ] : []),
     `if [ ! -e ${repo}/.git ]; then`,
     `  if [ -d ${src} ]; then`,
-    `    { git --git-dir=${src} fetch -q origin ${main} && git --git-dir=${src} worktree prune && git --git-dir=${src} worktree add -q --detach ${repo} origin/main; } || { echo "fleet checkout: worktree add from ${hqRepo} failed" >&2; fleet_unlock; exit 81; }`,
+    `    { fleet_fetch --git-dir=${src} fetch -q origin ${main} && git --git-dir=${src} worktree prune && git --git-dir=${src} worktree add -q --detach ${repo} origin/main; } || { echo "fleet checkout: worktree add from ${hqRepo} failed" >&2; fleet_unlock; exit 81; }`,
     `  else`,
     `    git clone -q ${shellQuote(p.placement.repoUrl)} ${repo} || { echo "fleet checkout: clone into ${p.placement.remoteRepo} failed" >&2; fleet_unlock; exit 81; }`,
     `  fi`,
     `fi`,
-    `cd ${repo} && git fetch -q origin ${main} && git checkout -q --detach origin/main || { echo "fleet checkout: ${p.placement.remoteRepo} could not move to origin/main" >&2; fleet_unlock; exit 82; }`,
+    `cd ${repo} && fleet_fetch fetch -q origin ${main} && git checkout -q --detach origin/main || { echo "fleet checkout: ${p.placement.remoteRepo} could not move to origin/main" >&2; fleet_unlock; exit 82; }`,
   ].join('\n');
 }
 

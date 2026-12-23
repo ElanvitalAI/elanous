@@ -8,6 +8,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BIRTH_ENV } from './birth-env.js';
+import { removeAtEnd } from './remove-at-end.js';
 
 const dir = join(tmpdir(), `elanous-test-gh-${process.pid}`), log = join(dir, 'calls.log');
 rmSync(dir, { recursive: true, force: true });
@@ -36,7 +37,7 @@ if (process.platform !== 'win32') {
   (server as unknown as { unref(): void }).unref();
   Atomics.wait(hits, 1, 0, 5_000);
 }
-process.on('exit', () => { for (const p of [socket, dir]) try { rmSync(p, { recursive: true, force: true }); } catch { /* fail-soft */ } });
+removeAtEnd(socket, dir);
 
 const realFetch = globalThis.fetch;
 globalThis.fetch = Object.assign((input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {

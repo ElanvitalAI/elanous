@@ -1,49 +1,67 @@
-import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterEach, expect, test } from 'bun:test';
 import { parse } from 'yaml';
 import { resetOpsValuesMemo, setOpsValue } from '../../../kit/ops-values/live';
-import type { LLMProvider } from '../../../llm/types';
+import type { LLMOpts, LLMProvider } from '../../../llm/types';
 import { RelayAdmission } from '../../../llm/brain-relay/admission';
 import { loadRelayPolicy, parseRelayPolicy } from '../../../llm/brain-relay/policy';
-import { writeRelayUrl } from '../../../llm/brain-relay/serve-facts';
-import { makeBrainRelayHandler } from '../../../llm/brain-relay/server';
+import { liveRelayPinFacts, writeRelayUrl } from '../../../llm/brain-relay/serve-facts';
+import { liveCapsulePin, liveDeps, loadFleetConductorPolicy, nodePlace, readLedger, type ConductorPorts } from '../../../kit/fleet-conductor/graph-nodes';
+import { resetResourceFactsCache } from '../../../kit/resource-facts/facts';
+import { liveRelayBackends } from '../../../kit/fleet-conductor/mission-brain';
+import { liveBrainDoor, thisHost } from '../../../kit/brain-door';
+import { liveRelayReach, relayShut, spotKeyBackends } from '../../../kit/fleet-conductor/named-relay-pin';
+import { resetElanousConfigDir, setElanousConfigDir } from '../../../elanous-config-dir';
+import { askLeavingSpots } from '../../../res-graphs/spot-leaving-ask';
+import { acceptSpotSignal, adviseLeaving, saidLeaving, spotDrain } from '../../../worker/spot-park';
+import { makePregatePullHandlers } from '../../../llm/brain-relay/pregate-pull';
+import { makeBrainRelayHandler, type RelayAuditRow } from '../../../llm/brain-relay/server';
 import { releaseReturnedSpots, spotKeyOf } from '../../../llm/brain-relay/spot-key';
-import { emptyFleet, loadSpotPolicy, offerArg, runSpotNode, saveFleet, transportArgs, type SpotFleet, type SpotWorker } from '../../../res-graphs/spot-workers';
-import { issueStaticLease, readStaticLeaseRecords, renewStaticLease, revokeStaticLeases, staticLeaseStatus, type StaticLeaseDeps } from '../../../secret/static-lease';
+import { _resetRelayClientForTest, makeHqRelayProvider } from '../../../llm/brain-relay/client';
+import { _resetKeyCacheForTests } from '../../../config';
+import { emptyFleet, loadSpotPolicy, offerArg, relayReadiness, runSpotNode, saveFleet, transportArgs, writeGoingAway, type SpotFleet, type SpotWorker } from '../../../res-graphs/spot-workers';
+import { defaultSpotHost, issueStaticLease, readStaticLeaseRecords, renewStaticLease, revokeStaticLeases, staticLeaseStatus, type StaticLeaseDeps } from '../../../secret/static-lease';
+import { liveBatchRemote } from '../../../worker/fleet-batch-remote';
+import { resourceFacts } from '../../../kit/resource-facts';
 import { spotWorld } from '../fleet/guardian-spot-workers';
 
 const ROOT = join(import.meta.dir, '../../../..'), MIX = join(ROOT, 'graphs/policies/llm/mix.yaml'), IP = '100.64.0.1';
 const dirs: string[] = [];
 const temp = () => { const d = mkdtempSync(join(tmpdir(), 'spot-agy-')); dirs.push(d); return d; };
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
-const on = (enabled = true) => { const doc = parse(readFileSync(MIX, 'utf8')); doc.hq_relay.spot_key.enabled = enabled; return parseRelayPolicy(doc).policy; };
+const on = (enabled = true, backends?: string[]) => { const doc = parse(readFileSync(MIX, 'utf8')); Object.assign(doc.hq_relay.spot_key, { enabled, ...(backends ? { backends } : {}) }); return parseRelayPolicy(doc).policy; };
 
 function world() {
-  const configDir = temp(), sent: { op: string; value?: string }[] = [], ran: string[] = [], codes: (string | undefined)[] = [];
-  let policy = on(), clock = Date.now(), hold: Promise<void> | null = null, moved = 0;
+  const notices: string[] = [];
+  const configDir = temp(), sent: { op: string; value?: string }[] = [], ran: string[] = [], codes: (string | undefined)[] = [], rows: RelayAuditRow[] = [];
+  let policy = on(), clock = Date.now(), hold: Promise<void> | null = null, moved = 0, next = 'codex', told: string[] = [];
   const row = { host: 'rented', market: 'spot', state: 'ready', tailnetIp: IP } as SpotWorker;
   const fleet = { workers: [row] } as unknown as SpotFleet;
   const deps: StaticLeaseDeps = { configDir: () => configDir, policy: () => ({ allowedHosts: [] }), log() {}, now: () => clock, readSourceValue: async () => 'the-shared-hq-key',
     spotHost: () => true, spotKey: () => policy.spotKey ?? null,
     tailnetStatus: () => ({ BackendState: 'Running', Peer: { rented: { HostName: 'rented', DNSName: 'rented.sim.invalid.', TailscaleIPs: [IP], Online: true } } }),
     ssh: (_d, _s, stdin) => { sent.push(JSON.parse(stdin)); return { status: 0 }; } };
-  const provider = { name: 'fake', defaultModel: 'fake', available: () => true, async *chat() {}, async *streamChat() { ran.push('turn'); await hold; yield { type: 'text', delta: 'ok' }; } } as unknown as LLMProvider;
+  const provider = { name: 'fake', defaultModel: 'fake', available: () => true, async *chat() {}, async *streamChat(_m: unknown, o: LLMOpts) { ran.push('turn'); if (o.model === 'codex') o.onResolvedAccount?.('team'); await hold; yield { type: 'text', delta: 'ok' }; } } as unknown as LLMProvider;
   let peer = IP;
+  // the real notice door: it asks the tailnet who is calling
+  let tailnet = true;
+  const door = makePregatePullHandlers({ stateRoot: () => configDir, now: () => clock, peers: async () => !tailnet ? [] : [{ hostName: 'rented', dnsName: 'rented', ips: [IP], online: true }, { hostName: 'other', dnsName: 'other', ips: ['100.64.0.2'], online: true }],
+    hosts: () => ['rented', 'other'].map(host => ({ host, state: 'active', hq: false, tags: ['billing:spot'], preemptible: true })), healSpot: async (_r, host, signal) => { notices.push(`${host}:${signal}`); } });
   const admission = new RelayAdmission(policy);
-  const handler = makeBrainRelayHandler({ policy: () => policy, admission, token: () => 'the-shared-hq-key',
+  const handler = makeBrainRelayHandler({ now: () => clock, policy: () => policy, admission, token: () => 'the-shared-hq-key',
     spotKey: (bearer, from) => spotKeyOf(bearer, from, policy, readStaticLeaseRecords(configDir), fleet, clock),
-    tailnetPeer: () => peer, refOf: id => ({ ref: id, provider: id }), provider: () => provider, next: () => { moved++; return { id: 'codex', why: 'free' }; }, endSession: () => 0,
-    record: r => { codes.push(r.code); }, shipMission: async () => ({ ok: true, head: 'x', url: 'x' }), spotNotice: async () => ({ ok: true }),
+    tailnetPeer: () => peer, refOf: id => ({ ref: id, provider: id }), provider: () => provider, next: tried => { moved++; told = tried.map(t => t.id); return { id: next, why: 'free' }; }, endSession: () => 0,
+    record: r => { codes.push(r.code); rows.push(r); }, shipMission: async () => ({ ok: true, head: 'x', url: 'x' }), spotNotice: door.spotNotice,
     pullPregateEnvelope: async () => ({ ok: true, envelope: null }), uploadPregateReceipt: async () => ({ ok: true, already: false, collected: true }) });
   const call = async (key: string, path = '', body: Record<string, unknown> | null = {}) => {
     const r = await handler.handle(new Request(`http://${IP}/v1/brain/relay${path}`, { method: body ? 'POST' : 'GET', headers: { authorization: `Bearer ${key}` },
       ...(body ? { body: JSON.stringify({ capsule: 'c', backend: 'agy', messages: [{ role: 'user', content: 'x' }], ...body }) } : {}) }));
     return { status: r.status, text: await r.text() };
   };
-  return { deps, sent, ran, codes, row, fleet, configDir, call, admission, moved: () => moved, key: () => sent.filter(s => s.op === 'install').at(-1)!.value!,
+  return { handler, notices, noTailnet: () => { tailnet = false; }, now: () => clock, deps, sent, ran, codes, rows, row, fleet, configDir, call, admission, moved: () => moved, told: () => told, name: (id: string) => { next = id; }, key: () => sent.filter(s => s.op === 'install').at(-1)!.value!,
     set: (p: typeof policy) => { policy = p; }, from: (p: string) => { peer = p; }, later: (ms: number) => { clock += ms; }, block: (p: Promise<void> | null) => { hold = p; } };
 }
 const issue = async (w: ReturnType<typeof world>) => { expect(await issueStaticLease({ id: 'brain-relay', to: 'rented' }, w.deps)).toMatchObject({ ok: true }); return w.key(); };
@@ -57,6 +75,38 @@ test('it ships off: no key is issued and a key from before opens nothing', async
   expect(await issueStaticLease({ id: 'brain-relay', to: 'rented' }, w.deps)).toMatchObject({ ok: false, reason: 'spot-host' });
 });
 
+test('a body keeps working when HQ renews its key, waits out the moment HQ writes it down, and stops when the key is taken back', async () => {
+  const w = world(), dir = temp(), was = process.env.ELANOUS_KEY_CACHE_DIR;
+  process.env.ELANOUS_KEY_CACHE_DIR = dir; _resetKeyCacheForTests(); _resetRelayClientForTest();
+  const copy = () => writeFileSync(join(dir, 'elanous_brain_relay_token'), w.key());
+  let onWait = () => {};
+  const body = makeHqRelayProvider('agy', { url: () => `http://${IP}`, capsuleBase: () => 'c', log() {}, fallback: async () => null, sleep: async () => onWait(),
+    fetch: ((input: URL, init: RequestInit) => w.handler.handle(new Request(input, init))) as unknown as typeof fetch });
+  const turn = async () => { for await (const _ of body.streamChat!([{ role: 'user', content: 'x' }], {})) { /* to its end */ } };
+  try {
+    const old = await issue(w); copy();
+    await turn();
+    // HQ renews at half the key's life, and at once when a brain is opened for spots. The body still remembers the old one.
+    for (const renew of [() => w.later(on().spotKey!.ttlMs * 0.6), () => w.set(on(true, ['agy', 'codex']))]) {
+      renew(); expect(await renewStaticLease({ id: 'brain-relay', to: 'rented' }, w.deps)).toMatchObject({ action: 'renewed' }); copy();
+      expect((await w.call(old)).status).toBe(401);
+      await turn();
+    }
+    // The new copy is on the machine a moment before HQ knows it.
+    w.row.state = 'launching'; onWait = () => { w.row.state = 'ready'; };
+    await turn();
+    onWait = () => {};
+    await revokeStaticLeases({ id: 'brain-relay', to: 'rented' }, w.deps);
+    w.codes.length = 0;
+    await expect(turn()).rejects.toThrow('unauthorized');
+    expect(new Set(w.codes)).toEqual(new Set(['unauthorized']));
+    expect(w.ran).toHaveLength(4);
+  } finally {
+    if (was === undefined) delete process.env.ELANOUS_KEY_CACHE_DIR; else process.env.ELANOUS_KEY_CACHE_DIR = was;
+    _resetKeyCacheForTests();
+  }
+});
+
 test('the key is the spot\'s own and opens agy turns only', async () => {
   const w = world(); const key = await issue(w);
   expect(key).toMatch(/^esk_/);
@@ -64,10 +114,74 @@ test('the key is the spot\'s own and opens agy turns only', async () => {
   expect(await issueStaticLease({ id: 'openrouter', to: 'rented' }, w.deps)).toMatchObject({ ok: false, reason: 'spot-host' });
   expect((await w.call(key)).status).toBe(200);
   for (const backend of ['codex', 'claude', 'grok']) expect((await w.call(key, '', { backend })).text).toContain('spot-scope');
-  for (const path of ['/ship-mission', '/spot', '/pregate/pull', '/pregate/receipt']) expect((await w.call(key, path)).status).toBe(403);
+  expect((await w.call(key, '', { backend: 'secret text' })).status).toBe(403);
+  expect(w.rows.filter(r => r.code === 'spot-scope').map(r => r.backend)).toEqual(['codex', 'claude', 'grok', 'unlisted']); // the row says what was asked
+  for (const path of ['/ship-mission', '/pregate/pull', '/pregate/receipt']) expect((await w.call(key, path)).status).toBe(403);
   const status = JSON.parse((await w.call(key, '/status', null)).text);
   expect([status.order, status.slots.map((s: { backend: string }) => s.backend)]).toEqual([['agy'], ['agy']]);
   expect(w.ran).toHaveLength(1);
+});
+
+test('SPOT-KEY-CARRIES-NOTICE · a spot says with its own key that the cloud takes it back, for itself only, and its word alone does nothing', async () => {
+  const w = world(), key = await issue(w), time = '2026-12-23T03:17:44Z';
+  const say = (signal: string, host = 'rented', more = {}) => w.call(key, '/spot', { host, signal, time, ...more });
+  expect((await say('test')).status).toBe(200);   // the check before it gets work
+  expect((await say('rebalance')).status).toBe(200);
+  const advised = () => spotDrain(w.configDir, 'rented', w.now());
+  expect([advised()?.signal, saidLeaving(w.configDir, w.now())]).toEqual(['rebalance', []]);   // no new work, and nobody takes the running work
+  expect((await say('interrupt', 'other')).status).toBe(403);
+  expect(saidLeaving(w.configDir, w.now())).toEqual([]);
+  expect((await say('interrupt')).status).toBe(200);
+  expect(saidLeaving(w.configDir, w.now())).toEqual(['rented']);
+  expect([w.notices, advised()?.signal]).toEqual([[], 'rebalance']);   // nothing is moved or marked on the machine's word
+  expect(w.codes).toEqual(expect.arrayContaining(['notice-rebalance', 'notice-interrupt']));
+  expect((await say('park')).status).toBe(400);
+  expect((await say('interrupt', 'rented', { pad: 'x'.repeat(on().spotKey!.notice.maxBytes) })).status).toBe(400);
+  w.from('100.64.0.2');
+  expect((await say('interrupt', 'other')).status).toBe(401);   // the key counts on its own machine only
+  w.from(IP); w.noTailnet();
+  expect((await say('interrupt')).status).toBe(403);   // HQ cannot tell who is calling
+});
+
+test('SPOT-KEY-CARRIES-NOTICE · advice keeps new work away for a time, ends by itself, and said again it does not start anew', async () => {
+  const w = world(), key = await issue(w), { adviceMs } = on().spotKey!.notice, drain = () => spotDrain(w.configDir, 'rented', w.now())?.signal;
+  const advise = async (time: string) => (await w.call(key, '/spot', { host: 'rented', signal: 'rebalance', time })).status;
+  expect([await advise('2026-12-23T03:17:44Z'), drain()]).toEqual([200, 'rebalance']);
+  w.later(adviceMs - 1); expect([await advise('2026-12-23T03:17:44Z'), drain()]).toEqual([200, 'rebalance']);   // the same advice near the end adds no time
+  w.later(1); expect(drain()).toBeUndefined();
+  adviseLeaving(w.configDir, 'rented', '2026-12-23T03:17:44Z', w.now(), w.now() + adviceMs); expect(drain()).toBeUndefined();
+  adviseLeaving(w.configDir, 'rented', '2026-12-23T03:00:00Z', w.now(), w.now() + adviceMs); expect(drain()).toBeUndefined();   // older
+  adviseLeaving(w.configDir, 'rented', '2026-12-23T05:00:00Z', w.now(), w.now() + adviceMs); expect(drain()).toBe('rebalance');
+  acceptSpotSignal(w.configDir, 'rented', 'interrupt', '2026-12-23T05:30:00Z', w.now(), () => {}, () => {});
+  adviseLeaving(w.configDir, 'rented', '2026-12-23T06:00:00Z', w.now(), w.now() + adviceMs);
+  w.later(adviceMs * 2); expect(drain()).toBe('interrupt');   // a reclaim the cloud confirmed stays
+});
+
+test('SPOT-KEY-CARRIES-NOTICE · each signal has its own limit for a minute, so advice said too often never blocks the notice', async () => {
+  const w = world(), key = await issue(w), time = '2026-12-23T03:17:44Z', { perMin, askMs } = on().spotKey!.notice;
+  const say = async (signal: string) => (await w.call(key, '/spot', { host: 'rented', signal, time })).status;
+  for (let i = 0; i < perMin; i++) expect(await say('rebalance')).toBe(200);
+  expect([await say('rebalance'), await say('interrupt')]).toEqual([429, 200]);
+  w.later(61_000);
+  expect(await say('rebalance')).toBe(200);
+  w.later(askMs);
+  expect(saidLeaving(w.configDir, w.now())).toEqual([]);   // a hint the cloud never confirmed ends by itself
+});
+
+test('SPOT-KEY-CARRIES-NOTICE · HQ asks the cloud about a spot that said so, also without work, and acts only on the cloud\'s answer', async () => {
+  const w = world(), key = await issue(w), root = w.configDir, at = new Date(w.now()).toISOString();
+  mkdirSync(join(root, 'spot-workers'));
+  writeFileSync(join(root, 'spot-workers/fleet.json'), JSON.stringify({ workers: [{ host: 'rented', market: 'spot', state: 'ready', instanceId: 'i-1', offerId: 'a', provider: 'aws' }] }));
+  let taken = false; const asked: unknown[] = [];
+  const pass = () => askLeavingSpots(root, w.now(), [], { root, askS: 5, goingAwayDir: join(root, 'going-away'), writeGoingAway, offer: () => ({ provider: 'aws', region: 'sim' }),
+    ask: arg => { asked.push(arg.instanceIds); return { status: 0, stdout: JSON.stringify({ asked: true, leaving: taken ? [{ instanceId: 'i-1', code: 'marked-for-termination', noticeAt: at, goneBy: at }] : [] }) }; } });
+  pass();
+  expect(asked).toEqual([]);   // nobody said anything and nothing runs: the cloud is not asked
+  expect((await w.call(key, '/spot', { host: 'rented', signal: 'interrupt', time: at })).status).toBe(200);
+  expect([pass()?.leaving, asked, spotDrain(root, 'rented')]).toEqual([[], [['i-1']], null]);
+  taken = true;
+  pass();
+  expect(spotDrain(root, 'rented')?.signal).toBe('interrupt');
 });
 
 test('a full agy makes the next spot turn wait; it never moves to another brain', async () => {
@@ -80,6 +194,127 @@ test('a full agy makes the next spot turn wait; it never moves to another brain'
   open();
   expect((await Promise.all(turns)).map(t => t.status)).toEqual(turns.map(() => 200));
   expect(w.moved()).toBe(0);
+});
+
+test('SPOT-KEY-BACKENDS: a key opens the listed brains only, and the list on the key and the list in the policy must both name one', async () => {
+  const both = on(true, ['agy', 'codex']);
+  expect(parseRelayPolicy(parse(readFileSync(MIX, 'utf8'))).policy.spotKey).toBeUndefined();
+  expect(on().spotKey!.backends).toEqual(['agy']);
+  for (const bad of [['claude'], ['agy', 'grok'], ['openrouter'], []]) expect(on(true, bad).spotKey).toBeUndefined();
+  const w = world(); const old = await issue(w);
+  w.set(both); // codex is switched on: a key from before does not open it, the next renewal brings one that does
+  expect((await w.call(old, '', { backend: 'codex' })).status).toBe(403);
+  expect(await renewStaticLease({ id: 'brain-relay', to: 'rented' }, w.deps)).toMatchObject({ action: 'renewed', record: { spotKey: { backends: ['agy', 'codex'] } } });
+  const key = w.key();
+  expect((await w.call(old)).status).toBe(401);
+  for (const backend of ['agy', 'codex']) expect((await w.call(key, '', { backend })).status).toBe(200);
+  // the ledger says which subscription account a spot's codex turn used
+  expect(w.rows.filter(r => r.outcome === 'ok').map(r => [r.backend, r.account, r.peer])).toEqual([['agy', undefined, IP], ['codex', 'team', IP]]);
+  for (const backend of ['claude', 'grok', 'openrouter']) expect((await w.call(key, '', { backend })).status).toBe(403);
+  const order = JSON.parse((await w.call(key, '/status', null)).text).order as string[];
+  expect([...order].sort()).toEqual(['agy', 'codex']);
+  w.set(on()); // codex is taken off again: the same key stops opening it at once
+  expect((await w.call(key, '', { backend: 'codex' })).status).toBe(403);
+  expect((await w.call(key)).status).toBe(200);
+});
+
+test('SPOT-KEY-BACKENDS: HQ gives a spot only a brain its key opens now — before and after the key is replaced, and after codex is taken off', async () => {
+  const w = world(), state = w.configDir, was = process.env.ELANOUS_STATE_DIR; await issue(w);
+  const all = Object.keys(on().backends).map(id => ({ id }));
+  const values = async (key: string, value: string) => {
+    resetOpsValuesMemo();
+    expect(await setOpsValue({ key: `llm/mix.yaml#hq_relay.spot_key.${key}`, value, by: 'OP', why: 'scene' }, { stateRoot: state })).toMatchObject({ ok: true });
+    resetOpsValuesMemo();
+  };
+  const seen = (host = 'rented') => [spotKeyBackends(host, all).map(b => b.id).sort(), ['agy', 'codex'].filter(b => !relayShut(b, { ...liveRelayReach(host, b, true), facts: { url: 'x', backend: b, why: '' } })),
+    liveRelayPinFacts({ kind: 'spot-capsule', onHq: false, host }).backend];
+  process.env.ELANOUS_STATE_DIR = state; setElanousConfigDir(w.configDir);
+  try {
+    await values('enabled', 'true');
+    expect(seen()).toEqual([['agy'], ['agy'], 'agy']);
+    await values('backends', 'agy,codex'); w.set(on(true, ['agy', 'codex']));
+    expect(seen()).toEqual([['agy'], ['agy'], 'agy']);                     // the key of before opens agy only
+    expect(spotKeyBackends('not-leased-yet', all).map(b => b.id).sort()).toEqual(['agy', 'codex']);
+    expect(await renewStaticLease({ id: 'brain-relay', to: 'rented' }, w.deps)).toMatchObject({ action: 'renewed' });
+    expect(seen().slice(0, 2)).toEqual([['agy', 'codex'], ['agy', 'codex']]);
+    await values('backends', 'codex');
+    expect(seen()).toEqual([['codex'], ['codex'], 'codex']);
+    await values('backends', 'agy');                                       // codex is taken off: the same key gives agy only
+    expect(seen()).toEqual([['agy'], ['agy'], 'agy']);
+  } finally { resetElanousConfigDir(); if (was === undefined) delete process.env.ELANOUS_STATE_DIR; else process.env.ELANOUS_STATE_DIR = was; resetOpsValuesMemo(); }
+});
+
+test('SPOT-KEY-BACKENDS: the doors that pick — the capsule and the pin of a spot take only what its key opens now, with codex first in the order', async () => {
+  const w = world(), state = w.configDir, keep = Object.fromEntries(['ELANOUS_STATE_DIR', 'LLM_POLICY_PACK_DIR', 'RESOURCE_FACTS_LEDGER'].map(k => [k, process.env[k]]));
+  await issue(w);
+  const pack = join(temp(), 'llm'), ledger = join(state, 'facts.jsonl');
+  cpSync(dirname(MIX), pack, { recursive: true });
+  writeFileSync(join(pack, 'mix.yaml'), readFileSync(MIX, 'utf8').replace('order: [agy, codex,', 'order: [codex, agy,'));
+  writeFileSync(ledger, `${JSON.stringify({ event: 'world-actor', at: new Date().toISOString(), by: 'GUARDIAN', actor: { id: 'host:rented', kind: 'host', mode: 'owner', registered: true, host: 'rented',
+    meta: { preemptible: true, roles: ['hand'], health: 'ready' } } })}\n`);
+  Object.assign(process.env, { ELANOUS_STATE_DIR: state, LLM_POLICY_PACK_DIR: pack, RESOURCE_FACTS_LEDGER: ledger }); setElanousConfigDir(w.configDir); resetResourceFactsCache();
+  const value = async (key: string, v: string) => { resetOpsValuesMemo();
+    expect(await setOpsValue({ key: `llm/mix.yaml#hq_relay.spot_key.${key}`, value: v, by: 'OP', why: 'scene' }, { stateRoot: state })).toMatchObject({ ok: true }); resetOpsValuesMemo(); };
+  const fleet = loadFleetConductorPolicy(), pin = () => liveRelayPinFacts({ kind: 'spot-capsule', onHq: false, host: 'rented' }).backend;
+  // what a capsule on the spot thinks with · null = its goals wait; the paid provider is off in every answer
+  const capsule = (full: string[] = []) => { const p = liveCapsulePin(fleet, 'rented', false, () => null, () => null, { busy: [], full });
+    if (p.wait) { expect(p.env).toBeUndefined(); return null; }
+    expect(p.env).toMatchObject({ ELANOUS_PAID_FALLBACK: '0' }); return p.env!.ELANOUS_LLM_MODEL; };
+  try {
+    writeRelayUrl('http://100.64.0.9:7777');
+    const door = liveBrainDoor(); for (const b of liveRelayBackends(door)) door.signin(thisHost(), b.provider, true, 'scene');
+    await value('enabled', 'true'); await value('backends', 'agy,codex'); w.set(on(true, ['agy', 'codex']));
+    expect([pin(), capsule(), capsule(['agy'])]).toEqual(['agy', 'hq:agy', null]);           // codex is listed, the key is the one of before
+    expect(await renewStaticLease({ id: 'brain-relay', to: 'rented' }, w.deps)).toMatchObject({ action: 'renewed' });
+    expect([pin(), capsule(), capsule(['agy']), capsule(['agy', 'codex:team'])]).toEqual(['codex', 'hq:agy', 'hq:codex', 'hq:codex']); // the new key opens it, on either account
+    expect(capsule(['agy', 'codex:team', 'codex:third'])).toBeNull();
+    // BATCH-SPOT-OWN-BRAINS: a batch (the canary) launches through the real transport. With only a brain outside the key free, it waits.
+    const batch = async (free: string[]) => {
+      for (const b of liveRelayBackends(door)) door.signin(thisHost(), b.provider, free.includes(b.id), 'scene');
+      const lines: string[] = [];
+      const remote = liveBatchRemote('https://example.invalid/repo', 30_000, { policy: fleet, exec: argv => { lines.push(argv.at(-1)!); return spawn(process.execPath, ['-e', 'process.exit(255)'], { stdio: 'pipe' }); } },
+        { harvestAtHq: true, repo: ROOT, facts: resourceFacts({ fresh: true }) });
+      const goal = { id: 'g', goal: 'change' } as unknown as Parameters<typeof remote.run>[1];
+      const said = await remote.run('rented', goal, new AbortController().signal).catch(e => e);
+      return /ELANOUS_LLM_MODEL=(hq:\w+)/.exec(lines.join('\n').replace(/[\\']/g, ''))?.[1] ?? (said.envelope?.state === 'refused' ? 'waits' : String(said));
+    };
+    expect([await batch(['claude']), await batch(['claude', 'agy'])]).toEqual(['waits', 'hq:agy']);
+    for (const b of liveRelayBackends(door)) door.signin(thisHost(), b.provider, true, 'scene');
+    // RELAY-SEAT-FULL-NEXT-BRAIN: the placement with the live pick: a brain whose HQ seats are all taken is passed over for the next one of the key.
+    const live = liveDeps({ input: { vars: { stateRoot: state, seatState: state } } } as never), relay = on(true, ['agy', 'codex']), dir = join(state, 'loop-agents/fleet-conductor'), at = new Date().toISOString();
+    mkdirSync(dir, { recursive: true });
+    const placedOn = (full: string[]) => {
+      writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals: { A: { id: 'A', title: 'A', version: 'sim', kind: 'implement', world: 'ops', priority: 'P0', route: 'goal', done: '', why: '', status: 'verified', attempts: 0, at, triedHosts: [], goal: 'Edit.' } }, pregates: {},
+        batches: Object.fromEntries(full.map(b => [b, { id: b, host: 'elsewhere', goals: Array(relay.backends[b]!.maxSessions).fill('x'), at, state: 'placed', account: null, executionPath: 'capsule', relayBody: true, relayBackend: b, hostClass: 'spot' }])) }));
+      const d = { dir, now: new Date(), policy: fleet, runId: 'sim', ports: { prView: () => null, hosts: () => ['rented'], preemptible: () => true, relaySeats: () => ({ policy: relay, errors: [] }), launch: () => ({ ok: true, detail: 'started' }), accountPin: live.ports.accountPin } as unknown as ConductorPorts };
+      nodePlace(d);
+      const l = readLedger(d); return Object.values(l.batches).find(b => b.goals.includes('A'))?.relayBackend ?? l.goals.A!.brainWait?.why;
+    };
+    expect([placedOn([]), placedOn(['agy']), placedOn(['agy', 'codex'])]).toEqual(['agy', 'codex', expect.stringContaining('relay seats')]);
+    await value('backends', 'agy');
+    expect([pin(), capsule(), capsule(['agy'])]).toEqual(['agy', 'hq:agy', null]);           // codex is taken off, the key still names it
+  } finally {
+    for (const [k, v] of Object.entries(keep)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    resetElanousConfigDir(); resetOpsValuesMemo(); resetResourceFactsCache();
+  }
+});
+
+test('SPOT-KEY-BACKENDS: a full brain hands the turn to another one of the key; a paid or unlisted answer is not taken, the turn waits', async () => {
+  for (const [next, movedTo] of [['codex', 'codex'], ['openrouter', null], ['claude', null]] as const) {
+    const w = world(); w.set(on(true, ['agy', 'codex'])); const key = await issue(w); w.name(next);
+    let open!: () => void; w.block(new Promise<void>(r => { open = r; }));
+    const max = on().backends.agy!.maxSessions, slot = (id: string) => w.admission.snapshot().find(s => s.backend === id)!;
+    const turns = Array.from({ length: max + 1 }, (_, i) => w.call(key, '', { capsule: `c${i}` }));
+    while (movedTo ? !slot(movedTo).running : !slot('agy').queued) await Bun.sleep(1);
+    expect(w.moved()).toBe(1);
+    // the brain door is told that every brain outside the key is shut
+    expect(w.told()).toEqual(['agy', ...Object.keys(on().backends).filter(id => !['agy', 'codex'].includes(id))]);
+    expect(Object.keys(on().backends).filter(id => slot(id).running)).toEqual(movedTo ? ['agy', movedTo].sort((a, b) => Object.keys(on().backends).indexOf(a) - Object.keys(on().backends).indexOf(b)) : ['agy']);
+    open();
+    const done = await Promise.all(turns);
+    expect(done.map(t => t.status)).toEqual(turns.map(() => 200));
+    expect(done.map(t => JSON.parse(t.text.split('\n')[0]!).admitted.backend)).toEqual([...Array(max).fill('agy'), movedTo ?? 'agy']);
+  }
 });
 
 test('a notice, a return, a revocation, the end of the lease or another machine ends the key at once', async () => {
@@ -101,7 +336,7 @@ test('a turn that waited for its slot is refused when the notice came meanwhile'
   const turns = Array.from({ length: max + 1 }, (_, i) => w.call(key, '', { capsule: `c${i}` }));
   while (!w.admission.snapshot().find(s => s.backend === 'agy')!.queued) await Bun.sleep(1);
   w.row.notice = {} as never; open();
-  expect((await Promise.all(turns)).at(-1)!.status).toBe(401);
+  expect((await Promise.all(turns)).map(t => t.status)).toEqual([...Array(max).fill(200), 401]);
   expect(w.ran).toHaveLength(max);
   expect(w.admission.snapshot().find(s => s.backend === 'agy')!.running).toBe(0);
 });
@@ -114,6 +349,38 @@ test('an unread fleet ledger gives a host neither the shared key nor one of its 
   expect(w.sent).toEqual([]);
 });
 
+test('a spot with a reclaim notice, or one that ended, gets no new key and no renewal; a voluntary drain still does', async () => {
+  const seat = temp(), was = process.env.ELANOUS_SEAT_STATE; process.env.ELANOUS_SEAT_STATE = seat;
+  try {
+    const w = world(), deps = { ...w.deps, spotHost: undefined };
+    const put = (...rows: Partial<SpotWorker>[]) => saveFleet({ root: join(seat, 'RES', 'graph-state') } as never, { ...emptyFleet(), workers: rows.map(row => ({ ...w.row, ...row }) as SpotWorker) });
+    put({ state: 'draining' });
+    expect(await issueStaticLease({ id: 'brain-relay', to: 'rented' }, deps)).toMatchObject({ ok: true });
+    const sent = w.sent.length;
+    for (const row of [{ notice: { noticeAt: 'x' } as never }, { state: 'retired', endedAt: '2026-12-22T09:00:00Z' }] as Partial<SpotWorker>[]) {
+      put(row);
+      for (const run of [issueStaticLease, renewStaticLease]) expect(await run({ id: 'brain-relay', to: 'rented' }, deps)).toMatchObject({ ok: false, reason: 'spot-host' });
+    }
+    expect(w.sent).toHaveLength(sent);
+    // An address the cloud handed to the next machine belongs to the machine that runs.
+    put({ publicIp: '203.0.113.7' }, { host: 'before', publicIp: '203.0.113.7', state: 'retired', endedAt: '2026-12-22T08:00:00Z' });
+    expect(defaultSpotHost('203.0.113.7')).toBe(true);
+  } finally { if (was === undefined) delete process.env.ELANOUS_SEAT_STATE; else process.env.ELANOUS_SEAT_STATE = was; }
+});
+
+test('the reason tells a spot without an address from one whose relay does not answer', async () => {
+  const kit = (status: { ok: boolean; missing?: 'url' | 'token'; detail: string }) => ({ hqUrl: () => ({ url: 'http://hq.sim.invalid', why: '' }), writeUrl: async () => ({ ok: true, detail: '' }), renew: async () => ({ ok: true, detail: '' }), status: async () => status });
+  expect((await relayReadiness(kit({ ok: false, detail: 'The operation timed out.' }), 'rented')).relay).toBe('unreachable');
+  expect((await relayReadiness(kit({ ok: false, missing: 'url', detail: '' }), 'rented')).relay).toBe('missing-url');
+  expect((await relayReadiness(kit({ ok: false, missing: 'token', detail: '' }), 'rented')).relay).toBe('no-token');
+  // HQ has the address and could not write it there: the spot is out of reach, not without an address.
+  for (const writeUrl of [async () => ({ ok: false, detail: 'ssh: Connection reset by peer' }), async () => { throw new Error('Connection timed out'); }]) {
+    const lost = await relayReadiness({ ...kit({ ok: true, detail: '' }), writeUrl }, 'rented');
+    expect(lost.relay).toBe('unreachable');
+    expect(lost.why).toMatch(/not written on rented: .*Connection/);
+  }
+});
+
 test('a shared lease from before becomes the spot\'s own at the first renewal, with the short life', async () => {
   const w = world(), shared = { ...w.deps, policy: () => ({ allowedHosts: ['rented'] }), spotHost: () => false };
   const day = 24 * 60 * 60_000;
@@ -121,7 +388,7 @@ test('a shared lease from before becomes the spot\'s own at the first renewal, w
   expect(w.key()).toBe('the-shared-hq-key');
   expect(await renewStaticLease({ id: 'brain-relay', to: 'rented' }, shared)).toMatchObject({ action: 'fresh' });
   const before = Date.now();
-  expect(await renewStaticLease({ id: 'brain-relay', to: 'rented' }, w.deps)).toMatchObject({ ok: true, action: 'renewed', record: { ttlMs: on().spotKey!.ttlMs, spotKey: { backend: 'agy' } } });
+  expect(await renewStaticLease({ id: 'brain-relay', to: 'rented' }, w.deps)).toMatchObject({ ok: true, action: 'renewed', record: { ttlMs: on().spotKey!.ttlMs, spotKey: { backends: ['agy'] } } });
   expect(w.key()).toMatch(/^esk_/);
   expect(Date.parse(readStaticLeaseRecords(w.configDir).at(-1)!.expiresAt) - before).toBeLessThan(day / 2);
   expect((await w.call(w.key())).status).toBe(200);
@@ -176,7 +443,7 @@ test('when the renewal command keeps failing, the guardian\'s kit re-issues and 
   const leases = readStaticLeaseRecords(state);
   expect(leases.filter(l => staticLeaseStatus(l, Date.now()) === 'active')).toHaveLength(1);
   const fleet = { workers: [{ host: 'rented', market: 'spot', state: 'ready', tailnetIp: IP } as SpotWorker] };
-  expect(keys.map(k => spotKeyOf(k, IP, on(), leases, fleet, Date.now())?.backend)).toEqual([undefined, undefined, 'agy']);
+  expect(keys.map(k => spotKeyOf(k, IP, on(), leases, fleet, Date.now())?.backends)).toEqual([undefined, undefined, ['agy']]);
 }, 60_000);
 
 test('a renewal replaces the key, and a returned spot leaves no active lease', async () => {
@@ -225,6 +492,7 @@ test('the spot firewall opens the one relay address before it closes the private
   const line = "hq='100.64.0.9:7841'", rule = 'ip daddr ${hq%:*} tcp dport ${hq#*:} accept';
   expect(rules('100.64.0.9:7841')).toContain(line);
   expect(rules()).toContain("hq=''");
+  expect(rules()).toContain(rule);
   expect(rules().indexOf(rule)).toBeLessThan(rules().indexOf('100.64.0.0/10'));
   for (const bad of ['10.0.0.1:7841', "100.64.0.9:7841'; id", '0.0.0.0:1']) expect(render(bad).status).not.toBe(0);
 });

@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: PWA-INSTALL-TREE-DESKTOP-IMPORT
+    module: src/ux-sim/sim-world/supervisors/pwa-install-tree-desktop-import.ts

@@ -1,0 +1,1 @@
+{"schema": 1, "entries": {"supervisors/SPOT-REFUSES-A-LOGIN": {"expect": "green", "greenSince": "2026-12-23", "reason": "A spot whose home holds a login file or a git login setting fails its preparation and takes no work"}}}

@@ -135,7 +135,7 @@ export function receiptCursor(previous: readonly ReceiptRow[] | undefined) {
   if (Array.isArray(previous)) {
     for (const p of previous) {
       if (!p || !Number.isSafeInteger(p.pr) || rows.has(p.pr) || typeof p.head !== 'string'
-        || (p.updatedAt !== undefined && (typeof p.updatedAt !== 'string' || !Number.isFinite(Date.parse(p.updatedAt))))
+        || typeof p.updatedAt !== 'string' || !Number.isFinite(Date.parse(p.updatedAt))
         || (p.receiptStatus !== null && typeof p.receiptStatus !== 'string')
         || typeof p.olderReceipt !== 'boolean' || !Array.isArray(p.redSteps)
         || !p.redSteps.every((step: unknown) => typeof step === 'string')) {

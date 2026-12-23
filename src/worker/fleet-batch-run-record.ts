@@ -105,10 +105,8 @@ export function acceptBatchDispatch<I extends { readonly hqIdentity: FleetHqIden
 }): { readonly identity: Omit<I, 'hqIdentity'> & { readonly hqIdentity: FleetHqIdentity }; readonly decision: BatchDispatchDecision; readonly honored: boolean } {
   const runId = input.env[batchDispatchEnv.run]?.trim() || null;
   const lease = input.env[batchDispatchEnv.lease]?.trim() || null;
-  const decision: BatchDispatchDecision = input.env[batchDispatchEnv.dispatched] !== '1' ? 'absent'
-    : identity.hqIdentity === 'hq' ? 'ignored-hq'
-      : !runId ? 'ignored-no-run'
-        : 'honored';
+  const result = decideBatchDispatch(identity, input.env);
+  const { decision } = result;
   let recordError: string | null = null;
   if (decision === 'honored') {
     const row: DispatchedBatchRunRecord = { runId: runId!, lease, executionHost: input.executionHost, goalIds: [...input.goalIds], path: 'fleet-batch' };
@@ -119,6 +117,16 @@ export function acceptBatchDispatch<I extends { readonly hqIdentity: FleetHqIden
     decision, runId, lease, executionHost: input.executionHost, hqIdentity: identity.hqIdentity, goalIds: [...input.goalIds],
     ...(recordError ? { recordError } : {}),
   });
+  return result;
+}
+
+/** Pure worker identity decision, also used before conductor placement. */
+export function decideBatchDispatch<I extends { readonly hqIdentity: FleetHqIdentity }>(identity: I, env: Readonly<Record<string, string | undefined>>) {
+  const runId = env[batchDispatchEnv.run]?.trim();
+  const decision: BatchDispatchDecision = env[batchDispatchEnv.dispatched] !== '1' ? 'absent'
+    : identity.hqIdentity === 'hq' ? 'ignored-hq'
+      : !runId ? 'ignored-no-run'
+        : 'honored';
   return decision === 'honored'
     ? { identity: { ...identity, hqIdentity: 'other' as const }, decision, honored: true }
     : { identity, decision, honored: false };

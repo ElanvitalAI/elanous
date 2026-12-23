@@ -27,9 +27,10 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { tickIntakeCanary, type IntakeCanary } from './train/intake-canary.js';
 import { join } from 'node:path';
+import { readScheduledRunsChoice, scheduledRunsLine, writeScheduledRunsChoice, type ScheduledRunsChoice } from '../loops/scheduled-runs-root.js';
 
 export interface Smoke { id: string; argv: string[] }
-export interface SmokeResult { id: string; ok: boolean; detail: string }
+export interface SmokeResult { id: string; ok: boolean; detail: string; failure?: 'missing-tools' }
 export interface Suspect { pr: number; sha: string; title: string }
 
 /** Read-only, fast (< 2 s each on mshq 11-26), and on the paths a broken build breaks first: boot, land graph, triggers, decisions. */
@@ -44,6 +45,8 @@ export interface RailWatchState {
   sha: string | null;
   at: string | null;
   smoke: Record<string, boolean>;
+  /** The builds measured so far (newest last · kept 50): another eye tells the owners about an install that is missing here. */
+  seen?: string[];
   /** Dedupe keys of cards already raised («<sha12>:<smoke ids>»). */
   carded: string[];
   /** RAIL-WATCH-ROLLBACK prescription rows (newest last · kept 50). */
@@ -84,6 +87,8 @@ export interface RailWatchDeps {
   runSmokes(): SmokeResult[];
   runPreviousSmokes?(ids: readonly string[]): SmokeResult[];
   railBusy?(): boolean;
+  /** SCHEDULED-RUNS-ON-PREVIOUS: could the build `sha` take the scheduled runs of the installed one? `on` = the switch. */
+  scheduledRuns?: { on: boolean; take(sha: string): Pick<ScheduledRunsChoice, 'from' | 'root' | 'why'> };
   /** Squash-merged PRs on main in (from, to] — the suspects of a regression between two rails. */
   landedBetween(from: string, to: string): Suspect[] | null;
   post(to: string, body: string): void;
@@ -115,6 +120,7 @@ export function readRailWatch(root: string): RailWatchState {
     return { sha: typeof j.sha === 'string' ? j.sha : null, at: typeof j.at === 'string' ? j.at : null,
       smoke: j.smoke && typeof j.smoke === 'object' ? j.smoke : {}, carded: Array.isArray(j.carded) ? j.carded.filter((x): x is string => typeof x === 'string') : [],
       retryAfter: j.retryAfter, retryReason: j.retryReason,
+      ...(Array.isArray(j.seen) ? { seen: j.seen.filter((x): x is string => typeof x === 'string') } : {}),
       rx: Array.isArray(j.rx) ? j.rx.filter((r): r is RollbackRx => !!r && typeof r === 'object' && typeof (r as RollbackRx).sha === 'string') : [] };
   } catch { return { sha: null, at: null, smoke: {}, carded: [], rx: [] }; }
 }
@@ -122,7 +128,8 @@ export function readRailWatch(root: string): RailWatchState {
 function writeRailWatch(root: string, s: RailWatchState): void {
   mkdirSync(join(root, 'land-graph'), { recursive: true });
   const tmp = `${statePath(root)}.${process.pid}.tmp`;
-  writeFileSync(tmp, JSON.stringify(s, null, 2));
+  const seen = [...new Set([...readRailWatch(root).seen ?? [], ...(s.rx ?? []).map(r => r.sha), ...(s.sha ? [s.sha] : [])])].slice(-50);
+  writeFileSync(tmp, JSON.stringify({ ...s, seen }, null, 2));
   renameSync(tmp, statePath(root)); // atomic: a crash mid-write never leaves a half state read as «no baseline»
 }
 
@@ -134,7 +141,7 @@ export function revertCommand(s: Suspect, smokes: readonly string[], railSha: st
     + `--body "rail-watch: ${smokes.join(', ')} passed on the previous rail and fail on ${railSha.slice(0, 12)} · suspect #${s.pr} ${s.sha.slice(0, 12)}"`;
 }
 
-export function regressionCard(input: { sha: string; prev: string; failed: SmokeResult[]; suspects: Suspect[] | null; rolledBack?: boolean; rollbackSkipped?: string }): string {
+export function regressionCard(input: { sha: string; prev: string; failed: SmokeResult[]; suspects: Suspect[] | null; rolledBack?: boolean; rollbackSkipped?: string; scheduledRuns?: string }): string {
   const ids = input.failed.map(f => f.id);
   const lines = [`[rail-watch · post-rail regression] rail ${input.prev.slice(0, 12)} → ${input.sha.slice(0, 12)}: ${ids.join(', ')} passed before and fail now.`];
   for (const f of input.failed) lines.push(`  ✗ ${f.id}: ${f.detail.slice(0, 160)}`);
@@ -144,6 +151,7 @@ export function regressionCard(input: { sha: string; prev: string; failed: Smoke
     lines.push(`  suspects (${input.suspects.length}, newest first) · revert one with:`);
     for (const s of input.suspects) lines.push(`  #${s.pr} «${s.title.slice(0, 60)}» ${s.sha.slice(0, 12)}\n    ${revertCommand(s, ids, input.sha)}`);
   }
+  if (input.scheduledRuns && !input.rolledBack) lines.push(`  ${input.scheduledRuns}`);
   if (input.rolledBack) lines.push(`  Auto rolled back to the previous build ${input.prev.slice(0, 12)} (self-update --rollback · confirmed re-measure) — the next tick verifies. Still revert the PR the failure names; the next rail re-checks.`);
   else lines.push(`  Not auto-reverted${input.rollbackSkipped ? ` (${input.rollbackSkipped})` : ''}. Revert the PR the failure names (check the smoke output), then the next rail re-checks.`);
   return lines.join('\n');
@@ -163,6 +171,15 @@ export function rollbackRefusal(p: RailWatchRollbackPolicy, st: RailWatchState, 
   const last = rx[rx.length - 1];
   if (last && nowMs - Date.parse(last.at) < p.cooldownMin * MIN_MS) return `cooldown ${p.cooldownMin} min`;
   return null;
+}
+
+/** The installed build's scheduled runs lost their tools: name the last build whose runs were fine as the one that may take them. */
+function moveScheduledRuns(d: RailWatchDeps, st: RailWatchState, at: string): { line: string; why?: string } | null {
+  if (!d.scheduledRuns) return null;
+  const good = st.smoke['scheduled-tools'] === true ? st.sha : readScheduledRunsChoice(d.stateRoot)?.sha ?? null;
+  const choice = good ? { ...d.scheduledRuns.take(good), sha: good, at } : null;
+  if (choice) writeScheduledRunsChoice(d.stateRoot, choice);
+  return { line: scheduledRunsLine(choice, d.scheduledRuns.on), ...(choice?.why ? { why: choice.why } : {}) };
 }
 
 export function tickRailWatch(d: RailWatchDeps): RailWatchResult {
@@ -213,19 +230,28 @@ export function tickRailWatch(d: RailWatchDeps): RailWatchResult {
   // Regression = failed now AND observed passing on the previous rail. A smoke the previous rail never ran is unobserved:
   // its first result is its baseline, never a regression.
   let failed = smoke.filter(s => !s.ok && st.smoke[s.id] === true);
-  if (!failed.length) { writeRailWatch(d.stateRoot, { ...st, sha, at, smoke: now }); return { status: smoke.every(s => s.ok) ? 'ok' : 'known-break', sha, prev: st.sha, smoke }; }
-  // RAIL-WATCH-ROLLBACK confirm: re-measure on the same build — a smoke that passes on any re-read is a flake (no card, no rollback).
+  // A policy error or an absent measurement is not evidence that a tool is missing.
+  const missingTools = (results: SmokeResult[]) => results.some(s => s.id === 'scheduled-tools' && !s.ok && s.failure === 'missing-tools');
+  let confirmedTools = missingTools(smoke);
   const p = d.rollbackPolicy;
-  if (p?.enabled && d.rollback) {
-    for (let i = 0; i < p.confirmReads && failed.length; i++) {
-      if (d.railBusy?.()) return { status: 'rail-busy', sha, prev: st.sha };
-      const again = d.runSmokes();
-      if (d.railBusy?.() || again.some(s => s.detail === 'rail-busy')) return { status: 'rail-busy', sha, prev: st.sha };
-      if (hostSlow(again)) return inconclusive();
-      if (d.installedSha() !== sha) return { status: 'unknown-sha', sha, prev: st.sha };
-      failed = failed.filter(f => again.some(a => a.id === f.id && !a.ok));
-    }
-    if (!failed.length) return { status: 'flake', sha, prev: st.sha, smoke };
+  const regression = failed.length > 0;
+  // Scheduled-run routing always requires a re-read, including a known break and when rollback is disabled.
+  const confirms = Math.max(confirmedTools && d.scheduledRuns ? 1 : 0, p?.enabled && d.rollback && regression ? p.confirmReads : 0);
+  for (let i = 0; i < confirms && (failed.length || confirmedTools); i++) {
+    if (d.railBusy?.()) return { status: 'rail-busy', sha, prev: st.sha };
+    const again = d.runSmokes();
+    if (d.railBusy?.() || again.some(s => s.detail === 'rail-busy')) return { status: 'rail-busy', sha, prev: st.sha };
+    if (hostSlow(again)) return inconclusive();
+    if (d.installedSha() !== sha) return { status: 'unknown-sha', sha, prev: st.sha };
+    failed = failed.filter(f => again.some(a => a.id === f.id && !a.ok));
+    confirmedTools = confirmedTools && missingTools(again);
+  }
+  if (regression && !failed.length) return { status: 'flake', sha, prev: st.sha, smoke };
+  const runs = () => confirmedTools ? moveScheduledRuns(d, st, at) : null;
+  if (!regression) {
+    const runsNote = runs();
+    if (runsNote?.why && d.scheduledRuns?.on) for (const to of d.recipients) d.post(to, `[rail-watch] rail ${sha.slice(0, 12)}: scheduled runs still find no tools. ${runsNote.line}`);
+    writeRailWatch(d.stateRoot, { ...st, sha, at, smoke: now }); return { status: smoke.every(s => s.ok) ? 'ok' : 'known-break', sha, prev: st.sha, smoke };
   }
   const key = `${sha.slice(0, 12)}:${failed.map(f => f.id).sort().join(',')}`;
   const suspects = d.landedBetween(st.sha, sha);
@@ -243,9 +269,11 @@ export function tickRailWatch(d: RailWatchDeps): RailWatchResult {
         undo: `self-update reinstall of ${sha.slice(0, 12)} (the rail's next install)`, verifyBy: new Date(d.now().getTime() + p.verifyMin * MIN_MS).toISOString(), status: 'open' };
     }
   }
+  // Publish only after rollback has refused or been skipped, never while it is in progress.
+  const runsNote = rolled ? null : runs();
   // One card per (commit · smoke set · recipient): a recipient that already got it is never posted again, a failed post
   // is retried next tick (the rail is not marked seen until every recipient has the card).
-  const body = regressionCard({ sha, prev: rolled?.prev ?? st.sha, failed, suspects, rolledBack: !!rolled, ...(rollbackSkipped ? { rollbackSkipped } : {}) });
+  const body = regressionCard({ sha, prev: rolled?.prev ?? st.sha, failed, suspects, rolledBack: !!rolled, ...(rollbackSkipped ? { rollbackSkipped } : {}), ...(runsNote ? { scheduledRuns: runsNote.line } : {}) });
   const sent: string[] = []; let postFailed = false; let postError: unknown;
   for (const to of d.recipients) {
     const k = `${key}@${to}`;

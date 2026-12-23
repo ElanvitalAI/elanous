@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "hands/IMMUNE-STUCK-HAND-REAP": {
+      "expect": "green",
+      "greenSince": "2026-12-22 IMMUNE-STUCK-HAND-REAP",
+      "reason": "reapHands probes a stuck hand, harvests unfinished work to OP/harvest/HAND-SIM/SIM, releases the cell lease, reassigns via DSP to HAND-NEXT, closes the stuck hand once (same-window and next-window ticks do not re-reap), and skips WAITING_APPROVAL hands."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/JUDGE-READS-DESK-BASELINE": {
+      "expect": "green",
+      "greenSince": "JUDGE-READS-DESK-BASELINE",
+      "reason": "A desk receipt whose failures are all on main signs; a new, unknown, missing or broken comparison still holds the cell."
+    }
+  }
+}

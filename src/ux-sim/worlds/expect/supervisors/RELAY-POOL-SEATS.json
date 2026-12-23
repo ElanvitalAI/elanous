@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RELAY-POOL-SEATS": {
+      "expect": "green",
+      "reason": "fitSeats, RelayAdmission, AcpLlmPool, and seatPools keep the agy pool size equal to the admitted relay seats.",
+      "greenSince": "RELAY-POOL-SEATS"
+    }
+  }
+}

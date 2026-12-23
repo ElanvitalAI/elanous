@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/FLEET-PRS-LAND-STOPS-AFTER-FIVE": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "FLEET-PRS-LAND-BY-THEMSELVES: five source PRs of the fleet land, then it stops and names them; a new count lets the rest land."
+    },
+    "land/FLEET-PRS-LAND-NOT-A-PERSONS-PR": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "FLEET-PRS-LAND-BY-THEMSELVES: a PR without a fleet goal, on a seat's branch, or at a head the fleet's gate never saw stays the hand line's."
+    },
+    "land/FLEET-PRS-LAND-NOT-A-PROTECTED-PATH": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "FLEET-PRS-LAND-BY-THEMSELVES: a PR that touches secrets, money, an installer, real input, or takes test lines out stays the hand line's."
+    },
+    "land/FLEET-PRS-LAND-OTHER-GATES-HOLD": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "FLEET-PRS-LAND-BY-THEMSELVES: a core finding, a conflict with main and a share of 0 stop a fleet PR as before."
+    }
+  }
+}

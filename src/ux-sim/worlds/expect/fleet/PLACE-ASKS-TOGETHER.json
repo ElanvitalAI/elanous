@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/PLACE-ASKS-TOGETHER": {
+      "expect": "green",
+      "greenSince": "2026-12-23 PLACE-ASKS-TOGETHER",
+      "reason": "The loads of all hosts are asked at once before the ledger turn; none is asked again inside it, and a silent host costs only itself."
+    }
+  }
+}

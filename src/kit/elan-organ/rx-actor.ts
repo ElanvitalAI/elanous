@@ -14,6 +14,7 @@
 import { organId } from '../../loop-agent/organ-id.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { loadElanLedgerPolicy, normalizeRx, readRx, rxPath, type RxRow, type RxStatus } from '../elan-ledger/index.js';
+import { runnableRx } from '../council-acts/index.js';
 import { loadOrgans } from './spec.js';
 
 /** A row the actor still owes (done = the actor said so · waiting for verify; verified / failed / dropped = closed). */
@@ -42,7 +43,7 @@ export function liveOwedCells(stateRoot: string, actor: string, board: string, o
   const p = loadElanLedgerPolicy();
   const out = new Set<string>();
   for (const organ of ids) {
-    try { for (const c of owedCells(readRx(rxPath(stateRoot, 'organ', { organ }, p)), actor, board)) out.add(c); } catch { /* one organ's torn ledger never hides the others */ }
+    try { for (const c of owedCells(runnableRx(stateRoot, readRx(rxPath(stateRoot, 'organ', { organ }, p))), actor, board)) out.add(c); } catch { /* one organ's torn ledger never hides the others */ }
   }
   return out;
 }
@@ -88,5 +89,5 @@ export function owedRx(stateRoot: string, actor: string, organIds?: readonly str
     if (r.why) { unreadable.push({ organ, why: r.why }); continue; }
     for (const x of r.rows) if (x.actor.toUpperCase() === who && (OWED.has(x.status) || (options.includeEscalated && x.status === 'escalated'))) rows.push({ ...x, organ });
   }
-  return { rows, unreadable };
+  return { rows: runnableRx(stateRoot, rows), unreadable };
 }

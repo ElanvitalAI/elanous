@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/JUDGE-CORE-SCENE-COVERS": {
+      "expect": "green",
+      "greenSince": "2026-12-18 JUDGE-CORE-SCENE-COVERS",
+      "reason": "Only a bound passing follow-up scene settles fixed core. Unnamed findings also require the reviewer's fixed delta."
+    }
+  }
+}

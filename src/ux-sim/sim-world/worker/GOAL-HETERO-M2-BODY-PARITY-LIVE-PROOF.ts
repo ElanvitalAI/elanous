@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+const machineId = (host: string) => createHash('md5').update(host).digest('hex');
 import { bodies, parity, verifyBody } from '../../../../scripts/body-parity.js';
 import { createBodyHandler, graphSubagentDoor, type BodyDoor } from '../../../graph-runner/body-handler.js';
 import { GrokProvider } from '../../../llm.js';
@@ -50,10 +52,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       doors: { mission: door, acp: door, subagent, 'fleet-child-harness': door } });
     const root = ctx.universeRoot;
     const ids: string[] = [];
-    const check = (runs: string[]) => parity(root, runs, { coordinator: LOCAL.host });
+    const check = (runs: string[]) => parity(root, runs, { coordinator: LOCAL.host, machineId: machineId(LOCAL.host) });
     for (const body of bodies) {
       const host = body === 'child-harness' ? replacement.host : body === 'grok' ? WORKERS[2]!.host : LOCAL.host;
-      const run = await verifyBody(root, body, { handler, host });
+      const run = await verifyBody(root, body, { handler, host, machineId: machineId(host) });
       assert.equal(run.status, 'done');
       ids.push(run.runId);
     }
@@ -71,8 +73,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const skipped = await verifyBody(root, 'subagent', { handler: unverified, host: LOCAL.host });
     assert.equal(skipped.status, 'failed');
     assert.equal(check([skipped.runId]).rows.length, 0);
-    const localChild = await verifyBody(root, 'child-harness', { handler, host: LOCAL.host });
-    const singleHost = await verifyBody(root, 'grok', { handler, host: replacement.host });
+    const localChild = await verifyBody(root, 'child-harness', { handler, host: LOCAL.host, machineId: machineId(LOCAL.host) });
+    const singleHost = await verifyBody(root, 'grok', { handler, host: replacement.host, machineId: machineId(replacement.host) });
     const without = (name: string) => report.rows.filter(r => r.body !== name).map(r => r.runId);
     assert.equal(check([...without('grok'), singleHost.runId]).ok, false);
     assert.equal(check([...without('child-harness'), localChild.runId, singleHost.runId]).ok, false);

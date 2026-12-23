@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-REPAIR-PUSH-LEASE-HEAD-PROOF": {
+      "expect": "green",
+      "reason": "A rewound PR head must not be overwritten by a repair",
+      "greenSince": "2026-12-20"
+    }
+  }
+}

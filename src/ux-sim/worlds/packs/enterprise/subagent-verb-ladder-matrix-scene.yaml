@@ -3,3 +3,27 @@ world: enterprise
 scenarios:
   - id: SUBAGENT-VERB-LADDER-MATRIX-SCENE
     module: src/ux-sim/sim-world/enterprise/subagent-verb-ladder-matrix-scene.ts
+  - id: SUBAGENT-VERB-LADDER-WATCH
+    module: src/ux-sim/sim-world/enterprise/subagent-verb-ladder-matrix-scene.ts
+  - id: SUBAGENT-VERB-LADDER-DECIDE
+    module: src/ux-sim/sim-world/enterprise/subagent-verb-ladder-matrix-scene.ts
+  - id: SUBAGENT-VERB-LADDER-REMEMBER
+    module: src/ux-sim/sim-world/enterprise/subagent-verb-ladder-matrix-scene.ts
+  - id: SUBAGENT-VERB-LADDER-RESEARCH
+    module: src/ux-sim/sim-world/enterprise/subagent-verb-ladder-matrix-scene.ts
+  - id: SUBAGENT-VERB-LADDER-VERIFY
+    module: src/ux-sim/sim-world/enterprise/subagent-verb-ladder-matrix-scene.ts
+  - id: SUBAGENT-VERB-LADDER-MAKE
+    module: src/ux-sim/sim-world/enterprise/subagent-verb-ladder-matrix-scene.ts
+  - id: SUBAGENT-VERB-LADDER-EXECUTE
+    module: src/ux-sim/sim-world/enterprise/subagent-verb-ladder-matrix-scene.ts
+  - id: SUBAGENT-VERB-LADDER-REPO-READ
+    module: src/ux-sim/sim-world/enterprise/subagent-verb-ladder-matrix-scene.ts
+  - id: SUBAGENT-VERB-LADDER-SOURCE
+    module: src/ux-sim/sim-world/enterprise/subagent-verb-ladder-matrix-scene.ts
+  - id: SUBAGENT-VERB-LADDER-SECURITY
+    module: src/ux-sim/sim-world/enterprise/subagent-verb-ladder-matrix-scene.ts
+  - id: SUBAGENT-VERB-LADDER-DOC-ONLY
+    module: src/ux-sim/sim-world/enterprise/subagent-verb-ladder-matrix-scene.ts
+  - id: SUBAGENT-VERB-LADDER-LOW-RISK
+    module: src/ux-sim/sim-world/enterprise/subagent-verb-ladder-matrix-scene.ts

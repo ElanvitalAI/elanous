@@ -35,6 +35,7 @@ function scene() {
         return { pid: ++pid, pidStartedAt: now.toISOString() };
       },
     } }, repo, root);
+  deps.tickShort = undefined; // these loops stand for long runs: one queue
   deps.vars.seatState = root;
   function queue(id: string, source = 'pr-triage') {
     const { condition, ...decl } = readTriggerDecl('graphs/triggers/' + source + '.yaml', repo);
@@ -55,13 +56,13 @@ test('15 deferred think loops recover on a cool pass and overload restores the f
   await pass(0);
   expect(starts).toHaveLength(FLOOR);
   queue('ordinary');
-  queue('pr-triage');
+  queue('ordinary-last');
   for (let i = 0; i < 13; i++) queue('waiting-' + i);
   const blocked = await pass(12);
   expect(blocked.filter(e => e.event === 'deferred' && e.detail?.includes(`tick_spawn: ${FLOOR}/${FLOOR}`))).toHaveLength(15);
   await pass(1);
   expect(starts).toContain('ordinary');
-  expect(starts).toContain('pr-triage');
+  expect(starts).toContain('ordinary-last');
   expect(starts).toHaveLength(FLOOR + 15);
   queue('next');
   expect((await pass(12)).some(e => e.detail?.includes(`tick_spawn: ${FLOOR + 15}/${FLOOR}`))).toBe(true);

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/REPAIR-LANE-HANDS-THE-HEAD": {
+      "expect": "green",
+      "reason": "A host without a GitHub login repairs a pull request: HQ hands it the head and the newest main and pushes the result; nothing is pushed when the branch moved, the pull request closed or the host answers another commit, and one pull request that is too big stops no other.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

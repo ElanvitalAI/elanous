@@ -1,7 +1,7 @@
 // REMOTE-HAND-HQ-STATE — a remote hand's ledger tools run on HQ (unit seams ⊕ one real-process chain in test universes).
 // Literal expectations (OPS-RULES 11) · placeholder seats and hosts only.
 import { afterAll, describe, expect, test } from 'bun:test';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { ToolRuntime } from '../../tool-runtime/types.js';
@@ -202,6 +202,33 @@ describe('the HQ door keeps a write\'s first answer by request id (Terra #40930 
       expect(await door('req-dddd-0003')).toEqual({ answer: { ok: false, error: 'hq-tool: request req-dddd-0003 is still running on HQ — read the ledger (MsgList / ChecklistList) before writing again' }, exit: 2 });
       expect((await door('../x')).exit).toBe(2);
       expect(runs).toBe(2);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
+describe('kept answers go in one pass every ten minutes, not on each write (12-23: 44,000 files dated per write)', () => {
+  test('a second write leaves an old answer alone · ten minutes later it goes · one a retry may still ask for stays', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'hq-requests-'));
+    try {
+      const rt = { id: 'msg_post', spec: {} as never, async localRun() { return { ok: true }; } };
+      const b64 = Buffer.from('{"body":"x"}').toString('base64');
+      let now = Date.now();
+      const door = (requestId: string) => runHqToolDoor('msg_post', { argsB64: b64, requestId },
+        { env: { ELANOUS_REMOTE_HOST: 'hostb', ELANOUS_TRACK: 'HAND-07' }, runtimes: () => [rt as never], requestsDir: dir, now: () => now });
+      const kept = (name: string, ageMin: number) => {
+        writeFileSync(join(dir, name), '{"ok":true}');
+        utimesSync(join(dir, name), now / 1000 - ageMin * 60, now / 1000 - ageMin * 60);
+      };
+      await door('req-prune-0001');
+      kept('req-old-00001.json', 300);
+      kept('req-retry-0001.json', 20); // Source: a lost write's id is used again for 15 min (hq-ledger writeRequestId)
+      await door('req-prune-0002');
+      expect(existsSync(join(dir, 'req-old-00001.json'))).toBe(true);
+      now += 11 * 60_000;
+      await door('req-prune-0003');
+      expect(existsSync(join(dir, 'req-old-00001.json'))).toBe(false);
+      expect(existsSync(join(dir, 'req-retry-0001.json'))).toBe(true);
+      expect(existsSync(join(dir, 'req-prune-0001.json'))).toBe(true);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });

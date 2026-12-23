@@ -104,7 +104,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
 
     // Functional integrity check: malformed signature must refuse cached replay.
     const file = join(dir, `${third.recipe!.key}.json`);
-    writeFileSync(file, JSON.stringify({ ...third.recipe, sig: 'invalid' }));
+    writeFileSync(file, JSON.stringify({ schema: 'recipe@1', kind: 'screen', ...third.recipe, sig: 'invalid' }));
     assert.equal(store.load(third.recipe!.key), null);
     const invalid = await run();
     assert.equal(invalid.path, 'model');

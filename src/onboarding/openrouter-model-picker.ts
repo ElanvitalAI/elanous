@@ -1,3 +1,4 @@
+import solarPro from '../../catalog/models/openrouter/solar-pro4.yaml';
 import catalog from '../../catalog/models/openrouter/onboarding-picks.json';
 import solarProfile from '../../docs/profiles/solar-only-demo.json';
 import { MODEL_ROLES } from '../user-config.js';
@@ -11,7 +12,7 @@ export const OPENROUTER_MODEL_PICKS = catalog.models.map((entry) => ({
 }));
 
 export const SOLAR_DEMO_PRESET_ID = 'solar-demo';
-export const SOLAR_DEMO_CHAT_MODEL = 'openrouter/upstage/solar-pro4';
+export const SOLAR_DEMO_CHAT_MODEL = (solarPro as { id: string }).id;
 
 /** The preset pins every role from the data profile; a normal model pick preserves explicit roles. */
 export function solarDemoRoleDefaults(): RoleLlmConfig {

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESIGN-RUN-OWNER": {
+      "expect": "green",
+      "greenSince": "DESIGN-RUN-OWNER",
+      "reason": "Only the signed-in owner can read and answer a Design run; unreadable ownership fails closed and machine runs keep their door."
+    }
+  }
+}

@@ -11,7 +11,7 @@ import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { answerOwnInbox, busItemFor, pendingOwnMail } from '../../../loop-agent/own-inbox.js';
 import { MsgStore } from '../../../msg/msg-store.js';
-import { busPost, readBus } from '../../../op-context-bus/bus.js';
+import { busAck, busPost, readAcks, readBus } from '../../../op-context-bus/bus.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
 const TM = 'TRAIN-MANAGER';
@@ -43,6 +43,15 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const got = rows.map((r) => r.refs[0]).sort();
       if (JSON.stringify(got) !== JSON.stringify(want) || rows.some((r) => r.owner !== TM || !(r.doneWhen ?? '').includes(deadline) || !(r.doneWhen ?? '').includes('blocked')))
         return simWorldFailure(JSON.stringify(rows.map((r) => ({ ref: r.refs[0], owner: r.owner, doneWhen: r.doneWhen }))), 'three open commitment rows owned by TM naming the reply contract and the deadline');
+      if (readAcks(dir).length !== 0)
+        return simWorldFailure(JSON.stringify(readAcks(dir)), 'read-only answer must not close commitment rows');
+      // U1: closing each commitment row within deadline as done or blocked leaves all 3 closed and 0 pending.
+      for (const row of rows) {
+        busAck(dir, row.id, TM, { space: 'OP' });
+      }
+      const closedIds = new Set(readAcks(dir).map((a) => a.id));
+      if (rows.some((r) => !closedIds.has(r.id)))
+        return simWorldFailure(JSON.stringify([...closedIds]), 'all three commitment rows close within deadline');
       if (pendingOwnMail(store, TM, Date.now()).length) return simWorldFailure('pending mail left', 'the next tick owes nothing — no re-ask path');
       // repair off: the old rule (done condition only) leaves these orders without a row
       const oldRule = (m: { intent?: string | null; kind?: string | null; doneWhen?: string | null }) =>

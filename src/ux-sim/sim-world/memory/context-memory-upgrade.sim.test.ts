@@ -5,8 +5,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:f
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { resetSeatBootCacheForTest } from '../../../seat/seat-boot-preamble.js';
-import { runContextMemoryUpgradeEval, type ContextMemoryUpgradeReceipt } from '../../../seat-memory/context-memory-upgrade-eval.js';
-import { resetSeatMemoryRecallForTest, saveSeatMemory, seatMemoryDir } from '../../../seat-memory/seat-memory.js';
+import { runContextMemoryUpgradeEval, seededMemoryCardsIntact, type ContextMemoryUpgradeReceipt } from '../../../seat-memory/context-memory-upgrade-eval.js';
+import { resetSeatMemoryRecallForTest, saveSeatMemory, seatMemoryDir, type SeatMemoryEntry } from '../../../seat-memory/seat-memory.js';
 import { crownTurnTail, seatMemoryRecallText } from '../../../seat-memory/seat-memory-layers.js';
 import type { SimWorldScenarioContext } from '../types.js';
 import { simWorldScenarios } from './context-memory-upgrade.js';
@@ -23,6 +23,20 @@ function seeded(seed: number): () => number {
   let a = seed >>> 0;
   return () => { a = (a + 0x6d2b79f5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
 }
+
+test('seeded cards retain identity and content while writeback adds a card', () => {
+  const seed: SeatMemoryEntry = { name: 'seed', file: 'seed.md', type: 'feedback', description: 'original rule', body: 'keep this correction', links: [], pinned: true };
+  const added: SeatMemoryEntry = { ...seed, name: 'writeback', file: 'writeback.md' };
+  expect(seededMemoryCardsIntact([seed], [seed, added])).toBe(true);
+  expect(seededMemoryCardsIntact([seed], [])).toBe(false);
+  expect(seededMemoryCardsIntact([seed], [added])).toBe(false);
+  for (const changed of [
+    { ...seed, body: 'lost correction' },
+    { ...seed, description: 'changed rule' },
+    { ...seed, file: 'replaced.md' },
+    { ...seed, pinned: false },
+  ]) expect(seededMemoryCardsIntact([seed], [changed, added])).toBe(false);
+});
 
 test('the scene list is literal', () => {
   expect(simWorldScenarios.map((s) => s.id)).toEqual([

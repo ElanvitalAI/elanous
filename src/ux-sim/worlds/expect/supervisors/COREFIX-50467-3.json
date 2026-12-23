@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-50467-3": {
+      "expect": "green",
+      "greenSince": "2026-12-23 COREFIX-50467",
+      "reason": "spot-node boot replaces stale or wrong npm_config_nodedir in environment file."
+    }
+  }
+}

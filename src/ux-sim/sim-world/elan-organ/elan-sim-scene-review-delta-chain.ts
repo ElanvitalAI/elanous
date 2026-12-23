@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { parseReviewResult } from '../../../agent-substrate/pr-reviewer.js';
 import { assessDeltaReview } from '../../../agent-substrate/self-review-cli.js';
-import { decideReviewer, loadReviewMixPolicy, REVIEWERS } from '../../../kit/review-mix/index.js';
+import { decideReviewer, loadReviewMixPolicy, reviewersOf } from '../../../kit/review-mix/index.js';
 import { liveReviewFailureBlocks } from '../../../kit/review-mix/live.js';
 import { recordReviewResult, requestReview } from '../../../kit/stage-ledger/review.js';
 import { liveReviewIo } from '../../../kit/stage-ledger/review-live.js';
@@ -23,7 +23,7 @@ async function replay(ctx: SimWorldScenarioContext, name: string, prs: number[],
   const stateRoot = join(ctx.universeRoot, name);
   const io = liveReviewIo(stateRoot)!;
   const policy = loadReviewMixPolicy();
-  const reviewer = REVIEWERS[0]!;
+  const reviewer = reviewersOf(loadReviewMixPolicy())[0]!;
   const land: Record<string, unknown>[] = [];
   let now = Date.parse('2026-12-11T20:46:55Z');
   for (const number of prs) {

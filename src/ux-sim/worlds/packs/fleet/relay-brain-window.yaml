@@ -1,0 +1,13 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: RELAY-BRAIN-WINDOW
+    module: src/ux-sim/sim-world/fleet/relay-brain-window.ts
+  - id: RELAY-BRAIN-WINDOW-FITS
+    module: src/ux-sim/sim-world/fleet/relay-brain-window.ts
+  - id: RELAY-BRAIN-WINDOW-STILL-BOUNDED
+    module: src/ux-sim/sim-world/fleet/relay-brain-window.ts
+  - id: UNKNOWN-BRAIN-WINDOW-SAID
+    module: src/ux-sim/sim-world/fleet/relay-brain-window.ts
+  - id: RELAY-POLICY-UNREADABLE
+    module: src/ux-sim/sim-world/fleet/relay-brain-window.ts

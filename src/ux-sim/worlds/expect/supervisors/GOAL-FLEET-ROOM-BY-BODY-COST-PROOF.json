@@ -45,6 +45,11 @@
       "expect": "green",
       "reason": "L2: nobody measured the free disk. The host takes no body and says so.",
       "greenSince": "2026-12-22 FLEET-ROOM-BY-BODY-COST"
+    },
+    "supervisors/FLEET-ROOM-BY-BODY-COST-READ-ONCE": {
+      "expect": "green",
+      "reason": "L2: one reader decides over one reading of the act ledger, the next reader sees a new failure, and an old desk list is read again.",
+      "greenSince": "2026-12-23 ROOM-ASKED-ONCE"
     }
   }
 }

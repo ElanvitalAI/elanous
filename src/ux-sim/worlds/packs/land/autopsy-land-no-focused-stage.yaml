@@ -3,3 +3,5 @@ world: land
 scenarios:
   - id: AUTOPSY-LAND-NO-FOCUSED-STAGE
     module: src/ux-sim/sim-world/land/autopsy-land-no-focused-stage.ts
+  - id: SCENE-PR-FINDS-ITS-PACK
+    module: src/ux-sim/sim-world/land/autopsy-land-no-focused-stage.ts

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/BODY-KEEPS-GOING-UNTIL-ROWS-GREEN": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "12-23: 38 of 70 bodies answered «incomplete» after 2 to 18 minutes with the scene of their goal still red, and the next body read everything again. Now the same session gets the open rows back until they are green or stop moving."
+    }
+  }
+}

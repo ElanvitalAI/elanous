@@ -11,7 +11,8 @@
 //                              questions = ONE note per sender, then seen · unread 0 · one bus status in the L0 space · undo restores
 //                              exactly the fold's rows (unread back) · the notes stay.
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import { readAgents } from '../../../kit/supervisor-index/owners.js';
 import { cardsRoot } from '../../../loop-agent/card.js';
 import { agentHome } from '../../../loop-agent/memory.js';
 import { ownInboxAgent, runOwnInboxPass, undoBacklogFold, type OwnInboxPassReport } from '../../../loop-agent/own-inbox-pass.js';
@@ -76,7 +77,10 @@ async function sceneParity(ctx: SimWorldScenarioContext): Promise<SimWorldScenar
       // ③-before: els ls loop rows show WORKING while unread questions await the tick
       const unreadOf = (addresses: readonly string[]) => addresses.reduce((n, addr) => n + w.store.unreadCount(addr), 0);
       const elsBefore = loopElsRows({ cardsRoot: cardsRoot(), stateRoot: w.stateRoot, now: new Date(w.T0), policy: loadLoopViewPolicy(), listing: { panes: [], workspaces: [] }, unread: unreadOf });
-      const want = decl.map(a => a.address).sort();
+      // Installed loop rows retain their roster identity when their mail owner is renamed.
+      const roster = readAgents(resolve(cardsRoot(), '..', '..'));
+      const want = AGENTS.map(id => roster.find(a => a.id === id)?.address).sort();
+      if (want.some(a => !a)) return fail('els-loop-roster', `seed ${seed}: ${JSON.stringify(want)}`);
       const workingBefore = filterPanesBySeatState(elsBefore, { states: ['WORKING'] }).map(r => r.seat).filter(s => want.includes(s)).sort();
       if (JSON.stringify(workingBefore) !== JSON.stringify(want)) return fail('els-ls-working-before', `seed ${seed}: ${JSON.stringify(workingBefore)}`);
 
@@ -100,7 +104,7 @@ async function sceneParity(ctx: SimWorldScenarioContext): Promise<SimWorldScenar
         const waitedSim = answerTimes.get(a.id)!.getTime() - w.T0;
         if (!(waitedWall >= 0 && waitedWall <= 15 * MIN && waitedSim >= 0 && waitedSim <= 15 * MIN)) return fail('answer-within-15m', `seed ${seed} ${a.address}: wall=${waitedWall} sim=${waitedSim}`);
         const states = w.store.listReceipts({ messageId: a.q }).filter(x => x.recipient === a.address).map(x => x.state);
-        if (JSON.stringify(states) !== '["posted","delivered","seen"]') return fail('receipts-seen', `seed ${seed} ${a.address}: ${JSON.stringify(states)}`);
+        if (JSON.stringify(states) !== '["posted","delivered","seen","accepted"]') return fail('receipts-seen', `seed ${seed} ${a.address}: ${JSON.stringify(states)}`);
         if (w.store.explicitAck(a.address, a.q) !== 'acked') return fail('acked', `seed ${seed} ${a.address}`);
         if (!readAcks(w.stateRoot, 'HQ').some(x => x.by === a.address)) return fail('bus-ack-hq', `seed ${seed} ${a.address}`);
       }
@@ -168,6 +172,7 @@ async function sceneFold(ctx: SimWorldScenarioContext): Promise<SimWorldScenario
   for (const seed of seeds(ctx.seed)) {
     const w = world(ctx, `fold-${seed}`);
     try {
+      const agent = ownInboxAgent('judge-butler', { address: 'JUDGE-BUTLER', l0: 'OP' });
       const old = new Date(w.T0 - 9 * 60 * MIN).toISOString();
       const ids = [
         post(w.store, { from: 'JUD', to: 'JUDGE-BUTLER', kind: 'info', intent: 'info', body: `s${seed} 판정 소식 1` }),
@@ -183,9 +188,9 @@ async function sceneFold(ctx: SimWorldScenarioContext): Promise<SimWorldScenario
       if (before !== 5 || w.store.unreadCount('JUDGE-BUTLER') !== 0) return fail('unread-5-to-0', `seed ${seed}: ${before} → ${w.store.unreadCount('JUDGE-BUTLER')}`);
       if (r.fold.info !== 3 || r.fold.questions !== 2 || r.fold.seen !== 5 || r.fold.notes.length !== 1) return fail('fold-counts', `seed ${seed}: ${JSON.stringify(r.fold)}`);
       const note = w.store.getMessage(r.fold.notes[0]!)!;
-      if (note.to !== 'TC' || note.from !== 'JUDGE-BUTLER' || !note.body.includes(`답하지 못한 질문 2통(#${ids[3]} #${ids[4]})`) || note.body.includes('\n')) return fail('one-note-per-sender', `seed ${seed}: ${note.to} ${note.body}`);
-      const status = readBus(w.stateRoot, 'JUD').filter(i => i.type === 'status' && i.from === 'JUDGE-BUTLER');
-      if (status.length !== 1 || !status[0]!.body.includes('오래된 정보성 3통') || !status[0]!.body.includes(`eln loop agent judge-butler inbox undo ${r.fold.run}`)) return fail('bus-status', `seed ${seed}: ${JSON.stringify(readBus(w.stateRoot, 'JUD'))}`);
+      if (note.to !== 'TC' || note.from !== agent.address || !note.body.includes(`답하지 못한 질문 2통(#${ids[3]} #${ids[4]})`) || note.body.includes('\n')) return fail('one-note-per-sender', `seed ${seed}: ${note.to} ${note.body}`);
+      const status = readBus(w.stateRoot, agent.l0).filter(i => i.type === 'status' && i.from === agent.address);
+      if (status.length !== 1 || !status[0]!.body.includes('오래된 정보성 3통') || !status[0]!.body.includes(`eln loop agent judge-butler inbox undo ${r.fold.run}`)) return fail('bus-status', `seed ${seed}: ${JSON.stringify(readBus(w.stateRoot, agent.l0))}`);
       const u = undoBacklogFold(w.store, r.fold.run);
       if (u.receipts !== 10 || u.acks !== 5 || w.store.unreadCount('JUDGE-BUTLER') !== 5 || !w.store.getMessage(r.fold.notes[0]!)) return fail('undo-exact', `seed ${seed}: ${JSON.stringify(u)} unread ${w.store.unreadCount('JUDGE-BUTLER')}`);
       ctx.recorder.event('sup:loop-inbox-fold', { seed, fold: r.fold, undo: u });

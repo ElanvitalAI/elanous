@@ -60,3 +60,14 @@ test('a mutable array is still folded per lookup (r2 unchanged)', () => {
   expect(isLedgerSnapshot(events)).toBe(false);
   expect(slotCapacityPolicyIndex(events)).not.toBe(slotCapacityPolicyIndex(events));
 });
+
+test('LEDGER-SNAPSHOT-CHAIN-LEAK: a long-lived reader keeps only the newest snapshot of a growing ledger', async () => {
+  const path = ledgerFile(line('a', 1));
+  const old: WeakRef<object>[] = [];
+  const readOnce = (i: number) => { appendFileSync(path, line('a', i + 2)); const snap = readResourceLedgerShared(path); slotCapacityPolicyIndex(snap); old.push(new WeakRef(snap)); };
+  for (let i = 0; i < 40; i++) { readOnce(i); await Bun.sleep(0); }
+  Bun.gc(true); await Bun.sleep(0); Bun.gc(true);
+  // the newest is held on purpose; the conservative collector may still see a few stack slots
+  expect(old.filter(ref => ref.deref()).length).toBeLessThan(old.length / 4);
+  expect(latestSlotCapacityPolicy(readResourceLedgerShared(path), 'host', 'a')?.capacity).toBe(41);
+});

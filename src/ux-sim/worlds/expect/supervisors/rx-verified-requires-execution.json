@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RX-VERIFIED-REQUIRES-EXECUTION": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Executed and unsupported receipts close separately and only executed consumption contributes latency."
+    }
+  }
+}

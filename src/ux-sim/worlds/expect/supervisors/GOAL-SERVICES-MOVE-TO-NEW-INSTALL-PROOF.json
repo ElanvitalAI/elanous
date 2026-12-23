@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SERVICES-MOVE-TO-NEW-INSTALL-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23 TELEGRAM-INSTALL-KEEPS-HQ",
+      "reason": "Isolated launchd and systemd installations preserve existing arguments and environment, match preview, and refuse unreadable definitions without changes."
+    }
+  }
+}

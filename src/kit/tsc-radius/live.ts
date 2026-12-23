@@ -2,10 +2,12 @@
 // (os.totalmem/freemem where it does not exist), pid liveness. The policy is graphs/policies/tsc-radius.yaml.
 import { closeSync, existsSync, linkSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
+import { dlopen, FFIType } from 'bun:ffi';
 import { freemem, homedir, hostname, totalmem } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { keptBun, serverBunPolicy } from '../server-bun/index.js';
 import { lockStage } from '../../platform/windows-uv-lock.js';
-import { acquireSlot, parseTscRadiusPolicy, pickCompiler, releaseSlot, type Compiler, SLOT_KINDS, type HostMemory, type SlotEntry, type SlotKind, type SlotPorts, type TscRadiusPolicy } from './index.js';
+import { acquireSlot, bodyCheckGb, parseTscRadiusPolicy, pickCompiler, releaseSlot, seenSizeGb, slotGb, type Compiler, type SlotCompiler, type HostMemory, type SlotEntry, type SlotKind, type SlotPorts, type TscRadiusPolicy } from './index.js';
 
 export const TSC_RADIUS_POLICY_PATH = resolve(import.meta.dir, '../../../graphs/policies/tsc-radius.yaml');
 
@@ -103,6 +105,28 @@ export function slotMemory(local: HostMemory, host = hostname().split('.')[0]!, 
     }
   } catch { /* isolated worker: local measurement only */ }
   return local;
+}
+
+const SEATS_FILE = 'body-seats.json';
+/** GiB of each body kind when fleet bodies hold seats in this host's ledger · null = they do not, undefined = HQ never said. HQ says so with each batch it sends, and the
+ *  answer stays beside the ledger for whoever starts here without HQ. */
+export function hostBodySeats(dir = loadTscRadiusPolicy().slots.dir): Record<string, number> | null | undefined {
+  try {
+    const said = JSON.parse(readFileSync(join(expandHome(dir), SEATS_FILE), 'utf8')) as Record<string, unknown>;
+    const sizes = Object.entries(said).filter((e): e is [string, number] => typeof e[1] === 'number' && e[1] > 0);
+    return sizes.length ? Object.fromEntries(sizes) : null;
+  } catch (error) { return (error as NodeJS.ErrnoException).code === 'ENOENT' ? undefined : null; }
+}
+/** The seat a type check inside a body takes here · null = bodies hold no seats on this host. */
+export function hostCheckGb(slots = loadTscRadiusPolicy().slots, memory = hostMemory): number | null {
+  const sizes = hostBodySeats(slots.dir);
+  return !sizes ? null : bodyCheckGb(sizes, memory(), slots);
+}
+export function keepHostBodySeats(sizes: Record<string, number> | null, dir = loadTscRadiusPolicy().slots.dir): void {
+  const at = expandHome(dir);
+  mkdirSync(at, { recursive: true });
+  const file = join(at, SEATS_FILE), next = `${file}.${process.pid}`;
+  writeFileSync(next, JSON.stringify(sizes ?? {})); renameSync(next, file);
 }
 
 export function pidAlive(pid: number): boolean {
@@ -220,7 +244,7 @@ export function fileSlotPorts(policy: TscRadiusPolicy['slots'], log: (line: stri
         const parsed = JSON.parse(text) as unknown;
         if (!Array.isArray(parsed) || !parsed.every((e): e is SlotEntry => !!e && typeof e === 'object'
           && typeof e.id === 'string' && e.id.length > 0 && typeof e.owner === 'string'
-          && Number.isSafeInteger(e.pid) && e.pid > 0 && SLOT_KINDS.includes(e.kind)
+          && Number.isSafeInteger(e.pid) && e.pid > 0 && typeof e.kind === 'string' && e.kind.length > 0
           && Number.isFinite(e.gb) && e.gb > 0 && Number.isFinite(e.startedAt) && e.startedAt >= 0)) {
           throw new Error('invalid slot ledger');
         }
@@ -242,34 +266,67 @@ export function fileSlotPorts(policy: TscRadiusPolicy['slots'], log: (line: stri
 }
 
 /** Optional dependency injection seam for fake-port live-slot verification tests. */
-export interface WithTscSlotDeps { policy?: TscRadiusPolicy; ports?: SlotPorts; reservationGb?: number }
+export interface WithTscSlotDeps { policy?: TscRadiusPolicy; ports?: SlotPorts; reservationGb?: number; largestChildGb?: () => number }
+
+/** The largest any finished child of this process grew, in GB · 0 where the system does not say. */
+function largestChildGb(): number {
+  try {
+    const usage = new Uint8Array(256), mac = process.platform === 'darwin';   // not-policy: larger than struct rusage on every system
+    const c = dlopen(mac ? 'libSystem.B.dylib' : 'libc.so.6', { getrusage: { args: [FFIType.i32, FFIType.ptr], returns: FFIType.i32 } });
+    const rc = c.symbols.getrusage(-1, usage);   // RUSAGE_CHILDREN
+    c.close();
+    return rc ? 0 : Number(new DataView(usage.buffer).getBigInt64(32, true)) / (mac ? 2 ** 30 : 2 ** 20);   // ru_maxrss: bytes on macOS, KB on Linux
+  } catch { return 0; }
+}
+const sizesFile = (dir: string, kind: SlotKind, compiler: string) => join(expandHome(dir), `size-${compiler}-${kind}.json`);
+function sizesSeen(file: string): number[] {
+  try { const v = JSON.parse(readFileSync(file, 'utf8')) as unknown; return Array.isArray(v) ? v.filter((n): n is number => typeof n === 'number' && n > 0) : []; }
+  catch { return []; }   // none measured yet: the policy number stands
+}
+/** Two checks ending together may lose one of the two sizes. The next run brings another. */
+function keepSize(file: string, gb: number): void {
+  try {
+    const next = `${file}.${process.pid}`;
+    writeFileSync(next, JSON.stringify([...sizesSeen(file), Math.round(gb * 10) / 10].slice(-20)));   // not-policy: the last twenty runs
+    renameSync(next, file);
+  } catch { /* a size that cannot be kept never fails the check */ }
+}
 
 /**
  * Run `body` holding one `kind` slot of this host's ledger (waits up to wait_sec in the host queue · optional_wait_sec for `optional`,
  * or an explicit wait override in seconds). `ELANOUS_TSC_SLOTS=0` = no ledger (unit tests of callers). Policy, lock and ledger
  * errors refuse admission rather than running unaccounted.
  */
-export function withTscSlot<T>(kind: SlotKind, owner: string, body: () => T, log: (line: string) => void = (line) => console.error(line), compiler: 'tsc' | 'tsgo' = 'tsc', wait: 'required' | 'optional' | number = 'required', deps: WithTscSlotDeps = {}): T | { refused: string } {
+export function withTscSlot<T>(kind: SlotKind, owner: string, body: () => T, log: (line: string) => void = (line) => console.error(line), compiler: SlotCompiler = 'tsc', wait: 'required' | 'optional' | number = 'required', deps: WithTscSlotDeps = {}): T | { refused: string } {
   if (!deps.ports && process.env.ELANOUS_TSC_SLOTS === '0') return body();
   let policy: TscRadiusPolicy;
   let ports: SlotPorts;
   let got: ReturnType<typeof acquireSlot>;
+  let sizes = '';
   try {
     policy = deps.policy ?? loadTscRadiusPolicy();
     // Keep the historical diagnostic port behavior; admission must fail closed.
     ports = deps.ports ?? fileSlotPorts(policy.slots, log, true);
-    const gb = deps.reservationGb ?? (compiler === 'tsgo' ? policy.slots.gbTsgo[kind] : policy.slots.gb[kind]);
+    // 12-23: three checks reserved from a table of 12-04 grew to 19, 15 and 15 GB on a 61 GB host, which then only re-read its files from disk.
+    const leastGb = slotGb(policy.slots, compiler, kind);
+    sizes = sizesFile(policy.slots.dir, kind, compiler);
+    const ask = deps.reservationGb ? { gb: deps.reservationGb } : { gb: Math.max(leastGb, Math.ceil(seenSizeGb(sizesSeen(sizes)))), leastGb };
     // optional = the caller has a cheaper path when refused (.d.ts emit → in-place program) — wait only optional_wait_sec (or explicit seconds).
     const waitSec = typeof wait === 'number' ? wait : wait === 'optional' ? policy.slots.optionalWaitSec : policy.slots.waitSec;
-    got = acquireSlot(kind, { pid: process.pid, owner, gb }, ports, policy.slots, waitSec);
+    got = acquireSlot(kind, { pid: process.pid, owner, ...ask }, ports, policy.slots, waitSec);
   } catch (cause) {
     const why = `ledger-error: ${String(cause).slice(0, 160)}`;
     log(`TSC_SLOT refused kind=${kind} owner=${owner} reason=${why}`);
     return { refused: why };
   }
   if (!got.ok) return { refused: got.why };
+  const largest = deps.largestChildGb ?? largestChildGb, before = largest();
   try { return body(); }
-  finally { releaseSlot(got.entry, ports, policy.slots); }
+  finally {
+    const gb = largest();
+    if (gb > before && gb >= 1) keepSize(sizes, gb);   // not-policy: under 1 GB no compiler ran, a cached answer did
+    releaseSlot(got.entry, ports, policy.slots);
+  }
 }
 
 /** The tsgo version installed in `tree` (node_modules/<tsgo_package>/package.json ⊕ its bin) or null. */
@@ -280,8 +337,17 @@ export function installedTsgoVersion(tree: string, pkg: string): string | null {
   } catch { return null; }
 }
 
+/** Where the kept Bun versions are. A gate runs with a throwaway $HOME; a test must see only its own. */
+export const checkHome = () => process.env.NODE_ENV === 'test' ? homedir() : hostHome();
+function bunCheckVersion(home: string): string | null {
+  try { const { check } = serverBunPolicy(); return check && existsSync(keptBun(home, check)) ? check : null; } catch { return null; }
+}
+
 /** The judge for `tree` and the script to run with this process's runtime (the .bin shims want `node` on PATH). */
-export function resolveCompiler(tree: string, policy: TscRadiusPolicy): { compiler: Compiler; script: string } {
+export function resolveCompiler(tree: string, policy: TscRadiusPolicy, home = checkHome()): { compiler: Compiler; script: string } {
   const compiler = pickCompiler(installedTsgoVersion(tree, policy.compiler.tsgoPackage), policy.compiler);
+  // Its version names the cached base too: two checkers word the same error differently. It judges only beside an installed tsgo, never alone.
+  const bun = compiler.name === 'tsgo' ? bunCheckVersion(home) : null;
+  if (bun) return { compiler: { name: 'tsgo', version: `bun-${bun}` }, script: join(import.meta.dir, 'bun-check.ts') };
   return { compiler, script: compiler.name === 'tsgo' ? join(tree, 'node_modules', policy.compiler.tsgoPackage, 'bin', 'tsgo') : join(tree, 'node_modules/typescript/bin/tsc') };
 }

@@ -22,12 +22,16 @@ open_pr_snapshot:
   # OPEN-PR-ONE-COPY: after a failed refresh nobody asks GitHub again for this long; readers get the last copy or the recorded error.
   # 12-22: 2,644 of 3,009 counted GraphQL calls in one hour were the same failing list, asked again every 0.4–1 s by each reader.
   failed_retry_sec: 30
-  list_limit: 1000            # gh pr list --limit (gh pages by 100 itself)
+  # 12-23 06:0x: 1,010 PRs were open and the copy ended at 1,000, so the ten oldest were in no reader's list. gh stops at the last page.
+  list_limit: 3000            # gh pr list --limit (gh pages by 100 itself)
   files_batch: 25             # PRs per files GraphQL request (only heads the files cache has not seen)
   # LAND-TICK-COMPLETES: merge state is an optional hint, one rotating batch per refresh. 12-22: 100 PRs with it took 9–10 s
   # (GitHub's wall → HTTP 502), 50 took 2–6 s.
   merge_batch: 50
   merge_timeout_sec: 15
+  # WORK-NEXT-KNOWN-PR-COPY: right before a claim made on an old copy, the newest open PRs are read once. 12-23: 50 took 0.7 s;
+  # at most 25 PRs still open had been created within one 15-minute window (stale_max_sec).
+  claim_recheck_limit: 50
 
 # Global secondary-limit cooldown (<stateRoot>/gh-governor/cooldown.json): every caller skips until it expires — no retry storm.
 cooldown:
@@ -35,6 +39,13 @@ cooldown:
   max_sec: 900
   escalate_factor: 2          # a new hit within escalate_window_sec of the last cooldown's end multiplies the last duration
   escalate_window_sec: 600
+  graphql_burst_sec: 15       # GitHub refused GraphQL although its counter has calls left: GraphQL alone rests this long, then one call asks again; refused again = escalate_factor times longer
+  # GH-REST-REFUSAL-KEEPS-OTHER-ROUTES: GitHub refused one REST route while both hourly counters, read just now, have calls left. That
+  # route alone rests; refused again = escalate_factor times longer. This many routes refused in this window = every call rests.
+  route_first_sec: 15
+  route_together: 3
+  route_together_sec: 120
+  release_remaining_min: 100  # GH-COOLDOWN-EARLY-RELEASE: a hold ends early for a counter that started a new hour after it began and has more than this left (rate_limit is free) · secondary limits never
 
 # GraphQL budget (<stateRoot>/gh-governor/ledger/<yyyymmdd>.jsonl · row s = seat · a = actor · ln = lane): calls per rolling hour.
 # Reads over it are refused (writes are counted, never refused: a land / pr ready must not die on a counter · an unattributed
@@ -125,6 +136,8 @@ rate_window:
   rest_pace_burst: 1000
   # GH-SECOND-REST-BUCKET (12-22): the account has two hourly REST counters of 5000. `rate_limit` shows one; the routes below spend
   # the other (measured one call each at 20:00 KST from X-RateLimit-Reset). reads stop at this floor, writes and releases keep it.
+  # `contents/…` is not one of them: GitHub took 8 of 11 such reads from the counter `rate_limit` shows (12-23), so the ledger missed
+  # over 300 calls in 23 min.
   second_rest_read_floor: 500
   second_rest_routes:
     - '^$'                                              # the repository itself
@@ -133,7 +146,6 @@ rate_window:
     - '^issues/:n/(comments|events)$'
     - '^pulls/:n/(files|commits|reviews|comments)$'
     - '^commits/[^/]+/(check-runs|status|statuses)$'
-    - '^contents/'
     - '^git/(ref|tree)'
     - '^branches/'
     - '^actions/'

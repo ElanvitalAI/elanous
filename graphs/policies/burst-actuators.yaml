@@ -52,8 +52,8 @@ lanes:
   ta: { door: none }           # eln harness ask needs a goal file per cell — not chosen by the burst (TA 신규 발사 = OP 결정)
   remote: { door: none }       # remote placement per RES caps — TODO
   review: { door: none }       # one review per PR — the review lane is driven by the land graph
-  pregate: { door: none }      # pregate slots are RES caps — TODO
-  land: { door: none }         # train width — TODO
+  pregate: { door: pregate-submit } # same-head GATE-DESK supply; guardian owns dispatch and host caps
+  land: { door: land-wake }         # ring the train continuation bell; the graph owns admission and slots
   judge: { door: none }        # JUD-RELAX: veto only
 
 # HAND-POOL-LEDGER-SCALE (0.3.40 P0 · 대표 11-29 «원장을 관리하여 누가 손 탭을 어떻게 쓰는지 지속 관리 · 부족하면 더 늘리기 ·

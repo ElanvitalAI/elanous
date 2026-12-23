@@ -1,12 +1,18 @@
 // Synthetic spot notices enter the real heartbeat → authenticated relay → pull queue → assignment port.
-// The runtime port is the in-flight FLEET-SUBAGENT-CAPSULE-PATH seam, not a claimed live model run.
+// The production port is bound by the heartbeat. Only external execution is synthetic here.
 import { GrantStore } from '../../../kit/compute-grant/store.js';
 import { loadGrantPolicy, sha256 } from '../../../kit/compute-grant/policy.js';
 import { makeGrantRelay } from '../../../kit/compute-grant/relay.js';
 import { spotStatus } from '../../../kit/compute-grant/spot.js';
 import { pullPolicy, spotJobs } from '../../../kit/compute-grant/spot-jobs.js';
 import { runSpotHeartbeat } from '../../../kit/compute-grant/spot-cell.js';
-import type { SpotSubagentPort } from '../../../kit/compute-grant/spot-subagent.js';
+import type { SpotSubagentRuntime } from '../../../kit/compute-grant/spot-subagent-live.js';
+import { runFleetAssignment } from '../../../kit/compute-grant/spot-fleet.js';
+import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { execFileSync, spawn } from 'node:child_process';
+import { bundleHash } from '../../../kit/compute-grant/spot-hq.js';
 import type { SimWorldScenario } from '../types.js';
 
 export async function proveSpotSubagent(edge: 'run' | 'preempt' | 'missing-deps') {
@@ -16,14 +22,25 @@ export async function proveSpotSubagent(edge: 'run' | 'preempt' | 'missing-deps'
   const jobs = spotJobs(store.db, pullPolicy(p), () => now);
   const relay = makeGrantRelay({ store, policy: () => policy, now: () => now,
     adapters: {}, peer: () => null, record() {}, keyFor: async () => null });
-  const base = 'https://relay.invalid', head = 'a'.repeat(40);
+  const root = mkdtempSync(join(tmpdir(), 'spot-source-')), repo = join(root, 'repo');
+  mkdirSync(repo);
+  const git = (...args: string[]) => execFileSync('git', ['-C', repo, '-c', 'user.name=fixture',
+    '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false', ...args],
+    { env: process.env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  git('init', '-q'); git('commit', '--allow-empty', '-qm', 'source');
+  const head = git('rev-parse', 'HEAD'), source = join(root, 'source.bundle');
+  const ref = 'refs/spot/fixture-goal/' + head;
+  git('update-ref', ref, head); git('bundle', 'create', source, ref);
+  const base = 'https://relay.invalid';
+  const uploads: string[] = [];
   const job = { id: 'fixture-goal', kind: 'fleet-goal' as const, capsule: 'subagent' as const,
-    host: 'fixture-spot', ref: head, head, steps: [{ id: 'fixture-cell', goal: 'Inspect fixture', attempts: 2 }],
-    budget: p.ttl, deadline: expires, bundle_url: base + '/bundle', sha256: sha256('source'),
+    host: 'fixture-spot', ref: head, head, main: head, steps: [{ id: 'fixture-cell', goal: 'Inspect fixture', attempts: 2, model: 'hq:fixture' }],
+    upload: base + '/upload', save: base + '/save', resume: base + '/resume',
+    budget: p.ttl, deadline: expires, bundle_url: base + '/bundle', sha256: bundleHash(source),
     policyHash: sha256('policy'), version: 'fixture' };
   jobs.admin('enqueue', job);
   const beats: Array<{ host: string; lease?: string; subagent?: { slots: number; reason: string } }> = [];
-  const runs: string[] = [], statuses: number[] = [];
+  const runs: string[] = [], statuses: number[] = [], drivers: string[] = [];
   let leased = 0;
   let aborted = false, oldLease = '', parked = false, staleRejected = false;
   async function host(name: string, preempt: boolean, ready: boolean) {
@@ -34,12 +51,41 @@ export async function proveSpotSubagent(edge: 'run' | 'preempt' | 'missing-deps'
     const started = Promise.withResolvers<void>(), finished = Promise.withResolvers<void>();
     let notice: unknown, clock = now, slept = false;
     const pending: Promise<unknown>[] = [];
-    const port: SpotSubagentPort = {
-      ready: () => ready,
-      async run(assignment, signal) {
-        runs.push(name); oldLease ||= assignment.lease; started.resolve();
-        if (preempt) await new Promise<void>(resolve => signal.addEventListener('abort', () => { aborted = true; resolve(); }, { once: true }));
-        return { receipt: { id: 'fixture-cell', head }, artifact: { sha256: sha256('output') } };
+    const runtime: SpotSubagentRuntime = {
+      available: () => ready,
+      async execute(assignment, signal, hooks) {
+        runs.push(name); oldLease ||= assignment.lease;
+        signal.addEventListener('abort', () => { aborted = true; }, { once: true });
+        return runFleetAssignment(assignment, signal, hooks, async (url, init) => {
+          if (url === base + '/bundle') return new Response(Bun.file(source));
+          if (url === base + '/upload') {
+            const file = join(root, `output-${uploads.length}.bundle`);
+            await Bun.write(file, init.body as Blob);
+            // Verify the shipped commit is readable against the original source.
+            git('fetch', file, 'refs/heads/spot-result');
+            uploads.push(git('show', 'FETCH_HEAD:output.txt'));
+            return new Response(null, { status: 200 });
+          }
+          throw Error('Unexpected artifact request');
+        }, {
+          scratch: () => mkdtempSync(join(root, 'job-')), tokenFile: join(root, 'brain-token'),
+          spawn(argv, options) {
+            drivers.push(argv.includes('--kind') ? argv[argv.indexOf('--kind') + 1]! : 'child-harness');
+            const script = preempt ? 'setInterval(() => {}, 1000)' : `
+              const { execFileSync } = require('node:child_process');
+              const { writeFileSync } = require('node:fs');
+              const git = (...args) => execFileSync('git', ['-c', 'user.name=fixture',
+                '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false', ...args]);
+              git('checkout', '-b', 'fixture-output'); writeFileSync('output.txt', 'usable output');
+              git('add', 'output.txt'); git('commit', '-qm', 'output');
+              process.stdout.write(JSON.stringify({ envelopes: [{ id: 'fixture-cell', state: 'done',
+                summary: 'CAPSULE_SHIP fixture-cell branch=fixture-output' }] }));`;
+            const child = spawn(process.execPath, ['-e', script], { cwd: options?.cwd,
+              signal, env: process.env, stdio: ['ignore', 'pipe', 'pipe'] });
+            started.resolve();
+            return child;
+          },
+        });
       },
     };
     const send = async (url: string, init: RequestInit) => {
@@ -64,7 +110,7 @@ export async function proveSpotSubagent(edge: 'run' | 'preempt' | 'missing-deps'
       return result;
     };
     await runSpotHeartbeat(base, base + '/v1/spot/nonce', send, {
-      subagent: port, notice: () => notice, now: () => clock,
+      subagentRuntime: runtime, notice: () => notice, now: () => clock,
       heal: { rows: [], probe: () => 'GREEN', ack() {}, lease() {} },
       sleep: async () => {
         if (!ready) { clock = expires; return; }
@@ -89,13 +135,14 @@ export async function proveSpotSubagent(edge: 'run' | 'preempt' | 'missing-deps'
         id: job.id, lease: oldLease, receipt: { id: 'fixture-cell', head }, artifact: { sha256: sha256('late') } });
     }
     const result = jobs.admin('result', { id: job.id }) as { result: unknown };
-    return { runs, statuses, leased, beats: beats.map(b => ({ host: b.host, lease: !!b.lease, ...b.subagent })),
+    return { runs, drivers, uploads, statuses, leased, beats: beats.map(b => ({ host: b.host, lease: !!b.lease, ...b.subagent })),
       eligibility: first.subagent, completed: !!result.result, aborted, parked, moved, staleRejected };
-  } finally { store.close(); }
+  } finally { store.close(); rmSync(root, { recursive: true, force: true }); }
 }
 export function validSpotProof(edge: 'run' | 'preempt' | 'missing-deps', r: Awaited<ReturnType<typeof proveSpotSubagent>>) {
   if (r.statuses.some(s => s !== 200)) return false;
   if (edge === 'missing-deps') return r.leased === 0 && !r.completed && !r.runs.length && r.eligibility.slots === 0 && r.eligibility.reason === 'missing-deps';
+  if (r.uploads.length !== 1 || r.uploads[0] !== 'usable output' || r.drivers.some(d => d !== 'subagent')) return false;
   if (r.beats[0]?.slots !== 1 || r.runs[0] !== 'fixture-spot' || !r.completed) return false;
   return edge === 'run' || (r.aborted && r.parked && r.moved && r.staleRejected && r.runs.length === 2
     && r.beats[1]?.reason === 'draining' && r.beats[1]?.slots === 0 && !r.beats[1]?.lease);

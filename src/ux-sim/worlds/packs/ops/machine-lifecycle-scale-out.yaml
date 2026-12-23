@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: MACHINE-LIFECYCLE-SCALE-OUT
+    module: src/ux-sim/sim-world/ops/machine-lifecycle-scale-out.ts

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GUARDIAN-POD-POOL-AUTO-RESTORE": {
+      "expect": "green",
+      "greenSince": "GUARDIAN-POD-POOL-AUTO-RESTORE",
+      "reason": "Only guardian-owned zero caps are restored when green, including after interruption and partial recovery, while concurrent and operator writes remain authoritative."
+    }
+  }
+}

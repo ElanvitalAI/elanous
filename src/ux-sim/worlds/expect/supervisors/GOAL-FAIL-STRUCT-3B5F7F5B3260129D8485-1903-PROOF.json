@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FAIL-STRUCT-3B5F7F5B3260129D8485-1903-PROOF": {
+      "expect": "green",
+      "greenSince": "GOAL-FAIL-STRUCT-3B5F7F5B3260129D8485-1903-PROOF",
+      "reason": "Spot host missing fleet-work triggers spot-kit repair, restores root_scratch, satisfies B-SHARD via spot_substitutions, and closes the capability gap."
+    }
+  }
+}

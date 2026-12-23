@@ -2,7 +2,9 @@
 # The owner approved the wording on 2026-12-22 14:15 KST for this repository only. The review settings are not touched.
 # On:  ELANOUS_TRACK=OP eln ops-value set mission-push-scope.yaml#enabled true --by OP --why '<reason>'
 # Off: ELANOUS_TRACK=OP eln ops-value unset mission-push-scope.yaml#enabled --by OP --why '<reason>'
-# The ledger is on HQ only. A mission started by hand on another host gets the text with ELANOUS_MISSION_PUSH_SCOPE=on for that launch.
+# The ledger is on HQ only, so the launch carries the switch (src/agent-mission/launch-env.ts). By hand from HQ:
+#   ssh <host> "$(eln mission launch-env) eln mission run --agent codex …"
+# The carried switch counts for codex missions only. A fleet mission starts without a branch, so it gets no text even when the switch is on.
 schema: 1
 enabled: false
 repo: joosung80/elanous-agent      # a checkout whose origin pushes anywhere else gets no text

@@ -19,12 +19,28 @@ import { debug } from '../../debug/log.js';
 import { liveRelayReviewPorts, relayElanBrain, relayReviewRoute, type RelayReviewPorts } from './union-relay.js';
 import { acceptUnion } from './union-accept.js';
 import { liveCaptainRoom } from './captain-readiness.js';
-import type { LiveUnit } from './live.js';
+import { placeUnion } from './union-placement.js';
+import { systemOwns } from '../../land-graph/train/system-share.js';
+import type { UnionAcceptancePorts } from './union-accept.js';
+
+/** Shared by the live entry and simulations: a request to land is necessary, but never bypasses the train's ownership share. */
+export function liveUnionAccept(pr: number, head: string, options: Pick<UnionOptions, 'land'>,
+  policy: { land_pr: boolean; timeout_ms: number }, share: () => number,
+  ports: Omit<UnionAcceptancePorts, 'owns'>) {
+  return acceptUnion(pr, head, { ...ports, owns: n => (options.land ?? policy.land_pr) === true && systemOwns(n, share()) }, policy.timeout_ms);
+}
+import type { LiveOrganDeps, LiveUnit } from './live.js';
 import { loadFleetBatchPolicy } from '../../worker/fleet-batch.js';
-import { runUnionImplementation, unionImplPolicy, unionMemberBody, validateUnionUnits, assertUnionPaths } from './union-impl.js';
+import { runUnionImplementation, unionImplPolicy, unionMemberBody, validateUnionUnits, assertUnionPaths, type UnionImplPorts } from './union-impl.js';
 
 export interface UnionOptions { dryRun?: boolean; units?: readonly LiveUnit[]; hosts?: readonly string[]; avoid?: readonly string[]; paths?: string; body?: string;
   /** Also land the PR. The default is policy impl.land_pr, and the train's share of landings must cover the PR. */ land?: boolean }
+export interface UnionLiveBodies {
+  start?: (cwd: string, git: (args: readonly string[]) => string) => Promise<LiveOrganDeps['start']>;
+  door?: UnionImplPorts['door'];
+  brain?: UnionImplPorts['brain'];
+  autopsy?: UnionImplPorts['autopsy'];
+}
 export function unionHostFilter(options: UnionOptions) {
   const policy = unionImplPolicy();
   return { hosts: options.hosts, avoid: options.avoid, excludeTags: policy.exclude_tags,
@@ -33,7 +49,7 @@ export function unionHostFilter(options: UnionOptions) {
 export function liveUnionPlan(options: UnionOptions = {}) {
   const policy = unionImplPolicy();
   const room = liveCaptainRoom(thisHost(), loadFleetBatchPolicy(), unionHostFilter(options));
-  return { policy, hosts: Object.keys(room.slots), skipped: room.skipped };
+  return { policy, hosts: Object.keys(room.slots), slots: room.slots, skipped: room.skipped };
 }
 
 /** The brain door picks the reviewer: a route for reviews that answers on a host with room, from another provider than the makers. */
@@ -57,43 +73,60 @@ export function unionReviewRoute(hosts: readonly string[], makers: ReadonlySet<s
 }
 
 export async function liveUnionImplementation(root: string, cell: string, goal?: string, repo = process.cwd(),
-  options: UnionOptions = {}, plan: (options?: UnionOptions) => { policy: ReturnType<typeof unionImplPolicy>; hosts: string[] } = liveUnionPlan) {
-  let { policy, hosts } = plan(options);
-  const units = options.units ?? await decomposeUnion(cell, goal, repo, options.paths);
+  options: UnionOptions = {}, plan: (options?: UnionOptions) => { policy: ReturnType<typeof unionImplPolicy>; hosts: string[]; slots?: Readonly<Record<string, number>>; skipped?: readonly string[] } = liveUnionPlan,
+  simulation?: { share: () => number; ports: Omit<UnionAcceptancePorts, 'owns'>; runnerPorts: Omit<UnionImplPorts, 'accept'>; branch: string },
+  outside?: UnionLiveBodies) {
+  let now = plan(options); const { policy } = now;
+  let units = options.units ?? await decomposeUnion(cell, goal, repo, options.paths);
   validateUnionUnits(units);
   for (const unit of units) assertUnionPaths(unit.files, options.paths);
   const bodyOf = (role: string, nth: number, attempt = 0) => unionMemberBody(role, nth, attempt, options.body);
   const bodies = units.map((unit, i) => ({ unit: unit.id, body: bodyOf(unit.role!, units.slice(0, i).filter(u => u.role === unit.role).length) }));
-  if (options.dryRun) return { ok: true, dryRun: true, captain: thisHost(), members: units.length, hosts,
-    bodies, slices: units };
+  /** Each member's server, worked out before anything starts. A plan without room counts knows only the names, so each host takes any number. */
+  const place = () => placeUnion(units, policy.waves, now.slots ?? Object.fromEntries(now.hosts.map(h => [h, units.length])), thisHost(), now.skipped);
+  if (options.dryRun) { const { places, moved } = place(); return { ok: true, dryRun: true, captain: thisHost(), members: units.length, hosts: now.hosts,
+    bodies, placement: places, ...(moved ? { moved } : {}), slices: units }; }
   if (policy.live_enabled !== true) throw Error('Union live execution is disabled by policy');
-  for (const until = Date.now() + policy.room_wait_ms; !hosts.length && Date.now() < until;) { await Bun.sleep(policy.room_poll_ms); ({ policy, hosts } = plan(options)); }
-  if (!hosts.length) {
-    const receipt = { kind: 'union-impl', cell, ok: false, status: 'QUEUED', next: 'queue', hosts, at: new Date().toISOString() };
+  // no host has room yet: poll the plan until one frees up or the policy's room wait runs out
+  for (const until = Date.now() + policy.room_wait_ms; !now.hosts.length && Date.now() < until;) { await Bun.sleep(policy.room_poll_ms); now = plan(options); }
+  if (!now.hosts.length) {
+    const receipt = { kind: 'union-impl', cell, ok: false, status: 'QUEUED', next: 'queue', hosts: now.hosts, at: new Date().toISOString() };
     appendReceiptRow(join(root, 'union-receipts.jsonl'), receipt);
     debug.log('union', 'queued', receipt);
     return receipt;
   }
+  const { units: open, places, moved } = place();
+  units = [...open];
+  debug.log('union', 'placement', { cell, places, moved });
+  // Both the live runner and the simulated runner receive the exact same acceptance wiring.
+  const bindAccept = (share: () => number, ports: Omit<UnionAcceptancePorts, 'owns'>): UnionImplPorts['accept'] =>
+    (pr, head) => liveUnionAccept(pr, head, options, policy, share, ports);
+  if (simulation) return runUnionImplementation(root, cell, goal ?? cell, {
+    ...simulation.runnerPorts, accept: bindAccept(simulation.share, simulation.ports),
+  }, simulation.branch);
   const scratch = mkdtempSync(join(tmpdir(), 'union-impl-'));
   const cwd = join(scratch, 'worktree');
   const command = (tool: string, args: readonly string[], at = cwd) => execFileSync(tool, [...args], { cwd: at, encoding: 'utf8', env: process.env }).trim();
   const git = (args: readonly string[]) => command('git', args);
   try {
     command('git', ['worktree', 'add', '--detach', cwd, 'origin/main'], repo);
-    const host = thisHost(); const parts = liveAssignParts();
-    if (!parts.policy) throw Error('Missing fleet assignment policy');
-    const start = await liveCaptainCodeStart(async () => ({ refused: 'Union units require remote CODE bodies', permanent: true }), cwd, host, false, unionHostFilter(options));
+    const host = thisHost();
+    const parts = outside?.door ? null : liveAssignParts();
+    if (!outside?.door && !parts?.policy) throw Error('Missing fleet assignment policy');
+    const start = outside?.start
+      ? await outside.start(cwd, git)
+      : await liveCaptainCodeStart(async () => ({ refused: 'Union units require remote CODE bodies', permanent: true }), cwd, host, false, unionHostFilter(options));
     return await runUnionImplementation(root, cell, goal ?? cell, {
-      git, start, autopsy: reason => memberAutopsy(root, reason), hosts: () => plan(options).hosts,
-      door: { open: captainFleetOpen({ policy: parts.policy, store: parts.store, silenceMin: parts.silenceMin, now: Date.now }, cell, s => s, host),
-        release(_organ, lease) { const c = goalCell(lease); releaseLease(parts.store, { version: c.version, cell: c.id, seat: cell, nowMs: Date.now() }); } },
+      git, start, autopsy: outside?.autopsy ?? (reason => memberAutopsy(root, reason)), hosts: () => plan(options).hosts,
+      door: outside?.door ?? { open: captainFleetOpen({ policy: parts!.policy!, store: parts!.store, silenceMin: parts!.silenceMin, now: Date.now }, cell, s => s, host),
+        release(_organ, lease) { const c = goalCell(lease); releaseLease(parts!.store, { version: c.version, cell: c.id, seat: cell, nowMs: Date.now() }); } },
       body: bodyOf,
       payer(provider) {
         const live = require('../brain-door/live.js') as typeof import('../brain-door/live.js');
         const policy = live.liveBrainDoor().policy().policy;
         return policy ? live.usageOf(policy, provider) : provider;
       },
-      brain(role, _index, level = 0, makers = new Set<string>(), avoidHosts = [], asked) {
+      brain: outside?.brain ?? ((role, _index, level = 0, makers = new Set<string>(), avoidHosts = [], asked) => {
         const reviewer = role === 'review' ? unionReviewRoute(plan(options).hosts.filter(h => !avoidHosts.includes(h)), makers, undefined, undefined, asked) : null;
         if (reviewer && 'refused' in reviewer) throw Error(reviewer.refused);
         const member = reviewer?.id ?? (level ? undefined : asked) ?? policy.bodies[Math.min(level, policy.bodies.length - 1)];
@@ -101,16 +134,17 @@ export async function liveUnionImplementation(root: string, cell: string, goal?:
         const brain = relayElanBrain(member, policy.template, voices, routes, families) ?? elanBrain({ agent: policy.template, member }, voices, routes, families);
         if ('refused' in brain) throw Error(brain.refused);
         return reviewer ? { ...brain, host: reviewer.host } : brain;
-      },
+      }),
       decompose: async () => units,
       async accept(pr, head) {
         const { cheapChecks } = await import('../gate-desk/cheap-check.js');
         const { liveDeskStore, loadJobKinds } = await import('../gate-desk/live.js');
         const { spawnElanousSync } = await import('../../instance/spawn-elanous.js');
         const { opsNumber } = await import('../ops-values/reader.js');
-        const { SHARE_KEY, systemOwns } = await import('../../land-graph/train/system-share.js');
-        return acceptUnion(pr, head, {
-          owns: n => (options.land ?? policy.land_pr) === true && systemOwns(n, opsNumber(SHARE_KEY)),
+        const { SHARE_KEY } = await import('../../land-graph/train/system-share.js');
+        const { livePaths, systemTakes } = await import('../../land-graph/train/live.js');
+        // A PR that the system would not land now (its kind, the count, a red main) has no share here either.
+        return bindAccept(() => systemTakes(livePaths(), pr, head) ? 0 : opsNumber(SHARE_KEY, root), {
           now: Date.now, wait: () => Bun.sleep(Math.min(60000, Math.max(100, policy.acceptance_poll_ms))),
           async view() {
             const result = await runGhCliWithResultAsync(['pr', 'view', String(pr), '--json', 'number,headRefOid,url,state,mergeCommit'], { cwd });
@@ -127,7 +161,7 @@ export async function liveUnionImplementation(root: string, cell: string, goal?:
             if (result.status !== 0) throw Error(String(result.stderr));
             return JSON.parse(String(result.stdout).trim().split('\n').at(-1)!);
           },
-        }, policy.timeout_ms);
+        })(pr, head);
       },
       async pr(branch, id, ask, note) {
         const body = join(scratch, 'pr.md');

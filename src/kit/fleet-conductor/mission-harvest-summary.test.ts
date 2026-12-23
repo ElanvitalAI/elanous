@@ -2,10 +2,11 @@ import { expect, test } from 'bun:test';
 import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { loadFleetConductorPolicy, nodeHarvest, type ConductorPorts } from './graph-nodes.js';
+import { nodeShipRound } from './ship-round.js';
 import { conductorTestDir } from './conductor-test-dir.js';
 import { loadMissionHarvestPolicy, registerSupervisorMission } from './mission-harvest.js';
 
-test('supervisor mission first line survives summary truncation and a ship retry into the PR body', () => {
+test('supervisor mission first line survives summary truncation and a ship retry into the PR body', async () => {
   const dir = conductorTestDir('harvest-summary-');
   try {
     const missionHarvest = loadMissionHarvestPolicy();
@@ -27,8 +28,10 @@ test('supervisor mission first line survives summary truncation and a ship retry
     } as unknown as ConductorPorts;
     const d = { dir, ports, missionHarvest, policy: loadFleetConductorPolicy(), now: new Date('2026-12-16T01:00:00Z'), runId: 'summary' };
     nodeHarvest(d);
+    await nodeShipRound(d);
     expect(body.startsWith(`${notice}\n${secondNotice}\n`)).toBe(true);
     nodeHarvest(d);
+    await nodeShipRound(d);
     expect(calls).toBe(2);
     expect(body.startsWith(`${notice}\n${secondNotice}\n`)).toBe(true);
     expect(body).toContain(`Mission first line: ${notice}`);

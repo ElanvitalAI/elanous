@@ -7,7 +7,7 @@ scenarios:
     module: src/ux-sim/sim-world/supervisors/GOAL-WATCH-DISPATCHES-HEAL-AND-VERIFIES-PROOF.ts
   - id: watch-heal-dead-healer
     module: src/ux-sim/sim-world/supervisors/GOAL-WATCH-DISPATCHES-HEAL-AND-VERIFIES-PROOF.ts
-  - id: watch-heal-approval
+  - id: watch-heal-surgery
     module: src/ux-sim/sim-world/supervisors/GOAL-WATCH-DISPATCHES-HEAL-AND-VERIFIES-PROOF.ts
   - id: watch-heal-unknown
     module: src/ux-sim/sim-world/supervisors/GOAL-WATCH-DISPATCHES-HEAL-AND-VERIFIES-PROOF.ts

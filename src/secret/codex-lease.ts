@@ -17,7 +17,7 @@ import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { homeTestInstanceRoot, prodInstanceRoot } from '../instance/resolve.js';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
-import { REMOTE_MIRROR_LOCK_ACQUIRE, REMOTE_MIRROR_LOCK_RELEASE } from '../task-agent/parent-host.js';
+import { REMOTE_MIRROR_LOCK_ACQUIRE, REMOTE_MISSION_MIRROR_GUARD, REMOTE_MIRROR_LOCK_RELEASE } from '../task-agent/parent-host.js';
 import { withFileLockSync } from '../storage/file-lock.js';
 import { defaultSpotHost } from './static-lease.js';
 import { decodeJWTPayload } from '../oauth/jwt.js';
@@ -262,7 +262,10 @@ function shellQuote(arg: string): string {
 export const REMOTE_LEASE_SCRIPT = [
   'const fs=require("node:fs"),path=require("node:path"),os=require("node:os");',
   'const p=JSON.parse(fs.readFileSync(0,"utf8"));if(!/^[A-Za-z0-9._/-]+$/.test(p.dir)||p.dir.includes(".."))process.exit(3);',
-  'const dir=path.join(os.homedir(),p.dir),file=path.join(dir,"auth.json");if(p.mode!=="check")fs.mkdirSync(dir,{recursive:true,mode:0o700});',
+  'const dir=path.join(os.homedir(),p.dir),file=path.join(dir,"auth.json");',
+  // argv[2] is the shared guard flag; argv[1] is a harmless placeholder.
+  REMOTE_MISSION_MIRROR_GUARD,
+  'if(p.mode!=="check")fs.mkdirSync(dir,{recursive:true,mode:0o700});',
   'for(const q of [dir,file]){try{if(fs.lstatSync(q).isSymbolicLink())process.exit(4)}catch{}}',
   'if(p.mode==="check"&&!fs.existsSync(file))process.exit(9);',
   '(()=>{',
@@ -273,13 +276,14 @@ export const REMOTE_LEASE_SCRIPT = [
   'if(p.mode==="check")return void(process.exitCode=isLease&&cur.lease.leaseId===p.leaseId&&!cur.lease.revokedAt&&cur.lease.expiresAt>p.now&&typeof t.accessToken==="string"&&t.accessToken.length>0&&t.expiresAt>p.now&&!t.refreshToken&&!t.refresh_token?0:9);',
   'if(p.mode==="install"){if(real)return void(process.exitCode=6);s.providers["openai-codex"]=p.entry}',
   'else if(p.mode==="revoke"){if(!isLease||cur.lease.leaseId!==p.leaseId)return void(process.exitCode=7);s.providers["openai-codex"]={...cur,tokens:{accessToken:"",refreshToken:"",refresh_token:"",expiresAt:0},lease:{...cur.lease,revokedAt:p.revokedAt}}}',
-  'else return void(process.exitCode=8);const tmp=file+"."+process.pid+".tmp";fs.writeFileSync(tmp,JSON.stringify(s),{mode:0o600});fs.chmodSync(tmp,0o600);fs.renameSync(tmp,file);',
+  'else return void(process.exitCode=8);const tmp=file+"."+process.pid+".tmp";fs.writeFileSync(tmp,JSON.stringify(s),{mode:0o600});fs.chmodSync(tmp,0o400);fs.renameSync(tmp,file);',
   REMOTE_MIRROR_LOCK_RELEASE,
   '})();',
 ].join('');
 
 function runRemote(deps: CodexLeaseDeps, target: Extract<LeaseTarget, { kind: 'host' }>, payload: Record<string, unknown>): void {
-  const result = deps.ssh(target.host, `umask 077; bun -e ${shellQuote(REMOTE_LEASE_SCRIPT)}`, 20_000, JSON.stringify({ dir: target.remoteDir, ...payload }));
+  const result = deps.ssh(target.host, `umask 077; bun -e ${shellQuote(REMOTE_LEASE_SCRIPT)} _ ${process.env.ELANOUS_MISSION_CONTEXT ? 1 : 0}`, 20_000, JSON.stringify({ dir: target.remoteDir, ...payload }));
+  if (result.status === 12) throw new CodexLeaseRefusedError('transport-failed', 'mission callers should use a private HOME');
   if (result.status === 6) throw new CodexLeaseRefusedError('target-holds-refresh', `host=${target.host}`);
   if (result.status === 7) throw new CodexLeaseRefusedError('lease-mismatch', `host=${target.host}`);
   if (result.status === 4) throw new CodexLeaseRefusedError('target-symlink', `host=${target.host}`);
@@ -289,9 +293,10 @@ function runRemote(deps: CodexLeaseDeps, target: Extract<LeaseTarget, { kind: 'h
 
 function targetHasCurrentLease(deps: CodexLeaseDeps, target: LeaseTarget, leaseId: string, now: number): boolean {
   if (target.kind === 'host') {
-    const result = deps.ssh(target.host, `umask 077; bun -e ${shellQuote(REMOTE_LEASE_SCRIPT)}`, 20_000,
+    const result = deps.ssh(target.host, `umask 077; bun -e ${shellQuote(REMOTE_LEASE_SCRIPT)} _ ${process.env.ELANOUS_MISSION_CONTEXT ? 1 : 0}`, 20_000,
       JSON.stringify({ dir: target.remoteDir, mode: 'check', leaseId, now }));
     if (result.status === 9) return false;
+    if (result.status === 12) throw new CodexLeaseRefusedError('transport-failed', 'mission callers should use a private HOME');
     if (result.status === 4) throw new CodexLeaseRefusedError('target-symlink', `host=${target.host}`);
     if (result.status !== 0) throw new CodexLeaseRefusedError('transport-failed', `host=${target.host}; rc=${result.status ?? 'unknown'}`);
     return true;

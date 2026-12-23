@@ -1,3 +1,4 @@
+import { deadlineTrial } from './train-slot-deadline-device.js';
 import { expect, test } from 'bun:test';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -444,6 +445,7 @@ test('R4-2 · 10 s finishing grace stays inside one deadline', async () => {
     {
       fast: true,
       timeoutMs: 15_000,
+      now: () => 0,
       gates: ranked,
       resources: { facts: [host], ranked, slots },
       execute: async (_cmd, _args, opts) => {
@@ -458,23 +460,13 @@ test('R4-2 · 10 s finishing grace stays inside one deadline', async () => {
   expect(seenOpts!.timeoutMs).toBeLessThanOrEqual(5_000);
   expect(seenOpts!.timeoutMs + seenOpts!.killGraceMs!).toBeLessThanOrEqual(15_000);
 
-  // 2) Real sh with trapped SIGTERM finishes inside the single deadline instead of overrunning by 10 s.
-  const start = Date.now();
-  const res2 = await runShard(
-    s.paths, policy, 'tsc', { host: '', spot: true }, 'commit', 'main',
-    [{ pr: 2, head: 'h2', files: [], changedLines: 1, priorRefusals: 0, receipt: '' }],
-    undefined, undefined,
-    {
-      fast: true,
-      timeoutMs: 140,
-      gates: ranked,
-      resources: { facts: [host], ranked, slots },
-      execute: (_cmd, _args, opts) => sh('zsh', ['-c', 'trap "" TERM; sleep 30'], opts),
-    },
-  );
-  const elapsed = Date.now() - start;
-  expect(res2.verdict).toBe('unmeasured');
-  expect(elapsed).toBeLessThan(600);
+  // The simulated child ignores TERM and the clock advances only when its timers fire.
+  const short = await deadlineTrial(s.root, 140);
+  expect(short.steps).toEqual([['SIGTERM', 70], ['SIGKILL', 140], ['result', 140]]);
+  expect(short.verdict).toBe('unmeasured');
+  const long = await deadlineTrial(s.root, 15_000);
+  expect(long.steps).toEqual([['SIGTERM', 5_000], ['SIGKILL', 15_000], ['result', 15_000]]);
+  expect(long.verdict).toBe('unmeasured');
 });
 
 test('R5-1 · REAL train/live path (runShard + liveSlotProbe): late dispatch, probe refresh, confirmStarted, and countedIds prevent losing a slot', async () => {

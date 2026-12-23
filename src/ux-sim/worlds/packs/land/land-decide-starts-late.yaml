@@ -1,0 +1,11 @@
+schema: 1
+world: land
+scenarios:
+  - id: LAND-DECIDE-STARTS-LATE-LONG-PREPARATION
+    module: src/ux-sim/sim-world/land/land-decide-starts-late.ts
+  - id: LAND-DECIDE-STARTS-LATE-BUDGET-STILL-ENDS-IT
+    module: src/ux-sim/sim-world/land/land-decide-starts-late.ts
+  - id: LAND-DECIDE-STARTS-LATE-LEDGER-GROWS
+    module: src/ux-sim/sim-world/land/land-decide-starts-late.ts
+  - id: LAND-DECIDE-STARTS-LATE-RULES-CHANGE
+    module: src/ux-sim/sim-world/land/land-decide-starts-late.ts

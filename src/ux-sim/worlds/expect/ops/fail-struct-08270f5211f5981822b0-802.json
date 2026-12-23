@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FAIL-STRUCT-08270F5211F5981822B0-802": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Standing capability gaps no longer inflate repeat counts in handoffGaps and HEAL resolves fleet-capacity host/bundle intake via sweep and remeasurement."
+    }
+  }
+}

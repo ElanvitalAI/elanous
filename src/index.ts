@@ -81,6 +81,9 @@ const registerDocsCommands = (INDEX_FAST_ROOT && INDEX_FAST_ROOT !== 'docs'
 const registerBenchCommands = (INDEX_FAST_ROOT && INDEX_FAST_ROOT !== 'bench'
   ? (() => undefined)
   : (require('./cli/bench-cli.js') as typeof import('./cli/bench-cli.js')).registerBenchCommands) as typeof import('./cli/bench-cli.js').registerBenchCommands;
+const registerRtcuCommands = (INDEX_FAST_ROOT && INDEX_FAST_ROOT !== 'rtcu'
+  ? (() => undefined)
+  : (require('./cli/rtcu-cli.js') as typeof import('./cli/rtcu-cli.js')).registerRtcuCommands) as typeof import('./cli/rtcu-cli.js').registerRtcuCommands;
 const registerRetroCommands = (INDEX_FAST_ROOT && INDEX_FAST_ROOT !== 'retro'
   ? (() => undefined)
   : (require('./cli/retro-cli.js') as typeof import('./cli/retro-cli.js')).registerRetroCommands) as typeof import('./cli/retro-cli.js').registerRetroCommands;
@@ -1296,6 +1299,7 @@ registerAgentEnvCommands(program);
 // CLI entry: where action → resolveCurrentInstance → resolveInstance (instance universe).
 registerWhereCommand(program);
 registerBenchCommands(program);
+registerRtcuCommands(program);
 registerShadowCommand(program);
 registerLlmDetectCommand(program);
 // GOAL-ORCHESTRATION-NL: `eln orchestrate validate|plan|run|control|stop|layout|status` (orchestration/v1 specs).
@@ -1778,6 +1782,9 @@ if (!INDEX_FAST_ROOT || INDEX_FAST_ROOT === 'def') {
   registerDefinitionCommands(program);
 }
 registerLandCommands(program);
+if (!INDEX_FAST_ROOT || INDEX_FAST_ROOT === 'win') {
+  (require('./cli/win-office-cli.js') as typeof import('./cli/win-office-cli.js')).registerWinOfficeCommands(program);
+}
 registerResourceCommands(program);
 // RFC 실행·착지 루프 §3 — 태스크 컨텍스트 카드(`elanous card list|show` · ⛔ `task`/`tasks` 는 TOX 몫).
 registerCardCommand(program);
@@ -1872,9 +1879,11 @@ program.command('readiness').description('Resource readiness policy').command('c
 // OPS-VALUES-LEDGER-DOORS — `eln ops-value set|unset|show|history|sync|export|import` (operating values in the ledger · never a PR).
 (await import('./cli/ops-value-cli.js')).registerOpsValueCommands(program);
 const capsuleWs = program.command('capsule').description('Capsule workspace lifecycle').command('ws');
-for (const action of ['ls', 'sweep']) capsuleWs.command(action).option('--json').action(async () => {
-  await writeStdoutJson(JSON.stringify((await import('./worker/capsule-workspace-store.js')).workspaceCommand(action)) + '\n');
-});
+for (const action of ['ls', 'sweep']) capsuleWs.command(action).option('--json')
+  .option('--root <dir>', 'Mission workspace root to scan', (v: string, a: string[]) => [...a, v], [] as string[])
+  .action(async (o: { root?: string[] }) => {
+    await writeStdoutJson(JSON.stringify((await import('./worker/capsule-workspace-store.js')).workspaceCommand(action, undefined, { roots: o.root })) + '\n');
+  });
 (await import('./cli/fail-cli.js')).registerFailureCommands(program);
 (await import('./cli/risk-phase-cli.js')).registerRiskCommands(program); // RISK-PHASE-PROTOCOL — `eln risk tick · status · snapshot · report`
 (await import('./cli/recipe-cli.js')).registerRecipeCommands(program);
@@ -2349,7 +2358,7 @@ telegramCmd
       const fs = await import('node:fs');
       const { spawnSync } = await import('node:child_process');
       const result = installTelegramService(file, getUserConfig().telegram.poller, process.getuid?.() ?? 0, {
-        exists: fs.existsSync, readFile: (p) => fs.readFileSync(p, 'utf8'), writeFile: (p, t) => fs.writeFileSync(p, t),
+        exists: fs.existsSync, readFile: (p) => fs.readFileSync(p, 'utf8'), writeFile: (p, t) => fs.writeFileSync(p, t, { mode: 0o600 }),
         mkdir: (p) => fs.mkdirSync(p, { recursive: true }), rename: fs.renameSync, chmod: fs.chmodSync,
         run: (c, a) => { const r = spawnSync(c, a, { encoding: 'utf8' }); return { status: r.status, stderr: r.stderr ?? String(r.error ?? '') }; },
       });
@@ -2359,10 +2368,15 @@ telegramCmd
       console.log(`✅ ${result.reason}`);
       return;
     }
+    const fs = await import('node:fs');
+    const { prepareTelegramService } = await import('./telegram-service-preserve.js');
+    let preview;
+    try { preview = prepareTelegramService(file, (p) => fs.readFileSync(p, 'utf8')); }
+    catch (error) { ui.error(`telegram service: ${(error as Error).message}`); process.exit(1); }
     console.log(`# 놓을 자리: ${file.path}`);
     console.log('# ⛔ 이 명령은 파일을 쓰지 않았다. 켜기 전에 RFC-nexus-restart-minimization §R2 «켜기 전 볼 것»을 본다.');
     console.log(`# 켜는 명령(사람이 친다): ${file.enable.join(' && ')}  ⊕ elanous config set telegram.poller standalone`);
-    console.log(file.content);
+    console.log(preview.content);
   });
 
 program
@@ -6304,6 +6318,16 @@ selfCmd
     }
   });
 
+// self tests — NEIGHBOUR-TESTS-AFTER-EDIT
+selfCmd
+  .command('tests')
+  .description('Run the tests the gate will pick for the changes of this checkout, committed or not: the edited ones and those of code that uses the change. No type check.')
+  .action(async () => {
+    const r = (await import('./self-implement/neighbour-tests.js')).runNeighbourTests(process.cwd());
+    console.log(r.text);
+    process.exit(r.code);
+  });
+
 // self typecheck — B2(2026-07-21) — self-build goal-loop 이 완료 前 **자기 변경 파일의 타입에러만** 확인하는
 //   clean 신호. 구조 근본: goal-loop 은 bun test(타입-블라인드)·Lsp(diagnostics 없음)·tsc(baseline 80 노이즈)로
 //   자기 타입에러를 못 본다 → 미완성 코드(F1 refFacts 소비만·미정의)를 거짓 green 으로 넘김. 이 명령이 gate 와
@@ -6789,6 +6813,7 @@ selfCmd
       ...(roleReviewerSelection ? { roleReviewer: roleReviewerSelection.spec } : {}),
       ...(contextOrder.length > 0 ? { contextOrder } : {}),
     }, {
+      prViewOnce: true,
       gh: (args, timeoutMs) => {
         const r = spawnSync('gh', args, { encoding: 'utf-8', timeout: timeoutMs, maxBuffer: 12 * 1024 * 1024 });
         return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
@@ -6849,7 +6874,7 @@ selfCmd
           if (!made) {
             const { makeLazyAcpReviewLLM } = await import('./agent-substrate/acp-reviewer.js');
             made = makeLazyAcpReviewLLM({ cwd: o.cwd ?? process.cwd(), backend: o.backend, model: o.model, timeoutMs: o.timeoutMs,
-              ...(o.onResolved ? { onResolved: o.onResolved } : {}) });
+              ...(o.account ? { account: o.account } : {}), ...(o.onResolved ? { onResolved: o.onResolved } : {}) });
           }
           return made(prompt, images);
         };
@@ -7262,6 +7287,9 @@ async function loadJevAccessOrExit(): Promise<import('./decide/jev.js').JevAcces
 
 registerIntakeCommands(program);
 
+if (!INDEX_FAST_ROOT || INDEX_FAST_ROOT === 'stage') {
+  (require('./cli/stage-cli.js') as typeof import('./cli/stage-cli.js')).registerStageCommands(program);
+}
 registerLogsCommands(program);
 registerTurnDiagCommands(program);
 if (!INDEX_FAST_ROOT || INDEX_FAST_ROOT === 'secret') {
@@ -7529,7 +7557,9 @@ const codexMirrorCmd = agentCmd.command('mirror')
 
 codexMirrorCmd.command('push <host>')
   .description('현재 주인 호스트의 사용 가능한 Codex 계정들을 원격 CLI 미러로 보낸다')
-  .action(async (host: string) => {
+  .option('--account <names>', 'Codex 계정 이름(쉼표). 이 계정들만 새로 하고 다른 계정과 종류는 그대로 둔다')
+  .option('--only <kinds>', 'codex · grok 처럼 보낼 종류(쉼표). 정책(mirrorProviders)이 허용한 종류만 고를 수 있다')
+  .action(async (host: string, asked: { account?: string; only?: string }) => {
     try {
       const [{ getUserConfig }, { hqFenceDecision }, parentHost, pod, auth, accountsStore] = await Promise.all([
         import('./user-config.js'), import('./hq/hq.js'), import('./task-agent/parent-host.js'),
@@ -7545,21 +7575,22 @@ codexMirrorCmd.command('push <host>')
       const { normalizeCredentialHost, resolveCodexCredentialOwnerHost } = await import('./nexus/config/secrets/cred-owner.js');
       if (normalizeCredentialHost(target.host) === resolveCodexCredentialOwnerHost(config))
         throw new Error('credential owner cannot be a mirror');
-      const { collectProviderAccessMirrorsWithReport, formatProviderMirrorSummary } = await import('./oauth/provider-access-mirror.js');
-      const providerReport = collectProviderAccessMirrorsWithReport({ autoRefreshGrok: true });
-      const providerMirrors = providerReport.mirrors;
+      const { chooseMirrorPush, collectProviderAccessMirrorsWithReport, formatProviderMirrorKept, formatProviderMirrorSummary, loadProviderAccessMirrorPolicy } = await import('./oauth/provider-access-mirror.js');
       const accounts = accountsStore.listCodexAccountsInStore();
+      const choice = chooseMirrorPush(accounts.map(account => account.name), asked, loadProviderAccessMirrorPolicy());
+      const providerReport = collectProviderAccessMirrorsWithReport({ autoRefreshGrok: true, only: choice.providers });
+      const providerMirrors = providerReport.mirrors;
       if (accounts.length > 16) throw new Error('Codex 계정이 16개를 넘어 미러를 안전하게 교체할 수 없다');
-      if (!accounts.length && !providerMirrors.length) throw new Error('보낼 수 있는 OAuth 접근 토큰이 없다');
+      if (!choice.codex.length && !providerMirrors.length) throw new Error('보낼 수 있는 OAuth 접근 토큰이 없다');
       const { pushFreshCodexMirrors } = await import('./kit/credential-keeper/remote-mirror.js');
       const { refreshCodexHome } = await import('./kit/credential-keeper/index.js');
       const { gp } = await import('./guardian-agent/def.js');
       const { codexStoreKey } = await import('./oauth/codex-account.js');
       const isLeaseHolder = () => process.env.ELANOUS_REMOTE_CODEX_ACCESS_ONLY !== '1'
         && isCodexTokenOwnerHost() && hqFenceDecision('ledger-cli').run;
-      const { codexAccountRefusal } = await import('./kit/resource-facts/codex-account-refusal.js');
-      const codex = await pushFreshCodexMirrors(accounts.map(account => account.name), {
-        refused: name => codexAccountRefusal(name),
+      const { codexAccountRefusal, codexOwnerOnlyRefusal } = await import('./kit/resource-facts/codex-account-refusal.js');
+      const codex = await pushFreshCodexMirrors(choice.codex, {
+        refused: name => codexOwnerOnlyRefusal(name, target.host) ?? codexAccountRefusal(name),
         allowEmpty: providerMirrors.length > 0,
         minLeftH: gp('remote_cred_min_left_h'),
         isLeaseHolder,
@@ -7571,13 +7602,14 @@ codexMirrorCmd.command('push <host>')
           return result.ok ? { ok: true, beforeH: null, afterH: null }
             : { ok: false, kind: 'refresh-not-advanced', message: 'Codex owner expiry did not advance' };
         },
-        deliver: mirrors => deliverCodexMirrorAndRecord(target.host, () => parentHost.installRemoteCodexCliMirror(target, mirrors)),
+        deliver: mirrors => deliverCodexMirrorAndRecord(target.host, () => parentHost.installRemoteCodexCliMirror(target, mirrors, undefined, { partial: choice.partial })),
       });
-      parentHost.installRemoteProviderAccessMirrors(target, providerMirrors);
+      if (choice.providers.length || (!asked.only && !asked.account)) parentHost.installRemoteProviderAccessMirrors(target, providerMirrors);
+      const keptText = formatProviderMirrorKept(providerReport);
       const skippedText = codex.skipped.length ? ` · 건너뜀=${codex.skipped.map((s) => `${s.account}(${s.reason})`).join(',')}` : '';
       const refreshText = providerReport.grokRefreshOutcome ? ` · grok갱신=${providerReport.grokRefreshOutcome}` : '';
       const expiries = codex.delivered.map(({ account, expiresAt }) => `${account}=${new Date(expiresAt).toISOString()}`).join(',');
-      console.log(`OAuth 접근 미러 설치 완료 · host=${target.host} · codex=${codex.delivered.length} · expiresAt=${expiries || '-'} · ${formatProviderMirrorSummary(providerReport)}${refreshText}${skippedText} · refresh=미포함`);
+      console.log(`OAuth 접근 미러 설치 완료 · host=${target.host}${keptText ? ` · ${keptText}` : ''} · codex=${codex.delivered.length} · expiresAt=${expiries || '-'} · ${formatProviderMirrorSummary(providerReport)}${refreshText}${skippedText} · refresh=미포함`);
     } catch (error) {
       console.error(`codex mirror push 실패: ${error instanceof Error ? error.message : String(error)}`);
       process.exitCode = 1;
@@ -8931,8 +8963,8 @@ configCmd
       const { casUserConfigPath } = await import('./user-config/cas.js');
       if (opts.backup !== false) backupUserConfig(userConfigPath());
       const r = casUserConfigPath({ path: userConfigPath(), key: path, expected: parseConfigValue(opts.expect), next: parsed });
+      if (r.wrote) recordPin();
       if (!r.ok) { console.error(`✗ ${r.line}`); process.exitCode = 1; return; }
-      recordPin();
       ui.info(`set ${r.line} (compare-and-set)`);
       return;
     }
@@ -9446,6 +9478,11 @@ program
   .option('--events', 'sign-in only: JSON lines for the desktop app (questions on stdout, answers on stdin; pages open in the app)')
   .option('--again', 'sign-in --events only: ask which subscription even when a brain is set (desktop «Connect AI Subscription…»)')
   .action(async (step: string | undefined, service: string | undefined, opts: { config?: string; nonInteractive?: boolean; events?: boolean; again?: boolean }) => {
+    if (step === 'reset') {
+      const { runSessionReset } = await import('./onboarding/session-reset.js');
+      await runSessionReset();
+      return;
+    }
     // SUB-ONBOARDING-ZERO-FRICTION — one browser sign-in → a working brain (also what the Windows kit runs inside WSL).
     if (step === 'sign-in' && opts.events) {
       // DESKTOP-ZERO-SETUP-DAEMON — the desktop first-run drives the same sign-in; pages open in the app's browser pane.
@@ -12412,6 +12449,12 @@ nexusCmd
         }
         if (res.keyCache?.written.length) console.log(`         provider keys → key cache (~/.cache, 600): ${res.keyCache.written.join(', ')} — not written into the plist`);
         if (res.keyCache?.differs.length) console.log(`         ⚠ key cache differs from this shell for: ${res.keyCache.differs.join(', ')} — the daemon uses the cache; update it with scripts/add-api-key.sh if the shell value is the new one`);
+      } else if (res.outcome === 'skipped-other-home') {
+        if (res.headless) {
+          console.error(`launchd: ${res.reason}`);
+          process.exit(1);
+        }
+        console.log(`launchd: ${res.reason}`);
       } else if (res.outcome === 'not-supported') {
         console.error(`launchd: ${res.reason}`);
         process.exit(1);

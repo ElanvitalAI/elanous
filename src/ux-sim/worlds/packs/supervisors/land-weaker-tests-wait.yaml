@@ -1,0 +1,7 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: LAND-WEAKER-TESTS-WAIT
+    module: src/ux-sim/sim-world/supervisors/land-weaker-tests-wait.ts
+  - id: GOAL-LAND-REPAIR-51572-PROOF
+    module: src/ux-sim/sim-world/supervisors/land-weaker-tests-wait.ts

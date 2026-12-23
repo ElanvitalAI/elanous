@@ -120,12 +120,12 @@ export function runNamedScene(deps: SimSceneRunDeps, world: string, scene: strin
  *  new window (a run that failed on the old build is no reason to wait on the new one). */
 export const selfRunKey = (kind: 'e4' | 'sim-run' | 'pregate-light', cell: string, build?: string | null): string => (build ? `${kind}:${cell}@${build.slice(0, 12)}` : `${kind}:${cell}`);
 
-/** JUDGE-LANDED-RED-REMEASURE: the re-ask token of a landed head's receipt that holds a failure · undefined = nothing to measure again
- *  (no failure · this receipt was already answered · the head used its `max` re-runs). `sent` keys: `remeasure:<pr:head12>:<receipt>`. */
-export function remeasureToken(receipt: { readonly dir?: string; readonly focused?: { readonly fail?: number; readonly exit?: number } | null } | null, prHead: string,
+/** JUDGE-LANDED-RED-REMEASURE: the re-ask token of a landed head's receipt that holds a failure, or that named tests and holds no answer
+ *  (12-23: 47 cells stood on receipts whose check died on a missing file before a test ran) · undefined = nothing to measure again (passed · this receipt was already answered · the head used its `max` re-runs). `sent` keys: `remeasure:<pr:head12>:<receipt>`. */
+export function remeasureToken(receipt: { readonly dir?: string; readonly focusedFiles?: number; readonly focused?: { readonly fail?: number; readonly exit?: number } | null } | null, prHead: string,
   sent: Readonly<Record<string, string>>, max: number): string | undefined {
   const f = receipt?.focused, token = receipt?.dir?.split('/').pop();
-  if (!token || !f || !((f.fail ?? 0) > 0 || (f.exit ?? 0) !== 0)) return undefined;
+  if (!token || !(f ? (f.fail ?? 0) > 0 || (f.exit ?? 0) !== 0 : (receipt?.focusedFiles ?? 0) > 0)) return undefined;
   const prefix = `remeasure:${prHead}:`, asked = Object.keys(sent).filter(k => k.startsWith(prefix));
   return asked.length >= max || asked.includes(prefix + token) ? undefined : token;
 }

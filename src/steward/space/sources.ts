@@ -203,9 +203,9 @@ export function parseMerged(body: unknown): MergedView[] {
 }
 
 const RECEIPT_DIR = /^(\d+)-([0-9a-f]{12})-([\w.-]+)$/;
-export function readReceipts(dir: string, nowMs: number): ReceiptView[] {
+export function readReceipts(dir: string, nowMs: number, prs?: { has(pr: number): boolean }): ReceiptView[] {
   statSync(dir); // preserve throw on missing/unreadable directory
-  return scanRecentPregateReceipts(dir, { nowMs, maxAgeMs: RECENT_MS, includeUnreadable: true })
+  return scanRecentPregateReceipts(dir, { nowMs, maxAgeMs: RECENT_MS, includeUnreadable: true, ...(prs ? { prs } : {}) })
     .filter((r) => RECEIPT_DIR.test(r.name))
     .map((r) => ({ pr: r.pr, head12: r.head12, host: r.host, status: r.status, atMs: r.atMs }));
 }

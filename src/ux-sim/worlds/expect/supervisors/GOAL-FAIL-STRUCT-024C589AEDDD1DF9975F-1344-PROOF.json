@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FAIL-STRUCT-024C589AEDDD1DF9975F-1344-PROOF": {
+      "expect": "green",
+      "reason": "The hq-drill-20261220 frozen outage counts once: the down-transition fence absorbs 265 repeated observations without re-counting, HEAL mails once, and the journal stays frozen.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

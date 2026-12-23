@@ -56,6 +56,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     assert.deepEqual(repeated.moves, []);
     assert.deepEqual(repeated.state.captain, recovered.state.captain);
     assert.equal(repeated.state.stats.reelections, 1);
+    // E1: the old convener and its host return, but the surviving captain keeps command.
+    const reconnected = await organTick(spec, repeated.state, {
+      ...paused, hosts: { ...hosts, [lostHost]: 'up' }, members: { ...paused.members, convener: 'up' },
+    }, repeated.board, now);
+    assert.deepEqual(reconnected.state.captain, recovered.state.captain, 'reconnected old captain must not reclaim command');
+    assert.deepEqual(reconnected.moves, []);
+    assert.equal(reconnected.state.stats.reelections, 1);
     // A task captain also loses its host: no dead slot may win over the surviving resident.
     const taskLoss = await organTick(spec, recovered.state, {
       ...paused, placement: { ...paused.placement, doctor: lostHost },

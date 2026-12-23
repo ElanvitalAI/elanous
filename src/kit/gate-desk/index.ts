@@ -1,4 +1,5 @@
 import { enforceReviewHold } from './review-must-hold.js';
+import { policiesDir } from '../ops-values/reader.js';
 import { isJobOverrun } from '../../nexus/supervisor/reaper.js';
 // kit/gate-desk — GATE-DESK (게이트 접수처 · 수호자 산하 · LOOP-AGENT-V4-FANOUT 2a · 내부 문서 `GATE-INTAKE`).
 //
@@ -17,12 +18,13 @@ import { isJobOverrun } from '../../nexus/supervisor/reaper.js';
 //   job-kinds.yaml ⊕ the guardian's room / 수복과 인계 = reap → lost (runner gone · past timeout) → the requester re-submits once
 //   (max_attempts) · a requester's second attempt that fails again is its own case (the butler: one line to the cell owner).
 import { createHash } from 'node:crypto';
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, utimesSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { debug } from '../../debug/log.js';
 import { isRoutePurpose } from '../resource-facts/route.js';
 import { DEFAULT_HOSTS } from '../resource-facts/defaults.js';
+import { formatGoalFloor, type GoalFloor, type SignDecision } from '../requirement-judge/sign-decision.js';
 
 export const GATE_DESK_SCHEMA = 1;
 export const GATE_DESK_ACTOR = 'gate-desk';
@@ -61,6 +63,8 @@ export interface JobKind {
   /** LAND-REHOME-NO-REGATE-GREEN: a requester's most share (0–1] of this kind's lane while another requester's job of the kind waits
    *  (`requester_share_max: { land-graph-rehome: 0.5 }`) — work-conserving: alone in the queue it takes every slot · absent = none. */
   readonly requesterShareMax?: Readonly<Record<string, number>>;
+  /** JUDGE-RECEIPT-LANE-SHARE: the share (0–1] of this kind's lane that landed PRs (`merged=true`) get while open PRs also wait · absent = none. */
+  readonly landedShareMin?: number;
   /** PREGATE-REREQUEST-INTENT-TOKEN: the params that say WHY a requester wants a new run of a job it asked before
    *  (`reask_tokens: [regate, infra_retry]`). A re-ask carrying none of them has no stated intent — a same-head GREEN answers it. */
   readonly reaskTokens?: readonly string[];
@@ -80,11 +84,17 @@ export interface JobKind {
   readonly workspace: 'none' | 'scratch';
 }
 export interface DeskPolicy {
-  readonly admission?: { laneCap: number; kindCaps: Readonly<Record<string, number>>; newPerTick: number; loadPerCore: number };
+  readonly admission?: { laneCap: number; kindCaps: Readonly<Record<string, number>>; newPerTick: number; loadPerCore: number; startsTogether?: { n: number; sec: number } };
   readonly overrunMultiplier: number; readonly lostGraceMin: number; readonly keepDoneMin: number; readonly submitPerTickMax: number;
   /** GATE-DESK-LAUNCH-ZERO: a lane with room > 0 and launchable jobs queued that launches 0 for this many desk passes in a
    *  row is one incident (run doctor card) · null (absent in the yaml) = no incident. */
   readonly launchZeroTicksMax: number | null;
+  /** DESK-PASS-COUNTS-RUNNERS-ONCE: the part of a pass that asking remote runs for their results may take · null (absent) = no bound. */
+  readonly collectSecMax?: number | null;
+  /** DESK-PASS-ENDS-IN-TIME: a pass starts nothing more after this, writes its report and leaves the rest to the next one · null (absent) = no bound. */
+  readonly passSecMax?: number | null;
+  /** DESK-PLACES-EVERY-PASS: what reading and collecting may not take from handing out checks · null (absent) = nothing kept. */
+  readonly placeSec?: number | null;
   readonly zeroSuccess?: { readonly windowMin: number; readonly minRuns: number; readonly ownerDomain: string };
   /** GATE-DESK-INFRA-REQUEUE: an infra outcome (failed «infra …» · lost «runner pid … gone» — nothing was measured) goes back to
    *  the queue by the desk itself, on another host first, up to this many times per job · 0 (absent in the yaml) = off. */
@@ -103,7 +113,7 @@ export interface DeskPolicy {
 }
 export interface JobKinds { readonly kinds: ReadonlyMap<string, JobKind>; readonly desk: DeskPolicy }
 
-export interface JobResult { readonly rc: number | null; readonly why?: string; readonly outTail?: string; readonly receiptPath?: string; readonly simHead?: string }
+export interface JobResult { readonly rc: number | null; readonly why?: string; readonly outTail?: string; readonly receiptPath?: string; readonly simHead?: string; readonly killedChecks?: readonly string[]; /** SAME-ANSWER-TWICE-STOPS: why nothing was measured, when the server is not the reason */ readonly stoppedWhy?: string }
 export interface JobCancellation { readonly by: string; readonly why?: string }
 export interface Job {
   readonly schema: number;
@@ -117,9 +127,17 @@ export interface Job {
   readonly queuedAt: string;
   readonly updatedAt: string;
   readonly host?: string;
+  readonly hostMemGb?: number;
+  readonly killedMemHosts?: Readonly<Record<string, readonly string[]>>;
+  /** Hosts that ended with the same `stoppedWhy`. */
+  readonly stoppedHosts?: Readonly<Record<string, readonly string[]>>;
   readonly slot?: 'express' | 'standard';
   readonly remoteRun?: { id: string; launchingUntilMs?: number; transport?: 'ssh' | 'pull' | 'gateway'; delta: import('../../cli/receipt-delta.js').PregateDeltaLink | null };
-  readonly runner?: { readonly host: string; readonly pid: number | null; readonly pgid?: number; readonly identity?: string; readonly born?: string; readonly state?: 'cancel-pending' };
+  /** Queued landed PRs whose own check runs on this job's trip, after it. */
+  readonly riders?: ReadonlyArray<{ readonly key: string; readonly pr: string; readonly head: string }>;
+  /** Not green on another job's trip: it waits for a run of its own. */
+  readonly rodeRed?: true;
+  readonly runner?: { readonly host: string; readonly pid: number | null; readonly pgid?: number; readonly identity?: string; readonly born?: string; readonly askedAt?: string; readonly state?: 'cancel-pending' };
   readonly startedAt?: string;
   readonly endedAt?: string;
   readonly cancellation?: JobCancellation;
@@ -135,6 +153,14 @@ export interface Job {
 /** GATE-DESK-INFRA-REQUEUE: did this terminal job end without a measurement? failed «infra …» (push · checkout · invalid
  *  commit on the host) or lost «runner pid … gone» (the runner process died — not a timeout). A timeout, a red rc and a
  *  launch failure are not infra outcomes. Pure. */
+/** Why of a cheap check that ran out of time. A new main is a new job, so the PR is asked again then. */
+export const CHEAP_TIMED_OUT = 'cheap-check ran out of time';
+/** A step was killed when it ended with a kill signal or shell kill exit (137 = SIGKILL, 143 = SIGTERM). Pure. */
+export function stepWasKilled(step: { readonly exit?: number | null; readonly signal?: string | null }): boolean {
+  if (typeof step.signal === 'string' && /^SIG[A-Z0-9]+$/u.test(step.signal)) return true;
+  return step.exit === 137 || step.exit === 143;
+}
+
 export function isInfraOutcome(j: Pick<Job, 'status' | 'result'>): boolean {
   const why = j.result?.why ?? '';
   return (j.status === 'failed' && /^infra /u.test(why)) || (j.status === 'lost' && /^runner pid \S+ gone$/u.test(why));
@@ -281,6 +307,7 @@ export function parseJobKinds(text: string): JobKinds {
       maxAttempts: Math.max(1, posInt(raw.max_attempts, `${id}.max_attempts`)), hostRegistry: raw.host_registry === true, wired: raw.wired !== false, installPwa: boolFlag(raw.install_pwa, `${id}.install_pwa`), infraRequeue: boolFlag(raw.infra_requeue, `${id}.infra_requeue`),
       staggerSec: raw.stagger_sec === undefined ? 0 : posInt(raw.stagger_sec, `${id}.stagger_sec`),
       ...(raw.requester_share_max === undefined ? {} : { requesterShareMax: shareMap(raw.requester_share_max, `${id}.requester_share_max`) }),
+      ...(raw.landed_share_min === undefined ? {} : { landedShareMin: shareMap({ landed: raw.landed_share_min }, `${id}.landed_share_min`).landed }),
       ...(raw.reask_tokens === undefined ? {} : { reaskTokens: reaskTokens(raw.reask_tokens, `${id}.reask_tokens`) }),
       ...(boolFlag(raw.cancel_stale_head, `${id}.cancel_stale_head`) ? { cancelStaleHead: true } : {}),
       ...(boolFlag(raw.supersede_queued_main, `${id}.supersede_queued_main`) ? { supersedeQueuedMain: true } : {}),
@@ -306,10 +333,14 @@ export function parseJobKinds(text: string): JobKinds {
       const a = d.admission as Record<string, unknown>;
       const clamp = (n: unknown, name: string) => Math.max(1, Math.min(256, intOf(n, `desk.admission.${name}`)));
       return { laneCap: clamp(a.lane_cap, 'lane_cap'), newPerTick: clamp(a.new_per_tick, 'new_per_tick'),
+        ...(a.starts_together === undefined ? {} : { startsTogether: { n: clamp(a.starts_together, 'starts_together'), sec: posInt(a.starts_together_sec, 'desk.admission.starts_together_sec') } }),
         loadPerCore: Math.max(0.1, Math.min(8, posInt(a.load_per_core, 'load_per_core'))),
         kindCaps: Object.fromEntries(Object.entries((a.kind_caps ?? {}) as Record<string, unknown>).map(([k, v]) => [k, clamp(v, k)])) };
     })() }),
     launchZeroTicksMax: d.launch_zero_ticks_max === undefined ? null : Math.max(1, posInt(d.launch_zero_ticks_max, 'desk.launch_zero_ticks_max')),
+    collectSecMax: d.collect_sec_max === undefined ? null : posInt(d.collect_sec_max, 'desk.collect_sec_max'),
+    placeSec: d.place_sec === undefined ? null : posInt(d.place_sec, 'desk.place_sec'),
+    passSecMax: d.pass_sec_max === undefined ? null : posInt(d.pass_sec_max, 'desk.pass_sec_max'),
     judgeBodyRetries: d.judge_body_retries === undefined ? undefined : intOf(d.judge_body_retries, 'desk.judge_body_retries'),
     infraRequeueMax: d.infra_requeue_max === undefined ? 0 : intOf(d.infra_requeue_max, 'desk.infra_requeue_max'),
     infraRequeueWindowMin: d.infra_requeue_window_min === undefined ? 0 : intOf(d.infra_requeue_window_min, 'desk.infra_requeue_window_min'),
@@ -369,7 +400,8 @@ const jobTexts = new Map<string, Map<string, JobText>>();
 export function fileDeskStore(root: string, nowMs: () => number = Date.now): DeskStore {
   const jobs = join(root, 'jobs'); const locks = join(root, 'locks'); const coll = join(root, 'collected');
   // DESK-OPEN-INDEX: one empty file per open job. `.ready` = seeded from a full scan. The job file stays the only truth, so a leftover
-  // mark is ignored on read, and every full list re-marks a job an older build wrote without one.
+  // mark is ignored on read. An older build writes open jobs without a mark: `.ready` carries the start of the last full scan, and a reader
+  // of the open jobs also reads every unmarked file written since (12-23), so both builds see the same jobs while they run side by side.
   const marks = join(root, 'open'), ready = join(marks, '.ready');
   const ensure = (d: string) => { mkdirSync(d, { recursive: true }); };
   const atomic = (path: string, text: string) => { const tmp = `${path}.${process.pid}.tmp`; writeFileSync(tmp, text); renameSync(tmp, path); };
@@ -391,6 +423,7 @@ export function fileDeskStore(root: string, nowMs: () => number = Date.now): Des
     return out.sort((a, b) => a.queuedAt.localeCompare(b.queuedAt) || a.key.localeCompare(b.key));
   };
   const isOpen = (j: Job) => !TERMINAL.has(j.status);
+  const scanned = (startMs: number) => { const at = new Date(startMs - 1000); utimesSync(ready, at, at); }; // not-policy: file times are coarser than the clock
   const store: DeskStore = {
     root,
     read(key) { try { return JSON.parse(readFileSync(join(jobs, `${safe(key)}.json`), 'utf8')) as Job; } catch { return null; } },
@@ -402,21 +435,26 @@ export function fileDeskStore(root: string, nowMs: () => number = Date.now): Des
     },
     list(prefix = '') {
       if (!existsSync(jobs)) return [];
+      const startMs = Date.now();
       const out = readAll(readdirSync(jobs).filter(f => f.startsWith(prefix) && f.endsWith('.json')), !prefix);
       if (!prefix && existsSync(ready)) {
         const known = new Set(readdirSync(marks));
         for (const j of out) if (isOpen(j) && !known.has(j.key)) mark(j.key);
+        scanned(startMs);
       }
       return out;
     },
     open() {
+      if (!existsSync(jobs)) return []; // a reader leaves no folder behind
       if (!existsSync(ready)) {
-        const all = store.list().filter(isOpen);
+        const startMs = Date.now(), all = store.list().filter(isOpen);
         for (const j of all) mark(j.key);
-        ensure(marks); writeFileSync(ready, '');
+        ensure(marks); writeFileSync(ready, ''); scanned(startMs);
         return all;
       }
-      return readAll(readdirSync(marks).filter(f => f !== '.ready').map(f => `${f}.json`)).filter(isOpen);
+      const since = statSync(ready).mtimeMs, marked = new Set(readdirSync(marks).filter(f => f !== '.ready').map(f => `${f}.json`));
+      const recent = readdirSync(jobs).filter(f => f.endsWith('.json') && !marked.has(f) && (statSync(join(jobs, f), { throwIfNoEntry: false })?.mtimeMs ?? 0) >= since);
+      return readAll([...marked, ...recent]).filter(isOpen);
     },
     remove(key) { rmSync(join(marks, safe(key)), { force: true }); rmSync(join(jobs, `${safe(key)}.json`), { force: true }); rmSync(join(root, 'receipts', safe(key)), { recursive: true, force: true }); },
     event(row) { ensure(root); appendFileSync(join(root, 'events.jsonl'), `${JSON.stringify({ schema: GATE_DESK_SCHEMA, at: new Date(nowMs()).toISOString(), ...row })}\n`); },
@@ -450,6 +488,22 @@ const minutes = (n: number) => n * 60_000; // not-policy: unit conversion
 /** GATE-DESK-AVOID-SOFT: the failure log of a job — one host per failure the desk saw (a host twice = two strikes). */
 const avoidLog = (log: string | undefined, host: string | undefined): Record<string, string> =>
   host ? { avoid_log: [...(log ?? '').split(',').map((h) => h.trim()).filter(Boolean), host].join(',') } : {};
+const KILLED_HIGH_MEM_GB = 16;
+const mergeKilledMemHosts = (cur: Job): Readonly<Record<string, readonly string[]>> | undefined => {
+  const checks = cur.result?.killedChecks;
+  if (!cur.host || typeof cur.hostMemGb !== 'number' || !Number.isFinite(cur.hostMemGb) || cur.hostMemGb < KILLED_HIGH_MEM_GB || !checks?.length) {
+    return cur.killedMemHosts;
+  }
+  const next: Record<string, readonly string[]> = { ...cur.killedMemHosts };
+  for (const check of checks) {
+    next[check] = [...new Set([...(next[check] ?? []), cur.host])];
+  }
+  return next;
+};
+const mergeStoppedHosts = (cur: Job): Job['stoppedHosts'] => {
+  const why = cur.result?.stoppedWhy;
+  return why && cur.host ? { ...cur.stoppedHosts, [why]: [...new Set([...(cur.stoppedHosts?.[why] ?? []), cur.host])] } : cur.stoppedHosts;
+};
 /** Hosts a job still avoids after its soft window: the ones it failed on at least `strikes` times. Pure. */
 export function hardAvoidHosts(log: string | undefined, strikes: number): Set<string> {
   const n = new Map<string, number>();
@@ -549,6 +603,7 @@ function submitPin(store: DeskStore, kinds: JobKinds, input: { kind: string; by:
       const identityRefused = cur.status === 'failed' && cur.result?.why === 'repository-identity-missing';
       const identityRetry = identityRefused && !!input.params.infra_retry && input.params.infra_retry !== cur.params.infra_retry;
       if (identityRefused && !identityRetry) return reuse();
+      if (cur.status === 'failed' && cur.result?.why?.startsWith(CHEAP_TIMED_OUT)) return reuse();
       if (bodyExhausted(cur, kinds) && (!input.params.infra_retry || input.params.infra_retry === cur.params.infra_retry)) return reuse();
       const ended = Date.parse(cur.endedAt ?? cur.updatedAt);
       const unmeasuredRed = kind.id === 'pregate-light' && cur.status === 'done' && cur.result?.rc != null && cur.result.rc !== 0
@@ -576,7 +631,9 @@ function submitPin(store: DeskStore, kinds: JobKinds, input: { kind: string; by:
       // Keep all requested exclusions and avoid the host of an infra outcome or unmeasured red.
       const retryAvoid = avoidHosts(avoid, infra || unmeasuredRed ? cur.host : undefined).join(',');
       const params = { ...input.params, ...(retryAvoid ? { avoid_hosts: retryAvoid } : {}), ...(cur.params.avoid_log ? { avoid_log: cur.params.avoid_log } : {}), ...avoidLog(cur.params.avoid_log, infra || unmeasuredRed ? cur.host : undefined) };
-      const next: Job = { schema: GATE_DESK_SCHEMA, key, kind: kind.id, by: input.by, params, status: 'queued', attempt, submittedAt: cur.submittedAt, queuedAt: now, updatedAt: now, ...(infraAttempts ? { infraAttempts } : {}), timeoutMin: kind.timeoutMin };
+      const killedMemHosts = infra ? mergeKilledMemHosts(cur) : cur.killedMemHosts;
+      const stoppedHosts = mergeStoppedHosts(cur);
+      const next: Job = { schema: GATE_DESK_SCHEMA, key, kind: kind.id, by: input.by, params, status: 'queued', attempt, submittedAt: cur.submittedAt, queuedAt: now, updatedAt: now, ...(infraAttempts ? { infraAttempts } : {}), ...(killedMemHosts ? { killedMemHosts } : {}), ...(stoppedHosts ? { stoppedHosts } : {}), timeoutMin: kind.timeoutMin };
       const reason = unmeasuredRed ? (!cur.result?.outTail?.trim() ? 'outputless-red' : 'host-held-red') : undefined;
       store.write(next); recordAvoid(retryAvoid); store.event({ ev: 'requeued', key, kind: kind.id, by: input.by, attempt, was: cur.status, ...(reason ? { reason, host: cur.host, action: 'retry-other-host' } : {}) });
       return { job: next, reused: false, requeued: true, ...(reason ? { reason } : {}) };
@@ -648,7 +705,7 @@ export function requeueBusy(store: DeskStore, key: string, attempt: number, why:
   store.withLock(key, () => {
     const cur = store.read(key);
     if (!cur || cur.attempt !== attempt || cur.status !== 'running') return;
-    const { host: _h, runner: _r, remoteRun: _remote, startedAt: _s, slot: _slot, ...rest } = cur;
+    const { host: _h, hostMemGb: _hm, runner: _r, remoteRun: _remote, startedAt: _s, slot: _slot, ...rest } = cur;
     store.write({ ...rest, status: 'queued', updatedAt: iso(nowMs) }); store.event({ ev: 'busy', key, host: cur.host, why });
   });
 }
@@ -657,7 +714,44 @@ export function requeueBusy(store: DeskStore, key: string, attempt: number, why:
 /** `free` = the host's room for this lane. GATE-DESK-UNDERFILL-1209: when `slotCap` is set, `free` is the MEASURED room (free cores
  *  from load1 — the desk's own runs there are already in that load) and `slotCap` the host's gate-remote flock pool; the desk's
  *  own runs are subtracted from the pool only. Absent = `free` is a slot count (a leased room row) and the runs come off it. */
-export interface RoomHost { readonly judgeRoute?: 'hand-placement' | 'pregate'; readonly tscSlots?: number; readonly host: string; readonly free: number; readonly slotCap?: number; readonly hq?: boolean; readonly fleet?: boolean; readonly roles?: readonly string[]; readonly tags?: readonly string[] }
+export interface ToolRequirementRule { readonly pattern: string; readonly tools: readonly string[] }
+
+let cachedToolRequirements: { readonly path: string; readonly rules: readonly ToolRequirementRule[] } | null = null;
+export function loadToolRequirements(policyPath = join(policiesDir(), 'pregate-light.yaml')): readonly ToolRequirementRule[] {
+  if (cachedToolRequirements && cachedToolRequirements.path === policyPath) return cachedToolRequirements.rules;
+  try {
+    if (!existsSync(policyPath)) return [];
+    const doc = parseYaml(readFileSync(policyPath, 'utf8')) as { tool_requirements?: unknown } | null;
+    const raw = Array.isArray(doc?.tool_requirements) ? doc.tool_requirements : [];
+    const rules: ToolRequirementRule[] = [];
+    for (const item of raw) {
+      if (!item || typeof item !== 'object') continue;
+      const r = item as { pattern?: unknown; tools?: unknown };
+      if (typeof r.pattern === 'string' && r.pattern.length > 0 && Array.isArray(r.tools)) {
+        const tools = r.tools.filter((t): t is string => typeof t === 'string' && t.length > 0);
+        if (tools.length) rules.push({ pattern: r.pattern, tools });
+      }
+    }
+    cachedToolRequirements = { path: policyPath, rules };
+    return rules;
+  } catch { return []; }
+}
+
+export function jobRequiredTools(job: Pick<Job, 'kind' | 'params'>, rules: readonly ToolRequirementRule[] = loadToolRequirements()): string[] {
+  const out = new Set<string>();
+  for (const t of (job.params.required_tools ?? '').split(',').map(s => s.trim()).filter(Boolean)) out.add(t);
+  if (job.kind === 'pregate-light' && job.params.changed_files) {
+    const files = job.params.changed_files.replace(/\n$/u, '').split(/[,\n]/u).map(f => f.trim()).filter(Boolean);
+    for (const file of files) {
+      for (const rule of rules) {
+        if (file.startsWith(rule.pattern)) for (const t of rule.tools) out.add(t);
+      }
+    }
+  }
+  return [...out].sort();
+}
+
+export interface RoomHost { readonly judgeRoute?: 'hand-placement' | 'pregate'; readonly tscSlots?: number; readonly memAvailGb?: number; readonly host: string; readonly free: number; readonly slotCap?: number; readonly hq?: boolean; readonly fleet?: boolean; readonly roles?: readonly string[]; readonly tags?: readonly string[]; readonly toolchain?: Readonly<Record<string, boolean>> }
 const bodyRetries = (k: JobKinds) => Math.min(k.desk.infraRequeueMax ?? 0, k.desk.judgeBodyRetries ?? Infinity);
 const bodyExhausted = (j: Job, kinds: JobKinds) => j.judgeBody && isInfraOutcome(j) && (j.infraAttempts ?? 0) >= bodyRetries(kinds);
 export const sceneTransportPending = (j: Job, kinds: JobKinds) => bodyExhausted(j, kinds)
@@ -670,6 +764,10 @@ export interface DeskDeps {
   runnerIdentity?(pid: number): string | null;
   /** When the process with this pid started, as one opaque text · null = could not be read. */
   processBorn?(pid: number): string | null;
+  /** the running clock of a pass (`nowMs` stands still) · absent = the machine's */
+  clockMs?(): number;
+  /** when the pass began, on `clockMs` (its reads before this call spend its time too) · absent = now */
+  passStartedMs?: number;
   spotSignal?(host: string): import('../../worker/spot-park.js').SpotSignal | undefined;
   revoke?(job: Job): void;
   place?: ReturnType<typeof import('./placement.js').gatePlacement>;
@@ -691,8 +789,12 @@ export interface DeskDeps {
   hostEligible?(host: string, job: Job, kind: JobKind): boolean;
   /** Start the runner for one job (detached · never awaited) → its pid. */
   launch(job: Job): number | null;
+  /** DESK-STARTS-IN-GROUPS: waits this long · absent = starts are not spread. */
+  pause?(ms: number): void;
   /** Short collector, only on desk ticks (never inline dispatchClaim). */
   poll?(job: Job): number | null;
+  /** DESK-ASKS-RUNNING-ONCE: the jobs whose remote run is surely at work or surely ended, by key, all asked together · one not named is not known · absent = one collector each. */
+  runStates?(jobs: readonly Job[]): ReadonlyMap<string, 'running' | 'ended'>;
   /** OP-PHASE RECOVERY: why this queued job waits (a kind / cell / PR of the cause in force) · null = it may launch. Absent = none held. */
   held?(job: Job): string | null;
   /** STAGE-SLOTS-BY-PRESSURE: optional total concurrent slot cap per lane (null/undefined = host room alone bounds it). */
@@ -725,6 +827,8 @@ export function infraHostObservation(j: Pick<Job, 'status' | 'result' | 'host'>)
 }
 export interface DispatchReport {
   readonly at: string;
+  /** what the cloud said about the spots with work before this pass (absent = no spot had work) */
+  readonly leavingAsk?: import('../../res-graphs/spot-leaving-ask.js').LeavingAsk;
   readonly reaped: Array<{ key: string; why: string }>;
   /** GATE-DESK-INFRA-REQUEUE: infra outcomes the desk put back in the queue this pass (avoid = hosts tried) · absent = none. */
   readonly infraRequeued?: Array<{ key: string; avoid: string }>;
@@ -733,6 +837,10 @@ export interface DispatchReport {
   readonly running: number;
   readonly room: Record<string, number>;
   readonly removed: number;
+  /** DESK-PASS-ENDS-IN-TIME: queued jobs this pass had no time to look at (absent = it looked at all). */
+  readonly left?: number;
+  /** Another pass was running, so this one did nothing (absent = this pass ran). */
+  readonly skipped?: string;
   readonly waiting?: Array<{ key: string; kind: string; why: string }>;
   /** OP-PHASE RECOVERY: queued jobs left waiting this pass by kind (absent = none held). */
   readonly held?: Record<string, number>;
@@ -823,6 +931,8 @@ export function staleHeadWhy(job: Pick<Job, 'kind' | 'params' | 'status' | 'subm
   if (!facts || TERMINAL.has(job.status) || kinds.kinds.get(job.kind)?.cancelStaleHead !== true || job.params.merged === 'true') return null;
   // HAND-COMPARE-KEPT: this job answers «what would the system have said about that head», so the hand landing itself must not end it.
   if (handCompare(job)) return null;
+  // LANDED-QUESTION-STAYS: landed-red-live.ts asks about a pull request that landed, so «not open» is what it is, not a reason to end it.
+  if (job.by === 'landed-red') return null;
   const pr = Number(job.params.pr);
   const head = (job.params.head ?? '').trim().toLowerCase();
   const asked = Math.max(Date.parse(job.submittedAt), Date.parse(job.queuedAt));
@@ -881,7 +991,7 @@ export function interruptAttempt(store: DeskStore, j: Job, deps: Pick<DeskDeps, 
   store.withLock(j.key, () => {
     const cur = store.read(j.key);
     if (cur?.status !== 'running' || cur.attempt !== j.attempt || cur.host !== j.host) return;
-    const { host, runner, remoteRun, startedAt, slot, judgeBody, ...rest } = cur;
+    const { host, hostMemGb: _hm, runner, remoteRun, startedAt, slot, judgeBody, ...rest } = cur;
     const avoid_hosts = avoidHosts(cur.params.avoid_hosts, host).join(',');
     // A successful retry will reuse receipt.json. Preserve any evidence already uploaded for this attempt.
     const dir = join(store.root, 'receipts', cur.key);
@@ -894,12 +1004,12 @@ export function interruptAttempt(store: DeskStore, j: Job, deps: Pick<DeskDeps, 
     mkdirSync(dir, { recursive: true });
     const partial = join(dir, cur.attempt + '.partial.json');
     writeFileSync(partial + '.tmp', JSON.stringify({ key: cur.key, kind: cur.kind, host, attempt: cur.attempt,
-      startedAt, endedAt: iso(now), head: cur.params.head, run: remoteRun?.id, partial: true, outcome: 'infra-retry', receiptPath }));
+      startedAt, endedAt: iso(now), head: cur.params.head, run: remoteRun?.id, partial: true, outcome: 'infra-retry', reason: 'spot-reclaimed', receiptPath }));
     renameSync(partial + '.tmp', partial);
     receiptPath ??= partial;
     store.write({ ...rest, status: 'queued', attempt: cur.attempt + 1, params: { ...cur.params, avoid_hosts },
       queuedAt: iso(now), updatedAt: iso(now) });
-    store.event({ ev: 'infra_interrupted', outcome: 'infra-retry', receiptPath, runId: remoteRun?.id, key: j.key, kind: j.kind, host, attempt: j.attempt });
+    store.event({ ev: 'infra_interrupted', outcome: 'infra-retry', reason: 'spot-reclaimed', receiptPath, runId: remoteRun?.id, key: j.key, kind: j.kind, host, attempt: j.attempt });
     deps.revoke?.(cur);
     if (runner?.pid && sameRunnerAlive(runner, deps)) {
       try { deps.kill(runner.pid); } catch { /* already exited, late receipts are fenced by attempt */ }
@@ -907,6 +1017,7 @@ export function interruptAttempt(store: DeskStore, j: Job, deps: Pick<DeskDeps, 
   });
 }
 
+const PASS_TIME_UP = 'pass time is up';
 /** One desk pass: reap lost runs → plan launches inside the room (priority · min_share · age) → launch detached → gc. */
 export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps): DispatchReport {
   const now = deps.nowMs;
@@ -921,10 +1032,46 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
   const hostSpent = (host: string): boolean => (passStarts.get(host) ?? 0) >= (kinds.desk.admission?.newPerTick ?? Infinity);
   const runnerAlive = (r: Job['runner']): boolean => sameRunnerAlive(r, deps);
   const bornOf = (pid: number): { born?: string } => { const born = deps.processBorn?.(pid); return born ? { born } : {}; };
+  // DESK-PASS-COUNTS-RUNNERS-ONCE: who has a live runner is read once a pass, and a collector this pass starts is added. 12-23: it was read
+  // again before every collector, each time every open job file and a process look-up per running job, about 1.3 s, so with 40 or more
+  // finished runs to collect every pass from 11:31 on was killed at 120 s before it started anything new.
+  // Only running jobs. 12-22: 48 ended pregates whose pids other processes now had read as 48 live runners, over the cap of
+  // 32, so no pregate result was collected and nine finished checks kept their seats.
+  let alive: Map<string, Job> | undefined;
+  const live = (): Map<string, Job> => alive ??= new Map(store.open().filter(r => r.status === 'running' && runnerAlive(r.runner)).map(r => [r.key, r]));
   const reaped: DispatchReport['reaped'] = [];
+  // Asking for results gets a share of the pass, so it never uses up the time to start new work. The run not asked for the longest goes
+  // first, so what one pass leaves the next one takes.
+  const clock = deps.clockMs ?? Date.now, collectUntil = clock() + (kinds.desk.collectSecMax ?? Infinity) * 1000;
+  const asked = (j: Job): string => j.remoteRun ? j.runner?.askedAt ?? j.startedAt ?? '' : '';
+  let tried = 0, collected = 0, later = 0;
+  // A collector is a whole `eln` process. 12-23: eleven a minute were started only to hear «running», about one core of HQ, twenty at once.
+  let states: ReadonlyMap<string, 'running' | 'ended'> = new Map();
+  const remote = deps.poll && deps.runStates ? store.open().filter(j => j.status === 'running' && j.remoteRun && j.runner?.state !== 'cancel-pending' && !runnerAlive(j.runner)) : [];
+  if (remote.length) try {
+    states = deps.runStates!(remote);
+    const n = [...states.values()].filter(s => s === 'ended').length;
+    store.event({ ev: 'asked-together', asked: remote.length, running: states.size - n, ended: n });
+  } catch (e) { store.event({ ev: 'asked-together', asked: remote.length, running: 0, why: String(e).slice(0, 200) }); }
+  // DESK-PASS-ENDS-IN-TIME: one start costs a second or more. A pass killed from outside leaves no report, so it ends itself.
+  const passEnd = (deps.passStartedMs ?? clock()) + (kinds.desk.passSecMax ?? Infinity) * 1000, placeMs = (kinds.desk.placeSec ?? 0) * 1000;
+  let passUntil = passEnd;
+  // DESK-PLACES-EVERY-PASS (12-23 16:26: 38 free seats, 238 checks waiting, none started, for the reads and a wait for 20 results that did not come
+  // had used the whole pass): the plan and the starts have a time of their own, one after the pass's end at most.
+  const keepTimeToPlace = (): void => { passUntil = Math.max(passUntil, Math.min(clock(), passEnd) + placeMs); };
+  const timeUp = (): boolean => clock() >= passUntil;
+  let left = 0;
+  // Each start is an `eln` process that loads for seconds of CPU on HQ, wherever its work runs. 12-23 15:01: one pass started 41 in a minute and HQ's load reached 137.
+  const began: number[] = [], group = kinds.desk.admission?.startsTogether;
+  const spread = (): void => {
+    const first = group && began.length >= group.n ? began[began.length - group.n] : undefined;
+    const ms = first === undefined ? 0 : first + group!.sec * 1000 - clock();
+    if (ms > 0) deps.pause?.(ms);
+  };
   // ① reap
-  for (const j of store.open()) {
+  for (const j of store.open().sort((a, b) => asked(a).localeCompare(asked(b)))) {
     if (j.status !== 'running') continue;
+    if (timeUp()) { if (j.remoteRun) later++; continue; } // no collector and no question to a spot starts after the end
     if (j.runner?.state === 'cancel-pending') {
       if (j.runner.host === deps.runnerHost && j.runner.pid && !runnerAlive(j.runner)) cancel(store, j.key, now, undefined, j.cancellation);
       continue;
@@ -934,27 +1081,33 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
       continue;
     }
     if (j.remoteRun) {
+      if (states.get(j.key) === 'running') continue;
       // Only the remote supervisor owns the wall clock. A dead HQ collector is replaceable.
+      // A failed ask costs time too, so tries are counted, not successes.
+      if (tried && clock() >= collectUntil) { later++; continue; }
+      tried++; spread();
       if (deps.poll) store.withLock(j.key, () => {
         const cur = store.read(j.key);
         if (cur?.status !== 'running' || cur.remoteRun?.id !== j.remoteRun!.id) return;
         if (runnerAlive(cur.runner)) return;
+        const failed = (why: string) => {
+          store.write({ ...cur, runner: { host: deps.runnerHost, pid: null, ...cur.runner, askedAt: iso(now) } }); // it goes behind the ones not asked yet
+          store.event({ ev: 'poll-retry', key: j.key, why });
+        };
         try {
           const a = kinds.desk.admission;
-          // Only running jobs. 12-22: 48 ended pregates whose pids other processes now had read as 48 live runners, over the cap of
-          // 32, so no pregate result was collected and nine finished checks kept their seats.
-          const active = store.open().filter(r => r.status === 'running' && runnerAlive(r.runner));
+          const active = [...live().values()];
           // The remote run is already paid for: collecting its result is never held for HQ load.
-          if (a && (hostSpent(cur.host ?? deps.runnerHost)
-            || active.filter(r => kinds.kinds.get(r.kind)?.lane === kinds.kinds.get(cur.kind)?.lane).length >= a.laneCap
+          if (a && (active.filter(r => kinds.kinds.get(r.kind)?.lane === kinds.kinds.get(cur.kind)?.lane).length >= a.laneCap
             || active.filter(r => r.kind === cur.kind).length >= (a.kindCaps[cur.kind] ?? a.laneCap))) {
             store.event({ ev: 'poll-held', key: cur.key, why: 'desk admission', load }); return;
           }
-          countStart(cur.host ?? deps.runnerHost);
+          // Not a start: 12-23, four runs being collected used up a 32-core host's four starts, so it was refused 567 times in an hour with room left.
+          began.push(clock());
           const pid = deps.poll!(cur);
-          if (pid) store.write({ ...cur, runner: { host: deps.runnerHost, pid, ...bornOf(pid), ...(deps.detachedRunner ? { pgid: pid, identity: deps.runnerIdentity?.(pid) ?? undefined } : {}) } });
-          else store.event({ ev: 'poll-retry', key: j.key, why: 'no collector pid' });
-        } catch (e) { store.event({ ev: 'poll-retry', key: j.key, why: String(e) }); }
+          if (pid) { store.write({ ...cur, runner: { host: deps.runnerHost, pid, askedAt: iso(now), ...bornOf(pid), ...(deps.detachedRunner ? { pgid: pid, identity: deps.runnerIdentity?.(pid) ?? undefined } : {}) } }); live().set(cur.key, cur); collected++; }
+          else failed('no collector pid');
+        } catch (e) { failed(String(e)); }
       });
       continue;
     }
@@ -991,7 +1144,8 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
   const infraDue = (j: Job): boolean => isInfraOutcome(j) && kinds.kinds.get(j.kind)?.infraRequeue === true && (j.infraAttempts ?? 0) < (j.judgeBody ? bodyRetries(kinds) : infraMax)
     && now - Date.parse(j.endedAt ?? j.updatedAt) <= infraWindow;
   if (infraMax > 0) {
-    for (const j of store.list()) {
+    for (const j of timeUp() ? [] : store.list()) { // the list reads every job file: a pass out of time leaves it to the next one
+      if (timeUp()) break;
       if (!infraDue(j)) continue;
       store.withLock(j.key, () => {
         const cur = store.read(j.key);
@@ -999,21 +1153,25 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
         const avoid = [...new Set([...(cur.params.avoid_hosts ?? '').split(',').map((h) => h.trim()).filter(Boolean), ...(cur.host ? [cur.host] : [])])].join(',');
         const seen = infraHostObservation(cur);
         if (seen) { try { deps.observeHost?.(seen); } catch { /* reporting never blocks the requeue */ } }
-        const { host: _h, runner: _r, remoteRun: _remote, startedAt: _s, endedAt: _e, result: _res, slot: _slot, ...rest } = cur;
+        const { host: _h, hostMemGb: _hm, runner: _r, remoteRun: _remote, startedAt: _s, endedAt: _e, result: _res, slot: _slot, ...rest } = cur;
         const attempt = cur.attempt + 1;
         const infraAttempts = (cur.infraAttempts ?? 0) + 1;
-        store.write({ ...rest, params: { ...cur.params, ...(avoid ? { avoid_hosts: avoid } : {}), ...avoidLog(cur.params.avoid_log, cur.host) }, status: 'queued', attempt, infraAttempts, queuedAt: iso(now), updatedAt: iso(now) });
+        const killedMemHosts = mergeKilledMemHosts(cur), stoppedHosts = mergeStoppedHosts(cur);
+        store.write({ ...rest, ...(killedMemHosts ? { killedMemHosts } : {}), ...(stoppedHosts ? { stoppedHosts } : {}), params: { ...cur.params, ...(avoid ? { avoid_hosts: avoid } : {}), ...avoidLog(cur.params.avoid_log, cur.host) }, status: 'queued', attempt, infraAttempts, queuedAt: iso(now), updatedAt: iso(now) });
         store.event({ ev: 'requeued', key: j.key, kind: j.kind, by: GATE_DESK_ACTOR, attempt, was: cur.status, why: `infra-requeue ${infraAttempts}/${cur.judgeBody ? bodyRetries(kinds) : infraMax}: ${(cur.result?.why ?? '').slice(0, 160)}`, avoid });
         infraRequeued.push({ key: j.key, avoid });
       });
     }
   }
+  if (later) store.event({ ev: 'collect-later', tried, collected, left: later });
   // ② plan
+  keepTimeToPlace();
   const hostHolds = hostLossState(store, now, kinds);
   // LAND-REHOME-NO-REGATE-GREEN ③ (12-15 03:3x: an author pregate #46070 had waited 1468 min): a queued job past its kind's
   // queued_max_min is expired here (cancelled by GATE-DESK · why with its age) — the requester asks again if it still needs it.
   const expired: NonNullable<DispatchReport['expired']> = [];
   for (const j of store.open()) {
+    if (timeUp()) break;
     const k = kinds.kinds.get(j.kind);
     if (j.status !== 'queued' || !k?.queuedMaxMin || deps.held?.(j)) continue;
     const ageMin = Math.floor((now - Date.parse(j.queuedAt)) / 60_000); // not-policy: unit conversion
@@ -1028,9 +1186,11 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
   }
   // PREGATE-STALE-HEAD-AUTOCANCEL (OP 12-19 13:5x: 16 of 24 live pregate-light jobs were an old head of their PR — 5 running —
   // pregate queue 17 · room 0): a job whose PR moved head or closed holds a slot nobody will read.
-  const staleCancelled = cancelStaleHeadJobs(store, kinds, deps.prHeads, now, deps.runnerHost, deps.kill);
-  const all = store.list();
-  const running = all.filter((j) => j.status === 'running');
+  const staleCancelled = timeUp() ? [] : cancelStaleHeadJobs(store, kinds, deps.prHeads, now, deps.runnerHost, deps.kill);
+  const all = timeUp() ? store.open() : store.list(); // a pass out of time plans nothing: the open ones are enough for its report
+  // DESK-ENDED-CHECK-FREES-SEAT: a check whose server says it ended uses no seat, whenever its result reaches HQ. 12-23: a pass waited 9 to 16 s for the
+  // results, and in 9 of 17 passes none came; each of those checks kept its seat for one more pass, 3 to 6 minutes.
+  const running = all.filter((j) => j.status === 'running' && states.get(j.key) !== 'ended');
   const queued = all.filter((j) => j.status === 'queued');
   const lanes = [...new Set(queued.map((j) => kinds.kinds.get(j.kind)).filter((k) => !!k && k.room === 'lane').map((k) => k!.lane))];
   const free = new Map<string, Map<string, number>>(); // lane → host → free slots (minus the desk's own running there)
@@ -1040,7 +1200,7 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
   const laneOrder = new Map<string, Map<string, number>>();
   const roomTotal: Record<string, number> = {};
   for (const lane of lanes) {
-    const hosts = deps.room(lane);
+    const hosts = timeUp() ? [] : deps.room(lane);
     const meta = new Map<string, RoomHost>();
     for (const h of hosts) meta.set(h.host, h);
     roomMeta.set(lane, meta);
@@ -1116,11 +1276,18 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
       if (job.params.failed_host === h) return 'failed host'; // A doctor retry cannot relax back onto the failed host.
       if (reg && !reg.has(h)) return 'registry miss';
       if (kind.lane === 'pregate' && hostHolds.has(h)) return 'runner loss hold';
+      if (kind.lane === 'cheap-check' && running.some(r => r.host === h && r.kind === 'pregate-light')) return 'hand check running';
+      if (kind.lane === 'pregate' && running.some(r => r.host === h && r.kind === 'cheap-check')) return 'cheap check running';
       const rh = hostMeta(h);
       if (job.kind === 'pregate-light' && rh?.tscSlots !== undefined && rh.tscSlots <= (tscSpent.get(h) ?? 0)) return 'no tsc slots';
       if (handCompare(job) && cheapHosts.has(h)) return 'one hand-line comparison per host';
       if (judge && bodies.has(h) && hostHolds.has(h)) return 'runner loss hold';
       if (!matchesHostTags(kind, rh?.tags)) return 'tag-mismatch';
+      const reqTools = jobRequiredTools(job);
+      if (reqTools.length) {
+        const missingTools = reqTools.filter(t => rh?.toolchain?.[t] !== true);
+        if (missingTools.length) return `missing tool: ${missingTools.join(',')}`;
+      }
       if (rh) {
         if (excludeHq && (rh.hq === true || rh.roles?.includes('hq'))) return 'HQ excluded';
         if (excludeFleet && (rh.fleet === true || rh.roles?.includes('hand') || rh.roles?.includes('fleet'))) return 'fleet excluded';
@@ -1149,9 +1316,10 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
     })
       .sort((a, b) => unknownRam(a[0]) - unknownRam(b[0]) || (express ? Number(b[0] === expressHost) - Number(a[0] === expressHost) : 0) || fleetRank(b[0]) - fleetRank(a[0])
         || b[1] - a[1] || (rank?.get(a[0]) ?? Number.MAX_SAFE_INTEGER) - (rank?.get(b[0]) ?? Number.MAX_SAFE_INTEGER) || a[0].localeCompare(b[0]));
+    const reqTools = jobRequiredTools(job);
     const order = isRoutePurpose(kind.lane) ? deps.place?.({
       kind: job.kind, key: job.key, purpose: kind.lane, skipped, expressHost: express ? expressHost : undefined,
-      allows: tags => matchesHostTags(kind, tags), need: kind.slots,
+      allows: tags => matchesHostTags(kind, tags), ...(reqTools.length ? { requiredTools: reqTools } : {}), need: kind.slots,
       candidates: options.map(([host, free]) => ({ host, free, route: judge ? bodies.get(host)?.judgeRoute : undefined, tags: hostMeta(host)?.tags, spent: spent.get(host) })) }) : undefined;
     const best = order ? options.find(([host]) => host === order[0]) : options[0];
     if (best && lastResort && avoid.has(best[0])) avoidLastResort.add(job.key);
@@ -1193,9 +1361,11 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
   }
   // A queued hint can outlive an edit to the board. Prefer the current release tier.
   const tier = (j: Job) => priorities.get(j.key)?.tier ?? (j.params.p0 === '1' ? 2 : 0);
+  // JUDGE-LANDED-RECEIPT-STARVED: a landed PR's receipt only lets a cell be signed; a PR that still has to land goes first.
+  const landed = (j: Job): number => Number(j.kind === 'pregate-light' && j.params.merged === 'true');
   const priorityOrder = (a: Job, b: Job) => {
     const x = priorities.get(a.key), y = priorities.get(b.key);
-    return tier(b) - tier(a) || (x?.cut ?? Infinity) - (y?.cut ?? Infinity) || (x?.rank ?? Infinity) - (y?.rank ?? Infinity) || 0;
+    return landed(a) - landed(b) || tier(b) - tier(a) || (x?.cut ?? Infinity) - (y?.cut ?? Infinity) || (x?.rank ?? Infinity) - (y?.rank ?? Infinity) || 0;
   };
   const fifo = (a: Job, b: Job) => a.queuedAt.localeCompare(b.queuedAt) || a.key.localeCompare(b.key);
   const age = (a: Job, b: Job) => priorityOrder(a, b) || fifo(a, b);
@@ -1226,6 +1396,23 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
   const runningBy = new Map<string, number>();
   for (const r of running) runningBy.set(`${r.kind}\u0000${r.by}`, (runningBy.get(`${r.kind}\u0000${r.by}`) ?? 0) + 1);
   const laneSize = (k: JobKind): number => running.filter((r) => r.kind === k.id).length + (roomTotal[k.lane] ?? 0);
+  // JUDGE-RECEIPT-LANE-SHARE: open PRs go first, but their queue never empties, so landed ones are owed a share of the lane.
+  // Open starts since the last landed one, by kind. Kept in its own file: a job that queues again or is cleaned up takes its start time with it.
+  const sinceFile = join(store.root, 'open-since-landed.json');
+  const sinceLanded: Record<string, number> = (() => { try { return JSON.parse(readFileSync(sinceFile, 'utf8')) as Record<string, number>; } catch { return {}; } })();
+  const countTurn = (j: Job): void => {
+    if (!kinds.kinds.get(j.kind)?.landedShareMin) return;
+    sinceLanded[j.kind] = landed(j) === 1 ? 0 : (sinceLanded[j.kind] ?? 0) + 1;
+    writeFileSync(`${sinceFile}.${process.pid}.tmp`, JSON.stringify(sinceLanded)); renameSync(`${sinceFile}.${process.pid}.tmp`, sinceFile);
+  };
+  const landedOwed = [...kinds.kinds.values()].flatMap((kind) => {
+    if (!kind.landedShareMin) return [];
+    const isLanded = (j: Job): boolean => j.kind === kind.id && landed(j) === 1;
+    const share = Math.floor(laneSize(kind) * kind.landedShareMin);
+    // A lane too small for a whole slot takes turns: one landed after as many open ones as the share allows.
+    const turnDue = (sinceLanded[kind.id] ?? 0) >= Math.ceil(1 / kind.landedShareMin) - 1;
+    return [{ kind, owed: share > 0 ? share - running.filter(isLanded).length : Number(turnDue), jobs: order.filter((j) => isLanded(j) && !deps.held?.(j)) }];
+  });
   // handled = placed (including virtual claims) or answered this pass — no longer a waiter (r1: counting them held slots idle · supply 8 ⊕ author 1 · room 8 → 5)
   const handled = new Set<string>();
   const recordPlacement = (j: Job): void => {
@@ -1239,11 +1426,13 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
     return (runningBy.get(`${j.kind}\u0000${j.by}`) ?? 0) >= Math.max(1, Math.floor(laneSize(k) * share));
   };
   const yieldedJobs: Job[] = [];
+  keepTimeToPlace(); // reading each lane's room takes seconds too
   const place = (j: Job, firstPass: boolean): void => {
     const k = kinds.kinds.get(j.kind);
     if (!k) return;
     const hold = firstPass && deps.held?.(j);
     if (hold) { wait(j, hold); held[j.kind] = (held[j.kind] ?? 0) + 1; return; } // stays queued · launches once the phase ends
+    if (timeUp()) { if (!reasons.has(j.key)) left++; wait(j, PASS_TIME_UP); return; } // the next pass begins with it
     // LAND-REHOME-NO-REGATE-GREEN ①: a same-head receipt written after the ask already answers it → done without a run (12-15 03:18
     // a supply re-gate for #46485 launched 23 min after its GREEN landed by another path)
     let ans: { receipt: string; why: string } | null = null;
@@ -1281,33 +1470,38 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
       recordPlacement(j);
       return;
     }
+    spread();
     const ok = store.withLock(j.key, () => {
       const cur = store.read(j.key);
       if (!cur || cur.status !== 'queued' || cur.attempt !== j.attempt || deps.spotSignal?.(host)
         || cur.params.failed_host !== j.params.failed_host || cur.params.regate !== j.params.regate
         || (avoidHosts(cur.params.avoid_hosts).includes(host) && !((avoidLastResort.has(j.key) || avoidRelaxed.has(j.key)) && cur.params.avoid_hosts === j.params.avoid_hosts))) return false;
-      store.write({ ...cur, status: 'running', host, judgeBody: (judgeWork(cur) && bodies.has(host)) || undefined, ...(assignedSlots.has(j.key) ? { slot: assignedSlots.get(j.key)! } : {}), runner: { host: deps.runnerHost, pid: null }, startedAt: iso(now), updatedAt: iso(now) });
+      const { hostMemGb: _hm, ...cleanCur } = cur;
+      const hostMemGb = roomMeta.get(k.lane)?.get(host)?.memAvailGb;
+      store.write({ ...cleanCur, status: 'running', host, ...(typeof hostMemGb === 'number' && Number.isFinite(hostMemGb) ? { hostMemGb } : {}), judgeBody: (judgeWork(cur) && bodies.has(host)) || undefined, ...(assignedSlots.has(j.key) ? { slot: assignedSlots.get(j.key)! } : {}), runner: { host: deps.runnerHost, pid: null }, startedAt: iso(now), updatedAt: iso(now) });
       return true;
     });
     if (!ok) return;
-    countStart(host);
+    countStart(host); began.push(clock());
     let pid: number | null = null;
     // WORKSPACE-BY-NEED ④: the cause rides in the record (12-02 07:03 — 81 «launch failed» with no reason hid a spawn ENOENT).
     let launchWhy = 'launch failed: runner gave no pid';
     try { pid = deps.launch({ ...j, status: 'running', host }); } catch (e) { pid = null; launchWhy = `launch failed: ${(e instanceof Error ? e.message : String(e)).slice(0, 300)}`; }
-    store.withLock(j.key, () => {
+    const started = store.withLock(j.key, () => {
       const cur = store.read(j.key);
       // A child can finish before launch returns. Only signal an abandoned launch.
-      if (cur?.attempt === j.attempt && (cur.status === 'done' || cur.status === 'failed')) return;
-      if (pid !== null && (!cur || cur.attempt !== j.attempt || cur.status !== 'running')) { try { deps.kill(pid); } catch { /* already gone */ } return; } // launch-orphan-kill
-      if (!cur || cur.status !== 'running' || cur.attempt !== j.attempt) return;
+      if (cur?.attempt === j.attempt && (cur.status === 'done' || cur.status === 'failed')) return pid !== null;
+      if (pid !== null && (!cur || cur.attempt !== j.attempt || cur.status !== 'running')) { try { deps.kill(pid); } catch { /* already gone */ } return false; } // launch-orphan-kill
+      if (!cur || cur.status !== 'running' || cur.attempt !== j.attempt) return false;
       if (pid === null) {
         const failed: Job = { ...cur, status: 'failed', result: { rc: null, why: launchWhy }, updatedAt: iso(now), endedAt: iso(now) };
         store.write(failed); recordAttemptOutcome(store, failed);
-        return;
+        return false;
       }
       if (!cur.remoteRun && cur.runner?.pid === null) store.write({ ...cur, runner: { host: deps.runnerHost, pid, ...bornOf(pid), ...(deps.detachedRunner ? { pgid: pid, identity: deps.runnerIdentity?.(pid) ?? undefined } : {}) } });
+      return true;
     });
+    if (started) countTurn(j); // a run that never started is nobody's turn
     store.event({ ev: 'launched', ...(priorities.has(j.key) ? { roster: priorities.get(j.key) } : {}), key: j.key, kind: j.kind, host, pid, attempt: j.attempt });
     launched.push({ key: j.key, kind: j.kind, host });
     recordPlacement(j);
@@ -1324,14 +1518,36 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
     }
     place(j, true);
   };
-  order.slice(0, compareAt).forEach(turn);
+  // The share counts what was placed: a landed one that fits no host leaves its place to the next. Room only shrinks in a pass, so each is tried once.
+  const triedLanded = new Set<string>();
+  const landedTurn = (l: (typeof landedOwed)[number], max: number): void => {
+    for (const j of l.jobs) {
+      if (l.owed <= 0 || max <= 0) return;
+      if (triedLanded.has(j.key) || handled.has(j.key)) continue;
+      triedLanded.add(j.key); turn(j);
+      if (handled.has(j.key) && !answered.some((a) => a.key === j.key)) { l.owed--; max--; }
+    }
+  };
+  // One at its kind's own turn, because a pass with one free slot would hand it to an open PR every time; the others after every min_share.
+  // That one takes one place of the kind's own min_share, unless it was the pick for it.
+  let turnsLeft = landedOwed;
+  const ownMin: Job[] = [], tookMin = new Set<string>();
+  for (const j of order.slice(0, compareAt)) {
+    const due = turnsLeft.filter((l) => l.kind.priority <= (kinds.kinds.get(j.kind)?.priority ?? 99));
+    for (const l of due) { const owed = l.owed; landedTurn(l, 1); if (l.owed < owed && !l.jobs.some((x) => handled.has(x.key) && picked.has(x.key))) tookMin.add(l.kind.id); }
+    turnsLeft = turnsLeft.filter((l) => !due.includes(l));
+    if (!triedLanded.has(j.key) && tookMin.delete(j.kind)) ownMin.push(j);
+    else if (!triedLanded.has(j.key)) turn(j);
+  }
+  landedOwed.forEach((l) => landedTurn(l, Infinity));
+  ownMin.filter((j) => !triedLanded.has(j.key)).forEach(turn);
   if (!running.some(handCompare)) {
     for (let j = compare.shift(); j; j = compare.shift()) {
       turn(j);
       if (handled.has(j.key) && !answered.some((a) => a.key === j!.key)) break; // it took a place
     }
   }
-  [...order.slice(compareAt), ...compare].forEach(turn);
+  [...order.slice(compareAt), ...compare].filter((j) => !triedLanded.has(j.key)).forEach(turn);
   // work-conserving: every other requester had its turn in the first pass — the slots it left go to the yielded jobs (FIFO)
   for (const j of yieldedJobs) if (!retried.has(j.key)) place(j, false);
   for (const j of yieldedJobs) if (!handled.has(j.key)) { const yk = `${j.kind}:${j.by}`; yielded[yk] = (yielded[yk] ?? 0) + 1; }
@@ -1341,8 +1557,9 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
     const room = roomTotal[lane] ?? 0;
     // r1: a job answered this pass is no longer waiting (all answered ⊕ launched 0 is not a launch-zero stall)
     const waiting = queued.filter((j) => { const k = kinds.kinds.get(j.kind); return !!k && k.room === 'lane' && k.lane === lane && !deps.held?.(j) && !handled.has(j.key); });
-    if (room <= 0 || !waiting.length || launched.some((l) => kinds.kinds.get(l.kind)?.lane === lane)) continue;
-    stalled[lane] = { queued: waiting.length, room, why: capabilityWaiting.find((entry) => waiting.some((j) => j.key === entry.key))?.why ?? avoidOnlyRoom.find((entry) => waiting.some((j) => j.key === entry.key))?.why ?? laneStallWhy(lane, waiting.map((j) => kinds.kinds.get(j.kind)!), [...(free.get(lane)?.keys() ?? [])], registry, laneBudget.get(lane)) };
+    const late = waiting.some((j) => reasons.get(j.key) === PASS_TIME_UP); // a pass out of time did not read the rooms either
+    if ((room <= 0 && !late) || !waiting.length || launched.some((l) => kinds.kinds.get(l.kind)?.lane === lane)) continue;
+    stalled[lane] = { queued: waiting.length, room, why: late ? PASS_TIME_UP : capabilityWaiting.find((entry) => waiting.some((j) => j.key === entry.key))?.why ?? avoidOnlyRoom.find((entry) => waiting.some((j) => j.key === entry.key))?.why ?? laneStallWhy(lane, waiting.map((j) => kinds.kinds.get(j.kind)!), [...(free.get(lane)?.keys() ?? [])], registry, laneBudget.get(lane)) };
   }
   for (const item of avoidOnlyRoom) {
     store.event({ ev: 'avoid-only-room', key: item.key, why: item.why });
@@ -1356,9 +1573,10 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
   const passSim = (j: Job) => j.kind === 'sim-scene' && j.status === 'done' && j.result?.rc === 0 && !!j.result.simHead;
   const simSlot = (j: Job) => [j.params.cell, j.params.version, j.params.pr, j.params.world, j.params.scene].join('\u0000');
   const newestSim = new Map<string, Job>();
-  const settled = store.list();
+  const settled = timeUp() ? [] : store.list();
   for (const j of settled) if (passSim(j)) { const cur = newestSim.get(simSlot(j)); if (!cur || (j.endedAt ?? j.updatedAt) > (cur.endedAt ?? cur.updatedAt)) newestSim.set(simSlot(j), j); }
   for (const j of settled) {
+    if (timeUp()) break; // nothing is lost: the next pass removes it
     if (!TERMINAL.has(j.status)) continue;
     if (passSim(j) && newestSim.get(simSlot(j))?.key === j.key) continue;
     if (now - Date.parse(j.endedAt ?? j.updatedAt) < minutes(kinds.desk.keepDoneMin)) continue;
@@ -1366,7 +1584,7 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
     if (collectedBy.get(j.by)![j.key] !== j.attempt) continue;
     store.remove(j.key); removed++;
   }
-  const after = store.list();
+  const after = store.open();
   const q: DispatchReport['queued'] = {};
   const waiting: NonNullable<DispatchReport['waiting']> = [];
   for (const j of after.filter((x) => x.status === 'queued')) {
@@ -1377,7 +1595,7 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
     const row = q[j.kind] ?? { count: 0, oldestMin: 0 };
     q[j.kind] = { count: row.count + 1, oldestMin: Math.max(row.oldestMin, Math.round(age * 10) / 10) };
   }
-  return { at: iso(now), reaped, ...(infraRequeued.length ? { infraRequeued } : {}), launched, queued: q, ...(waiting.length ? { waiting } : {}), running: after.filter((x) => x.status === 'running').length, room: roomTotal, removed, ...(Object.keys(held).length ? { held } : {}), ...(avoidOnlyRoom.length ? { avoidOnlyRoom } : {}), ...(capabilityWaiting.length ? { capabilityWaiting } : {}), ...(Object.keys(stalled).length ? { stalled } : {}), ...(answered.length ? { answered } : {}), ...(Object.keys(yielded).length ? { yielded } : {}), ...(expired.length ? { expired } : {}), ...(staleCancelled.length ? { staleCancelled } : {}) };
+  return { at: iso(now), reaped, ...(infraRequeued.length ? { infraRequeued } : {}), launched, queued: q, ...(waiting.length ? { waiting } : {}), running: after.filter((x) => x.status === 'running').length, room: roomTotal, removed, ...(left ? { left } : {}), ...(Object.keys(held).length ? { held } : {}), ...(avoidOnlyRoom.length ? { avoidOnlyRoom } : {}), ...(capabilityWaiting.length ? { capabilityWaiting } : {}), ...(Object.keys(stalled).length ? { stalled } : {}), ...(answered.length ? { answered } : {}), ...(Object.keys(yielded).length ? { yielded } : {}), ...(expired.length ? { expired } : {}), ...(staleCancelled.length ? { staleCancelled } : {}) };
 }
 
 /** Why a lane with room launched nothing — stable words (no counts) so the same cause is the same incident. Pure. */
@@ -1543,4 +1761,114 @@ export function pregateKpiRow(receipts: readonly PregateKpiReceipt[] | null, win
 export function pregateKpiPrimary(row: PregateKpiRow): { pregateCoreProofRed: number | null; pregateCoreProofUnmeasured: number | null; pregateRatchetRed: number | null } {
   const w = row.windows[0];
   return { pregateCoreProofRed: w?.coreProofRed ?? null, pregateCoreProofUnmeasured: w?.coreProofUnmeasured ?? null, pregateRatchetRed: w?.ratchetRed ?? null };
+}
+
+export interface GoalFloorRelaunchRow {
+  readonly key: string;
+  readonly cellId: string;
+  readonly pr: number;
+  readonly head: string;
+  readonly by: string;
+  readonly missing: readonly string[];
+  readonly floor: GoalFloor;
+  readonly goalWithFloor: string;
+  readonly status: 'relaunched';
+  readonly relaunchedAt: string;
+  readonly runId?: string;
+}
+
+export interface GoalFloorMissInput {
+  readonly cellId: string;
+  readonly goal: string;
+  readonly pr: number;
+  readonly head: string;
+  readonly decision: SignDecision;
+  readonly floor: GoalFloor;
+  readonly by?: string;
+}
+
+export interface GoalFloorRelaunchDispatch {
+  (req: { readonly cellId: string; readonly pr: number; readonly head: string; readonly goalWithFloor: string; readonly floor: GoalFloor; readonly missing: readonly string[] }): { readonly ok: boolean; readonly runId?: string; readonly error?: string };
+}
+
+export type GoalFloorMissOutcome =
+  | { readonly action: 'not-floor-miss'; readonly keepDraft: false; readonly landAllowed: boolean; readonly relaunchKey: '' }
+  | { readonly action: 'relaunched'; readonly keepDraft: true; readonly landAllowed: false; readonly relaunchKey: string; readonly goalWithFloor: string; readonly missing: readonly string[]; readonly row: GoalFloorRelaunchRow }
+  | { readonly action: 'already-relaunched'; readonly keepDraft: true; readonly landAllowed: false; readonly relaunchKey: string; readonly row: GoalFloorRelaunchRow }
+  | { readonly action: 'relaunch-failed'; readonly keepDraft: true; readonly landAllowed: false; readonly relaunchKey: string; readonly error: string };
+
+const floorRelaunchKey = (cellId: string, pr: number): string => {
+  const safeCell = cellId.replace(/[^A-Za-z0-9._-]/gu, '_').slice(0, 64) || 'cell';
+  const digest = createHash('sha256').update(`${cellId}\0${pr}`).digest('hex').slice(0, 8);
+  return `goal-floor-relaunch-${safeCell}-pr${pr}-${digest}`;
+};
+
+export function readGoalFloorRelaunch(store: DeskStore, cellId: string, pr: number): GoalFloorRelaunchRow | null {
+  const key = floorRelaunchKey(cellId, pr);
+  try {
+    const parsed = JSON.parse(readFileSync(join(store.root, 'goal-floor-relaunch', `${key}.json`), 'utf8')) as GoalFloorRelaunchRow;
+    return parsed?.status === 'relaunched' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Handle a goal-floor-miss refusal: keep the PR in draft (unlanded) and relaunch the same goal once with its floor attached. */
+export function handleGoalFloorMissRefusal(
+  store: DeskStore,
+  input: GoalFloorMissInput,
+  nowMs: number,
+  dispatch?: GoalFloorRelaunchDispatch,
+): GoalFloorMissOutcome {
+  const isFloorMiss = !input.decision.sign && (input.decision.refusalCode === 'goal-floor-miss' || input.decision.why.startsWith('goal-floor-miss'));
+  if (!isFloorMiss) {
+    return { action: 'not-floor-miss', keepDraft: false, landAllowed: input.decision.sign, relaunchKey: '' };
+  }
+  const relaunchKey = floorRelaunchKey(input.cellId, input.pr);
+  const missing = input.decision.missingFloor ?? [];
+  return store.withLock(relaunchKey, () => {
+    const dir = join(store.root, 'goal-floor-relaunch');
+    const filePath = join(dir, `${relaunchKey}.json`);
+    const existing = readGoalFloorRelaunch(store, input.cellId, input.pr);
+    if (existing) {
+      return { action: 'already-relaunched', keepDraft: true, landAllowed: false, relaunchKey, row: existing };
+    }
+    const floorBlock = formatGoalFloor(input.floor);
+    const goalWithFloor = input.goal.includes('## 골 하한 (Goal Floor)') ? input.goal : `${input.goal.trimEnd()}\n\n${floorBlock}`;
+    let runId: string | undefined;
+    if (dispatch) {
+      try {
+        const res = dispatch({ cellId: input.cellId, pr: input.pr, head: input.head, goalWithFloor, floor: input.floor, missing });
+        if (!res.ok) {
+          const error = res.error ?? 'relaunch dispatch failed';
+          store.event({ ev: 'goal-floor-relaunch-failed', key: relaunchKey, cellId: input.cellId, pr: input.pr, head: input.head, error, at: iso(nowMs) });
+          return { action: 'relaunch-failed', keepDraft: true, landAllowed: false, relaunchKey, error };
+        }
+        runId = res.runId;
+      } catch (e) {
+        const error = e instanceof Error ? e.message : String(e);
+        store.event({ ev: 'goal-floor-relaunch-failed', key: relaunchKey, cellId: input.cellId, pr: input.pr, head: input.head, error, at: iso(nowMs) });
+        return { action: 'relaunch-failed', keepDraft: true, landAllowed: false, relaunchKey, error };
+      }
+    }
+    const row: GoalFloorRelaunchRow = {
+      key: relaunchKey,
+      cellId: input.cellId,
+      pr: input.pr,
+      head: input.head,
+      by: input.by ?? GATE_DESK_ACTOR,
+      missing,
+      floor: input.floor,
+      goalWithFloor,
+      status: 'relaunched',
+      relaunchedAt: iso(nowMs),
+      ...(runId ? { runId } : {}),
+    };
+    mkdirSync(dir, { recursive: true });
+    const tmp = `${filePath}.${process.pid}.tmp`;
+    writeFileSync(tmp, JSON.stringify(row, null, 2));
+    renameSync(tmp, filePath);
+    store.event({ ev: 'goal-floor-relaunch', key: relaunchKey, cellId: input.cellId, pr: input.pr, head: input.head, missing, keepDraft: true, landAllowed: false, at: iso(nowMs) });
+    return { action: 'relaunched', keepDraft: true, landAllowed: false, relaunchKey, goalWithFloor, missing, row };
+  });
 }

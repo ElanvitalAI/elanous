@@ -24,7 +24,7 @@ import { enterMailDoor } from '../kit/mail-door/index.js';
 import { clockTooFast } from './trigger-lateness.js';
 import { loadTriggerHealthPolicy } from './trigger-memo.js';
 import { triggerCadenceMs, changeTrigger, listDueRetryWait, listFires, listOutcomes, listTriggers, openTriggerRegistry, promoteTrigger, readTriggerDecl, registerTrigger, retireTrigger, reviveTrigger, retryWindow, rollbackTrigger, detectorOwnerRefusal,
-  memoCaps, shippedTriggerFiles, tickTriggers, triggerDeclSha, triggerRegistryPolicyPath, triggerSourceIdentity, type TriggerLauncher, type TriggerRow, type TriggerTickDeps } from './trigger-registry.js';
+  memoCaps, shippedTriggerFiles, refillable, tickTriggers, triggerDeclSha, triggerRegistryPolicyPath, triggerSourceIdentity, type TriggerLauncher, type TriggerRow, type TriggerTickDeps } from './trigger-registry.js';
 import { classifyReserve, loadRunTimeoutPolicy, pinnedGraphPath, triggerGroupSummary, pinRoot, spawnRunLaunch, stopActiveGraphNode, stopLaunch } from './trigger-launch.js';
 import { lastTriggerTickBeat, loadTriggerPulsePolicy, tickIsStale } from './trigger-pulse.js';
 import { triggerTickSchedule } from './schedule-due.js';
@@ -34,6 +34,7 @@ import { appendTriggerEvent, triggerEventLedgerPath } from './trigger-events.js'
 import { installPrefixOf } from '../version/stale-install.js';
 import { debug } from '../debug/log.js';
 import { currentTriggerRoot } from './trigger-install-paths.js';
+import { scheduledGraphPath, scheduledRunsRoot } from './scheduled-runs-root.js';
 import { spawnSync } from 'node:child_process';
 import type { Database } from 'bun:sqlite';
 import { psProcessStartMs, START_TOLERANCE_MS } from '../process/ps-start.js';
@@ -42,6 +43,7 @@ import { tickLoadPolicy } from './tick-load.js';
 import { offerTick, serveTicks } from './resident-tick.js';
 import { spawnTick, tickProbe, stopTick } from './tick-process.js';
 import { readIsolation, recordChild, rowIsolatePolicy } from './trigger-row-isolate.js';
+import { dropRetry } from './trigger-retry-aside.js';
 import type { RowIsolateDeps } from './trigger-registry.js';
 import type { CronPortBundle } from './cron-port.js';
 
@@ -208,17 +210,22 @@ function selfStartIso(proc: TickLockProcess): string | null {
  */
 export function liveLauncher(root: string, stateRoot: string): TriggerLauncher {
   const pinned = pinRoot(currentTriggerRoot(root));
+  const runs = scheduledRunsRoot(stateRoot, pinned);
   // Only ticks collecting a previously launched process need the process probe.
   const processProbe = () => require('../harness/harness-stop.js') as typeof import('../harness/harness-stop.js');
   return {
     root: pinned,
+    ...(pinned && runs && runs !== pinned ? { graphPath: (file: string) => scheduledGraphPath(pinned, runs, file) } : {}),
     timeouts: loadRunTimeoutPolicy(pinned && pinned !== root && installPrefixOf(pinned) ? triggerRegistryPolicyPath(pinned) : undefined),
     start: async launch => {
+      // The resident runner is the installed build's own, so a run that goes to the previous build never uses it.
+      const from = runs && !(pinned && launch.graphPath.startsWith(`${pinned}/`)) ? runs : pinned;
       try {
-        const warm = pinned && offerTick(pinned, stateRoot, launch);
+        const warm = from && from === pinned && offerTick(pinned, stateRoot, launch);
         if (warm) return warm;
       } catch (error) { console.warn('resident tick handoff unavailable', error); }
-      return spawnRunLaunch(pinned ?? root, stateRoot, launch.runId);
+      return spawnRunLaunch(from ?? root, stateRoot, launch.runId,
+        tickLoadPolicy(undefined, { stateRoot }).stages.get(launch.graphId)?.ownCpuGroup ? launch.graphId : undefined);
     },
     // TRIGGER-LAUNCH-CAP: this host's load1 ⊕ cores for the per-tick shed (run_concurrency.per_tick.shed)
     load: () => ({ load1: loadavg()[0] ?? null, ncpu: availableParallelism?.() ?? cpus().length }),
@@ -297,6 +304,7 @@ export function tickDeps(deps: TriggerCliDeps, root: string, stateRoot: string):
       report: row => appendLoopLog(TRIGGER_TICK_LOOP_ID, JSON.stringify(row) + '\n', stateRoot),
     },
     tickStages: load.stages,
+    tickShort: load.short,
     watchFacts: (now, registeredAt) => (require('./guardian-facts-watch.js') as typeof import('./guardian-facts-watch.js')).watchFacts(stateRoot, now, registeredAt),
     saturation: load.saturation && { ...load.saturation, subject: TRIGGER_TICK_LOOP_ID },
     council: load.council,
@@ -320,7 +328,7 @@ export function tickDeps(deps: TriggerCliDeps, root: string, stateRoot: string):
     })(),
     runGraph: deps.runGraph ?? (async (decl, input, runId) => {
       const { runGraph } = await import('../graph-runner/runner.js');
-      const state = await runGraph(resolve(root, decl.file), { input, runId, quiet: true, deps: { root: stateRoot } });
+      const state = await runGraph(resolve(root, decl.file), { input, runId, quiet: true, deps: { root: stateRoot, startedBy: 'trigger' } });
       return { status: state.status, runId: state.runId, ...(state.status === 'done' ? {} : { error: state.reason ?? `ended at ${state.path.at(-1) ?? '?'}` }) };
     }),
     postCard: deps.postCard ?? (async (owner, body) => {
@@ -545,6 +553,26 @@ export async function renderSupervisorLoopsScreen(opts: {
     const lines = supervisorListLines(rows, 0, opts.width, opts.colour, summary);
     return { text: `${lines.join('\n')}\n`, rows, selected: 0, summary };
   }
+}
+
+/** TRIGGER-SLOT-REFILL: a slot that empties between two passes goes to the loop that waits longest, not to the next pass. A loop that did
+ *  not start when it was offered a slot is left to the next pass. Ends at once when nothing waits. */
+export async function refillSlots(db: Database, tick: TriggerTickDeps, stateRoot: string, began: number,
+  clock = { now: () => Date.now(), sleep: (ms: number): Promise<unknown> => Bun.sleep(ms) }, policy = tickLoadPolicy(undefined, { stateRoot }).refill): Promise<string[]> {
+  const started: string[] = []; const offered = new Set<string>();
+  const waiting = () => (db.query('SELECT graph FROM tick_waits').all() as { graph: string }[]).some(w => !offered.has(w.graph));
+  const until = began + policy.untilSec * 1000;
+  if (clock.now() >= until || !db.query("SELECT 1 FROM sqlite_master WHERE name = 'tick_waits'").get()) return started;
+  while (waiting() && clock.now() + policy.pollSec * 1000 < until) {
+    await clock.sleep(policy.pollSec * 1000);
+    const rows = refillable(db, tick, offered);
+    if (!rows.length) continue;
+    for (const id of rows) offered.add(id);
+    const events = await tickTriggers(db, tick, { rows });
+    started.push(...events.filter(e => e.event === 'launched' || e.event === 'row-isolate-launched').map(e => e.graphId));
+    appendLoopLog(TRIGGER_TICK_LOOP_ID, `${JSON.stringify({ at: new Date(clock.now()).toISOString(), refill: rows, events })}\n`, stateRoot);
+  }
+  return started;
 }
 
 export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}): void {
@@ -990,6 +1018,7 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
           } catch { /* the parent's record stands */ }
         }
         const anomalies = triggerRegistrationAnomalies(tick.launcher?.root ?? pinRoot(root) ?? root, listTriggers(db));
+        const began = Date.now();
         const events = await tickTriggers(db, tick, opts.only ? { only: opts.only } : {});
         // Retention after a full pass only (the lock holder is the one writer doing it) — a failed prune never fails the tick.
         let pruned: unknown;
@@ -1003,6 +1032,10 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
         // only a full pass beats `trigger-tick` (a `--only` wake from a loop agent is not the registry tick — the outside clock
         // src/loops/trigger-clock.ts and watchers-check read this beat as «the crontab tick runs»)
         if (!opts.only) beatSafe({ name: 'trigger-tick', saw: events.length, everyMin: 2, last: at, ...(anomalies.length ? { err: `${anomalies.length} unregistered, stale or invalid trigger declaration(s)` } : {}) });
+        if (!opts.only) {
+          try { await refillSlots(db, tick, stateRoot, began); }
+          catch (error) { appendLoopLog(TRIGGER_TICK_LOOP_ID, `${JSON.stringify({ at: new Date().toISOString(), refillError: error instanceof Error ? error.message : String(error) })}\n`, stateRoot); }
+        }
         await output({ at, events, anomalies }, !!opts.json);
       } catch (error) {
         appendLoopLog(TRIGGER_TICK_LOOP_ID, `${JSON.stringify({ at, error: error instanceof Error ? error.message : String(error) })}\n`, stateRoot);
@@ -1119,6 +1152,14 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
       } finally { db.close(); }
     }));
 
+  trigger.command('drop-retry <id>').description('Take back one waiting retry with who and why (a running or finished window is refused)')
+    .requiredOption('--window <iso>').requiredOption('--by <seat>').requiredOption('--why <text>')
+    .option('--yes').option('--state-root <dir>').option('--json')
+    .action((id: string, opts: { window: string; by: string; why: string; yes?: boolean; stateRoot?: string; json?: boolean }) => handle(async () => {
+      const { root, stateRoot } = roots(opts);
+      const db = openTriggerRegistry(stateRoot, root);
+      try { await output(dropRetry(db, id, opts.window, opts.by, opts.why, deps.now?.() ?? new Date(), !!opts.yes), !!opts.json); } finally { db.close(); }
+    }));
   const port = trigger.command('port')
     .description('Inventory and port legacy crons (schedule-job · crontab-line · loop-cron · session-cron) to condition-trigger graphs');
 

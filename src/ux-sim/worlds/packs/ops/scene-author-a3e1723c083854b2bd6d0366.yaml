@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: SCENE-AUTHOR-A3E1723C083854B2BD6D0366
+    module: src/ux-sim/sim-world/ops/scene-author-a3e1723c083854b2bd6d0366.ts

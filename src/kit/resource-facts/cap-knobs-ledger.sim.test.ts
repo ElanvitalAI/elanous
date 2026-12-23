@@ -182,6 +182,30 @@ describe('GUARDIAN-CAPACITY-KNOBS-IN-LEDGER · 12-13 replay', () => {
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
+  test('KNOB-KEPT-UNTIL: a line asked for until 17:00 is left alone until then, and judged again after it', () => {
+    const root = mkdtempSync(join(tmpdir(), 'cap-knobs-kept-'));
+    try {
+      const until = new Date(NOW.getTime() + 4 * 3_600_000), writes: string[] = [];
+      expect(door({ op: 'set', host: 'msb1', capacity: { load_line: 0.6, keep_until: until.getTime() / 1000 } }).result).toBe('applied');
+      const input = (): RubricInput => ({
+        trainLines: '', landLines: '', capacity: loadCapacityPolicy(), tscFloorGb: memFloorGb('tsc', loadLandChecksPolicy().slots!), spots: [],
+        facts: facts().hosts.map(h => ({ host: h.host, ncpu: h.ncpu, load1: h.load1 ?? null, loadAt: h.loadAt ?? null, memAvailGb: h.memAvailGb ?? null, health: h.health, hq: h.hq, guardian: h.guardian })),
+      });
+      const run = (at: Date) => runCapacityRubric({ stateRoot: join(root, 'state'), root: resRoot(join(root, 'seat')), now: at, policy: loadCapacityRubricPolicy(), input,
+        writeKnobs: (host, knobs) => { writes.push(`${host}:${JSON.stringify(knobs)}`); return { result: 'applied', why: 'sim' }; } }) as { readings: { rule: string; state: string; why: string }[] };
+      // 17 minutes later, the run that put the line back on 12-23
+      const early = run(new Date(NOW.getTime() + 17 * 60_000)).readings.find(r => r.rule === 'stranded_capacity')!;
+      expect([early.state, early.why, writes]).toEqual(['ok', `stranded 0 · msb1 kept until ${until.toISOString()}`, []]);
+      expect(fact('msb1').guardian?.capacity).toMatchObject({ load_line: 0.6 });
+      // at the moment itself the rule holds again
+      expect(run(until).readings.find(r => r.rule === 'stranded_capacity')?.state).toBe('warn');
+      expect(writes).toEqual(['msb1:{"load_line":1,"min_free_cores":1}']);
+      // a moment that is no whole number is refused whole, and the line with it
+      expect(door({ op: 'set', host: 'minim5', capacity: { load_line: 0.6, keep_until: 1.5 } }).result).toBe('refused');
+      expect(fact('minim5').guardian?.capacity ?? {}).not.toHaveProperty('load_line');
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
   test('a knob write the door refuses is not «ok»: outcome knob-refused · the prescription card names the refusal (terra #46009 r1)', () => {
     const root = mkdtempSync(join(tmpdir(), 'cap-knobs-refused-'));
     try {

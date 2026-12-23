@@ -14,8 +14,9 @@ import { currentElanWorkdirFacts, resolveElanWorkdirContract, loadElanWorkdirPol
 import { createSubagentCapsuleFleetDriver } from '../../../worker/fleet-subagent-capsule.js';
 import type { ChildHarnessHost } from '../../../worker/fleet-child-harness.js';
 import type { SimWorldScenario } from '../types.js';
+import { loadFleetConductorPolicy, nodeHarvest, nodePlace, readLedger, type ConductorDeps, type ConductorPorts } from '../../../kit/fleet-conductor/graph-nodes.js';
 
-export async function capsuleScene(root: string, overlap: boolean, scale?: { count: number; serial?: boolean }, overlay = false) {
+export async function capsuleScene(root: string, overlap: boolean, scale?: { count: number; serial?: boolean }, overlay = false, fresh?: { failFetch?: boolean; explicitBase?: boolean }) {
   const env: Record<string, string | undefined> = {
     ELANOUS_LLM_MODE: 'fake', ELANOUS_TEST_FAKE_LLM_TOOL_CALL: JSON.stringify({ when: 'Update', name: 'Write', args: {} }),
     ELANOUS_TEST_FAKE_LLM_RESPONSE: 'The requested change is complete and ready for handoff.',
@@ -36,6 +37,16 @@ export async function capsuleScene(root: string, overlap: boolean, scale?: { cou
   if (overlay) { mkdirSync(snapshot); writeFileSync(join(snapshot, 'shared.txt'), 'base\n'); git(repo, ['config', 'user.name', 'sim']); git(repo, ['config', 'user.email', 'sim@example.invalid']); }
   const remote = join(root, 'remote.git'); git(repo, ['init', '-q', '--bare', remote]);
   git(repo, ['remote', 'add', 'origin', remote]); git(repo, ['push', '-qu', 'origin', 'main']);
+  const originalBase = git(repo, ['rev-parse', 'HEAD']).trim();
+  let newest = originalBase;
+  if (fresh) {
+    const writer = join(root, 'writer');
+    git(root, ['clone', '-q', '-b', 'main', remote, writer]);
+    writeFileSync(join(writer, 'new-on-main.txt'), 'new main\n');
+    git(writer, ['add', '.']); git(writer, ['commit', '-qm', 'new main']); git(writer, ['push', '-q', 'origin', 'main']);
+    newest = git(writer, ['rev-parse', 'HEAD']).trim();
+  }
+  const bases: string[] = []; let mainReads = 0;
   const store = new WorkerRegistryStore(':memory:');
   const registry = new AgentRegistry();
   const worktrees: string[] = []; const artifacts: string[] = []; const timeline: string[] = []; const drafts: string[] = [];
@@ -46,7 +57,12 @@ export async function capsuleScene(root: string, overlap: boolean, scale?: { cou
   // Safety drain only; the verdict measures simultaneous tool entries, never elapsed time.
   const drain = scale ? setTimeout(release, 5_000) : undefined;
   const host: ChildHarnessHost = {
-    git,
+    git(cwd, args) {
+      if (args[0] === 'ls-remote' && args.includes('refs/heads/main')) {
+        mainReads++; if (fresh?.failFetch) throw new Error('synthetic network failure');
+      }
+      return git(cwd, args);
+    },
     start() { childStarts++; throw new Error('In-process capsule must not start a child harness'); },
     rssBytes: () => null,
     openDraftPr(cwd, pr) {
@@ -58,6 +74,7 @@ export async function capsuleScene(root: string, overlap: boolean, scale?: { cou
   try {
     const driver = createSubagentCapsuleFleetDriver(registry, body => {
       const id = String(worktrees.length + 1);
+      if (fresh) bases.push(git(body.cwd, ['rev-parse', 'HEAD']).trim());
       worktrees.push(body.cwd); artifacts.push(body.workdir.body!.artifactsDir); timeline.push(`start:${id}`);
       return { definition: { name: 'capsule-proof', tools: ['Write'], systemPrompt: 'Perform the requested edit.', omitInheritedContext: true },
         provider: testFakeLlmProvider, tools: [{ name: 'Write', description: 'Write the requested file', parameters: { type: 'object', properties: {} } }],
@@ -80,11 +97,11 @@ export async function capsuleScene(root: string, overlap: boolean, scale?: { cou
       goals: scale ? Array.from({ length: scale.count }, (_, i) => ({ id: `task-${i}`, goal: `Update result ${i}`, files: [scale.serial ? 'shared.txt' : `result-${i}.txt`] })) : [{ id: 'first', goal: 'Update shared.txt', files: ['shared.txt'] },
         ...(overlap ? [{ id: 'second', goal: 'Update shared.txt again', files: ['shared.txt'] },
           { id: 'independent', goal: 'Update a separate checkout', files: ['other.txt'] }] : [])],
-      kind: 'subagent', params: { repo, workdir, isolationTags: ['verb:make'] }, owner: 'sim', fleet,
+      kind: 'subagent', params: { repo, workdir, isolationTags: ['verb:make'], ...(fresh?.explicitBase ? { base: originalBase } : {}) }, owner: 'sim', fleet,
       host: { hostname: 'synthetic', totalRamMb: scale ? 65536 : 16384, freeRamMb: scale ? 65536 : 16384, cpus: 8 },
       policy: { ...loadFleetBatchPolicy(), refuseLocalOnHq: false }, sleep: () => Bun.sleep(1),
     });
-    return { peak, result, timeline, worktrees, artifacts, drafts, childStarts,
+    return { peak, result, timeline, worktrees, artifacts, drafts, childStarts, newest, originalBase, bases, mainReads, head: git(repo, ['rev-parse', 'HEAD']).trim(),
       left: worktrees.filter(existsSync), original: readFileSync(join(repo, 'shared.txt'), 'utf8'),
       agents: registry.list().map(t => ({ cwd: t.cwd, state: t.state })) };
   } finally {
@@ -95,7 +112,47 @@ export async function capsuleScene(root: string, overlap: boolean, scale?: { cou
   }
 }
 
-export const simWorldScenarios: readonly SimWorldScenario[] = [false, true].map(overlap => ({
+/** SUBAGENT-STARTS-AT-MAIN: the server's shared checkout is old. A body starts at main as it is now, or does not start there at all. */
+const startsAtMain: SimWorldScenario = {
+  id: 'SUBAGENT-STARTS-AT-MAIN', title: 'A subagent starts at the newest main, and where main cannot be fetched its goal goes to another server',
+  async run(ctx) {
+    const now = new Date('2026-12-23T00:10:00.000Z'), at = '2026-12-23T00:00:00.000Z';
+    const fresh = await capsuleScene(join(ctx.universeRoot, 'fresh'), true, undefined, false, {});
+    const cut = await capsuleScene(join(ctx.universeRoot, 'cut'), true, undefined, false, { failFetch: true });
+    // The conductor reads the refusal the first server really wrote, and places the same goals again.
+    const dir = join(ctx.universeRoot, 'state', 'fleet-conductor'), ids = cut.result.envelopes.map(e => e.id), policy = loadFleetConductorPolicy(); mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ pregates: {}, goals: Object.fromEntries(ids.map(id => [id, { id, title: id, done: '', version: 'sim', kind: 'implement', world: 'fleet', priority: 'P0', route: 'goal',
+      why: '', status: 'placed', batch: 'b', at, attempts: 0, triedHosts: [], goal: 'Make the part.', files: [`docs/${id}.md`] }])),
+      batches: { b: { id: 'b', host: 'pad-1', goals: ids, at, state: 'placed', account: null, executionPath: 'capsule', hostClass: 'local' } } }));
+    const sent: { host: string; goals: string[] }[] = [];
+    const ports: Partial<ConductorPorts> = { hosts: () => ['pad-1', 'pad-2'], batchHost: hostname => ({ hostname, totalRamMb: 65536, freeRamMb: 65536, cpus: 32 }), typecheckSlot: () => true, githubLogin: () => true,
+      accountPin: () => ({ account: null, why: 'synthetic' }), mail: () => true, prView: () => null, crossStatus: () => new Map(), mainSubjectsRead: () => [], boardList: () => [],
+      readBatch: () => JSON.stringify({ plan: { slots: { slots: 4 } }, envelopes: cut.result.envelopes }),
+      launch: (host, _batch, goals) => { sent.push({ host, goals: goals.map(g => g.id) }); return { ok: true, detail: 'synthetic' }; } };
+    const d = { dir, runId: 'sim', now, ports: ports as ConductorPorts, policy: { ...policy, yield: { ...policy.yield, subagentShare: 0 } } } as ConductorDeps;
+    await nodeHarvest(d);
+    const after = readLedger(d); nodePlace(d);
+    // One goal of a batch was turned away and another one ran and failed: only the one that ran used up a try.
+    const mixed = join(ctx.universeRoot, 'mixed', 'fleet-conductor'); mkdirSync(mixed, { recursive: true });
+    const row = (id: string) => ({ ...after.goals.first!, id, status: 'placed', batch: 'm', triedHosts: [], why: '', attempts: 0 });
+    writeFileSync(join(mixed, 'ledger.json'), JSON.stringify({ pregates: {}, goals: { away: row('away'), ran: row('ran') },
+      batches: { m: { id: 'm', host: 'pad-1', goals: ['away', 'ran'], at, state: 'placed', account: null, executionPath: 'capsule', hostClass: 'local' } } }));
+    const replies = JSON.stringify({ plan: { slots: { slots: 4 } }, envelopes: [{ ...cut.result.envelopes[0]!, id: 'away' }, { id: 'ran', state: 'failed', summary: 'the test failed', left: [] }] });
+    const dm = { ...d, dir: mixed, ports: { ...ports, readBatch: () => replies } as ConductorPorts };
+    await nodeHarvest(dm); const both = readLedger(dm).goals;
+    const checks = {
+      newest: fresh.bases.length === 3 && fresh.bases.every(b => b === fresh.newest) && fresh.newest !== fresh.originalBase,
+      sharedKept: fresh.head === fresh.originalBase,
+      refused: cut.bases.length === 0 && cut.result.envelopes.every(e => e.state === 'refused' && e.refusal === 'main-unavailable'),
+      noAttempt: ids.every(id => after.goals[id]!.status === 'verified' && after.goals[id]!.attempts === 0 && after.goals[id]!.why.includes('main could not be fetched')),
+      oneOfTwo: both.away!.status === 'verified' && both.away!.attempts === 0 && both.away!.why.includes('main could not be fetched') && both.ran!.status !== 'verified',
+      elsewhere: sent.length > 0 && sent.every(s => s.host === 'pad-2') && sent.flatMap(s => s.goals).length > 0,
+    };
+    return Object.values(checks).every(Boolean) ? { ok: true as const } : { ok: false as const, reason: `Subagent start: ${JSON.stringify(checks)}`, diff: JSON.stringify({ sent, goals: after.goals, cut: cut.result.envelopes }) };
+  },
+};
+
+export const simWorldScenarios: readonly SimWorldScenario[] = [startsAtMain, ...[false, true].map<SimWorldScenario>(overlap => ({
   id: overlap ? 'FLEET-SUBAGENT-CAPSULE-CONCURRENT-WRITERS' : 'FLEET-SUBAGENT-CAPSULE-DIRTY-SALVAGE',
   title: overlap ? 'Overlapping subagents serialize through the real batch lane' : 'Uncommitted subagent output is salvaged to a draft PR',
   async run(ctx) {
@@ -108,4 +165,4 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [false, true].map(
       && (!overlap || (r.result.plan.lanes.some(l => l.goals.join(',') === 'first,second') && r.timeline.indexOf('draft:agent-1') < r.timeline.indexOf('start:3')));
     return ok ? { ok: true as const } : { ok: false as const, reason: 'capsule lifecycle mismatch', diff: JSON.stringify(r) };
   },
-}));
+}))];

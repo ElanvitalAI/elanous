@@ -4,7 +4,7 @@ version: 1
 # preempted/maintenance-event · AWS spot instance-action) or the cloud API says the machine is being taken back → the world fact
 # {seatState}/RES/graph-state/going-away/<host>.json (shape agreed with UNIFIED-FLEET-POOL readGoingAwayFacts) → the pool drains it.
 # KPI-OWNERS: 수호자 임대관(lease) — graphs/loop-agents/guardian/agent.yaml supervises: names this graph back.
-# Node kinds: code (agent · cmd) = watch · judge = verify (every draining worker's fact is on disk).
+# Node kinds: code (agent · handler, in the runner's own process) = watch · judge = verify (every draining worker's fact is on disk).
 supervisors:
   - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
 loop:
@@ -34,10 +34,10 @@ loop:
 entry_node: watch
 terminal_nodes: [done, failed]
 nodes:
-  - { node_id: watch, kind: agent, recipe: 'cmd:res-spot-watch', max_visits: 1 }
-  - { node_id: verify, kind: judge, recipe: 'cmd:res-spot-watch-verify', max_visits: 1 }
+  - { node_id: watch, kind: agent, recipe: 'handler:spot-watch', max_visits: 1 }
+  - { node_id: verify, kind: judge, recipe: 'handler:spot-watch-verify', max_visits: 1 }
   - { node_id: done, kind: gate, max_visits: 1 }
   - { node_id: failed, kind: gate, max_visits: 1 }
 edges:
-  - { from: watch, on: outcome, map: { notice: verify, quiet: verify, error: failed } }
+  - { from: watch, on: outcome, map: { notice: verify, quiet: verify, blind: failed, error: failed } }
   - { from: verify, on: outcome, map: { ok: done, fail: done, error: failed } }

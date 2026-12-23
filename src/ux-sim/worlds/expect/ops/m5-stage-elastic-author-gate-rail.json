@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/M5-STAGE-ELASTIC-AUTHOR-GATE-RAIL": {
+      "expect": "green",
+      "reason": "Authoring, gate, and rail stage-slot rows resize from real fleet-conductor, gate-desk, and stage-ledger/rail queues and connect to their consumers.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

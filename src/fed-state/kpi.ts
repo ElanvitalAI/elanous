@@ -1,3 +1,5 @@
+import { officeKpi, officeKpiLines } from './office-kpi.js';
+import { capsuleKpi, capsuleKpiLines } from './capsule-kpi.js';
 import { watchHealKpi } from '../kit/director-catch/heal.js';
 import { notifyNoise } from '../domains/ceo-notify-floor.js';
 // fed-state reader — federation KPIs (one definition for pulse · board · CLI).
@@ -14,6 +16,8 @@ import { defaultSeatStateRoot } from '../knowledge/docs-roots.js';
 import { elanousStateRoot } from '../autopilot/state-paths.js';
 
 export interface FedKpi {
+  office?: ReturnType<typeof officeKpi>;
+  capsule?: ReturnType<typeof capsuleKpi>;
   watchHeal?: ReturnType<typeof watchHealKpi>;
   notify_noise?: ReturnType<typeof notifyNoise>;
   simulation?: ReturnType<typeof simulationKpi>;
@@ -270,7 +274,9 @@ export function computeFedKpi(facts: readonly Fact[], start: Date, end: Date, op
   const opTurnsByMail = opTurnFacts.filter(f => f.state === 'mail').length;
   const n = (p: (f: Fact) => boolean) => inWin.filter(p).length;
   return {
+    capsule: capsuleKpi(inWin),
     windowStart: start.toISOString(), windowEnd: end.toISOString(), hours: round1(hours),
+    office: officeKpi(facts, start, end),
     idleWithWorkHands: idleWithWorkSeats.length, idleWithWorkSeats,
     landed, landedPerHour: round1(landed / hours),
     handRaises, handsPerLand,
@@ -475,6 +481,7 @@ export function formatFedKpi(k: FedKpi): string {
   return [
     ...(k.watchHeal ? ['WATCH per hour: ' + Object.entries(k.watchHeal).map(([key, value]) => key + '=' + value).join(' / ')] : []),
     `fed kpi ${k.windowStart} → ${k.windowEnd} (${k.hours}h)`,
+    ...(k.office ? officeKpiLines(k.office, k.windowStart, k.windowEnd) : []),
     ...(k.notify_noise ? [`notify_noise ${k.notify_noise.day}: ${JSON.stringify(k.notify_noise.byKind)}`] : []),
     `idle-with-work hands: ${k.idleWithWorkHands}${k.idleWithWorkSeats.length ? ` (${k.idleWithWorkSeats.join(',')})` : ''}`,
     `landed/h: ${k.landedPerHour} (${k.landed})`,
@@ -484,9 +491,10 @@ export function formatFedKpi(k: FedKpi): string {
     `Policy changes passing the simulation gate (7d): ${percent(k.simulation?.gatePassPct)}`,
     `Incidents caught in advance by simulation (7d): ${k.simulation?.caught ?? '미측정'}`,
     `Expectation-table pass rate: ${percent(k.simulation?.expectationPassPct)}`,
-    ...(k.opAchievement ? [formatAchievementLine(k.opAchievement)] : []),
     ...(k.opReadjust ? [(require('../kit/op-purpose/index.js') as typeof import('../kit/op-purpose/index.js')).readjustKpiLine(k.opReadjust)] : []),
+    ...capsuleKpiLines(k.capsule ?? capsuleKpi([])),
     ...(k.railLostWork ? [formatRailLostWork(k.railLostWork)] : []),
+    ...(k.opAchievement ? [formatAchievementLine(k.opAchievement)] : []),
   ].join('\n');
 }
 

@@ -7,7 +7,7 @@ import { classifyCapsuleStage } from '../../../worker/capsule-stage.js';
 
 const MUTATIONS: Record<string, [SceneCase, string]> = {
   A: ['shell','host/unreachable'], B: ['implement','brain/fake-pinned'], C: ['unknown','observed S10 ok'],
-  D: ['freeze','freeze violated'], E: ['implement','host/fetch-lock'], F: ['repo','host/unreachable'],
+  E: ['implement','host/fetch-lock'], F: ['repo','host/unreachable'],
   'relay-off': ['repair','brain/fake-pinned'], G: ['implement','verify/tsc-crash'],
   J: ['implement','S8 ship/push-refused'], H: ['killed','harvest/lease-expired'], I: ['repair','implement/elaboration-park'],
 };

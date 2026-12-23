@@ -46,13 +46,12 @@ export async function observeFleet(root:string, dir:string, run:string, now:Date
   const placeTick = lastPlaceTick(dir, run);
   // Idle placement only belongs to SUPPLY when hosts are genuinely spare (not draining or held by stage-cap/wave-pause)
   // and SUPPLY has not already met the depth floor with verified goals queued in the conductor.
-  const heldByPolicy = !!c.claimFreeze || (placeTick !== null && (
+  const heldByPolicy = placeTick !== null && (
     placeTick.idle === false ||
     placeTick.reason === 'outcome_fail_ratio_1h' ||
-    placeTick.reason?.startsWith('claim freeze') === true ||
     placeTick.reason?.startsWith('Fleet implementation stage has no free slots') === true ||
     (placeTick.holds ?? []).some(h => h.code === 'stage-cap' || h.code === 'host-draining')
-  ));
+  );
   const supplySupplied = d.placeable >= p.floor && (
     (c.supply.why?.['taken:verified'] ?? 0) > 0 ||
     (placeTick?.queued ?? 0) > 0

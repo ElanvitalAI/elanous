@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-0FB561E0EB8DE25AB590-923-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22 FU-RECOVERY-0FB561E0EB8DE25AB590-923",
+      "reason": "A refused capsule incident routes to RUN-DOCTOR, opens no repair cell and does not reopen after close"
+    }
+  }
+}

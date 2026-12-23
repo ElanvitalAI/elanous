@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/TRAIN-MANAGER-ACT-STUCK-NO-PR": {
+      "expect": "green",
+      "reason": "12-22: 15 unmeasured shard rows on several servers name no PR. The train is asked to measure again on other servers; one server alone still goes to the server door.",
+      "greenSince": "2026-12-23 TRAIN-MANAGER-ACT-STUCK"
+    },
+    "land/TRAIN-MANAGER-ACT-STUCK-EXPIRES": {
+      "expect": "green",
+      "reason": "12-22 14:40 KST to 12-23: one refused door stayed pending 16 h and no prescription was made. It ends at its own deadline and the next round runs.",
+      "greenSince": "2026-12-23 TRAIN-MANAGER-ACT-STUCK"
+    },
+    "land/TRAIN-MANAGER-ACT-STUCK-RECHECK": {
+      "expect": "green",
+      "reason": "A car held for a server's fault is measured again at the ask, and that server is asked for last. A car held for its own reason keeps waiting.",
+      "greenSince": "2026-12-23 TRAIN-MANAGER-ACT-STUCK"
+    },
+    "land/TRAIN-MANAGER-ACT-STUCK-OLD-ASK": {
+      "expect": "green",
+      "reason": "An ask made before the car was held does not wake it.",
+      "greenSince": "2026-12-23 TRAIN-MANAGER-ACT-STUCK"
+    },
+    "land/TRAIN-MANAGER-ACT-STUCK-SILENT": {
+      "expect": "green",
+      "reason": "A door that never answers ends at its deadline, gives the lock back, and the next round runs.",
+      "greenSince": "2026-12-23 TRAIN-MANAGER-ACT-STUCK"
+    },
+    "land/TRAIN-MANAGER-ACT-STUCK-NO-MAIL": {
+      "expect": "green",
+      "reason": "Telling the owner's up fails: one row, and the late task still ends.",
+      "greenSince": "2026-12-23 TRAIN-MANAGER-ACT-STUCK"
+    },
+    "land/TRAIN-MANAGER-ACT-STUCK-TWO-SILENT": {
+      "expect": "green",
+      "reason": "Two doors in a row never answer. Both end at their deadline, not one wait after the other.",
+      "greenSince": "2026-12-23 TRAIN-MANAGER-ACT-STUCK"
+    }
+  }
+}

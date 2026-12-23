@@ -22,6 +22,7 @@ type Reply = Record<string, unknown>;
 export interface BrowserDoorDeps {
   tailnetDiscovery?: TailnetDiscoveryDeps;
   historyRoot?: string;
+  formRoot?: string;
   support?: RemoteSupportDeps;
   facts?: () => ResourceFacts;
   demo?: import('./browser-demo.js').DemoDeps;
@@ -65,7 +66,7 @@ async function notify(text: string, openUrl: string | undefined, deps: BrowserDo
 
 type Options = { runId?: string; args: string; host?: string; space?: string; profile?: string; wait: boolean; local?: boolean; json?: boolean; task?: string };
 
-async function execute(verb: string, options: Options, deps: BrowserDoorDeps): Promise<Reply> {
+export async function executeBrowserDoor(verb: string, options: Options, deps: BrowserDoorDeps): Promise<Reply> {
   const { args, wait } = options;
   let host = options.host;
   const bad = { ok: false, code: 'bad-request', output: 'Check --args against the schema in --help.' };
@@ -177,7 +178,7 @@ async function execute(verb: string, options: Options, deps: BrowserDoorDeps): P
 export async function runLocalBrowserStep(step: unknown): Promise<Reply> {
   if (!step || typeof step !== 'object' || !('verb' in step) || typeof step.verb !== 'string' ||
       !verbs.has(step.verb) || !('args' in step)) return { ok: false, code: 'bad-request' };
-  return execute(step.verb, { local: true, wait: false, args: JSON.stringify(step.args) }, {})
+  return executeBrowserDoor(step.verb, { local: true, wait: false, args: JSON.stringify(step.args) }, {})
     .catch(() => ({ ok: false, code: 'browser-unavailable' }));
 }
 
@@ -194,6 +195,23 @@ export function registerDesktopVerbs(browser: Command, log: (s: string) => void,
       } catch {
         const error = { ok: false, code: 'recall-unavailable', output: 'Recall unavailable. Check the task and local browser memory storage.' };
         log(options.json ? JSON.stringify(error) : error.output);
+        exit(1);
+      }
+    });
+  browser.command('form-site [url] [form]').description('Save which page is an office form (approval, board or attendance), so a browser task can fill it in. Without a page: list them')
+    .option('--field <name=selector...>', 'Where a field is on the page, when it is not named after the field')
+    .option('--remove', 'Forget this page')
+    .action(async (url: string | undefined, form: string | undefined, options: { field?: string[]; remove?: boolean }) => {
+      try {
+        const { officeSites, saveOfficeSite } = await import('../browser-shared/office-webapp-pack.js');
+        const root = deps.formRoot ?? (await import('../elanous-config-dir.js')).getElanousConfigDir();
+        if (!url) { log(JSON.stringify(officeSites(root))); return; }
+        if (!options.remove && !form) throw new Error('Name the form: approval, board or attendance.');
+        const fields = Object.fromEntries((options.field ?? []).map(pair => { const at = pair.indexOf('='); return [pair.slice(0, Math.max(at, 0)), pair.slice(at + 1)]; }));
+        const page = saveOfficeSite(root, url, options.remove ? null : form!, fields);
+        log(options.remove ? `Forgot ${page}` : `Saved ${page} as the ${form} form.`);
+      } catch (error) {
+        log(error instanceof Error ? error.message : 'The page could not be saved.');
         exit(1);
       }
     });
@@ -239,7 +257,7 @@ export function registerDesktopVerbs(browser: Command, log: (s: string) => void,
         const { browserParitySweep } = await import('./browser-parity.js');
         const cases = JSON.parse(readFileSync(file, 'utf8'));
         const report = await browserParitySweep(options.host, cases, (verb, args) =>
-          execute(verb, { host: options.host, args: JSON.stringify(args), wait: false }, deps));
+          executeBrowserDoor(verb, { host: options.host, args: JSON.stringify(args), wait: false }, deps));
         log(JSON.stringify(report));
         if (!report.ok) exit(1);
       } catch {
@@ -281,10 +299,24 @@ export function registerDesktopVerbs(browser: Command, log: (s: string) => void,
     .option('--json', 'Print the diff view as JSON')
     .option('--step <number>', 'One-based step to correct; omit to detect one changed target from a complete demonstration')
     .option('--sheet', 'Repeat once per sheet row: pipe a JSON array of objects keyed by data-el; stop on failure')
+    .option('--fleet', 'Distribute sheet rows in parallel across eligible browser fleet hosts')
     .action(async (action, name, options) => {
       try {
         const { browserDemo } = await import('./browser-demo.js');
-        const result = await browserDemo(action, name, options, deps.demo);
+        const fleetDeps = options.fleet ? {
+          fleetHosts: deps.demo?.fleetHosts ?? (async () => {
+            const { fleetHosts, parseBrowserFleetPolicy } = await import('../nexus/worker-registry/browser-fleet.js');
+            return fleetHosts(parseBrowserFleetPolicy().hostSelector, deps.facts?.());
+          }),
+          sendHost: deps.demo?.sendHost ?? (async (host: string, tool: string, args: Record<string, unknown>) => {
+            const remote = deps.remote ?? (await import('../nexus/worker-registry/browser-fleet-remote.js')).runFleetBrowserVerb;
+            const verb = tool.startsWith('desktop_browser_') ? tool.slice('desktop_browser_'.length) : tool;
+            const timeout = clamp(handoff.door_remote_timeout_ms, 1000, 600000);
+            return remote(host, verb, args, timeout, { facts: deps.facts, pullGateway: deps.pullGateway });
+          }),
+        } : {};
+        const demoDeps = deps.demo || options.fleet ? { ...deps.demo, ...fleetDeps } : undefined;
+        const result = await browserDemo(action, name, options, demoDeps);
         log(action === 'diff' && !options.json && typeof result.text === 'string' ? result.text : JSON.stringify(result));
       } catch (error) {
         log(error instanceof Error && error.constructor === Error ? error.message : 'Recipe unavailable. Check the desktop, recipe and input.');
@@ -311,7 +343,7 @@ export function registerDesktopVerbs(browser: Command, log: (s: string) => void,
         try { instance = selectDesktopBrowserInstance(); } catch { /* Runtime reports discovery failure. */ }
       }
       const result = await runBrowserScript(path, verbs.keys(), (verb, args) =>
-        execute(verb, { ...options, args: JSON.stringify(args) }, deps), instance, options.runId);
+        executeBrowserDoor(verb, { ...options, args: JSON.stringify(args) }, deps), instance, options.runId);
       log(JSON.stringify(result));
       if (!result.ok) exit(1);
     });
@@ -328,7 +360,7 @@ export function registerDesktopVerbs(browser: Command, log: (s: string) => void,
     if (verb === 'open') command.option('--task <work>', 'Remember this successful visit for a task on this device (site only)');
     command.action(async (_options: Options, invoked: Command) => {
         const options = invoked.optsWithGlobals<Options>();
-        const result: Reply = await execute(verb, options, deps).catch(() => ({ ok: false, code: 'browser-unavailable' }));
+        const result: Reply = await executeBrowserDoor(verb, options, deps).catch(() => ({ ok: false, code: 'browser-unavailable' }));
         log(options.json ? JSON.stringify(result) : String(result.output ?? result.code ?? JSON.stringify(result)));
         if (result.ok !== true) exit(1);
       });

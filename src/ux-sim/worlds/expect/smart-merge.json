@@ -152,6 +152,11 @@
       "greenSince": "2026-12-04 GH-QUOTA-BURN-1204",
       "reason": "GitHub REST core 0/5000: reads answer from git and the shared open-PR snapshot with no GitHub call; REST writes HOLD (exit 75, never red) and pass after the reset; GraphQL untouched; a primary hit holds only its kind"
     },
+    "smart-merge/SM-GH-GRAPHQL-REFUSAL-KEEPS-REST": {
+      "expect": "green",
+      "greenSince": "2026-12-23 GH-GRAPHQL-REFUSAL-KEEPS-REST",
+      "reason": "GitHub refuses one GraphQL call while its counter has calls left: GraphQL alone rests 15 s, REST goes on and a review still learns its author; refused again rests 30 s, answered forgets it; a secondary limit holds both; the ledger keeps GitHub's words"
+    },
     "smart-merge/SM-GH-MIRROR-20FETCH": {
       "expect": "green",
       "greenSince": "2026-11-28 GH-PROXY-LAYER",

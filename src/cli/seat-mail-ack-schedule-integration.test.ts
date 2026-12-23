@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { Command } from 'commander';
@@ -11,11 +11,9 @@ import { runSchedule } from './schedule-cli.js';
 
 test('schedule CRUD installs a five-minute ACK job and successive simulated ticks alert only once', async () => {
   const root = mkdtempSync(join(tmpdir(), 'ack-schedule-integration-'));
-  const tab = join(root, 'crontab.txt');
-  const fakeCrontab = join(root, 'crontab');
+  // c1d0afaff (#39416): an isolated state root keeps its own `<root>/crontab` file — the system crontab binary is never called.
+  const tab = join(root, 'crontab');
   writeFileSync(tab, '');
-  writeFileSync(fakeCrontab, `#!/bin/sh\nif [ "$1" = "-l" ]; then cat "${tab}"; else cat > "${tab}"; fi\n`);
-  chmodSync(fakeCrontab, 0o755);
   const old = { state: process.env.ELANOUS_STATE_DIR, config: process.env.ELANOUS_CONFIG_DIR, path: process.env.PATH };
   process.env.ELANOUS_STATE_DIR = root;
   process.env.ELANOUS_CONFIG_DIR = root;

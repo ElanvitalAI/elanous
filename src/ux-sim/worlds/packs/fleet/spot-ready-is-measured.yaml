@@ -1,0 +1,11 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: SPOT-READY-MEASURED-AT-ONCE
+    module: src/ux-sim/sim-world/fleet/spot-ready-is-measured.ts
+  - id: SPOT-READY-MEASURED-LEDGER-BUSY
+    module: src/ux-sim/sim-world/fleet/spot-ready-is-measured.ts
+  - id: SPOT-READY-MEASURED-NO-ANSWER
+    module: src/ux-sim/sim-world/fleet/spot-ready-is-measured.ts
+  - id: SPOT-READY-MEASURED-PROBE-BREAKS
+    module: src/ux-sim/sim-world/fleet/spot-ready-is-measured.ts

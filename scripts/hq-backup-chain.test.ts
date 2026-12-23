@@ -1,11 +1,12 @@
 import * as fs from 'node:fs';
+import { cronMin } from '../src/ux-sim/sim-world/supervisors/hq-backup-incr-rpo-gap';
 import { haveTools, proveBackupRecovery, universe } from './hq-backup-chain.test-fixture';
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import {
-  acquireChainLock, chainLockDecision,
+  acquireChainLock, acquireChainLockOnceMore, chainLockDecision,
   alertDue, backupAges, catchUpFrom, copyViolations, markHeld, pointerFor, mirrorAgeMin, recoverable, tailPrune, mirrorViolation, excludedBy, kstId, mergePending, nextLinkKind, parseChainPolicy, parseItemize, parseTimeValue, planRestore,
   resolveSets, rpoViolations, type Manifest,
 } from './hq-backup-chain';
@@ -30,10 +31,6 @@ describe('policy', () => {
     expect(rec.kinds).toEqual(['full', 'incr', 'tail']);
   });
   test('every gap — full→first incr · incr-to-incr · last incr→next full — stays under incr_min (HQ-BACKUP-INCR-SCHEDULE-RPO-GAP)', () => {
-    const cronMin = (cron: string) => {
-      const [m, h] = cron.split(' ');
-      return h.split(',').map((x) => Number(x) * 60 + Number(m)).sort((a, b) => a - b);
-    };
     const full = cronMin(policy.schedule.fullCron)[0];
     const incr = cronMin(policy.schedule.incrCron);
     const day = 24 * 60;
@@ -584,6 +581,33 @@ describe('chain lock owner (HQ-MOVE-BACKUP-CHAIN-NODE C2)', () => {
     expect(() => acquireChainLock(work, T + 60_001, 'hq', (pid) => pid === process.pid)).toThrow(/another chain run holds/);
     first.release();
     expect(fs.existsSync(join(work, 'lock'))).toBe(false);
+  });
+  test('a link that meets a running one asks once more after the wait, and only once', async () => {
+    const work = fs.mkdtempSync(join(tmpdir(), 'chain-lock-again-'));
+    const running = acquireChainLock(work);
+    const waits: number[] = [];
+    const taken = await acquireChainLockOnceMore(work, 5, async (ms) => { waits.push(ms); running.release(); });
+    expect(waits).toEqual([300_000]);
+    await expect(acquireChainLockOnceMore(work, 5, async (ms) => { waits.push(ms); })).rejects.toThrow(/another chain run holds/);
+    await expect(acquireChainLockOnceMore(work, 0, async (ms) => { waits.push(ms); })).rejects.toThrow(/another chain run holds/);
+    expect(waits).toEqual([300_000, 300_000]);
+    expect(fs.existsSync(join(work, 'lock/owner.json'))).toBe(true); // the running link keeps its lock
+    taken.release();
+  });
+  test('a failure that is not a held lock is thrown at once with its own error, in full and incr too', async () => {
+    const work = fs.mkdtempSync(join(tmpdir(), 'chain-lock-denied-'));
+    const waits: number[] = [];
+    const denied = Object.assign(new Error('EACCES: permission denied, mkdir'), { code: 'EACCES' });
+    await expect(acquireChainLockOnceMore(work, 5, async (ms) => { waits.push(ms); }, () => { throw denied; })).rejects.toBe(denied);
+    expect(waits).toEqual([]);
+    const file = join(work, 'not-a-folder'); fs.writeFileSync(file, ''); // the work folder cannot be made: ENOTDIR / EEXIST from the disk, no lock
+    for (const link of ['full', 'incr']) {
+      const r = Bun.spawnSync([process.execPath, join(import.meta.dir, 'hq-backup-chain.ts'), link], { env: { ...process.env, HOME: work, HQ_CHAIN_WORK: join(file, 'chain') }, stderr: 'pipe', stdout: 'pipe', timeout: 30_000 }); // not-policy: far under the 5 min wait
+      const said = r.stderr.toString() + r.stdout.toString();
+      expect(r.exitCode).toBeGreaterThan(0);
+      expect(said).toContain('ENOTDIR');
+      expect(said).not.toContain('once more in');
+    }
   });
   test('a lock being created (no owner yet, seconds old) is not stolen', () => {
     expect(chainLockDecision({ owner: null, dirAgeMs: 5_000, now: T, host: 'hq', pidAlive: () => false })).toMatchObject({ take: false });

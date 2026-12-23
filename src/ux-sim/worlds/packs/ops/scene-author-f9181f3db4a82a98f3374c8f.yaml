@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: SCENE-AUTHOR-F9181F3DB4A82A98F3374C8F
+    module: src/ux-sim/sim-world/supervisors/GOAL-PREPARE-REMOTE-KEEP-FAIL-LOG-PROOF.ts

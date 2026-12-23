@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/IMMUNE-SELF-HEAL-RATE-KPI": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "KPI table includes Self-healing rate percentage of autonomously closed incidents"
+    }
+  }
+}

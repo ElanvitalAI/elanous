@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-52268-1": {
+      "expect": "green",
+      "reason": "A running relay mission on a spot keeps its typecheck memory reserve when subsequent spot subagents are admitted.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

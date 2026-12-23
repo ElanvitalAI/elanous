@@ -55,10 +55,11 @@ test('RECOVERY leases local first, expands onto native spots with age and releas
     const decisions = () => readFileSync(join(dir, 'events.jsonl'), 'utf8').trim().split('\n')
       .map(line => JSON.parse(line)).filter(e => e.kind === 'place-tick').map(e => e.repair);
     nodePlace(d);
-    expect(launches).toHaveLength(6);
+    // Nothing else waits, so every host that can start one takes a repair; the share alone is six (IDLE-SEATS-TAKE-REPAIRS).
+    expect(launches).toHaveLength(11);
     expect(launches[0]?.host).toBe(local);
     expect(launches.some(x => x.host === hosts[0])).toBeFalse();
-    expect(decisions()).toMatchObject([{ depth: 12, active: 0, requested: 6, leased: 6 }]);
+    expect(decisions()).toMatchObject([{ depth: 12, active: 0, requested: 6, leased: 11, lent: 5 }]);
 
     // A new head rewrites the goal while the original batch still owns this PR.
     const ledger = readLedger(d);
@@ -66,21 +67,18 @@ test('RECOVERY leases local first, expands onto native spots with age and releas
     write(ledger);
     now.setUTCMinutes(45);
     nodePlace(d);
-    expect(launches).toHaveLength(8);
-    expect(new Set(launches.map(x => x.pr)).size).toBe(8);
-    expect(decisions()[1]).toMatchObject({ depth: 6, oldestMin: 45, active: 6, requested: 2, leased: 2 });
-    nodePlace(d);
-    expect(launches).toHaveLength(8);
+    expect(launches).toHaveLength(11);   // each host is taken, and a PR that is being repaired is not repaired twice
+    expect(decisions()[1]).toMatchObject({ oldestMin: 45, active: 11, leased: 0 });
     // Restore the live goal and harvest actual worker completions, then drain the tail.
     const live = readLedger(d);
     live.goals[rule.prefix + launches[0]!.pr]!.status = 'placed';
     write(live);
-    expect(nodeHarvest(d).queued).toHaveLength(8);
-    nodePlace(d);
-    expect(nodeHarvest(d).queued).toHaveLength(4);
+    expect(nodeHarvest(d).queued).toHaveLength(11);
     nodePlace(d);
     expect(launches).toHaveLength(12);
-    expect(decisions()).toHaveLength(5);
+    expect(new Set(launches.map(x => x.pr)).size).toBe(12);
+    expect(nodeHarvest(d).queued).toHaveLength(1);
+    nodePlace(d);
     expect(decisions().at(-1)).toMatchObject({ depth: 0, active: 0, requested: 0, leased: 0 });
     const after = readLedger(d);
     expect(hosts.every(h => hostBatchRoom(d, after, h).placed === 0)).toBeTrue();
@@ -97,7 +95,7 @@ test('RECOVERY leases local first, expands onto native spots with age and releas
         return { ok: true, detail: 'leased' };
       },
     } });
-    expect(capsules).toEqual(prs.slice(0, 2));
-    expect(decisions().at(-1)).toMatchObject({ kMax: 2, leased: 2 });
+    expect(capsules.slice(0, 2)).toEqual(prs.slice(0, 2));
+    expect(decisions().at(-1)).toMatchObject({ kMax: 2, requested: 2 });
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

@@ -21,7 +21,7 @@ export const SLOT_KINDS: readonly SlotKind[] = ['gate-full', 'land-full', 'pwa-e
 export interface TscRadiusPolicy {
   radius: { inert: RegExp[]; fullTriggers: RegExp[]; landConfig: string; landRootPrefixes: string[]; hubMaxRoots: number; hubMaxRootFraction: number };
   baseCache: { dir: string; lockWaitSec: number; keepHours: number };
-  slots: { dir: string; memReserveGb: number; memReserveFrac: number; lockStaleSec: number; pollSec: number; waitSec: number; optionalWaitSec: number; gb: Record<SlotKind, number>; gbTsgo: Record<SlotKind, number>; leaseSec: Record<SlotKind, number> };
+  slots: { dir: string; memReserveGb: number; memReserveFrac: number; lockStaleSec: number; pollSec: number; waitSec: number; optionalWaitSec: number; gb: Record<SlotKind, number>; gbTsgo: Record<SlotKind, number>; gbBun: Record<SlotKind, number>; leaseSec: Record<SlotKind, number> };
   compiler: { tsgoPackage: string; tsgoVersion: string };
   dts: { dir: string; lockWaitSec: number; keep: number; keepHours: number; maxReuseCommits: number; maxReuseChanged: number };
 }
@@ -60,7 +60,7 @@ export function parseTscRadiusPolicy(source: string, readSection?: (filename: st
   const r = record(doc.radius, 'radius');
   const b = record(doc.base_cache, 'base_cache');
   const s = section('slots');
-  const slotKeys = new Set(['dir', 'mem_reserve_gb', 'mem_reserve_frac', 'lock_stale_sec', 'poll_sec', 'wait_sec', 'optional_wait_sec', 'gb', 'gb_tsgo', 'lease_sec']);
+  const slotKeys = new Set(['dir', 'mem_reserve_gb', 'mem_reserve_frac', 'lock_stale_sec', 'poll_sec', 'wait_sec', 'optional_wait_sec', 'gb', 'gb_tsgo', 'gb_bun', 'lease_sec']);
   for (const key of Object.keys(s)) if (!slotKeys.has(key)) throw new Error(`unknown slots key: ${key}`);
   const reserveFraction = positive(s.mem_reserve_frac, 'slots.mem_reserve_frac');
   if (reserveFraction > 1) throw new Error('invalid slots.mem_reserve_frac');
@@ -88,6 +88,7 @@ export function parseTscRadiusPolicy(source: string, readSection?: (filename: st
       optionalWaitSec: optionalWait,
       gb: perKind(s.gb, 'slots.gb'),
       gbTsgo: perKind(s.gb_tsgo, 'slots.gb_tsgo'),
+      gbBun: perKind(s.gb_bun ?? s.gb_tsgo, 'slots.gb_bun'),
       leaseSec: perKind(s.lease_sec, 'slots.lease_sec'),
     },
     dts: (() => {
@@ -120,6 +121,12 @@ export function pickCompiler(installedTsgo: string | null, policy: TscRadiusPoli
   if (installedTsgo !== policy.tsgoVersion) return { name: 'tsc', fallback: `tsgo-version ${installedTsgo} ≠ pinned ${policy.tsgoVersion}` };
   return { name: 'tsgo', version: installedTsgo };
 }
+
+/** Whose size a check takes from the host: `bun check` stands in for tsgo and needs a fifth of its memory. */
+export type SlotCompiler = 'tsc' | 'tsgo' | 'bun';
+export const slotCompiler = (c: Compiler): SlotCompiler => c.name === 'tsgo' && c.version.startsWith('bun-') ? 'bun' : c.name;
+/** The least a check of `kind` reserves. */
+export const slotGb = (slots: TscRadiusPolicy['slots'], compiler: SlotCompiler, kind: SlotKind): number => (compiler === 'bun' ? slots.gbBun : compiler === 'tsgo' ? slots.gbTsgo : slots.gb)[kind];
 
 /** A compiler run that did not produce a verdict (signal · crash · nonzero exit without one diagnostic) — retry with tsc. */
 export function compilerCrashed(rc: number | null, out: string): boolean {
@@ -221,7 +228,21 @@ export function normalizeDiagnostics(out: string, trees: readonly string[] = [])
   return keys.sort();
 }
 
-/** Head keys absent from the base keys (multiset: a second copy of an existing diagnostic is new). */
+/** The same diagnostic with its quoted compound types in one order, or null when it quotes none. The compiler names the parts of a union in another
+ *  order from run to run; a text it cut short («... 25 more ...») shows other parts each time and cannot be put in order, so only that type is left
+ *  out (12-23 COUNCIL-MEETS-ON-WHAT-IT-HAS TS2352: main's one error read as new in 11 PRs). A property name and a whole type always stay. */
+const quotesOrdered = (key: string): string | null => {
+  let compound = false;
+  const text = key.replace(/'([^']*)'/gu, (whole, quoted: string) => {
+    if (!/[{|&]/u.test(quoted)) return whole;
+    compound = true;
+    return quoted.includes('...') ? "'…'" : `'${quoted.split(/[{};|&,]/u).map(part => part.trim()).filter(Boolean).sort().join(' ; ')}'`;
+  });
+  return compound ? text.split(' | ')[0]! : null;
+};
+
+/** Head keys absent from the base keys (multiset: a second copy of an existing diagnostic is new). A key whose quoted compound types only read
+ *  differently takes the place of a base key that is left over: the same file, number and sentence, and never one more of them than main has. */
 export function newDiagnostics(head: readonly string[], base: readonly string[]): string[] {
   const left = new Map<string, number>();
   for (const key of base) left.set(key, (left.get(key) ?? 0) + 1);
@@ -230,7 +251,13 @@ export function newDiagnostics(head: readonly string[], base: readonly string[])
     const n = left.get(key) ?? 0;
     if (n > 0) left.set(key, n - 1); else added.push(key);
   }
-  return added;
+  const spare = new Map<string, number>();
+  for (const [key, n] of left) { const same = n > 0 ? quotesOrdered(key) : null; if (same !== null) spare.set(same, (spare.get(same) ?? 0) + n); }
+  return added.filter(key => {
+    const same = quotesOrdered(key), n = same === null ? 0 : spare.get(same) ?? 0;
+    if (n > 0) spare.set(same!, n - 1);
+    return n === 0;
+  });
 }
 
 /** Cached base body → keys, or null when the body does not match its recorded sha256 (corrupt / half-written → recompute). */
@@ -244,5 +271,5 @@ export function writeBaseCacheOk(body: string, rc: number): string {
   return `rc=${rc} sha256=${createHash('sha256').update(body).digest('hex')}\n`;
 }
 
-export { acquireSlot, admitSlot, liveEntries, releaseSlot } from './slot-ledger.js';
+export { acquireSlot, admitSlot, bodyCheckGb, seenSizeGb, liveEntries, releaseSlot } from './slot-ledger.js';
 export type { AcquireResult, HostMemory, SlotEntry, SlotPorts, SlotVerdict } from './slot-ledger.js';

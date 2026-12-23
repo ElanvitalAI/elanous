@@ -13,6 +13,7 @@ import {
 import { spawnSync } from 'node:child_process';
 import { homedir, hostname } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { tickTimeoutMs } from '../tick-clock/index.js';
 import type { GitHygienePolicy } from '../git-ref-hygiene/host.js';
 
 export const reapTtlMs = 2 * 60 * 60_000; // 출처: 내부 문서 `RFC-ONE-RUNTIME` (2h default test-universe TTL)
@@ -69,6 +70,8 @@ const testUniversePatterns: ReadonlyArray<{ readonly name: string; readonly re: 
   { name: 'tmp-state-root', re: new RegExp(String.raw`--(?:state-root|config-dir)[ =]${tmpDirPattern}`, 'u') },
   { name: 'els-test-tree', re: /cx[\w-]*-els-[\w.-]*\//u },
   { name: 'bun-test-tmp', re: new RegExp(String.raw`\bbun\b\S*\s+test\s+${tmpDirPattern}`, 'u') },
+  // TEST-RUN-ORPHANS: a browser that left its run's process group. Only a folder that names its runner (`…-<pid>-…`) counts.
+  { name: 'deterministic-test-browser', re: new RegExp(String.raw`^(?!.*\s--type=)(?=.*\s--headless(?:[=\s]|$)).*(?:Chrome|Chromium|chrome).*\s--user-data-dir=${tmpDirPattern}(?:[^/\s]+/)*elanous-deterministic-test-\d+-`, 'u') },
   { name: 'chrome-test-profile', re: new RegExp(String.raw`(?:Chrome|Chromium)[^/]*Helper.*--user-data-dir=${tmpDirPattern}`, 'u') },
 ];
 const productionRootPattern = /--(?:state-root|config-dir)[ =]\/Users\/[^/\s]+\/\.elanous(?:\s|$)/u;
@@ -124,6 +127,8 @@ export function planReap(
     // sandbox monitors, which may themselves be legitimate intermediate parents.
     const launcher = shape === 'sim-world-runner' && /sim-world-runner\.ts\s+--sim-launcher-pid=(\d+)\b/u.exec(p.command);
     const orphan = p.ppid === 1 || !alive.has(p.ppid) || (launcher && !alive.has(Number(launcher[1])));
+    const runner = shape === 'deterministic-test-browser' && /elanous-deterministic-test-(\d+)-/u.exec(p.command);
+    if (runner && alive.has(Number(runner[1]))) continue; // its run is still at work
     if (orphan) push(p, `orphan ${shape} ${Math.round(p.ageMs / 3_600_000)}h`); // 출처: 내부 문서 `RFC-ONE-RUNTIME`
   }
   return out;
@@ -182,7 +187,9 @@ const maxPsBufferBytes = 32 * 1024 * 1024; // 출처: 내부 문서 `RFC-ONE-RUN
 const lockStaleMs = 2 * 60_000; // 출처: 내부 문서 `RFC-ONE-RUNTIME`
 
 /** The one local-or-ssh shell door of the reaper (BatchMode · bounded) — GUARDIAN-LOAD-ACT-BODY reads its process table here too. */
-export function runShell(host: string, script: string, timeoutMs = defaultRunTimeoutMs): { ok: boolean; out: string } {
+export function runShell(host: string, script: string, capMs = defaultRunTimeoutMs): { ok: boolean; out: string } {
+  const timeoutMs = tickTimeoutMs(capMs); // inside a round: never past its end
+  if (timeoutMs <= 0) return { ok: false, out: '' };
   const local = host === shortHost();
   const r = local
     ? spawnSync('sh', ['-c', script], { encoding: 'utf8', timeout: timeoutMs, maxBuffer: maxPsBufferBytes })

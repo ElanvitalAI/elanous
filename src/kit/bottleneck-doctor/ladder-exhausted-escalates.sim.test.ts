@@ -11,9 +11,15 @@ import { cycle, doctorHome, verify, type Episode, type Ports } from './cycle.js'
 import { MINUTE, type Candidate, type Draft, type Facts } from './index.js';
 import { livePorts, loadDoctor } from './live.js';
 import { msgStoreOf } from '../coord-homeostasis/live.js';
-import { openMsgStore } from '../../msg/msg-store.js';
+import { canonicalMessageAddress, openMsgStore } from '../../msg/msg-store.js';
 
-const config = loadDoctor();
+const shipped = loadDoctor();
+// #49191 moved BRD's primary KPI to roster depth. Keep the recorded ready/claim
+// episode's owner explicit so this replay still tests escalation and mailbox SLA.
+const config: typeof shipped = { ...shipped, policy: { ...shipped.policy, kpi_owners: {
+  ...shipped.policy.kpi_owners,
+  ready_to_claim_per_hour: shipped.policy.kpi_owners!.placeable_roster_depth!,
+} } };
 const at = Date.parse('2026-12-15T03:04:00Z'); // 12:04 KST
 const facts = (when: number, metrics: Record<string, number>): Facts => ({
   at: when, throughputAt: null, overloadedHosts: [],
@@ -48,7 +54,8 @@ test('ready_to_claim exhaustion requests the BRD door once, then closes on recov
   const { episode, candidate, draft } = exhausted('ready_to_claim_per_hour');
   const { root, mail, ports } = world(episode);
   try {
-    expect(config.policy.kpi_owners?.ready_to_claim_per_hour?.address).toBe('BRD');
+    expect(shipped.policy.kpi_owners?.placeable_roster_depth?.address).toBe('BRD');
+    expect(shipped.policy.kpi_owners?.ready_to_claim_per_hour).toBeUndefined();
     const reading = { ready_to_claim_per_hour: 9, claim_requests_unanswered: 12, lands_per_hour: 9 };
     const first = cycle(root, facts(at, reading), candidate, draft, config.policy, ports);
     expect(first.outcome).toBe('ladder-exhausted');
@@ -107,7 +114,7 @@ test('a backed-up owner mailbox is named in the escalation and the live ports po
     expect(report.outcome).toBe('ladder-exhausted');
     const again = openMsgStore(msgStoreOf(root));
     try {
-      const rows = again.db.query("SELECT recipient AS dest, intent, deadline_at AS deadline, done_when AS done, body FROM msg_messages WHERE sender = 'BOTTLENECK-DOCTOR'").all() as { dest: string; intent: string; deadline: string; done: string; body: string }[];
+      const rows = again.db.query("SELECT recipient AS dest, intent, deadline_at AS deadline, done_when AS done, body FROM msg_messages WHERE sender = ?").all(canonicalMessageAddress('BOTTLENECK-DOCTOR')) as { dest: string; intent: string; deadline: string; done: string; body: string }[];
       expect(rows.map(row => row.dest).sort()).toEqual(['BRD']);
       expect(rows.every(row => row.intent === 'request' && row.deadline && row.done === episode.verify)).toBe(true);
       expect(rows.every(row => row.body.includes('backed up') && row.body.includes(String(owner.sla_min)))).toBe(true);
@@ -115,7 +122,7 @@ test('a backed-up owner mailbox is named in the escalation and the live ports po
     cycle(root, facts(at + MINUTE, { ready_to_claim_per_hour: 9 }), candidate, draft, config.policy, livePorts(root, at + MINUTE));
     const third = openMsgStore(msgStoreOf(root));
     try {
-      const n = third.db.query("SELECT COUNT(*) AS n FROM msg_messages WHERE sender = 'BOTTLENECK-DOCTOR'").get() as { n: number };
+      const n = third.db.query("SELECT COUNT(*) AS n FROM msg_messages WHERE sender = ?").get(canonicalMessageAddress('BOTTLENECK-DOCTOR')) as { n: number };
       expect(n.n).toBe(1);
     } finally { third.close(); }
   } finally { rmSync(root, { recursive: true, force: true }); }

@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: IMMUNE-FAILURE-TO-STRUCT-P0
+    module: src/ux-sim/sim-world/ops/immune-failure-to-struct-p0.ts

@@ -11,6 +11,7 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { HostProbe } from './hosts.js';
+import { diskPressure } from '../kit/resource-facts/disk-pressure.js';
 import { ratio } from './hosts.js';
 import { gp } from './def.js';
 
@@ -70,9 +71,13 @@ export function writePulseSnapshot(stateRoot: string, snap: PulseSnapshot): void
 // ── host entries ─────────────────────────────────────────────────────────────────────────────────────────────────────
 
 export function hostEntries(probes: readonly HostProbe[], at: string): WorldEntry[] {
-  return probes.map(p => ({ kind: 'host' as const, id: p.host, owner: 'GUARDIAN', lastSeen: p.reachable ? at : null,
-    status: (!p.reachable ? 'unreachable' : ratio(p) > gp('host_load_per_cpu_max') ? 'overloaded' : 'ok') as WorldStatus,
-    facts: { load1: p.load1, ncpu: p.ncpu, ratio: p.reachable ? Math.round(ratio(p) * 100) / 100 : null, ...(p.why ? { why: p.why } : {}) } }));
+  return probes.map(p => {
+    const pressure = diskPressure(p);
+    return { kind: 'host' as const, id: p.host, owner: 'GUARDIAN', lastSeen: p.reachable ? at : null,
+      status: (!p.reachable ? 'unreachable' : ratio(p) > gp('host_load_per_cpu_max') ? 'overloaded' : 'ok') as WorldStatus,
+      facts: { ...(pressure === null ? {} : { diskFreeMb: p.diskFreeMb, diskPressure: pressure }),
+        load1: p.load1, ncpu: p.ncpu, ratio: p.reachable ? Math.round(ratio(p) * 100) / 100 : null, ...(p.why ? { why: p.why } : {}) } };
+  });
 }
 
 // ── supervisor health (watcher beats ⊕ trigger registry) ─────────────────────────────────────────────────────────────

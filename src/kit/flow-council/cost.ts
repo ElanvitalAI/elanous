@@ -22,10 +22,10 @@ const tail = <T>(file: string) => existsSync(file) ? tailRows(file, bytes) as T[
 const read = <T>(file: string): T | undefined => existsSync(file) ? JSON.parse(readFileSync(file,'utf8')) : undefined;
 type Row = { host: string; at: number; tier: string; rate: number; usd: number; minutes: number; idle: number;
   slotMinutes: number; harvests: number; greens: number; lands: number; churn: number };
-type State = CostOrder & { since: Record<string, number>; rows: Row[]; line: string };
+type State = CostOrder & { since: Record<string, number>; waitSince?: { impl?: number; pregate?: number }; rows: Row[]; line: string };
 export type CostPorts = { res: string; fleet: ConductorDeps; watch: (input: RaiseInput) => boolean };
 
-export function costTick(root: string, now: number, period: number, stages: readonly StageRow[], binding?: StageRow, io?: CostPorts) {
+export function costTick(root: string, now: number, period: number, stages: readonly StageRow[], binding?: StageRow, io?: CostPorts, acting = true) {
   if (!io && root !== elanousStateRoot()) return;
   const date = new Date(now), res = io?.res ?? resRoot(process.env.ELANOUS_SEAT_STATE ?? seatStateRoot());
   const spot = read<SpotFacts>(join(res,'spot-workers/facts.json'));
@@ -97,7 +97,7 @@ export function costTick(root: string, now: number, period: number, stages: read
     row(owners.get(e.pr) ?? 'unattributed',t).lands++;
   }
   for (const r of prev?.rows ?? []) if (r.at >= first && r.idle) row(r.host,r.at).idle = r.idle;
-  const since: Record<string,number> = {};
+  const since: Record<string,number> = {}, freshPrev = Boolean(prev && prev.until >= now && prev.at <= now);
   const fresh = (at: string | null, age: number) => at && now >= Date.parse(at) && now-Date.parse(at) <= age*MINUTE;
   function observe(host: string, rate: number, load: number | null | undefined, threshold: number) {
     if (!(rate > 0)) return;
@@ -106,7 +106,7 @@ export function costTick(root: string, now: number, period: number, stages: read
     if (!workers.has(host)) current.tier = 'on-demand';
     if (load == null || load < 0 || !(load < threshold) || busy.has(host) || spot?.desk?.[host] || spot?.placed?.[host]
       || activeLease(vm?.leases ?? [],host,date) || activeLease(spot?.leases ?? [],host,date)) return;
-    since[host] = prev && prev.until >= now && prev.at <= now ? prev.since[host] ?? now : now;
+    since[host] = freshPrev ? prev!.since[host] ?? now : now;
     if (prev && since[host] < now) span(host,prev.at,now,(r,m) => {
       r.idle += m;
       if (!r.rate) { r.rate = rate; r.tier = current.tier; }
@@ -149,13 +149,16 @@ export function costTick(root: string, now: number, period: number, stages: read
   // IDLE-ONLY-IF-USABLE (12-22 12:59: one idle fixed host that could take no fleet work stopped every paid launch for an hour). A host
   // covers waiting work only if it can take it: its role admits the work, a measured body door is open, and it has not already sat idle
   // through a whole council period while the work waited — whatever keeps work off it, it is not supply.
-  const refusing = (host:string, queued:boolean) => queued && now-since[host] >= period;
+  const waitSince: { impl?: number; pregate?: number } = {};
+  if (backlog) waitSince.impl = freshPrev ? prev!.waitSince?.impl ?? now : now;
+  if (waiting('pregate')) waitSince.pregate = freshPrev ? prev!.waitSince?.pregate ?? now : now;
+  const refusing = (host:string, sinceWait:number|undefined) => sinceWait != null && now-Math.max(since[host],sinceWait) >= period;
   const door = (host:string) => {
     const open = d.ports.bodyDoor;
     if (!open) return true;
     try { return open(host); } catch { return false; }
   };
-  const usable = { impl: impl.filter(h=>door(h) && !refusing(h,backlog)), pregate: pregate.filter(h=>!refusing(h,waiting('pregate'))) };
+  const usable = { impl: impl.filter(h=>door(h) && !refusing(h,waitSince.impl)), pregate: pregate.filter(h=>!refusing(h,waitSince.pregate)) };
   for (const host of idle) {
     if (vm?.hosts?.some(h=>h.host===host && h.hq) || vm?.vms?.some(v=>v.host===host && v.protect)) continue;
     if (!stages.length || impl.includes(host) && stages.some(r=>['impl','hands'].includes(r.id) && r.queue == null)
@@ -164,7 +167,7 @@ export function costTick(root: string, now: number, period: number, stages: read
     if (now-since[host] <= limit && !(rising && since[host]<now)) continue;
     const input = {key:'idle-paid:'+host,by:'WATCH',owner:'GUARDIAN',detail:'Drain idle paid worker '+host+
       ' after '+Math.floor((now-since[host])/MINUTE)+' min without compatible work. '+line};
-    const watch = io ? io.watch(input) : (() => {
+    const watch = !acting ? false : io ? io.watch(input) : (() => {
       const port = liveIncidentIo(root,msgStoreMail('WATCH'));
       return port && raise(port,input,date).outcome !== 'refused';
     })();
@@ -172,10 +175,10 @@ export function costTick(root: string, now: number, period: number, stages: read
   }
   const pace = spot && fresh(spot.at,sp.launchWhen.maxFactAgeMin) ? paceUsd(spot,fleet) : null;
   const budgetHold = pace == null || !Number.isFinite(pace) || pace >= budgetUsd(sp);
-  const state: State = {at:now,until:now+2*period,impl,pregate,usable,drain,blocked:[...blocked],since,rows:all,line};
-  writeFileSync(file+'.tmp',JSON.stringify(state)); renameSync(file+'.tmp',file);
+  const state: State = {at:now,until:now+2*period,impl,pregate,usable,drain,blocked:[...blocked],since,waitSince,rows:all,line};
+  if (acting) { writeFileSync(file+'.tmp',JSON.stringify(state)); renameSync(file+'.tmp',file); }
   let action = 'observe';
-  if (impl.length && backlog || pregate.length && waiting('pregate')) {
+  if (acting && (impl.length && backlog || pregate.length && waiting('pregate'))) {
     if (impl.length && verified && binding?.id !== 'pregate' && takeLock(d).ok) {
       try { nodeExecution(d); action = nodePlace(d).outcome; } finally { releaseLock(d); }
     }

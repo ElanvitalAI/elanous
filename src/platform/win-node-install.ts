@@ -3,6 +3,7 @@
 // graphs/policies/subscription-sign-in.yaml (`node.win_native`).
 import { spawnWindowsPowerShell } from './win-powershell-child.cjs';
 import { spawnSync } from 'node:child_process';
+import { whereHits } from './win-where.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join, win32 } from 'node:path';
@@ -461,7 +462,7 @@ export function winNodeChildPath(parent: NonNullable<WinNodeInstallDeps['env']>,
   const managed = win32.join(dir, 'node.exe');
   if (!exists(managed)) return path;
   const env = withPath(parent, path);
-  const current = whereNode(run, env);
+  const current = whereNode(run, env, exists);
   if (current) {
     if (normalizeWinPathKey(current) === normalizeWinPathKey(managed)) return path;
     const probe = run(current, ['-v'], env);
@@ -484,7 +485,7 @@ function freshShellPath(run: NonNullable<WinNodeInstallDeps['run']>, env: NonNul
   return result?.code === 0 ? result.stdout : null;
 }
 
-function whereNode(run: NonNullable<WinNodeInstallDeps['run']>, env: NonNullable<WinNodeInstallDeps['env']>) {
+function whereNode(run: NonNullable<WinNodeInstallDeps['run']>, env: NonNullable<WinNodeInstallDeps['env']>, exists?: (path: string) => boolean) {
   const result = run('where', ['node'], env);
   if (result?.code !== 0) return null;
   // where.exe lists the current directory before PATH; a PATH resolution must not be decided by the shell's cwd
@@ -493,8 +494,7 @@ function whereNode(run: NonNullable<WinNodeInstallDeps['run']>, env: NonNullable
   // hijack as above. A Node found only through one is not trusted as external Node → the managed install is used
   // (over-install, never a wrong Node · OP 12-17 r1c 결정).
   const pathDirs = new Set(absolutePathEntries(env).map(d => normalizeWinPathKey(win32.resolve(d))));
-  const hits = result.stdout.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
-  return hits.find(hit => pathDirs.has(normalizeWinPathKey(win32.dirname(hit)))) ?? null;
+  return whereHits(result.stdout, 'node', env, exists).find(hit => pathDirs.has(normalizeWinPathKey(win32.dirname(hit)))) ?? null;
 }
 
 function pathEntries(env: Readonly<Record<string, string | undefined>>): string[] {
@@ -521,7 +521,7 @@ export function detectWinNativeNode(
   const installDir = winNativeNodeInstallDir(env, policy);
 
   const freshPath = freshShellPath(run, env);
-  const onPathExe = whereNode(run, freshPath === null ? env : withPath(env, freshPath));
+  const onPathExe = whereNode(run, freshPath === null ? env : withPath(env, freshPath), exists);
   const userPathRaw = readUserPath(run, env, deps.getUserPath);
   const managedInUserPath = !!installDir && !!userPathRaw?.split(';').some(
     entry => normalizeWinPathKey(entry) === normalizeWinPathKey(installDir));
@@ -752,7 +752,7 @@ export function verifyWinNodePaths(probe: WinNodeProbeResult, deps: WinNodeInsta
   const parent = deps.env ?? process.env;
   const matches = (path: string) => {
     const env = withPath(parent, path);
-    const exe = whereNode(run, env);
+    const exe = whereNode(run, env, deps.exists);
     if (!exe || normalizeWinPathKey(exe) !== normalizeWinPathKey(win32.join(dir, 'node.exe'))) return false;
     const version = run(exe, ['-v'], env);
     return version?.code === 0 && parseNodeVersion(version.stdout) === policy.version;

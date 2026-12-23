@@ -156,7 +156,7 @@ export function registerElanCommands(program: Command): void {
       if (o.json) { console.log(JSON.stringify(rows)); return; }
       if (!rows.length) console.log('no resident Elans (no agent.yaml with an elan: block)');
       else for (const l of elanStatusLines(rows, Date.now())) console.log(l);
-      const graphRuns = (await import('../../graph-runner/runner.js')).listGraphRuns(liveStateRoot());
+      const graphRuns = (await import('../../graph-runner/runner.js')).sampleGraphRuns(liveStateRoot());
       if (graphRuns.unreadable) console.log(`graph runs unreadable: ${graphRuns.unreadable}`);
       for (const run of graphRuns.runs) {
         if (!run.kindUsage) continue;
@@ -170,6 +170,19 @@ export function registerElanCommands(program: Command): void {
       const { loadSubagentScaleOutPolicy } = await import('../../worker/subagent-scale-out.js');
       const p = loadSubagentScaleOutPolicy();
       for (const k of kpi.foldSubagentKpi(kpi.readSubagentKpi(kpi.subagentKpiPath(liveStateRoot())), Date.now(), p.kpiWindowMin, p.kpiStaleMin)) console.log(kpi.formatSessionKpiLine(k));
+    });
+  elan.command('withdraw <ledger> [ids...]')
+    .description('Take open orders back from a prescription ledger (an organ id or guardian) · nothing ran, so nothing counts as failed')
+    .option('--council', 'Every open order the councils wrote')
+    .requiredOption('--by <seat>', 'who takes them back').requiredOption('--why <text>', 'why')
+    .action(async (ledger: string, ids: string[], o: { council?: boolean; by: string; why: string }) => {
+      if (!ids.length === !o.council) throw new Error('name the orders, or give --council');
+      const { liveStateRoot } = await import('../live.js');
+      const { withdrawRx } = await import('../../kit/elan-ledger/index.js');
+      const { isCouncilRx } = await import('../../kit/council-acts/index.js');
+      const [family, vars] = ledger === 'guardian' ? ['guardian', {}] as const : ['organ', { organ: ledger }] as const;
+      const out = withdrawRx(liveStateRoot(), family, vars, r => o.council ? isCouncilRx(r.id) : ids.includes(r.id), o.by, o.why, new Date());
+      console.log(JSON.stringify({ ledger, withdrawn: out }));
     });
   // KNOB-FREEZE-HOST-LOSS (OP 12-14 14:4x): the knob ledger's read ⊕ the parent's unfreeze door (the freeze Rx names knob.freeze_door ·
   // until now nothing wrote the decision row and a frozen stage waited out its TTL — land cap 0 for two hours with 74 slots of room).

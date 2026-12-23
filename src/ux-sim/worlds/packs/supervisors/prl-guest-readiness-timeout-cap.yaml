@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: PRL-GUEST-READINESS-TIMEOUT-CAP
+    module: src/ux-sim/sim-world/supervisors/prl-guest-readiness-timeout-cap.ts

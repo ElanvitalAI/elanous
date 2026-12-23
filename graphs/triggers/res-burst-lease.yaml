@@ -29,6 +29,7 @@ loop:
       predicate:
         kind: any
         of:
+          - { kind: res, check: service-due }
           - { kind: res, check: lease-due }
           - { kind: res, check: ready-stale, max_age_days: 7 }
       cooldown_min: 0
@@ -48,6 +49,7 @@ entry_node: route
 terminal_nodes: [done, failed]
 nodes:
   - { node_id: route, kind: agent, recipe: 'cmd:res-lease-route', max_visits: 1 }
+  - { node_id: service, kind: agent, recipe: 'cmd:res-service-tick', max_visits: 1 }
   - { node_id: start, kind: agent, recipe: 'cmd:res-lease-start', max_visits: 1 }
   - { node_id: sanitize, kind: agent, recipe: 'cmd:res-step-sanitize', max_visits: 1 }
   - { node_id: catchup, kind: agent, recipe: 'cmd:res-step-catchup', max_visits: 1 }
@@ -71,7 +73,8 @@ nodes:
   - { node_id: done, kind: gate, max_visits: 1 }
   - { node_id: failed, kind: gate, max_visits: 1 }
 edges:
-  - { from: route, on: outcome, map: { activate: start, drain: drain, none: pool_pick, fail: failed, error: failed } }
+  - { from: service, on: outcome, map: { activate: start, drain: drain, none: mark, fail: failed, error: failed } }
+  - { from: route, on: outcome, map: { service: service, activate: start, drain: drain, none: pool_pick, fail: failed, error: failed } }
   - { from: pool_pick, on: outcome, map: { picked: pool_start, none: mark, shadow: mark, fail: failed, error: failed } }
   - { from: pool_start, on: outcome, map: { ok: pool_sanitize, fail: fail, error: fail } }
   - { from: pool_sanitize, on: outcome, map: { ok: pool_catchup, fail: fail, error: fail } }

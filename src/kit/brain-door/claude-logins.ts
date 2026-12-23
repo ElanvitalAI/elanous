@@ -25,6 +25,33 @@ export function claudeLoginId(h: Pick<ClaudeHome, 'home' | 'isDefault'>, userHom
   } catch { return null; }
 }
 
+type Ban = { readonly scope: string; readonly by: string; readonly until: string; readonly why: string };
+/** The bans in force · throws when the list cannot be read. */
+export type BanList = (now: Date) => readonly Ban[];
+const liveBans: BanList = (now) => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const D = require('../resource-facts/llm-decide.js') as typeof import('../resource-facts/llm-decide.js');
+  const { events, warning, hqPolicy } = D.readLlmPolicyEvents(now.getTime());
+  // HQ's bundle, while it is fresh, is the whole list of a host that cannot ask HQ (HQ-POLICY-REACH)
+  if (hqPolicy === 'unread') throw new Error('what HQ sent to this host is damaged');
+  if (warning && hqPolicy !== 'fresh') throw new Error(warning); // what it still returns is an older read, or nothing
+  return D.foldOverrides(events, D.latestState(events), now).active.filter(o => o.action === 'skip');
+};
+
+/** Why nobody may use this vendor account (null = it may): an active `skip` override whose scope is `<provider>:<login>` — the account
+ *  itself, whatever name a host gives it. Not known = refused, because a banned account goes on with paid use: a list that cannot be read
+ *  closes this provider (the other brains go on), and so does a login nobody can name while an account of the provider is banned. */
+export function loginBan(provider: string, login: string | null, nowMs = Date.now(), list: BanList = liveBans): string | null {
+  if (provider !== PROVIDER) return null; // only these logins have a name of their own
+  let bans: readonly Ban[];
+  try { bans = list(new Date(nowMs)).filter(b => /^claude:[0-9a-f]{8}$/.test(b.scope)); }
+  catch (e) { return `${provider}: the ban list cannot be read, so no account of it is used (${String((e as Error)?.message ?? e).slice(0, 80)})`; }
+  const ban = login ? bans.find(b => b.scope === `${provider}:${login}`) : bans[0];
+  if (!ban) return null;
+  return login ? `${provider}:${login} banned by ${ban.by} until ${ban.until.slice(0, 16)}Z — ${ban.why}`
+    : `${provider}: nobody knows which account this login is, and ${ban.scope} is banned until ${ban.until.slice(0, 16)}Z`;
+}
+
 /** The declared Claude homes of this host (llm/accounts.yaml claude.accounts). */
 export function claudeHomes(): ClaudeHome[] {
   // eslint-disable-next-line @typescript-eslint/no-require-imports

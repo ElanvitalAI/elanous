@@ -1,6 +1,0 @@
-{
-  "schema": 1,
-  "entries": {
-    "desktop/SEATS-READ-SANITIZE": { "expect": "green", "reason": "Mixed seat files preserve valid CLI and desktop badges without rewriting on read, then allow release.", "greenSince": "2026-12-16" }
-  }
-}

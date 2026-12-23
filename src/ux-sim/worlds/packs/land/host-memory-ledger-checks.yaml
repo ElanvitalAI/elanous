@@ -1,0 +1,7 @@
+schema: 1
+world: land
+scenarios:
+  - id: HOST-MEMORY-LEDGER-CHECKS
+    module: src/ux-sim/sim-world/land/host-memory-ledger-checks.ts
+  - id: HOST-MEMORY-LEDGER-CHECKS-AS-BEFORE
+    module: src/ux-sim/sim-world/land/host-memory-ledger-checks.ts

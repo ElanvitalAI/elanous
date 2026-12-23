@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-50404-1": {
+      "expect": "green",
+      "reason": "Top-level non-HQ order cut short with rc null or 143 is saved in unsent and resent first on the next tick.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

@@ -57,14 +57,15 @@ function walk(dir: string, out: string[]): void {
   }
 }
 
-export function scanRepo(root = ROOT): Record<string, number> {
+/** `count` and `doors` = another ratchet's own line count over the same files. */
+export function scanRepo(root = ROOT, count = countSource, doors: ReadonlySet<string> = DOOR_FILES): Record<string, number> {
   const files: string[] = [];
   walk(join(root, 'src'), files);
   const counts: Record<string, number> = {};
   for (const f of files.sort()) {
     const rel = relative(root, f).split('\\').join('/');
-    if (DOOR_FILES.has(rel)) continue;
-    const n = countSource(readFileSync(f, 'utf8'));
+    if (doors.has(rel)) continue;
+    const n = count(readFileSync(f, 'utf8'));
     if (n > 0) counts[rel] = n;
   }
   return counts;

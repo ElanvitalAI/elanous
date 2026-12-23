@@ -98,6 +98,7 @@ import {
   isHiddenForBrowser,
 } from './fs-roots.js';
 import { detectMime, isTextMime } from './fs-mime.js';
+import { createScreenEntryService, type ScreenEntryDeps } from '../rtcu/screen-entry.js';
 import { rgJsonMatchesAsync } from '../tool-runtime/ripgrep-core.js';
 import { adoptSession, appendMessage, loadSession } from '../session/index.js';
 // ⛔ 툴 추적은 «떼어낸» 모듈이 갖는다 — 시험이 「모양」이 아니라 「동작」을 물게 하려고(리뷰 must-fix).
@@ -228,6 +229,8 @@ export interface AcpServerSession {
   cwd: string;
   createdAt: number;
   aborted: boolean;
+  /** End the approval questions that still wait when the person presses Stop. */
+  stopQuestions?: Set<() => void>;
   codexArgs: readonly string[];
 }
 
@@ -347,6 +350,8 @@ export interface AcpServerOptions {
     sessionId: string;
     terminalId: string;
   }) => boolean;
+  /** Optional dependency overrides for the `elanous/screen` door (tests/sim). */
+  screenEntryDeps?: ScreenEntryDeps;
   /** WT-N-5 P2 — record that the PWA just uploaded a fresh live-
    *  camera frame for `sessionId`. Wired by daemon-public-server
    *  boot to `recordLiveCameraFrame()` in
@@ -810,6 +815,8 @@ export interface AcpTurnContext {
   promptMeta?: Readonly<Record<string, unknown>>;
   /** Caller class of the connection this turn arrived on (decided at the upgrade · absent = 'unknown'). */
   audience?: AcpAudience;
+  /** True only for a web/WS bridge connection. Absent = false (native ACP). */
+  webClient?: boolean;
   /** Resolve-check; stop early if the parent cancelled the turn. */
   isAborted: () => boolean;
   /** Push a text chunk back to the client. The server wraps this in
@@ -1035,6 +1042,7 @@ interface AcpServerContext {
   nextSessionToken: () => string;
   agentName: string;
   agentVersion: string;
+  screenEntry: ReturnType<typeof createScreenEntryService>;
   opts: AcpServerOptions;
 }
 
@@ -1111,6 +1119,8 @@ function wireAcpConnection(
   stream: ReturnType<typeof ndJsonStream>,
   ctx: AcpServerContext,
   audience: AcpAudience = 'unknown',
+  localDesktop = false,
+  webClient = false,
 ): acp.AgentConnection {
   const { sessions, sessionPeers, awarePeers, plainEnvelopeLogged, dualRole, approvalPolicy, opts } = ctx;
   // 2026-05-13 (M2 of AskUserQuestion cross-surface) — bound connection
@@ -1863,12 +1873,16 @@ function wireAcpConnection(
           timer = setTimeout(() => resolve('timeout'), timeoutMs);
           (timer as unknown as { unref?: () => void }).unref?.();
         });
+        let endQuestion!: () => void;
+        const stopped = new Promise<'cancelled'>((resolve) => { endQuestion = () => resolve('cancelled'); });
+        (s.stopQuestions ??= new Set()).add(endQuestion);
         try {
-          const result = await Promise.race([
+          const result = s.aborted ? 'cancelled' : await Promise.race([
             permissionPromise.then((resp) => resp),
             timeoutPromise,
+            stopped,
           ]);
-          if (result === 'timeout') return 'timeout';
+          if (result === 'timeout' || result === 'cancelled') return result;
           const outcome = result.outcome;
           if (outcome.outcome === 'cancelled') return 'cancelled';
           const selected = options.find((o) => o.optionId === outcome.optionId);
@@ -1880,6 +1894,7 @@ function wireAcpConnection(
           }
         } finally {
           if (timer) clearTimeout(timer);
+          s.stopQuestions?.delete(endQuestion);
         }
       };
       const pushUsage: AcpTurnContext['pushUsage'] = async (usage) => {
@@ -2054,6 +2069,7 @@ function wireAcpConnection(
         promptBlocks,
         promptMeta: (req as PromptRequest & { _meta?: Record<string, unknown> })._meta,
         audience,
+        webClient,
         isAborted: () => s.aborted,
         push,
         pushWithMeta,
@@ -2197,7 +2213,9 @@ function wireAcpConnection(
 
     async cancel(req: CancelNotification): Promise<void> {
       const s = sessions.get(req.sessionId);
-      if (s) s.aborted = true;
+      if (!s) return;
+      s.aborted = true;
+      for (const end of s.stopQuestions ?? []) end();
     },
 
     /** WT-A-1 — extension methods. Routes `terminal/spawn` ·
@@ -2236,6 +2254,17 @@ function wireAcpConnection(
         // RequestError (not a plain Error) so the SDK wire layer keeps the
         // message instead of collapsing it to "Internal error".
         throw new RequestError(-32601, `unknown extension method: ${method}`, { method, reason: 'ext-method-not-allowed' });
+      }
+      if (method === 'elanous/mail/thread' || method === 'elanous/mail/post') {
+        const { sessionId } = params;
+        if (typeof sessionId !== 'string' || !ownedSessionIds.has(sessionId) || !sessions.has(sessionId)) {
+          debug.log('webchat.mail', 'refused', { audience, reason: 'unknown session' });
+          throw new Error('unknown mail session');
+        }
+        const { webMail } = await import('../skills/tools/ops-ledger.js');
+        return webMail(audience, sessionId, method === 'elanous/mail/thread' ? {} : {
+          recipientId: params.recipientId, body: params.body, attachmentIds: params.attachmentIds,
+        });
       }
       if (method === 'elanous/session/steer') {
         const p = params as { sessionId?: unknown; text?: unknown };
@@ -2966,6 +2995,38 @@ function wireAcpConnection(
         }
         return { ok: true, accepted: out.accepted, rejected: out.rejected };
       }
+      if (method === 'elanous/screen') {
+        const p = params as { sessionId?: unknown; action?: unknown; app?: unknown; say?: unknown; approvalId?: unknown; planHash?: unknown; rows?: unknown; run?: unknown; sites?: unknown };
+        const sessionId = typeof p.sessionId === 'string' ? p.sessionId : '';
+        const callCtx = {
+          sessionId,
+          isLocalDesktop: localDesktop && ownedSessionIds.has(sessionId),
+          isOperator: audience === 'operator',
+        };
+        if (p.action === 'prepare') {
+          return await ctx.screenEntry.prepare(callCtx, {
+            app: typeof p.app === 'string' ? p.app : '',
+            say: typeof p.say === 'string' ? p.say : '',
+            ...(typeof p.run === 'string' ? { run: p.run } : {}),
+            ...(Array.isArray(p.sites) ? { sites: p.sites } : {}),
+          });
+        }
+        if (p.action === 'run') {
+          return await ctx.screenEntry.run(callCtx, {
+            approvalId: typeof p.approvalId === 'string' ? p.approvalId : '',
+            planHash: typeof p.planHash === 'string' ? p.planHash : undefined,
+            app: typeof p.app === 'string' ? p.app : '',
+            say: typeof p.say === 'string' ? p.say : '',
+            rows: p.rows,
+          }, (line) => {
+            void broadcast(sessionId, { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: line } });
+          });
+        }
+        if (p.action === 'stop') {
+          return ctx.screenEntry.stop(callCtx);
+        }
+        return { ok: false, reason: 'invalid_action', message: 'Unsupported screen action.' };
+      }
       if (method === 'elanous/fs/list') {
         // Phase 2·A (RESEARCH-ios-companion-tui-parity §1.1·A · 2026-05-17) +
         // PLAN-ipad-server-side-file-browser §4.1 (F1·1, F1·6 · 2026-05-16) —
@@ -3506,6 +3567,9 @@ function wireAcpConnection(
     .onRequest(acp.methods.agent.session.setConfigOption, ({ params }) => bound().setSessionConfigOption(params))
     .onRequest(acp.methods.agent.session.prompt, ({ params }) => bound().prompt(params))
     .onNotification(acp.methods.agent.session.cancel, ({ params }) => bound().cancel(params))
+    // CHAT-STOP-REALLY-STOPS — desktop and phone apps up to 0.4.24 send Stop as a request (with an id). Without this row it fell
+    // through to the extension door below and was refused (-32601), so the answer and its tools ran on.
+    .onRequest('session/cancel', (params) => params as CancelNotification, async ({ params }) => { await bound().cancel(params); return {}; })
     .onRequest('*', ({ method, params }) => bound().extMethod(method, (params ?? {}) as Record<string, unknown>))
     .connect(stream);
 
@@ -3671,6 +3735,7 @@ export async function runAcpServer(opts: AcpServerOptions = {}): Promise<void> {
     nextSessionToken: mintAcpSessionToken,
     agentName: opts.agentName ?? 'elanous-agent',
     agentVersion: opts.agentVersion ?? readPkgVersion(),
+    screenEntry: createScreenEntryService(opts.screenEntryDeps),
     opts,
   };
   // ACP streaming Phase E — register module-level broadcaster so
@@ -3835,7 +3900,7 @@ export async function runAcpServer(opts: AcpServerOptions = {}): Promise<void> {
     const liveConnections = new Set<acp.AgentConnection>();
     const onConnection: AcpConnectionHandler = async (connection) => {
       const stream = streamFromTransportConnection(connection);
-      const agentConn = wireAcpConnection(stream, ctx, connection.audience);
+      const agentConn = wireAcpConnection(stream, ctx, connection.audience, connection.localDesktop ?? false, connection.webClient ?? false);
       liveConnections.add(agentConn);
       try {
         await agentConn.closed;

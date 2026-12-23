@@ -1,10 +1,11 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { isAutoCompactBreakerTripped, resetAutoCompactBreaker } from '../compact/auto-state.js';
 import { exerciseStall } from '../ux-sim/sim-world/supervisors/LOOP-STALL-COMPACTION-NOOP.js';
 import { expect, test } from 'bun:test';
-import { createInputLagRepair } from './input-lag-repair.js';
+import { createInputLagRepair, repairInputLag } from './input-lag-repair.js';
+import { openMsgStore } from '../msg/msg-store.js';
 
 test('nearest-rank p90 triggers only above 1000 ms and consumes the window once', () => {
   const repair = createInputLagRepair(() => 0);
@@ -86,4 +87,26 @@ test('an open auto breaker allows one cooldown-gated stall probe and recovers on
     resetAutoCompactBreaker();
     rmSync(state, { recursive: true, force: true });
   }
+});
+
+test('failed repairs reach RUN-DOCTOR once a day per session, and once more when the session keeps being restarted', async () => {
+  const stateRoot = mkdtempSync(join(tmpdir(), 'stall-mail-')), mailPath = join(stateRoot, 'alerts.db');
+  const restarts = (n: number, hoursAgo: number) => Array.from({ length: n }, () => JSON.stringify({
+    at: new Date(Date.now() - hoursAgo * 3_600_000).toISOString(), sessionId: 'no-such-session', restart: 'exec-resume' })).join('\n') + '\n';
+  const file = join(stateRoot, 'tui-loop-stall', 'loop-stall.jsonl');
+  const fail = () => repairInputLag({ stateRoot, sessionId: 'no-such-session', stallMs: 6200 }, { mailPath });
+  try {
+    mkdirSync(join(stateRoot, 'tui-loop-stall'));
+    writeFileSync(file, restarts(10, 1) + restarts(30, 25));
+    await fail(); await fail();
+    const store = openMsgStore(mailPath);
+    try {
+      expect(store.list('RUN-DOCTOR').map(m => m.body.includes('was restarted'))).toEqual([false]);
+      writeFileSync(file, restarts(11, 1));
+      await fail(); await fail();
+      const mails = store.list('RUN-DOCTOR');
+      expect(mails.map(m => m.body.includes('restarted 11 times in 24 h (limit 10)'))).toEqual([false, true]);
+      expect(mails.every(m => m.intent === 'request')).toBeTrue();
+    } finally { store.close(); }
+  } finally { rmSync(stateRoot, { recursive: true, force: true }); }
 });

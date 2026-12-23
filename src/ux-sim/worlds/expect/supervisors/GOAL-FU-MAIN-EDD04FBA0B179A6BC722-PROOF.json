@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-EDD04FBA0B179A6BC722-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23 FU-MAIN-EDD04FBA0B179A6BC722",
+      "reason": "Contract proof for FU-MAIN-EDD04FBA0B179A6BC722: same-second malformed DR request evidence is kept separate and empty {} / [] requests are quarantined, logged, and alerted with exit code 1 and no failover."
+    }
+  }
+}

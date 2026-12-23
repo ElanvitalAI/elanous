@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "enterprise/SUBAGENT-KPI-FLEET-VS-MISSION-LANDING": {
+      "expect": "green",
+      "reason": "Fed KPI compares fleet landing rates by body versus hand missions, isolates missing/conflicting provenance to unattributed, and enforces UTC [start, end) window boundaries.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

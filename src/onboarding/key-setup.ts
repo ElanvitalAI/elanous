@@ -24,6 +24,8 @@ export interface KeySetupResult {
 
 export interface KeySetupDeps {
   config: UserConfig;
+  env?: NodeJS.ProcessEnv;
+  chooseOpenRouterProbeModel?: () => Promise<string | undefined>;
   promptSecret: (message: string) => Promise<string | undefined>;
   print: (message: string) => void;
   getSecret?: (id: string) => Promise<string | undefined>;
@@ -58,7 +60,10 @@ export async function collectServiceKeys(deps: KeySetupDeps): Promise<KeySetupRe
   const getSecret = deps.getSecret ?? getSecretAsync;
   const setSecret = deps.setSecret ?? setSecretAsync;
   const probe = deps.probe ?? probeProvider;
-  const pasted = importedKeys(await deps.promptSecret('.env 형식 키를 붙여 넣고 빈 줄로 끝내세요 (건너뛰려면 Enter): '));
+  // The secret reader treats a prompt mentioning .env as a multiline paste.
+  const singleOpenRouter = deps.providers?.length === 1 && deps.providers[0] === 'openrouter';
+  const pasted = singleOpenRouter ? new Map<string, string>()
+    : importedKeys(await deps.promptSecret('.env 형식 키를 붙여 넣고 빈 줄로 끝내세요 (건너뛰려면 Enter): '));
   const results: KeySetupResult[] = [];
   for (const service of KEY_SETUP_SERVICES) {
     if (!serviceSelected(service, deps.providers)) continue;
@@ -68,6 +73,7 @@ export async function collectServiceKeys(deps: KeySetupDeps): Promise<KeySetupRe
     const configured = resolveProviderCredential({
       provider: service.provider,
       rotation: deps.config.llm.rotation,
+      env: deps.env,
       baseProvider: deps.config.llm.provider,
       baseApiKey: deps.config.llm.apiKey,
     }).source !== 'none';
@@ -75,17 +81,23 @@ export async function collectServiceKeys(deps: KeySetupDeps): Promise<KeySetupRe
       results.push({ ...service, status: 'skipped' });
       continue;
     }
-    const value = pasted.get(id) ?? (await deps.promptSecret(`${service.label} 키 (${id}, 건너뛰려면 Enter): `))?.trim();
+    const input = pasted.get(id) ?? (await deps.promptSecret(`${service.label} 키 (${id}, 건너뛰려면 Enter): `))?.trim();
+    const value = singleOpenRouter && input?.includes('=')
+      ? importedKeys(input).get(id) : input;
     if (!value) {
       results.push({ ...service, status: 'skipped' });
       continue;
     }
+    // A paid probe must use the selected model and never inherit another provider's endpoint.
+    const model = singleOpenRouter ? await deps.chooseOpenRouterProbeModel?.() : undefined;
     await setSecret(id, value);
     let success = false;
     try {
       const provider = getProviderForConfig({
         ...deps.config,
-        llm: { ...deps.config.llm, provider: service.provider as UserConfig['llm']['provider'], apiKey: value, model: undefined },
+        llm: { ...deps.config.llm, provider: service.provider as UserConfig['llm']['provider'], apiKey: value, model,
+          ...(singleOpenRouter && deps.config.llm.provider !== service.provider ? { baseUrl: undefined } : {}),
+        },
       });
       success = (await probe(provider)).success;
     } catch { /* The status table deliberately keeps provider failures value-free. */ }

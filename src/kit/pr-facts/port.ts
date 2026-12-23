@@ -34,7 +34,7 @@ export function createPrFactsPort(d: {
   const seed = (store: DeskStore, pr: string): string[] => {
     if (!queuedByPr) {
       const scanned = new Map<string, string[]>();
-      for (const j of store.list()) if (j.kind === 'pr-facts' && j.status === 'queued' && typeof j.params.pr === 'string') {
+      for (const j of store.open()) if (j.kind === 'pr-facts' && j.status === 'queued' && typeof j.params.pr === 'string') {
         const keys = scanned.get(j.params.pr) ?? []; keys.push(j.key); scanned.set(j.params.pr, keys);
       }
       queuedByPr = scanned;

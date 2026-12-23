@@ -23,7 +23,7 @@ const goals = () => JSON.parse(readFileSync(join(conductorDir(root), 'ledger.jso
 const queue = (ids: Record<string, string>, extra: Record<string, unknown> = {}) => writeFileSync(join(conductorDir(root), 'ledger.json'), JSON.stringify({ batches: {}, pregates: {},
   goals: Object.fromEntries(Object.entries(ids).map(([g, id]) => [goalOf(g), { id: goalOf(g), status: 'verified', why: `failure-inbox ${id}`, ...extra }])) }));
 const refused = (id: string, evidence: string) => expect(closeFailure(id, evidence, root, now)).rejects.toThrow();
-const facts = () => goalFactReader({ ...liveGoalFactPorts(root), cellBodies: () => new Map(), customerNames: () => [] }, 6000);
+const facts = () => goalFactReader({ ...liveGoalFactPorts(root), cellBodies: () => new Map(), customerNames: () => [] });
 
 test('C1 · cases of one file become one repair: the kept goal names them all, the merged goal leaves the queue', async () => {
   const kept = fail('blocks an overlap', 'A'), other = fail('reads the base', 'B');
@@ -36,14 +36,14 @@ test('C1 · cases of one file become one repair: the kept goal names them all, t
   expect(facts().closed(goalOf('A'))).toBeNull();
 });
 
-test('C2 · the inbox sweep writes the goals, one is merged, and the launch carries both case names in the one repair', async () => {
+test('C2 · the inbox sweep makes one goal and one cell for two cases of one file, and the launch carries both case names', async () => {
   const report = (name: string) => recordFailure(ref(name), { kind: 'test', ref: ref(name), evidence: `log of ${name}` }, root, now);
   const kept = report('blocks an overlap'), other = report('reads the base');
   const opened: string[] = [];
   await sweepFailures(root, now, { clock: () => now, brain: async () => 'P0 long STRUCTURAL', register: (_v, cell) => { opened.push(cell.id); } });
-  expect(opened.sort()).toEqual([`FU-MAIN-${kept}`, `FU-MAIN-${other}`].sort());
-  expect(goals()[`FU-MAIN-${other}`].status).toBe('verified');
-  await closeFailure(other, `merged-into ${kept}`, root, now);
+  expect(opened).toEqual([`FU-MAIN-${kept}`]); // one cell per cause: before, both cases got a cell and were merged by hand afterwards
+  expect(goals()[`FU-MAIN-${other}`]).toBeUndefined();
+  expect(row(other).proof).toBe(`merged-into ${kept}`);
   const sent: { id: string; goal: string }[] = [];
   const ports = { ...liveGoalFactPorts(root), customerNames: () => [], openRepairs: () => [], cellBodies: () => new Map(), boardSet: () => true, preemptible: () => true, accountPin: () => ({ account: null, why: 'sim' }),
     hosts: (purpose: string) => purpose === 'ta-launch' ? ['pad-1', 'pad-2'] : [], readBatch: () => null, prView: () => null, mail: () => false,

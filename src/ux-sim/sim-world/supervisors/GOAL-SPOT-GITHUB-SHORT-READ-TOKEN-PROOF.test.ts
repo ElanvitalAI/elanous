@@ -56,13 +56,13 @@ if [[ "$*" == *https://* && "$*" == *fetch* ]]; then
   exec "${Bun.which('git')}" -C "$2" fetch -q --no-tags "${repo}" "${head}:refs/heads/base"
 fi
 exec "${Bun.which('git')}" "$@"\n`, { mode: 0o700 });
-    for (const mode of ['missing', 'read', 'write', 'long', 'wrong-repo', 'offline']) {
+    for (const mode of ['missing', 'read', 'write', 'long', 'wrong-repo', 'offline', 'union']) {
       const worker = join(root, mode), trace = worker + '.trace';
       const policy = loadFleetConductorPolicy();
       const requests: unknown[] = [], scripts: string[] = [];
       const remote = liveBatchRemote(url, 30_000, {
         repoDir: worker, policy: { ...policy, placement: { ...policy.placement, remoteRepo: worker } },
-        spotApp: { configPath: mode === 'missing' ? configPath + '.missing' : configPath, now: () => +now,
+        spotApp: { configPath: mode === 'missing' || mode === 'union' ? configPath + '.missing' : configPath, now: () => +now,
           fetch(_url, _jwt, body) {
             requests.push(body);
             return { token, expires_at: new Date(+now + 3600_000 + Number(mode === 'long')).toISOString(),
@@ -76,13 +76,14 @@ exec "${Bun.which('git')}" "$@"\n`, { mode: 0o700 });
             PATH: root + ':' + process.env.PATH, GIT_ALLOW_PROTOCOL: 'file' } });
         },
         pin() { throw Error('reached capsule pin'); },
-      }, { repo, facts, shipSpots: true });
-      expect(await remote.ready(host)).toBe(true);
+      }, { repo, facts, ...(mode === 'union' ? { harvestAtHq: true, implementBase: head } : { shipSpots: true }) });
+      // A union takes readiness from the shared view and never asks this transport.
+      if (mode !== 'union') expect(await remote.ready(host)).toBe(true);
       const result = await remote.run(host, { id: mode, goal: 'Implement the change' });
       expect(result.state === 'finished' && result.envelope.summary).toContain('reached capsule pin');
       expect(git(worker, 'show', head + ':delta')).toBe('new content');
       expect(git(worker, 'rev-parse', 'HEAD')).toBe(warm);
-      expect(requests).toEqual(mode === 'missing' ? [] : [{ repositories: [name], permissions: { contents: 'read' } }]);
+      expect(requests).toEqual(mode === 'missing' || mode === 'union' ? [] : [{ repositories: [name], permissions: { contents: 'read' } }]);
       expect(existsSync(trace)).toBe(mode === 'read' || mode === 'offline');
       expect(git(worker, 'config', 'remote.origin.pushurl')).toBe('disabled://gateway');
       expect(scripts.some(s => s.includes('base.bundle'))).toBe(mode !== 'read');

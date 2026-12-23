@@ -117,8 +117,9 @@ describe('rollup', () => {
     for (let i = 0; i < 3; i++) busPost(r, { type: 'opinion', from: 'CLAUDE-OP', body: `older ${i}` }, { now: T0 - DAY + i * MIN, maxLines: 1000 });
     const last = readBus(r).at(-1)!.id;
     busAck(r, last, 'OP', { now: T0 - MIN });
+    busAck(r, last, 'DIRECTOR', { now: T0 - MIN });
     busPost(r, { type: 'status', from: 'OP', body: 'unseen by CLAUDE-OP' }, { now: T0 - DAY + 10 * MIN, maxLines: 8 });
-    expect(readBus(r).some((i) => i.type === 'rollup')).toBe(false); // only one reader acked: nothing folds
+    expect(readBus(r).some((i) => i.type === 'rollup')).toBe(false); // CLAUDE-OP has not acked: nothing folds
     busAck(r, last, 'CLAUDE-OP', { now: T0 - MIN });
     busPost(r, { type: 'status', from: 'OP', body: 'today' }, { now: T0, maxLines: 8 });
     const items = readBus(r);
@@ -279,7 +280,7 @@ describe('OP-CONTEXT-BUS sim world (seeds 1–5 · an evening of two writers and
           if (['ceo-request', 'decision', 'commitment'].includes(res.entry.type)) pinnedPosted.push(res.entry.id);
           if (opAck !== null && res.entry.type !== 'status' && res.entry.type !== 'opinion') afterAck++;
         }
-        if (step === 150) { const last = readBus(r).at(-1)!; busAck(r, last.id, 'OP', { now: t }); busAck(r, last.id, 'CLAUDE-OP', { now: t }); opAck = last.id; }
+        if (step === 150) { const last = readBus(r).at(-1)!; busAck(r, last.id, 'OP', { now: t }); busAck(r, last.id, 'DIRECTOR', { now: t }); busAck(r, last.id, 'CLAUDE-OP', { now: t }); opAck = last.id; }
       }
       const items = readBus(r);
       const ceo = items.filter((i) => i.type === 'ceo-request');

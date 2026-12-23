@@ -121,7 +121,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         hold === EXPECTED_HOLD &&
         usableMarkets.length === 1 &&
         usableMarkets[0] === 'on-demand' &&
-        skippedCount === 5;
+        skippedCount === r8gOnly.offers.filter(o => o.market === 'spot').length;
 
       if (!stampedObserved || !blockedOffer) {
         return {

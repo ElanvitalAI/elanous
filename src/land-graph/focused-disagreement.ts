@@ -28,7 +28,7 @@ export function focusedDisagreement(greens: readonly Receipt[], reds: readonly R
       ? g.focusedExit === 0 && g.focused.length > 0 && red.focused.every(file => g.focused.includes(file))
       : checks.every(name => g.passedSteps?.includes(name));
     const same = greens.filter(g => g.head === red.head && !g.reusedFrom && g.host);
-    const peer = same.find(g => g.host !== red.host && sameBase(g, red) && (focused || covers(g)));
+    const peer = same.find(g => g.host !== red.host && sameBase(g, red) && covers(g));
     const witness = peer?.host ?? (focused && !preexistingOnly(red.focusedBaseline) ? otherWitness(red) : undefined);
     if (!witness) continue;
     const pass = same.find(g => ((g.host === red.host && sameBase(g, red)) || (!g.inferredHost && g.retryOfHost === red.host && !preexistingOnly(g.focusedBaseline)))

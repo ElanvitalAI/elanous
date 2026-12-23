@@ -76,6 +76,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     run(newJob(), false, alarm.minRuns - 1);
     dispatch();
     const [opened] = cases();
+    // #46225 caches successful probe reads. The previous empty reading remains
+    // valid until its TTL; a later tick must then see the incident ledger.
+    if ((await doctorInput()).length !== 0) return { ok: false, diff: 'Probe ignored its fresh cache' };
+    now += doctor.policy.probe_limits!.job_kind_zero_success!.ttl_min * 60_000 + 1;
     const input = await doctorInput();
     const openedEvidence = { cases: cases().length, rows: opened?.history.length, mail: mail().length, doctor: input.length, detail: opened?.meta.detail };
     const counts = opened?.meta.evidence;

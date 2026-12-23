@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/ATELIER-PSD-EXPORT-REPAIR": { "expect": "green", "reason": "Panel PSD button preserves wrapped Korean line placements and single-line output.", "greenSince": "2026-12-23" }
+  }
+}

@@ -42,7 +42,7 @@ test('reads existing schedule and recorded-loop GETs with injected transport, in
   expect(calls).toEqual([LOOP_SCHEDULES_PATH, LOOPS_PATH]);
   expect(rows.map((row) => row.verdict)).toEqual(['늦음', '꺼짐', '판정 불가']);
   expect(rows[2]).toMatchObject({ layer: 'reflect', owner: '미지정', mode: '관측' });
-  expect(loadLoopRows(async () => ({ bad: true }), now)).rejects.toThrow('loop registries unavailable');
+  await expect(loadLoopRows(async () => ({ bad: true }), now)).rejects.toThrow('loop registries unavailable');
   await expect(loadLoopRows(async (path) => path === LOOPS_PATH ? { loops: { loops: [{ name: 'dig', label: '디깅', armed: false, last: null }] } } : Promise.reject(new Error('offline')), now)).rejects.toThrow('스케줄');
   await expect(loadLoopRows(async (path) => path === LOOPS_PATH ? { loops: { loops: [] } } : Promise.reject(new Error('offline')), now)).rejects.toThrow('스케줄');
   await expect(loadLoopRows(async (path) => path === LOOP_SCHEDULES_PATH ? { schedules: [] } : Promise.reject(new Error('offline')), now)).rejects.toThrow('루프');

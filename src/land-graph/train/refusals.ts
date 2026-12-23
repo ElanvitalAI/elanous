@@ -85,15 +85,17 @@ export function codeOf(r: Row, t: RefusalTable): { code: string; host: string | 
   if (typeof r.action === 'string' && t.skipActions.includes(r.action)) return null;
   const cls = typeof r.cls === 'string' ? r.cls : '';
   if (ev === 'decision' && !cls) return null;
-  // A successful departure is throughput, not a refusal. Keep distinct departure causes separate.
+  // A successful departure or terminal PR state (merged/closed) is not a refusal. Keep distinct departure causes separate.
   if (ev === 'train.car-left' && (r.outcome === 'landed' || r.reason === 'landed')) return null;
-  if (ev === 'train.green-intake-skip' && r.why === 'landed') return null;
+  if ((ev === 'train.green-intake-skip' || ev === 'train.intake-skip') && (r.why === 'landed' || r.why === 'state MERGED' || r.why === 'state CLOSED')) return null;
+  if (cls === 'landed' || cls === 'state-merged' || cls === 'state-closed') return null;
   let code = cls || ev;
   if (ev === 'train.car-left') {
     const reason = r.reason || r.outcome;
     if (typeof reason === 'string' && reason) code = ev + ':' + reason;
   }
   if (ev === 'train.green-intake-skip' && typeof r.why === 'string' && r.why) code = r.why;
+  if (ev === 'train.intake-skip' && !cls && r.why === 'draft') code = 'draft';
   const verdict = typeof r.verdict === 'string' ? r.verdict : '';
   if (!cls && verdict) { if (!t.verdicts.includes(verdict)) return null; code = `${ev}:${verdict}`; }
   let host: string | null = typeof r.host === 'string' && r.host ? r.host : null;
@@ -120,6 +122,22 @@ export interface Window { readonly total: number; readonly top: readonly CodeCou
 
 const atMs = (r: Row): number => (typeof r.at === 'string' ? Date.parse(r.at) : NaN);
 
+function intakeSkipCls(car: Record<string, unknown>): string | undefined {
+  if (typeof car.reason === 'string' && car.reason) return car.reason;
+  const why = typeof car.why === 'string' ? car.why : '';
+  if (why === 'draft' || why === 'held: draft') return 'draft';
+  if (why === 'state MERGED' || why === 'state CLOSED' || why === 'landed') return undefined;
+  if (car.reviewFail === true) return 'review-must-fix';
+  if (why.startsWith('review pending before boarding:')) return 'review-wait';
+  if (car.lane === 'receipt') return 'no-receipt';
+  if (car.lane === 'conflict') return 'merge-conflict';
+  if (car.lane === 'repair') return why === 'receipt-security-repair' ? 'receipt.security-repair' : (why || 'receipt-repair');
+  if (car.lane === 'unreadable' || why === 'pr unreadable' || why === 'PR head ref unreadable (fetch failed)') return 'pr-unreadable';
+  if (car.lane === 'held' || car.hold) return 'train.hold';
+  if (why.startsWith('base ')) return 'non-main-base';
+  return undefined;
+}
+
 // The queue emits one intake-skip envelope per sweep, with the cause and PR on each omitted car.
 function* refusalRows(rows: readonly Row[]): Generator<Row> {
   for (const row of rows) {
@@ -128,7 +146,7 @@ function* refusalRows(rows: readonly Row[]): Generator<Row> {
       continue;
     }
     for (const car of row.skipped) {
-      if (typeof car?.pr === 'number') yield { at: row.at, event: row.event, pr: car.pr, cls: car.reason, why: car.why };
+      if (typeof car?.pr === 'number') yield { at: row.at, event: row.event, pr: car.pr, cls: intakeSkipCls(car), why: car.why };
     }
   }
 }
@@ -142,7 +160,10 @@ export function refusalWindow(rows: readonly Row[], fromMs: number, toMs: number
     const ms = atMs(r);
     if (!Number.isFinite(ms) || ms < fromMs || ms >= toMs) continue;
     const c = codeOf(r, t);
-    if (!c || waitOf(c.code, typeof r.why === 'string' ? r.why : '', t.waits)) continue;
+    // A wait is a line at a door, not a refusal. Match the code alone too: an intake skip whose why is the code
+    // («in-queue») was counted as unclassified-refusal when the sentence did not also match a starts/ends rule,
+    // and that recount opened FAIL-STRUCT-0F759371CA807C295B79-1127 again.
+    if (!c || waitOf(c.code, '', t.waits) || waitOf(c.code, typeof r.why === 'string' ? r.why : '', t.waits)) continue;
     total++;
     const e = by.get(c.code) ?? { count: 0, prs: new Set<number>(), hosts: new Set<string>(), sampleWhy: null };
     e.count++;

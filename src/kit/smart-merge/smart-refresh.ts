@@ -280,6 +280,8 @@ export interface SmartRefreshInput {
   lockDir?: string;
   /** false = compute and guard, but do not push (dry run / sim). */
   push?: boolean;
+  /** The main commit HQ put into this repo together with the head (a host without a GitHub login): fetch nothing. Goes with `push: false`. */
+  handed?: string;
   onPushAttempt?: (newHead: string) => void;
   /** Re-checked right before the push; false → closed. */
   stillOpen?: () => boolean;
@@ -454,14 +456,14 @@ export const pickParent = (git: GitRun, head: string, main: string, parentHeads:
 function* refreshSteps(o: SmartRefreshInput): Generator<Step, SmartRefreshResult, LadderResult> {
   const mk = o.gitFor ?? ((cwd: string) => gitAt(cwd));
   const repo = mk(o.repo);
-  const mainRef = o.mainRef ?? 'origin/main';
+  const mainRef = o.handed ?? o.mainRef ?? 'origin/main';
   const remoteRef = `refs/remotes/origin/${o.branch}`;
   const fetchOnce = () => repo(['fetch', '-q', 'origin', 'main', `+refs/heads/${o.branch}:${remoteRef}`]);
-  let fetch = fetchOnce();
+  let fetch: Pick<ReturnType<GitRun>, 'status' | 'stderr'> = o.handed ? { status: 0, stderr: '' } : fetchOnce();
   // Two smart-merges of different PRs in one repo race on refs/remotes/origin/main (11-29 batch: «cannot lock ref») — once more.
   if (fetch.status !== 0 && /cannot lock ref/i.test(fetch.stderr)) fetch = fetchOnce();
   if (fetch.status !== 0) return { result: 'error', why: `fetch failed: ${fetch.stderr.trim().slice(0, 120)}` };
-  const tip = sha(repo(['rev-parse', '--verify', `${remoteRef}^{commit}`]));
+  const tip = sha(repo(['rev-parse', '--verify', `${o.handed ? o.head : remoteRef}^{commit}`]));
   if (!tip || tip !== o.head.toLowerCase()) return { result: 'head-moved', why: `branch ${o.branch} is at ${tip?.slice(0, 12) ?? '?'} (expected ${o.head.slice(0, 12)}) — force-pushed or moved` };
   const main = sha(repo(['rev-parse', '--verify', `${mainRef}^{commit}`]));
   if (!main) return { result: 'error', why: `${mainRef} unreadable` };

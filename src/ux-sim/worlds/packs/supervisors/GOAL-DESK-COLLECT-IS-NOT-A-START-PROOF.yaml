@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-DESK-COLLECT-IS-NOT-A-START-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-DESK-COLLECT-IS-NOT-A-START-PROOF.ts }

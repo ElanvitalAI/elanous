@@ -5,7 +5,7 @@ import { simWorldScenarios } from '../supervisors/GOAL-SPOT-DIRECT-BATCH-NO-HARV
 import type { SimWorldScenarioContext } from '../types.js';
 import { canaryScene } from './fleet-canary-after-rail.js';
 
-for (const mode of ['spot','open','fault','short','race','foreign','wrong','drift','retry','one','fixed'] as const) test('rail canary ' + mode, async () => {
+for (const mode of ['spot','open','fault','short','race','foreign','wrong','drift','retry','one','fixed','busy','slow'] as const) test('rail canary ' + mode, async () => {
   const root = mkdtempSync('/tmp/canary-');
   try { await canaryScene(root,mode); }
   finally { rmSync(root,{ recursive: true, force: true }); }

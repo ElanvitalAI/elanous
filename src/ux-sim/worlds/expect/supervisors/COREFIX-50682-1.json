@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-50682-1": {
+      "expect": "green",
+      "greenSince": "2026-12-23 COREFIX-50682",
+      "reason": "An old orphan worktree whose gitdir is unreadable is kept fail-closed and recorded in kept."
+    }
+  }
+}

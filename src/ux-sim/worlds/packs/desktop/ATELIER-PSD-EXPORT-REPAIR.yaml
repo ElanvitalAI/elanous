@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: ATELIER-PSD-EXPORT-REPAIR
+    module: src/ux-sim/sim-world/desktop/ATELIER-PSD-EXPORT-REPAIR.ts

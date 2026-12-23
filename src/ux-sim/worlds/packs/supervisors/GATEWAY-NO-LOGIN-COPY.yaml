@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GATEWAY-NO-LOGIN-COPY, module: src/ux-sim/sim-world/supervisors/GATEWAY-NO-LOGIN-COPY.ts }

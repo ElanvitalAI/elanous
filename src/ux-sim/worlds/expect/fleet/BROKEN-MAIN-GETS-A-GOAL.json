@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/BROKEN-MAIN-GETS-A-GOAL": {
+      "expect": "green",
+      "greenSince": "2026-12-24 BROKEN-MAIN-GETS-A-GOAL",
+      "reason": "A main that cannot build its web screen gets one repair goal with the report itself, ahead of every other goal, and the goal ends when main builds again."
+    }
+  }
+}

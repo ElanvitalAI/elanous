@@ -2,12 +2,12 @@
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
+import { missingChaosPairFields } from '../chaos-drill/catalog.js';
 import { moveCase, openCase, readCases } from '../case-ledger/index.js';
 
 export const CATALOG_DOMAIN = 'immune-catalog';
 const record = (v: unknown): Record<string, unknown> => v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : {};
 const text = (v: unknown): v is string => typeof v === 'string' && v.trim().length > 0;
-const names = (v: unknown): boolean => Array.isArray(v) && v.length > 0 && v.every(text);
 
 export function catalogGaps(immune: unknown, chaos: unknown): { id: string; missing: string[] }[] {
   const rows = record(immune).antigens;
@@ -28,16 +28,16 @@ export function catalogGaps(immune: unknown, chaos: unknown): { id: string; miss
     for (const field of ['zone', 'normal', 'door', 'owner']) if (!text(row[field])) add(id, field);
     const aid = record(row.first_aid);
     for (const field of ['action', 'undo']) if (!text(aid[field])) add(id, `first_aid.${field}`);
-    if (!['auto', 'signal-only'].includes(String(aid.grade))) add(id, 'first_aid.grade');
+    if (aid.grade !== 'auto' && aid.grade !== 'signal-only') add(id, 'first_aid.grade');
   });
-  for (const value of monkeys) {
+  for (const [index, value] of monkeys.entries()) {
     const monkey = record(value);
-    if (monkey.antigen === undefined) continue;
-    const id = text(monkey.antigen) ? monkey.antigen : `invalid-monkey-${String(monkey.id)}`;
-    if (!ids.has(id)) add(id, 'catalog-entry');
+    const id = text(monkey.antigen) ? monkey.antigen : `invalid-monkey-${text(monkey.id) ? monkey.id : index}`;
+    if (!text(monkey.antigen)) add(id, 'chaos.antigen');
+    else if (!ids.has(id)) add(id, 'catalog-entry');
     // Chaos doors are injectors, not catalog detector doors. A missing replay stays a chaos gap.
-    for (const field of ['detect_by', 'heal_by']) {
-      if (!names(record(monkey.expect)[field])) add(id, `chaos.${field}`);
+    for (const field of missingChaosPairFields(monkey.expect)) {
+      add(id, `chaos.${field}`);
     }
   }
   return [...gaps].map(([id, missing]) => ({ id, missing: [...missing] }));

@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button';
 import { KoreanDictation } from './KoreanDictation';
 import { isMetaCommand, META_COMMANDS } from '@/lib/chat-runtime';
 import { SHARE_PREFILL_EVENT, takeSharePrefill } from '@/lib/share-prefill';
+import { useWords } from '@/lib/screen-words';
 import { cn } from '@/lib/utils';
 import { FileAttachButton } from '@/components/terminal/FileAttachButton';
 import { useDaemon } from '@/components/providers/DaemonProvider';
@@ -17,21 +18,20 @@ import {
   saveSnapshot,
   snapshotKey,
 } from '@/lib/snapshot';
-import { SeatRequestError, type SeatRequestReceipt, type SeatSummary } from '@/lib/daemon-client';
+import type { AcpConnection, SeatSummary } from '@/lib/daemon-client';
 import { debugLog } from '@/lib/debug';
 import { randomId } from '@/lib/random-id';
 import { createBrowserVoiceRouter } from '@/lib/browser-voice-command';
 import { useIsDesktopApp } from './use-stage-link';
-import { parseScreenCommand, submitDictatedScreenTask, type ScreenChatGate } from '@/lib/chat-screen-gate';
+import { parseFillRequest, parseScreenCommand, submitDictatedScreenTask, type ScreenChatGate } from '@/lib/chat-screen-gate';
 
 const INPUT_PERSIST_DEBOUNCE_MS = 300;
 const EMPTY_ATTACHMENTS: AttachmentMeta[] = [];
 const SEAT_ASK_CLIENT_KEY = 'elanous.seat-ask.client';
 let seatAskClientFallback: string | null = null;
 
-function isCtoAsk(text: string): boolean {
-  return /^\s*CTO\s*에게\s*물어봐(?:\s*[:：]\s*|\s+)\S/i.test(text);
-}
+const REPLY_REFRESH_MS = 10_000;
+type MailThread = { seats: SeatSummary[]; items: Array<{ id: number; from: string; to: string; body: string }> };
 
 function seatAskClientIdForBrowser(): string {
   let id: string | null = null;
@@ -146,8 +146,8 @@ interface Props {
   /** Bare webchat: picked files are read in the browser instead of uploaded. */
   onLocalFiles?: (files: File[]) => void;
   /** PWA Phase 2·A — `@` file picker fetcher. parent (ChatLayout) 가
-   *  AcpConnection.send('elanous/fs/list', ...) 으로 wire. nil 시 picker
-   *  disabled (no overlay). */
+   *  AcpConnection.send('elanous/fs/list', ...) 으로 wire. nil 시 file picker
+   *  disabled. */
   onListFiles?: (query: string) => Promise<{ cwd: string; entries: FsPickerEntry[] }>;
   /** PWA Phase 2·B — `$` skill picker fetcher. parent (ChatLayout) 가
    *  AcpConnection.send('elanous/skills/list', ...) 으로 wire. */
@@ -199,6 +199,7 @@ export function ChatInput({
   responseActive,
   screenGate,
 }: Props) {
+  const t = useWords();
   // True while the draft holds dictated text (on-device recognition first); a manual edit does not clear it.
   const voiceDraftRef = useRef(false);
   const desktop = useIsDesktopApp();
@@ -208,8 +209,11 @@ export function ChatInput({
     console.info(line);
   }));
   const { client, config, sessionId } = useDaemon();
+  const localFilesOnly = !!onLocalFiles;
   const [seats, setSeats] = useState<SeatSummary[]>([]);
-  const [seatReceipts, setSeatReceipts] = useState<SeatRequestReceipt[]>([]);
+  const [recipientId, setRecipientId] = useState('');
+  const [mail, setMail] = useState<MailThread['items']>([]);
+  const mailConnection = useRef<AcpConnection | null>(null);
   const [seatAskMessages, setSeatAskMessages] = useState<Array<{ id: string; text: string }>>([]);
   const seatAskClientId = useRef<string | null>(null);
   if (!seatAskClientId.current && typeof window !== 'undefined') seatAskClientId.current = seatAskClientIdForBrowser();
@@ -240,22 +244,38 @@ export function ChatInput({
       } catch { /* retry on the next poll */ }
       finally { fetching = false; }
     };
-    const timer = setInterval(refresh, 10_000);
+    const timer = setInterval(refresh, REPLY_REFRESH_MS);
     refresh();
     return () => { active = false; clearInterval(timer); };
   }, [client]);
   const [seatError, setSeatError] = useState('');
   const [seatPending, setSeatPending] = useState(false);
-  const retryRef = useRef<{ seat?: string; text: string; attachments: AttachmentMeta[]; key: string } | null>(null);
   useEffect(() => {
+    setSeats([]); setRecipientId(''); setMail([]); setSeatPending(false); setSeatError('');
+    if (!sessionId || localFilesOnly || !config.baseUrl || !client?.connectAcp) return;
+    let acp: AcpConnection;
+    try { acp = client.connectAcp({ sessionId }); } catch { return; }
     let active = true;
-    // 자리 문을 모르는 클라이언트(옛 판·다른 화면의 가짜 클라이언트)면 칩 없이 채팅만 — 던지면 입력칸 전체가 멈춘다.
-    if (typeof client?.listSeatRequests !== 'function') return () => { active = false; };
-    client.listSeatRequests().then((response) => {
-      if (active) setSeats(response.seats);
-    }).catch(() => { /* chat stays available when the seat endpoint is unavailable */ });
-    return () => { active = false; };
-  }, [client]);
+    let fetching = false;
+    const refresh = async () => {
+      if (fetching) return;
+      fetching = true;
+      try {
+        if (await acp.ready !== sessionId || !active) return;
+        const thread = await acp.send('elanous/mail/thread', { sessionId }) as MailThread;
+        if (!active) return;
+        if (!Array.isArray(thread?.seats) || !Array.isArray(thread?.items)) throw new Error('mail unavailable');
+        mailConnection.current = acp;
+        setSeats(thread.seats);
+        setMail(thread.items);
+      } catch {
+        if (active) { setSeats([]); setMail([]); }
+      } finally { fetching = false; }
+    };
+    void refresh();
+    const timer = setInterval(refresh, REPLY_REFRESH_MS);
+    return () => { active = false; clearInterval(timer); mailConnection.current = null; acp.close(); };
+  }, [client, sessionId, localFilesOnly, config.baseUrl]);
   const persistKey = snapshotKey('chatInput');
   const [value, setValue] = useState<string>(() => {
     const stash = loadSnapshot<string>(persistKey);
@@ -294,30 +314,41 @@ export function ChatInput({
     setSlashSelectedIndex(0);
   }, [slashQuery]);
 
-  // PWA Phase 2·A — `@` file picker state. trailing token (`@<query>`)
-  // detect · debounce 200ms fetch · selection cycle.
-  const atQuery = onListFiles ? detectTrailingToken(value, '@') : null;
-  const [atEntries, setAtEntries] = useState<FsPickerEntry[]>([]);
+  // Only a committed selection addresses mail. Literal mentions remain ordinary chat text.
+  const atQuery = detectTrailingToken(value, '@');
+  const seatEntries = (!recipientId && atQuery !== null)
+    ? seats.filter(s => [s.id, s.title].some(label => label.toLowerCase().startsWith(atQuery.toLowerCase())))
+    : [];
+  const [fileEntries, setFileEntries] = useState<FsPickerEntry[]>([]);
   const [atCwd, setAtCwd] = useState<string>('');
-  const [atSelectedIndex, setAtSelectedIndex] = useState<number>(0);
+  const [atSelectedIndex, setAtSelectedIndex] = useState(0);
   useEffect(() => {
     if (atQuery === null || !onListFiles) return;
-    setAtSelectedIndex(0);
+    let active = true;
     const handle = setTimeout(() => {
       onListFiles(atQuery).then((res) => {
-        setAtEntries(res.entries);
+        if (!active) return;
+        setFileEntries(res.entries);
         setAtCwd(res.cwd);
       }).catch(() => { /* swallow */ });
     }, 200);
-    return () => clearTimeout(handle);
+    return () => { active = false; clearTimeout(handle); };
   }, [atQuery, onListFiles]);
   useEffect(() => {
     if (atQuery === null) {
-      setAtEntries([]);
+      setFileEntries([]);
       setAtCwd('');
-      setAtSelectedIndex(0);
     }
   }, [atQuery]);
+  const visibleFileEntries = fileEntries.slice(0, 12);
+  type AtPickerItem =
+    | { kind: 'seat'; seat: SeatSummary }
+    | { kind: 'file'; entry: FsPickerEntry };
+  const atItems: AtPickerItem[] = [
+    ...seatEntries.map((seat): AtPickerItem => ({ kind: 'seat', seat })),
+    ...visibleFileEntries.map((entry): AtPickerItem => ({ kind: 'file', entry })),
+  ];
+  useEffect(() => setAtSelectedIndex(0), [atQuery]);
 
   // PWA Phase 4·F — Reverse history search (Ctrl+R). TUI src/chat/
   // reverse-history-search.ts 의 PWA 등가. promptHistory 위 case-
@@ -436,40 +467,26 @@ export function ChatInput({
     };
   }, [value, persistKey]);
 
-  const sendSeatRequest = async (request: { seat?: string; text: string; attachments: AttachmentMeta[]; key: string }): Promise<void> => {
+  const sendMail = async (body: string) => {
+    const acp = mailConnection.current;
+    if (!acp || !seats.some(s => s.id === recipientId)) { setSeatError('수신 권한을 확인할 수 없습니다'); return; }
     setSeatPending(true);
     setSeatError('');
     try {
-      if (isCtoAsk(request.text)) {
-        const result = await client.submitSeatAsk(request.text, seatAskClientId.current!);
-        setSeatAskMessages((previous) => [...previous, { id: randomId(), text: result.reply }]);
-        setValue('');
-        clearSnapshot(persistKey);
-        return;
-      }
-      const receipt = await client.submitSeatRequest({ seat: request.seat, text: request.text,
-        ...(request.attachments.length ? { attachments: request.attachments } : {}),
-      }, request.key);
-      debugLog('pwa.seat-request.sent', { seat: receipt.seat, attachments: request.attachments.length });
-      setSeatReceipts((previous) => [...previous, receipt]);
-      retryRef.current = null;
-      for (const attachment of request.attachments) onRemoveAttachment?.(attachment.id);
+      const result = await acp.send('elanous/mail/post', {
+        sessionId, recipientId, body, attachmentIds: attachments.map(a => a.id),
+      }) as MailThread & { id: number };
+      if (mailConnection.current !== acp) return;
+      if (!result?.id || !Array.isArray(result.items)) throw new Error('missing receipt');
+      setMail(previous => [...previous.filter(m => m.id !== result.id), ...result.items]);
+      for (const attachment of attachments) onRemoveAttachment?.(attachment.id);
+      setRecipientId('');
       setValue('');
       clearSnapshot(persistKey);
-    } catch (error) {
-      retryRef.current = request;
-      if (error instanceof SeatRequestError && error.code === 'unknown-seat') {
-        setSeats(error.seats);
-        setSeatError(`그 자리를 찾지 못했습니다 — ${error.seats.map((seat) => seat.title).join(', ')}`);
-      } else if (error instanceof SeatRequestError && error.code === 'attachments-unsupported') {
-        setSeatError('이 자리는 첨부를 받지 않습니다');
-      } else if (error instanceof SeatRequestError && error.code === 'unknown-attachment') {
-        setSeatError('첨부가 만료됐습니다 — 다시 올려 주세요');
-      } else {
-        setSeatError('접수하지 못했습니다 — 잠시 뒤 다시');
-      }
+    } catch {
+      if (mailConnection.current === acp) setSeatError('발송을 확인하지 못했습니다. 대화 내역을 확인해 주세요.');
     } finally {
-      setSeatPending(false);
+      if (mailConnection.current === acp) setSeatPending(false);
     }
   };
   const submit = (): void => submitText(value);
@@ -497,33 +514,27 @@ export function ChatInput({
     }
     // RTCU-CHAT-VOICE-SCREEN — `:screen <App>: <task>` (typed, or dictated into the draft) starts one background run
     // behind the first-use disclosure; the gate answers with one result card, never a chat turn.
-    if (screenGate && (voiceDraftRef.current || parseScreenCommand(trimmed))) {
-      void screenGate.submit({ text: trimmed, via: voiceDraftRef.current ? 'voice' : 'text' });
-      voiceDraftRef.current = false;
-      setValue('');
-      valueRef.current = '';
-      userEditedRef.current = false;
-      clearSnapshot(persistKey);
+    const plainFill = !!screenGate && !voiceDraftRef.current && !!parseFillRequest(trimmed) && !attachments.length;
+    if (screenGate && (voiceDraftRef.current || plainFill || parseScreenCommand(trimmed))) {
+      void screenGate.submit({ text: trimmed, via: voiceDraftRef.current ? 'voice' : 'text' })
+        .then(result => {
+          if (result.state === 'busy') {
+            setSeatError('A screen task is already running. Your draft is kept; try again when it finishes.');
+            return;
+          }
+          if (plainFill && result.state === 'ignored') onSubmit(trimmed);
+          if (valueRef.current !== text) return;
+          voiceDraftRef.current = false;
+          setValue('');
+          valueRef.current = '';
+          userEditedRef.current = false;
+          clearSnapshot(persistKey);
+        }).catch(() => setSeatError('Screen task could not finish. Your draft is kept.'));
       return;
     }
-    if (isCtoAsk(trimmed)) {
-      if (attachments.length) { setSeatError('질문에는 첨부를 넣을 수 없습니다'); return; }
-      void sendSeatRequest({ seat: 'TC', text: trimmed, attachments: [], key: randomId() });
-      return;
-    }
-    const addressed = /^@\S+\s+[\s\S]*\S$/.test(text.trimEnd());
-    // WEB-CHAT-MINIMAL-SURFACE: the seat chips (COO·CMO·CTO·CXO) were removed; «@seat text» still addresses a seat.
-    if (addressed && attachments.length > 4) {
-      setSeatError('자리 요청 첨부는 4개까지');
-      return;
-    }
-    if (addressed && trimmed) {
-      const request: { seat?: string; text: string; attachments: AttachmentMeta[]; key: string } = { text: trimmed, attachments: [...attachments], key: randomId() };
-      const retry = retryRef.current;
-      const same = retry && retry.seat === request.seat && retry.text === request.text
-        && retry.attachments.length === request.attachments.length
-        && retry.attachments.every((attachment, index) => attachment.id === request.attachments[index]?.id);
-      void sendSeatRequest(same ? retry : request);
+    if (recipientId) {
+      if (!trimmed) { setSeatError('보낼 내용을 입력해 주세요'); return; }
+      void sendMail(trimmed);
       return;
     }
     // Allow attachment-only sends (no body text) so the user can ship a
@@ -580,9 +591,14 @@ export function ChatInput({
     return true;
   };
 
-  // PWA Phase 2·A — `@` picker commit. dir 시 `@path/` (picker 유지) ·
+  const insertSeatToken = (entry: SeatSummary): void => {
+    setRecipientId(entry.id);
+    setValue(value.slice(0, value.lastIndexOf('@')));
+    setSeatError('');
+  };
+  // PWA Phase 2·A — `@` file picker commit. dir 시 `@path/` (picker 유지) ·
   // file 시 `@path ` (trailing space · dismiss).
-  const insertAtToken = (entry: FsPickerEntry): void => {
+  const insertFileToken = (entry: FsPickerEntry): void => {
     const atIdx = value.lastIndexOf('@');
     if (atIdx < 0) return;
     const before = value.slice(0, atIdx);
@@ -590,9 +606,11 @@ export function ChatInput({
     setValue(`${before}@${suffix}${entry.isDir ? '' : ' '}`);
   };
   const commitAtSelection = (): void => {
-    if (atEntries.length === 0) return;
-    const idx = Math.min(Math.max(atSelectedIndex, 0), atEntries.length - 1);
-    insertAtToken(atEntries[idx]);
+    if (atItems.length === 0) return;
+    const idx = Math.min(Math.max(atSelectedIndex, 0), atItems.length - 1);
+    const item = atItems[idx];
+    if (item.kind === 'seat') insertSeatToken(item.seat);
+    else insertFileToken(item.entry);
   };
 
   // PWA Phase 2·B — `$` picker commit. Keep text before the picker as the task,
@@ -612,14 +630,18 @@ export function ChatInput({
   // PWA Phase 2·I — Tab autofill. picker active 시 selection 의 name 으로
   // query 완성. dir 시 trailing `/` (J escalate).
   const handleTabAutofill = (): boolean => {
-    if (atQuery !== null && atEntries.length > 0) {
-      const idx = Math.min(Math.max(atSelectedIndex, 0), atEntries.length - 1);
-      const entry = atEntries[idx];
-      const atIdx = value.lastIndexOf('@');
-      if (atIdx < 0) return false;
-      const before = value.slice(0, atIdx);
-      const token = entry.isDir ? `${entry.name}/` : entry.name;
-      setValue(`${before}@${token}`);
+    if (atQuery !== null && atItems.length > 0) {
+      const idx = Math.min(Math.max(atSelectedIndex, 0), atItems.length - 1);
+      const item = atItems[idx];
+      if (item.kind === 'seat') {
+        insertSeatToken(item.seat);
+      } else {
+        const atIdx = value.lastIndexOf('@');
+        if (atIdx < 0) return false;
+        const before = value.slice(0, atIdx);
+        const token = item.entry.isDir ? `${item.entry.name}/` : item.entry.name;
+        setValue(`${before}@${token}`);
+      }
       return true;
     }
     if (skillQuery !== null && skillEntries.length > 0) {
@@ -691,7 +713,7 @@ export function ChatInput({
       }
     }
     // Picker priority chain: at > skill > slash > history > send.
-    if (atQuery !== null && atEntries.length > 0) {
+    if (atQuery !== null && atItems.length > 0) {
       if (e.key === 'Enter' && !e.shiftKey) {
         e.preventDefault();
         commitAtSelection();
@@ -704,7 +726,7 @@ export function ChatInput({
       }
       if (e.key === 'ArrowDown') {
         e.preventDefault();
-        setAtSelectedIndex((idx) => Math.min(atEntries.length - 1, idx + 1));
+        setAtSelectedIndex((idx) => Math.min(atItems.length - 1, idx + 1));
         return;
       }
       if (e.key === 'Escape') {
@@ -759,6 +781,7 @@ export function ChatInput({
       }
       if (e.key === 'Escape') {
         e.preventDefault();
+        voiceDraftRef.current = false;
         setValue('');
         return;
       }
@@ -839,9 +862,11 @@ export function ChatInput({
           응답 스트리밍 중…
         </div>
       )}
-      {seatReceipts.map((receipt) => <div key={receipt.receiptId} role="status" className="mb-2 rounded-md border border-border bg-card px-3 py-2 text-sm">
-        📨 {seats.find((seat) => seat.id === receipt.seat)?.title ?? receipt.seat} 접수 {receipt.receiptId} · 방금 · 받음{receipt.attachments ? ` · 첨부 ${receipt.attachments}` : ''}{receipt.channel ? ` · 채널 ${receipt.channel}` : ''}
-      </div>)}
+      {mail.length > 0 && <div role="log" aria-label="자리 우편" className="mb-2 max-h-40 overflow-auto">
+        {mail.map(m => <p key={m.id} className="whitespace-pre-wrap break-words text-sm"><strong>{m.from} → {m.to}</strong> {m.body}</p>)}
+      </div>}
+      {recipientId && <button type="button" disabled={seatPending} className="mb-2 rounded-full bg-accent px-3 py-1 text-sm"
+        aria-label={`${recipientId} 수신자 제거`} onClick={() => { setRecipientId(''); setSeatError(''); }}>@{recipientId} ×</button>}
       {seatAskMessages.map((message) => <p key={message.id} role="status" className="mb-2 rounded-md border border-border px-3 py-2 text-sm">{message.text}</p>)}
       {seatError && <p role="alert" className="mb-2 text-sm text-destructive">{seatError}</p>}
       {/* PWA Phase 4·F — reverse history search overlay (priority 최상위). */}
@@ -893,16 +918,23 @@ export function ChatInput({
           )}
         </div>
       )}
-      {/* PWA Phase 2·A — `@` picker overlay. */}
-      {atQuery !== null && atEntries.length > 0 && (
+      {seatEntries.length > 0 && <div aria-label="받는 자리" className="mb-2 flex flex-wrap gap-2">
+        {seatEntries.map((entry, index) => <button type="button" key={entry.id}
+          className={cn('rounded-md border px-3 py-2 text-sm', index === atSelectedIndex && 'bg-accent')}
+          onMouseDown={e => e.preventDefault()} onClick={() => insertSeatToken(entry)}>
+          @{entry.id} · {entry.title}
+        </button>)}
+      </div>}
+      {/* PWA Phase 2·A — `@` file picker overlay. */}
+      {atQuery !== null && fileEntries.length > 0 && (
         <div className="mb-2 overflow-hidden rounded-md border border-border bg-card shadow-md">
           <div className="flex items-center justify-between px-3 py-1.5 text-[10px] uppercase tracking-wide text-muted-foreground">
             <span title={atCwd}>📁 {atCwd.length > 48 ? '…' + atCwd.slice(-45) : atCwd}</span>
-            <span className="text-xs font-semibold">{atEntries.length}</span>
+            <span className="text-xs font-semibold">{fileEntries.length}</span>
           </div>
           <ul className="divide-y divide-border">
-            {atEntries.slice(0, 12).map((entry, idx) => {
-              const selected = idx === atSelectedIndex;
+            {visibleFileEntries.map((entry, idx) => {
+              const selected = seatEntries.length + idx === atSelectedIndex;
               return (
                 <li
                   key={entry.relPath}
@@ -910,8 +942,9 @@ export function ChatInput({
                   tabIndex={-1}
                   onMouseDown={(e) => {
                     e.preventDefault();
-                    setAtSelectedIndex(idx);
-                    requestAnimationFrame(() => insertAtToken(entry));
+                    setAtSelectedIndex(seatEntries.length + idx);
+                    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => insertFileToken(entry));
+                    else insertFileToken(entry);
                   }}
                   className={cn(
                     'flex cursor-pointer items-center gap-2 px-3 py-1.5 text-sm',
@@ -929,8 +962,8 @@ export function ChatInput({
               );
             })}
           </ul>
-          {atEntries.length > 12 && (
-            <div className="px-3 py-1 text-[10px] text-muted-foreground">+ {atEntries.length - 12} more (refine query)</div>
+          {fileEntries.length > 12 && (
+            <div className="px-3 py-1 text-[10px] text-muted-foreground">+ {fileEntries.length - 12} more (refine query)</div>
           )}
         </div>
       )}
@@ -1074,9 +1107,13 @@ export function ChatInput({
         </div>
         <textarea
           value={value}
-          onChange={(e) => { userEditedRef.current = true; setValue(e.target.value); }}
+          onChange={(e) => {
+            userEditedRef.current = true;
+            if (!e.target.value.trim()) voiceDraftRef.current = false;
+            setValue(e.target.value);
+          }}
           onKeyDown={onKey}
-          placeholder="Message Elanous · :help for commands"
+          placeholder={t('Message Elanous · :help for commands')}
           rows={2}
           disabled={disabled || seatPending}
           className={cn(
@@ -1085,7 +1122,7 @@ export function ChatInput({
             disabled && 'opacity-60',
           )}
         />
-        <Button onClick={submit} disabled={disabled || seatPending || (!value.trim() && attachments.length === 0)} size="icon" className="mb-1 rounded-full" aria-label="Send">
+        <Button onClick={submit} disabled={disabled || seatPending || (!value.trim() && attachments.length === 0)} size="icon" className="mb-1 rounded-full" aria-label={t('Send')}>
           <Send className="h-4 w-4" />
         </Button>
       </div>

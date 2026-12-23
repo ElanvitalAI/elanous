@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-TYPE-CHECK-SIZE-MEASURED-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Type checks that grew to 19 and 15 GB no longer share a 61 GB host three at a time; a small host still runs one."
+    }
+  }
+}

@@ -1,0 +1,15 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: GOAL-ENDLESS-BODY-STOPS-PROOF
+    module: src/ux-sim/sim-world/fleet/GOAL-ENDLESS-BODY-STOPS-PROOF.ts
+  - id: GOAL-ENDLESS-BODY-STOPS-PROOF-HUNG-TOOL
+    module: src/ux-sim/sim-world/fleet/GOAL-ENDLESS-BODY-STOPS-PROOF.ts
+  - id: GOAL-ENDLESS-BODY-STOPS-PROOF-REAL-COMMAND
+    module: src/ux-sim/sim-world/fleet/GOAL-ENDLESS-BODY-STOPS-PROOF.ts
+  - id: GOAL-ENDLESS-BODY-STOPS-PROOF-ACCOUNT
+    module: src/ux-sim/sim-world/fleet/GOAL-ENDLESS-BODY-STOPS-PROOF.ts
+  - id: GOAL-ENDLESS-BODY-STOPS-PROOF-MEMORY
+    module: src/ux-sim/sim-world/fleet/GOAL-ENDLESS-BODY-STOPS-PROOF.ts
+  - id: GOAL-ENDLESS-BODY-STOPS-PROOF-OTHERS-RUN
+    module: src/ux-sim/sim-world/fleet/GOAL-ENDLESS-BODY-STOPS-PROOF.ts

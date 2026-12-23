@@ -33,6 +33,11 @@ test('each catalog field and each chaos pairing is enforced independently', () =
     monkey.expect[field] = [];
     expect(catalogGaps(load('immune.yaml'), chaos)).toContainEqual({ id: monkey.antigen, missing: [`chaos.${field}`] });
   }
+  const malformed = load('immune.yaml');
+  malformed.antigens[0].first_aid.grade = ['auto'];
+  expect(catalogGaps(malformed, load('chaos-monkeys.yaml'))).toEqual([
+    { id: malformed.antigens[0].id, missing: ['first_aid.grade'] },
+  ]);
   const duplicate = load('immune.yaml');
   duplicate.antigens.push(duplicate.antigens[0]);
   expect(catalogGaps(duplicate, load('chaos-monkeys.yaml'))[0]!.missing).toContain('duplicate-id');

@@ -6,6 +6,9 @@ import { parse } from 'yaml';
 import { readJsonlTail } from '../kit/qa-ledger/ledger-live.js';
 import { runGitCommand } from '../git-fs/runner.js';
 import { landingPolicy, policies } from './rail-landing-policy.js';
+import { fastAncestors } from '../land-graph/train/main-status.js';
+import { webScreenBroken } from '../land-graph/train/main-web-build.js';
+import { railHeld, type Held } from './rail-held.js';
 import type { Facts } from './trigger-facts.js';
 
 export const actor = 'graph:rail-on-landing/GUARDIAN';
@@ -31,6 +34,9 @@ export function mainHead(repo: string) {
 
 export interface Landing {
   candidates?: { sha: string; at: number; stages: string[] }[];
+  securityChanges?: { sha: string; files: string[] }[];
+  /** landings whose first line says (나): a repair of a fault that came twice or of one on today's install list */
+  twice?: string[];
   pair: string; batch: string; shas: string[]; oldest: number; due: number; risks: string[]; riskFiles?: string[]; docs: boolean;
 }
 let cache: { key: string; value: Landing } | undefined;
@@ -59,17 +65,24 @@ export function inspectLanding(repo: string, installed: string, main: string): L
   const paths = git(repo, 'diff', '--no-renames', '--name-only', '-z', range).split('\0').filter(Boolean);
   const runtime = paths.filter(x => !excluded(x));
   const riskFiles = runtime.filter(risk);
-  const risks = [...new Set(riskFiles.map(risk))];
-  const shas: string[] = [], times: number[] = [];
-  if (risks.length || runtime.some(ops)) {
+  const securityChanges: NonNullable<Landing['securityChanges']> = [];
+  const shas: string[] = [], times: number[] = [], twice: string[] = [];
+  {
     // First-parent time is landing time, including for a merge of a long-lived branch.
     const log = git(repo, 'log', '--first-parent', '--diff-merges=first-parent', '--no-renames',
       '--format=%x00%H %ct', '--name-only', '-z', range);
+    const why = git(repo, 'log', '--first-parent', '--format=%x00%H%n%b', range).split('\0');
+    for (const row of why) { const [sha, first] = row.split('\n'); if (sha && first?.includes('(나)')) twice.push(sha); }
     for (const block of log.split(/\0(?=[a-f0-9]{40} \d+\0)/)) {
       const [header, ...files] = block.split('\0');
       if (!header) continue;
       if (!files.some(f => { const path = f.replace(/^\n/, ''); return path && !excluded(path) && (ops(path) || risk(path)); })) continue;
       const [sha, time] = header.split(' ');
+      const securityFiles = files.map(f => f.replace(/^\n/, '')).filter(f => f && !excluded(f) && risk(f) === 'security4');
+      if (securityFiles.length) {
+        securityChanges.push({ sha: sha!, files: securityFiles });
+        for (const file of securityFiles) if (!riskFiles.includes(file)) riskFiles.push(file);
+      }
       const touched = stages.filter(s => files.some(f => {
         const path = f.replace(/^\n/, '');
         return !excluded(path) && s.matches(path);
@@ -77,13 +90,14 @@ export function inspectLanding(repo: string, installed: string, main: string): L
       if (touched.length) candidates.push({ sha: sha!, at: Number(time) * 1000, stages: touched });
       shas.push(sha!); times.push(Number(time) * 1000);
     }
-    if (!times.length) throw new Error('Missing operations landing time');
+    if (!times.length && (riskFiles.length || runtime.some(ops))) throw new Error('Missing operations landing time');
   }
+  const risks = [...new Set(riskFiles.map(risk))];
   const pair = base + '..' + main;
   // Continuous arrivals must not postpone a decision past the lag alarm.
   const oldest = Math.min(...times);
   const due = oldest + p.spacing_min * minute;
-  const value = { candidates, pair, batch: shas.length ? base + '..' + shas[0] : pair, shas, risks, riskFiles,
+  const value = { candidates, twice, securityChanges, pair, batch: shas.length ? base + '..' + shas[0] : pair, shas, risks, riskFiles,
     docs: paths.length > 0 && !runtime.length, oldest, due };
   cache = { key, value };
   return value;
@@ -91,32 +105,76 @@ export function inspectLanding(repo: string, installed: string, main: string): L
 
 export const receipts = (root: string) => join(root, 'loops/rail-on-condition.jsonl');
 export const decisions = (root: string) => join(root, 'loops/rail-on-landing.jsonl');
-interface Receipt { cardError?: string; urgentMerge?: string; authorized?: boolean; at: string; urgent?: string; recovery?: string; batch: string; pair: string; decision?: string; card?: string; lag?: boolean; delivered?: boolean }
+interface Receipt { held?: string; cardError?: string; urgentMerge?: string; authorized?: boolean; at: string; urgent?: string; recovery?: string; batch: string; pair: string; decision?: string; card?: string; lag?: boolean; delivered?: boolean }
 export function rows(path: string): Receipt[] {
   if (!existsSync(path)) return [];
   return readFileSync(path, 'utf8').split('\n').filter(Boolean).map(s => JSON.parse(s));
 }
 export function verdict(root: string, l: Landing) {
-  return rows(decisions(root)).filter(r => r.batch === l.batch && r.decision).at(-1)?.decision; // a veto follows the answer it stops
+  const decision = rows(decisions(root)).filter(r => r.batch === l.batch && r.decision).at(-1)?.decision; // a veto follows the answer it stops
+  return ['council-timeout-default', 'release-decided'].includes(decision ?? '') && l.risks.includes('security4') ? undefined : decision;
+}
+/** RAIL-ASKS-AFTER-ROLLBACK: this commit was approved, failed to install and was rolled back. The rail never installs it again, so its answer
+ *  must not hold the question: on 12-23 every later landing waited behind such a card, with no way to ask about the commit that had the repair. */
+function rolledBack(root: string, sha: string): boolean {
+  const seen = rows(join(root, 'loops/rail-council.jsonl')) as (Receipt & { writing?: string; rolledBack?: string })[];
+  return seen.filter(r => r.writing === sha || r.rolledBack === sha).at(-1)?.rolledBack === sha;
 }
 /** RAIL-COUNCIL-ANSWER-KEPT: the council question already asked for this installed base. main moves every few minutes and the answer takes up to
  *  `deadline_min`, so a question tied to the newest landing was replaced before anyone could answer: no council answer was ever recorded, not
  *  even the one given on D-20261221-04. Later landings wait behind the asked range; after a reject they get their own question. */
-export function askedRange(root: string, l: Landing, history = rows(receipts(root))): Landing {
+export function askedRange(root: string, l: Landing, history = rows(receipts(root)), now?: number): Landing {
   const base = l.pair.split('..')[0] + '..';
   const row = history.filter(r => r.card && r.batch?.startsWith(base)).at(-1);
-  if (!row || row.batch === l.batch || verdict(root, { ...l, batch: row.batch }) === 'reject') return l;
-  return { ...l, pair: row.pair, batch: row.batch, shas: l.shas.slice(Math.max(0, l.shas.indexOf(row.batch.slice(base.length)))) };
+  const pin = askedNow(root, base.slice(0, -2), now)?.sha;
+  if (pin && row?.pair !== base + pin) return l; // an ask for one commit is a question of its own
+  if (!row || row.batch === l.batch || verdict(root, { ...l, batch: row.batch }) === 'reject' || rolledBack(root, row.pair.slice(base.length))) return l;
+  const boundary = l.shas.indexOf(row.batch.slice(base.length));
+  if (boundary < 0) return l;
+  const older = new Set((l.securityChanges ?? []).filter(c => l.shas.indexOf(c.sha) >= boundary).flatMap(c => c.files));
+  if ((l.securityChanges ?? []).some(c => l.shas.indexOf(c.sha) < boundary && c.files.some(f => older.has(f)))) return l;
+  return { ...l, pair: row.pair, batch: row.batch, shas: l.shas.slice(boundary) };
+}
+/** RAIL-ASK-ONE-COMMIT: the commit an install may use now. An ask that names a commit gets that one or nothing: a newer GREEN commit may be the
+ *  one to avoid (12-24: 6148631d4bb9 was GREEN and broken, and nothing could ask for the GREEN commit before it). */
+function installableNow(root: string, repo: string, base: string, now?: number): string | null {
+  const pin = askedNow(root, base, now)?.sha;
+  if (!pin) return verifiedGreenMain(root, repo);
+  return measuredGreen(root)(pin) && !screenBroken(root, repo, pin) ? pin : null;
+}
+/** The commit an ask names, when it was measured and main reached it after the installed one: every question and decision is then about the range up to it. */
+export function askedCommit(root: string, repo: string, installed: string, main: string, now = new Date()): string | null {
+  try {
+    const base = git(repo, 'rev-parse', '--verify', installed).trim(), pin = askedNow(root, base, +now)?.sha;
+    if (!pin || pin === base || installableNow(root, repo, base, +now) !== pin) return null;
+    return git(repo, 'rev-list', '--first-parent', `${base}..${main}`).split('\n').includes(pin) ? pin : null;
+  } catch { return null; }
 }
 /** A new question names the newest GREEN commit, never the tip of main: only a GREEN commit is installed. Null = nothing new is GREEN yet. */
-export function greenRange(root: string, repo: string, l: Landing): Landing | null {
-  const green = verifiedGreenMain(root), [base, head] = l.pair.split('..') as [string, string];
-  if (!green || green === base) return null;
+export function greenRange(root: string, repo: string, l: Landing, now?: number): Landing | null {
+  const [base, head] = l.pair.split('..') as [string, string], green = installableNow(root, repo, base, now);
+  if (!green || green === base || rolledBack(root, green)) return null;
   if (green === head) return l;
   try { git(repo, 'merge-base', '--is-ancestor', base, green); git(repo, 'merge-base', '--is-ancestor', green, head); }
   catch { return null; }
   const range = inspectLanding(repo, base, green);
   return range.shas.length ? range : null;
+}
+/** The commits before the first risky one can go alone, up to one that was itself measured GREEN: a commit before a GREEN one may still be
+ *  RED (12-23: 51d47879 was installed that way). */
+export function safePrefix(root: string, repo: string, l: Landing, now?: number): Landing | null {
+  const green = greenRange(root, repo, l, now);
+  if (!green) return null;
+  const [base, head] = green.pair.split('..') as [string, string];
+  const commits = git(repo, 'rev-list', '--first-parent', '--reverse', `${base}..${head}`).trim().split('\n').filter(Boolean);
+  const measured = measuredGreen(root);
+  let safe: Landing | null = null;
+  for (const sha of commits) {
+    const range = inspectLanding(repo, base, sha);
+    if (range.risks.length) break;
+    if (range.shas.length && !range.docs && measured(sha) && !screenBroken(root, repo, sha)) safe = range;
+  }
+  return safe;
 }
 /** What the council is asked about: the files behind the risk and the PRs that changed them. As many files as `fits` allows. */
 export function riskSummary(repo: string, l: Landing, fits: (text: string) => boolean = () => true): string {
@@ -132,19 +190,49 @@ export function riskSummary(repo: string, l: Landing, fits: (text: string) => bo
   return short(n);
 }
 // The installed..main range drops a watched SHA as soon as HQ installs it or a descendant.
-function leverage(root: string, l: Landing, history: Receipt[], p: ReturnType<typeof landingPolicy>) {
+function leverage(root: string, l: Landing, history: Receipt[], p: ReturnType<typeof landingPolicy>): { sha: string; at: number; why: string } | undefined {
   if (!l.candidates?.length) return;
-  const minutes = readJsonlTail<{ table?: { id: string; state: string }[] }>(join(root, 'cos/council/minutes.jsonl'), 2).at(-1);
-  const red = new Set(minutes?.table?.filter(r => r.state === 'red').map(r => r.id));
+  const minutes = readJsonlTail<{ table?: { id: string; state: string; red?: string[] }[] }>(join(root, 'cos/council/minutes.jsonl'), 2).at(-1);
+  const red = new Map<string, string[]>((minutes?.table ?? []).filter(r => r.state === 'red').map(r => [r.id, r.red?.length ? r.red : ['red']]));
+  const stopped = (id: string, why: string) => red.set(id, [...red.get(id) ?? [], why, why, why]);
   const { bulkHeld } = require('../worker/fleet-canary-ledger.js') as typeof import('../worker/fleet-canary-ledger.js');
-  if (bulkHeld(root, true)) red.add('canary');
+  if (bulkHeld(root, true)) stopped('canary', 'held');
   const { projectRail, readRailRows } = require('../kit/stage-ledger/rail.js') as typeof import('../kit/stage-ledger/rail.js');
   const outcome = projectRail(readRailRows(root)).lastByKind.rail?.outcome;
-  if (outcome === 'failed' || outcome === 'refused') red.add('rail');
+  if (outcome === 'failed') stopped('rail', 'failed');
   const handedOff = new Set(history.filter(r => r.recovery === 'handoff').map(r => r.urgent));
   const watched = new Set(history.map(r => r.urgent));
-  return [...l.candidates].reverse().find(c => !handedOff.has(c.sha) &&
-    (watched.has(c.sha) || c.stages.filter(id => red.has(id)).length > p.leverage_threshold));
+  const twice = new Set(l.twice);
+  for (const c of [...l.candidates].reverse()) {
+    if (handedOff.has(c.sha)) continue;
+    const measures = c.stages.flatMap(id => (red.get(id) ?? []).map(m => `${id}.${m}`));
+    const score = measures.length + Number(measures.length > 0 && twice.has(c.sha));
+    if (watched.has(c.sha) || score > p.leverage_threshold)
+      return { sha: c.sha, at: c.at, why: `${score} points: ${[...new Set(measures)].join(', ') || 'watched since it was first seen'}${twice.has(c.sha) ? ', a fault that came twice' : ''}` };
+  }
+}
+
+/** INSTALL-ANY-TIME: the newest `rail.now` with which a seat of `ask_now.actors` asked for an install of everything since the installed build
+ *  was started. An ask that the installed build already answered, one that names hosts, and an old one do not count. `sha` = it names one commit. */
+export function askedNow(root: string, base: string, now = Date.now(), lastAt?: string | null): { at: number; actor: string; id: string; sha?: string } | null {
+  const p = landingPolicy(root).ask_now;
+  const { projectRail, readRailRows } = require('../kit/stage-ledger/rail.js') as typeof import('../kit/stage-ledger/rail.js');
+  const install = projectRail(readRailRows(root)).entries.filter(e => !!e.target?.startsWith(base) && !['refused', 'up-to-date'].includes(e.outcome ?? '')).at(-1);
+  const since = Date.parse(install?.requestedAt ?? lastAt ?? '');
+  const row = readJsonlTail<Record<string, unknown>>(join(root, 'loops/trigger-events.jsonl'), 2000).filter(e => e.topic === 'rail.now'
+    && p.actors.includes(String(e.actor)) && !e.hosts && !e.urgent_sha).at(-1);
+  const at = Date.parse(String(row?.at ?? ''));
+  return row && at <= now && now - at < p.valid_min * minute && !(at <= since) ? { at, actor: String(row.actor), id: String(row.id), ...(row.expected_sha ? { sha: String(row.expected_sha) } : {}) } : null;
+}
+
+/** When the next install may start, and what decided it. */
+function nextDue(root: string, l: Landing, now: number, history: Receipt[], p: ReturnType<typeof landingPolicy>, lastAt?: string | null) {
+  const last = Date.parse(lastAt ?? '');
+  const after = (min: number) => { const interval = min * minute; return last + interval >= l.oldest ? last + interval : l.oldest + interval; };
+  const asked = askedNow(root, l.pair.split('..')[0]!, now, lastAt), high = leverage(root, l, history, p);
+  const usual = Math.min(after(p.spacing_min), high ? Math.max(high.at, (last || 0) + p.leverage_spacing_min * minute) : Infinity);
+  return { asked, high, due: asked ? Math.min(asked.at, usual) : usual,
+    why: asked ? `asked by ${asked.actor} (${asked.id})` : high ? `high leverage ${high.sha.slice(0, 12)}, ${high.why}` : `hourly` };
 }
 
 export const railWhy = (sha: string, retry: boolean) => 'leverage ' + (retry ? 'retry ' : '') + sha;
@@ -163,6 +251,14 @@ function recoveryFacts(root: string, urgent: { sha: string; at: number }, histor
     'rail.blocker': last?.blocker ?? (last?.builtin === 'checked' ? 'install' : last?.nodeId ?? 'lock') };
 }
 
+/** What holds a waiting GREEN build now and was not told yet for this installed base. */
+export function newHeld(root: string, l: Landing, now: number, history = rows(receipts(root)), lastAt?: string | null): Held | null {
+  const base = l.pair.split('..')[0]!, green = verifiedGreenMain(root), p = landingPolicy(root);
+  if (l.docs || !green || green === base || rolledBack(root, green)) return null;
+  const held = railHeld(root, base, now, { due: nextDue(root, l, now, history, p, lastAt).due, spacingMin: p.spacing_min, sayMin: p.held_say_min });
+  return held && !history.some(r => r.held === held.key) ? held : null;
+}
+
 export function landingFacts(l: Landing, now: Date, root?: string, lastAt?: string | null): Facts {
   const ahead = !!l.shas.length;
   const lag = ahead ? Math.floor((+now - l.oldest) / minute) : 0;
@@ -171,31 +267,40 @@ export function landingFacts(l: Landing, now: Date, root?: string, lastAt?: stri
   if (!root) return facts;
   const history = rows(receipts(root));
   const p = landingPolicy(root);
-  const last = Date.parse(lastAt ?? '');
-  // A stage breach still gets SLO tracking, but cannot pull an upgrade forward.
-  const interval = p.spacing_min * minute;
   // After an idle interval the first pending landing starts a fresh window.
-  const due = last + interval >= l.oldest ? last + interval : l.oldest + interval;
+  const { due, asked, high, why } = nextDue(root, l, +now, history, p, lastAt);
   if (ahead) facts['rail.opsDueAt'] = new Date(due).toISOString();
-  const urgent = +now >= due ? leverage(root, l, history, p) : undefined;
-  const q = askedRange(root, l, history);
-  const card = history.find(r => r.batch === q.batch && r.card)?.card;
+  const urgent = +now >= due ? high : undefined;
+  const q = askedRange(root, l, history, +now);
+  const card = history.filter(r => r.batch === q.batch && r.card).at(-1)?.card;
   const decided = verdict(root, q);
   const undelivered = decided && decided !== 'reject' && decided !== 'skipped-docs-only'
     && !history.some(r => r.batch === q.batch && r.delivered);
-  let pending = !decided;
+  let pending = !decided, late = false, answered = false, deadlineEdge = '', dueMs = 0;
   if (pending && card) {
     const { DecisionLedger } = require('../decisions/decision-ledger.js') as typeof import('../decisions/decision-ledger.js');
     const entry = new DecisionLedger({ stateDir: root }).show(card);
-    pending = entry.status !== 'open' || +now >= Date.parse(entry.dueAt!);
+    answered = entry.status !== 'open';
+    const deadline = dueMs = Date.parse(entry.dueAt!), overdue = +now >= deadline;
+    pending = answered || overdue;
+    late = answered && overdue; // an answer after the deadline is a new event: the deadline already fired once
+    if (!answered && q.risks.includes('security4') && overdue)
+      deadlineEdge = '/deadline-' + (Math.floor((+now - deadline) / (p.council.deadline_min * minute)) + 1);
   }
+  // RAIL-NEVER-LEFT-WAITING: past the deadline and its wait, the card without a green canary fires once more, for the release seat to decide.
+  if (pending && dueMs && +now >= dueMs + p.council.release_after_min * minute) deadlineEdge ||= '/release';
+  // RAIL-WAITS-FOR-GREEN-CANARY: while the canary runs nothing is decided or delivered, or the finished canary would find its event already spent.
+  // A security range needs an answer whatever the canary says, so its card comes out meanwhile (CANARY-GIVES-WAY: two waits at once).
+  const { installedCanary } = require('../worker/fleet-canary-ledger.js') as typeof import('../worker/fleet-canary-ledger.js');
+  const waiting = !asked && !answered && !undelivered && !q.risks.includes('security4') && installedCanary(root, l.pair.split('..')[0]!, +now) === 'running';
   // Keep the prior authorization's deadline even if a newer batch is still awaiting council.
   const recovery = urgent && history.some(r => r.urgent === urgent.sha && r.delivered && r.authorized)
     ? recoveryFacts(root, { ...urgent, at: Math.max(urgent.at, due) }, history, +now, p.install_slo_min * minute) : {};
-  const edge = l.pair + '/' + (card ?? 'initial') + (undelivered ? '/deliver' : '');
+  const held = ahead ? newHeld(root, l, +now, history, lastAt) : null;
+  const edge = l.pair + '/' + (card ?? 'initial') + (undelivered ? '/deliver' : pending && late ? '/answered' : waiting ? '/canary' : '') + deadlineEdge + (held ? '/held' + held.key.slice(held.key.indexOf('/')) : '');
   const reported = history.some(r => (r.batch === l.batch && r.urgent) || (r.pair === q.pair && r.lag));
-  return { ...facts, ...recovery, 'rail.urgent': urgent?.sha, 'rail.edge': edge + (recovery['rail.recovery'] ?? ''),
-    'rail.installPending': (pending || !!undelivered) && ahead, 'rail.docsOnly': pending && l.docs,
+  return { ...facts, ...recovery, 'rail.dueWhy': why, 'rail.urgent': urgent?.sha, 'rail.edge': edge + (recovery['rail.recovery'] ?? ''),
+    'rail.installPending': (pending || !!undelivered) && ahead && !waiting, 'rail.docsOnly': pending && l.docs, 'rail.heldDue': !!held,
     'rail.lagDue': ahead && !reported && lag >= p.lag_card_min && (+now > due || p.lag_card_min < p.spacing_min) };
 }
 
@@ -214,16 +319,33 @@ export class LandingDecisionRefusal extends Error {
   }
 }
 
-/** The commit whose own always-ratchet run passed (land-graph/train/main-refresh.ts is the only writer) · null = red, absent or unreadable. */
-export function verifiedGreenMain(root: string): string | null {
+/** This commit itself was measured well, or fast landings link it to one that was (land-graph/train/main-status.ts recordFastMain). */
+function measuredGreen(root: string): (sha: string) => boolean {
+  const passed = new Set(readJson<{ passed?: string[] }>(join(root, 'land-rail/installable-main.json'))?.passed);
+  return sha => [...fastAncestors(root, sha)].some(c => passed.has(c));
+}
+/** The newest commit an install may use: its own always-ratchet run passed, or failed only on names known for longer than a repair takes
+ *  (land-graph/train/main-red-state.ts is the only writer). While main is RED or being repaired this is the last such commit · null = none on file. */
+export function verifiedGreenMain(root: string, repo?: string): string | null {
+  const newest = newestGreenMain(root);
+  if (!repo || !newest || !screenBroken(root, repo, newest)) return newest;
+  const passed = readJson<{ passed?: string[] }>(join(root, 'land-rail/installable-main.json'))?.passed ?? [];
+  return passed.filter(sha => /^[a-f0-9]{40}$/.test(sha) && !screenBroken(root, repo, sha)).at(-1) ?? null;
+}
+const screenBroken = (root: string, repo: string, sha: string) => webScreenBroken(root, sha, (older, newer) => {
+  try { git(repo, 'merge-base', '--is-ancestor', older, newer); return true; } catch { return false; }
+});
+function newestGreenMain(root: string): string | null {
   // A merged repair writes green without a measurement and leaves checkedAt absent (closeRatchetIncident).
   const row = readJson<{ status?: string; head?: string; checkedAt?: string; failingChecks?: unknown[] }>(mainRedStatePath(root));
-  return row?.status === 'green' && Number.isFinite(Date.parse(row.checkedAt ?? '')) && !row.failingChecks?.length && /^[a-f0-9]{40}$/.test(row.head ?? '') ? row.head! : null;
+  if (row?.status === 'green' && Number.isFinite(Date.parse(row.checkedAt ?? '')) && !row.failingChecks?.length && /^[a-f0-9]{40}$/.test(row.head ?? '')) return row.head!;
+  const last = readJson<{ head?: string }>(join(root, 'land-rail/installable-main.json'))?.head;
+  return last && /^[a-f0-9]{40}$/.test(last) ? last : null;
 }
 
 /** A decision authorizes its measured base and head only. Order by main, never by receipt time.
  * A fresh safe decision may include new arrivals. Risky tails stay behind the approved prefix. */
-export function decidedMain(root: string, repo: string, installed: string, main: string, urgentMerge?: string, batchRun = false): string {
+export function decidedMain(root: string, repo: string, installed: string, main: string, urgentMerge?: string, batchRun = false, now = Date.now()): string {
   if (!/^[a-f0-9]{7,40}$/i.test(installed)) throw new Error('Unknown installed SHA');
   const base = git(repo, 'rev-parse', '--verify', installed).trim();
   git(repo, 'merge-base', '--is-ancestor', base, main);
@@ -231,17 +353,28 @@ export function decidedMain(root: string, repo: string, installed: string, main:
   let history: ReturnType<typeof rows>;
   try { history = rows(decisions(root)); }
   catch { throw new LandingDecisionRefusal(base, main, 'unreadable landing ledger'); }
-  const byHead = new Map<string, { batch: string; decision: string }>();
+  // RAIL-WAITS-FOR-GREEN-CANARY: while the installed build has no green mandatory canary, only an answered card may bring the next build.
+  const { installedCanary } = require('../worker/fleet-canary-ledger.js') as typeof import('../worker/fleet-canary-ledger.js');
+  const canary = installedCanary(root, base, now);
+  // An ask by name does not wait for a canary that still runs. One that ended without green still needs an answer.
+  let waits = canary === 'not-green';
+  if (canary === 'running') {
+    try { waits = !askedNow(root, base, now); }
+    catch { throw new LandingDecisionRefusal(base, main, 'unmeasured landing range'); }
+  }
+  const missing = waits ? `the mandatory canary of the installed build is ${canary}, the next build needs a card` : 'missing landing decision';
+  const byHead = new Map<string, { batch: string; decision: string; at: string }>();
   let heldBatch: string | undefined;
   for (const row of history) {
     if (typeof row?.pair !== 'string' || typeof row.batch !== 'string'
       || !row.pair.startsWith(base + '..') || !row.batch.startsWith(base + '..')) continue;
-    if (!['auto', 'council-approve', 'council-timeout-default', 'reject', 'skipped-docs-only'].includes(row.decision ?? '')) continue;
-    byHead.set(row.pair.slice(base.length + 2), { batch: row.batch, decision: row.decision! });
+    if (!['auto', 'council-approve', 'council-timeout-default', 'release-decided', 'reject', 'skipped-docs-only'].includes(row.decision ?? '')) continue;
+    byHead.set(row.pair.slice(base.length + 2), { batch: row.batch, decision: row.decision!, at: row.at });
   }
   // The immediate PR event arrives before the scheduled landing decision. Recheck
   // first-parent membership after fetch and keep council holds and risky ranges intact.
   const freshDecision = (target = main) => {
+    if (waits && !urgentMerge) return false; // a landing marked CEO-urgent or main-RED was already asked for by name
     const range = inspectLanding(repo, base, target);
     if (range.docs || range.risks.length || verdict(root, range) === 'reject') return false;
     appendJsonl(decisions(root), { at: new Date().toISOString(), pair: range.pair, batch: range.batch,
@@ -255,11 +388,16 @@ export function decidedMain(root: string, repo: string, installed: string, main:
     if (freshDecision()) return main;
   }
   // Only a commit whose own ratchet run passed. The newest verified one is installed, not the unverified tip. An urgent merge (above) is the exception.
+  // RAIL-APPROVAL-IS-NOT-A-CHECK: «older than a GREEN commit» is no measurement. On 12-23 51d47879 and on 12-24 a6d7b81075d5 were approved
+  // seconds after they landed, and a later GREEN commit let them through unmeasured. The approval now brings the newest measured part.
   let verified: string[] = [];
-  const noGreen = () => new LandingDecisionRefusal(base, main, 'no GREEN main check (the main verifier in `eln land train serve` writes land-rail/main-status.json)');
+  const measured = measuredGreen(root);
+  let pin: string | undefined;
+  const noGreen = () => new LandingDecisionRefusal(base, main, pin ? `the asked commit ${pin} is not measured GREEN on this range` : 'no GREEN main check (the main verifier in `eln land train serve` writes land-rail/main-status.json)');
   try {
-    const green = verifiedGreenMain(root), path = git(repo, 'rev-list', '--first-parent', base + '..' + main).trim().split('\n');
-    if (green && path.includes(green)) verified = path.slice(path.indexOf(green));
+    pin = askedNow(root, base, now)?.sha;
+    const green = installableNow(root, repo, base, now), path = git(repo, 'rev-list', '--first-parent', base + '..' + main).trim().split('\n');
+    if (green && path.includes(green)) verified = pin ? [green] : path.slice(path.indexOf(green)).filter(sha => (sha === green || measured(sha)) && !screenBroken(root, repo, sha));
   } catch { throw new LandingDecisionRefusal(base, main, 'unmeasured landing range'); }
   const green = verified[0];
   if (!byHead.size) {
@@ -270,15 +408,23 @@ export function decidedMain(root: string, repo: string, installed: string, main:
     let fresh = false;
     try { fresh = freshDecision(green); } catch { throw new LandingDecisionRefusal(base, main, 'unmeasured landing range'); }
     if (fresh) return green;
-    throw new LandingDecisionRefusal(base, main, 'missing landing decision');
+    throw new LandingDecisionRefusal(base, main, missing);
   }
-  let unverified = false;
+  // OLD-APPROVAL-ENDS-WITH-CARD: a question asked for this base ends what the rail approved by itself before it. 12-23 18:40: a request from
+  // the fleet took such an old part off the shelf and installed it while the question about the whole range was still open.
+  const cards = rows(receipts(root)).filter(row => row.card && row.pair?.startsWith(base + '..'));
+  const card = cards.at(-1)?.card, askedAt = Date.parse(cards.find(row => row.card === card)?.at ?? '');
+  let ended = false, unverified = false;
   try {
-    for (const sha of git(repo, 'rev-list', '--first-parent', base + '..' + main).trim().split('\n')) {
+    const commits = git(repo, 'rev-list', '--first-parent', base + '..' + main).trim().split('\n');
+    for (const sha of commits) {
       const receipt = byHead.get(sha);
       if (!receipt) continue;
       const range = inspectLanding(repo, base, sha);
       if (range.batch !== receipt.batch) continue;
+      if (waits && ['auto', 'council-timeout-default'].includes(receipt.decision)) continue; // nobody chose it
+      if (receipt.decision === 'auto' && Date.parse(receipt.at) <= askedAt) { ended = true; continue; }
+      if (['council-timeout-default', 'release-decided'].includes(receipt.decision) && range.risks.includes('security4')) continue;
       if (receipt.decision === 'reject' || receipt.decision === 'skipped-docs-only') {
         if (receipt.decision === 'reject' || range.docs) heldBatch ??= range.batch;
         continue;
@@ -287,13 +433,14 @@ export function decidedMain(root: string, repo: string, installed: string, main:
         if (!green) { unverified = true; break; }
         if (verified.includes(sha)) return batchRun && sha !== green && !heldBatch && freshDecision(green) ? green : sha;
         // Decided, but its own check has not passed yet: the verified part of the decided range, if it adds no risk of its own.
-        const part = inspectLanding(repo, base, green).risks;
-        if (part.every(risk => range.risks.includes(risk))) return green;
+        const part = [green, ...verified.filter(c => c !== green && commits.indexOf(c) > commits.indexOf(sha))]
+          .find(c => { const r = inspectLanding(repo, base, c); return !r.docs && r.risks.every(risk => range.risks.includes(risk)); });
+        if (part) return part;
       }
     }
     if (unverified) throw noGreen();
     // A hold for an earlier batch cannot hide a missing decision on new operations.
     if (heldBatch && inspectLanding(repo, base, main).batch === heldBatch) return base;
   } catch (error) { throw error instanceof LandingDecisionRefusal ? error : new LandingDecisionRefusal(base, main, 'unmeasured landing range'); }
-  throw new LandingDecisionRefusal(base, main, 'no valid landing decision');
+  throw new LandingDecisionRefusal(base, main, waits ? missing : ended ? `${card} is not answered yet, and it ended the older approval` : 'no valid landing decision');
 }

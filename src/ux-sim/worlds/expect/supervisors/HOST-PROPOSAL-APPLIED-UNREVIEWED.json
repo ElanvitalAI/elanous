@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOST-PROPOSAL-APPLIED-UNREVIEWED": {
+      "expect": "green",
+      "greenSince": "HOST-PROPOSAL-APPLIED-UNREVIEWED",
+      "reason": "The actual proposal door and guardian pass disclose automatic application and protect roles and active work."
+    }
+  }
+}

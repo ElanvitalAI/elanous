@@ -87,8 +87,8 @@ export async function runHandConvergeTick(io?: TickIo) {
       const { ranked, refused } = rankHands(hosts, facts, placed, spawnPolicy.hostCap, deps.now());
       return { hosts: ranked.map(r => r.host), refused: [...candidates.refused, ...refused] };
     },
-    weights: io?.weights ?? (() => {
-      const next = supply.queue.shift();
+    weights: (!supply.reason && io?.weights) || (() => {
+      const next = supply.expires && deps.now() < supply.expires ? supply.queue.shift() : undefined;
       return next ? { [next]: 1 } : {};
     }),
     spawn: io?.spawn ?? (async (host, model) => {
@@ -102,7 +102,9 @@ export async function runHandConvergeTick(io?: TickIo) {
   // Sample after moves, so a repaired brain clears the alarm on this tick.
   const panes = await deps.panes();
   const now = deps.now();
-  const brains = observeBrains(deps.healthRoot!, out, panes, deps.federation.read(), now, doc);
+  let brains: Record<string, BrainHealth> = {};
+  try { brains = observeBrains(deps.healthRoot!, out, panes, deps.federation.read(), now, doc); }
+  catch (error) { if (!supply.reason) throw error; }
   let previous: Pressure[] = [];
   try { previous = JSON.parse(readFileSync(out, 'utf8')).pressure ?? []; } catch { /* no continuous observation */ }
   const placement = observePlacement(panes, facts, spawnPolicy.hostCap, now, previous, host => {
@@ -111,7 +113,7 @@ export async function runHandConvergeTick(io?: TickIo) {
     return result.status === 0 ? result.stdout : '';
   });
   const handHosts = panes && distinctPanes(panes).filter(p => matchesHand(p.seat, spawnPolicy.hostCap.match)).map(p => p.host);
-  const snap = { ...snapshot, ...placement, handHosts, harvested, harvestFailed, at: new Date(now).toISOString(), brains };
+  const snap = { ...snapshot, ...(supply.reason ? { refused: [...snapshot.refused, supply.reason] } : {}), ...placement, handHosts, harvested, harvestFailed, at: new Date(now).toISOString(), brains };
   mkdirSync(dirname(out), { recursive: true });
   const tmp = `${out}.tmp-${process.pid}`; writeFileSync(tmp, `${JSON.stringify(snap, null, 2)}\n`); renameSync(tmp, out);
   return snap;

@@ -70,7 +70,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           deepStrictEqual(after, before);
           const mail = openMsgStore(mailPath);
           try {
-            const alerts = mail.list('OP');
+            const alerts = mail.list('RUN-DOCTOR');
             equal(alerts.length, 1);
             equal(alerts[0]?.kind, 'alert');
             ok(alerts[0]?.body.includes('p90 3400.0 ms'));

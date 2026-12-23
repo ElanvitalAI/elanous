@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { reviewIsolation } from '../ux-sim/sim-world/land/win-real-machine-gate.js';
+import { reviewIsolation, simWorldScenarios } from '../ux-sim/sim-world/land/win-real-machine-gate.js';
 import { mergeFixture } from '../ux-sim/sim-world/land/smart-receipt-common.js';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -14,6 +14,14 @@ test('land train policy path accepts POSIX and Windows graph paths', () => {
   expect(landTrainPolicyPath('C:\\repo\\graphs\\land\\train.yaml')).toBe('C:\\repo\\graphs/policies/land-train.yaml');
 });
 
+test('Windows intake boards fast-lane scripts and isolates failed migration reviews', async () => {
+  const universeRoot = mkdtempSync(join(tmpdir(), 'win-intake-'));
+  try {
+    const result = await simWorldScenarios[0]!.run({ universeRoot, recorder: { event() {} } } as never);
+    expect(result).toEqual({ ok: true });
+  } finally { rmSync(universeRoot, { recursive: true, force: true }); }
+});
+
 test('legacy policy export shares the extracted cached policy', () => {
   expect(winPolicy).toBe(directWinPolicy);
   expect(winPolicy()).toBe(directWinPolicy());
@@ -21,13 +29,16 @@ test('legacy policy export shares the extracted cached policy', () => {
 
 const head = 'a'.repeat(40);
 const pr = { number: 123, head, title: 'native', files: ['scripts/win/install.ps1'] };
+// LAND-REVIEW-FIRST-PATHS (5bf80314879b): `scripts/win/install.ps1` matches `review_first` (`install`), so it requires a clearing review
+// even in the absence window; use a Windows product path outside `review_first` when testing Windows admission during absence.
+const winAdmissionPr = { number: 123, head, title: 'native', files: ['src/platform/default-shell.ts'] };
 
 test('live admission queues Windows checks without a receipt', () => {
   const root = mkdtempSync(join(tmpdir(), 'win-gate-'));
   try {
     const gate = createLiveReviewHold({ stateRoot: root, configRoot: root, accept: () => true,
       postLand: () => true, nowIso: () => '2026-12-15T13:25:00Z', carries: () => ({ same: false, unmeasured: false, reason: 'changed' }) });
-    expect(gate.admission(pr, null, null)).toMatchObject({ admit: true });
+    expect(gate.admission(winAdmissionPr, null, null)).toMatchObject({ admit: true });
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -144,10 +155,10 @@ test('same head orders explicit hold, pending review, then admission', () => fix
   let now = '2027-01-01T00:00:00Z';
   const gate = createLiveReviewHold({ stateRoot: root, configRoot: root, accept: () => true, postLand: () => true,
     nowIso: () => now, carries: () => ({ same: false, unmeasured: false, reason: 'changed' }) });
-  expect(gate.admission(pr, null, 'stop')).toMatchObject({ cls: 'held', why: expect.stringContaining('stop') });
-  expect(gate.admission(pr, null, null)).toMatchObject({ cls: 'review-required' });
+  expect(gate.admission(winAdmissionPr, null, 'stop')).toMatchObject({ cls: 'held', why: expect.stringContaining('stop') });
+  expect(gate.admission(winAdmissionPr, null, null)).toMatchObject({ cls: 'review-required' });
   now = '2026-12-15T13:25:00Z';
-  expect(gate.admission(pr, null, null)).toMatchObject({ admit: true });
+  expect(gate.admission(winAdmissionPr, null, null)).toMatchObject({ admit: true });
 }));
 
 test('main Windows inventory stays gated without receipts', () => fixture(store => {

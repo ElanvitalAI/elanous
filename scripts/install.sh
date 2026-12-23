@@ -29,6 +29,7 @@ Install elanous without contacting a package registry.
   --allow-downgrade   allow installing a version older than the one already installed
   --pwa-optional      with --source PATH.tgz only: install a package without the PWA build (gate image build;
                       without this flag such a package is refused with exit 4)
+  --own-bun-only      only put this release's Bun under PREFIX/runtime/bun and let the installed copy use it
   --help, -h          show this help
 EOF
 }
@@ -46,6 +47,7 @@ RUN_SETUP=1
 ASSUME_YES=0
 ALLOW_DOWNGRADE=0
 PWA_OPTIONAL=0
+OWN_BUN_ONLY=0
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -63,6 +65,7 @@ while [ "$#" -gt 0 ]; do
     --yes|-y) ASSUME_YES=1; shift ;;
     --allow-downgrade) ALLOW_DOWNGRADE=1; shift ;;
     --pwa-optional) PWA_OPTIONAL=1; shift ;;
+    --own-bun-only) OWN_BUN_ONLY=1; shift ;;
     *) echo "⛔ unknown argument: $1" >&2; usage >&2; exit 2 ;;
   esac
 done
@@ -208,7 +211,7 @@ required_command_hint() {
 
 # bun 판은 고정한다 — 기계마다 «그날의 최신»이 깔리면 같은 판을 설치해도 다르게 돈다.
 # Pod 이미지(docker/harness/Dockerfile `ARG BUN_VERSION`)와 같은 판. ELANOUS_BUN_VERSION=latest 면 고정하지 않는다.
-BUN_PIN="${ELANOUS_BUN_VERSION:-1.4.2}"
+BUN_PIN="${ELANOUS_BUN_VERSION:-1.5.0}"
 # A sourceable installer travels with the archive's .bun-version. A standalone
 # downloaded script has no such file and keeps the historical fallback above.
 BUN_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd -P)"
@@ -221,6 +224,108 @@ if [ -f "$BUN_VERSION_FILE" ]; then
     exit 1
   fi
   BUN_PIN="$BUN_ARCHIVE_PIN"
+fi
+# OWN-BUN-RUNTIME-UNIX — a released copy runs on its own Bun, PREFIX/runtime/bun/<version>/bun (the Windows layout), never on the
+# person's ~/.bun or PATH. The first install, every later update and the retry at a service start all use own_bun below.
+# versions/<name>/bun names the Bun of that copy, so moving `current` (update or rollback) moves both at once.
+# A checkout install is a developer's or a fleet server's copy: its Bun is managed elsewhere.
+OWN_BUN=0
+{ [ -z "$SOURCE" ] && [ -f "$BUN_SCRIPT_DIR/install.sh" ] && [ -f "$BUN_SCRIPT_DIR/../package.json" ]; } || [ "$PWA_OPTIONAL" -eq 1 ] || OWN_BUN=1
+[ "$OWN_BUN_ONLY" -eq 0 ] || OWN_BUN=1
+[ -z "${ELANOUS_DEV_STAGE:-}" ] && [ "$BUN_PIN" != latest ] || OWN_BUN=0
+OWN_BUN="${ELANOUS_OWN_BUN:-$OWN_BUN}"
+case "$PREFIX" in /*) ;; *) PREFIX="$PWD/$PREFIX" ;; esac
+OWN_BUN_EXEC="$PREFIX/runtime/bun/$BUN_PIN/bun"
+
+own_bun_target() {
+  local cpu
+  case "$(uname -m)" in arm64|aarch64) cpu=aarch64 ;; x86_64|amd64) cpu=x64 ;; *) return 1 ;; esac
+  case "$(uname -s)" in
+    Darwin)
+      [ "$(sysctl -n sysctl.proc_translated 2>/dev/null)" != 1 ] || cpu=aarch64
+      [ "$cpu" != x64 ] || [ "$(sysctl -n hw.optional.avx2_0 2>/dev/null)" = 1 ] || cpu=x64-baseline
+      echo "darwin-$cpu" ;;
+    Linux)
+      local musl=''
+      [ ! -f /etc/alpine-release ] || musl=-musl
+      [ "$cpu" != x64 ] || grep -q avx2 /proc/cpuinfo 2>/dev/null || musl="$musl-baseline"
+      echo "linux-$cpu$musl" ;;
+    *) return 1 ;;
+  esac
+}
+own_bun_ready() { [ -x "$OWN_BUN_EXEC" ] && [ "$("$OWN_BUN_EXEC" --version 2>/dev/null)" = "$BUN_PIN" ]; }
+own_bun_unzip() { # <zip> <folder> <entry>
+  if command -v unzip >/dev/null 2>&1; then unzip -q "$1" "$3" -d "$2"
+  elif command -v python3 >/dev/null 2>&1; then python3 -c 'import sys,zipfile; zipfile.ZipFile(sys.argv[1]).extract(sys.argv[3], sys.argv[2])' "$1" "$2" "$3"
+  elif command -v bun >/dev/null 2>&1; then bun -e '
+      const fs = require("node:fs"), [zip, dir, name] = process.argv.slice(-3), z = fs.readFileSync(zip);
+      let at = z.readUInt32LE(z.lastIndexOf(Buffer.from([80, 75, 5, 6])) + 16);
+      for (; z.readUInt32LE(at) === 0x02014b50; at += 46 + z.readUInt16LE(at + 28) + z.readUInt16LE(at + 30) + z.readUInt16LE(at + 32)) {
+        if (z.toString("utf8", at + 46, at + 46 + z.readUInt16LE(at + 28)) !== name) continue;
+        const local = z.readUInt32LE(at + 42), from = local + 30 + z.readUInt16LE(local + 26) + z.readUInt16LE(local + 28);
+        const body = z.subarray(from, from + z.readUInt32LE(at + 20)), out = dir + "/" + name;
+        fs.mkdirSync(require("node:path").dirname(out), { recursive: true });
+        fs.writeFileSync(out, z.readUInt16LE(at + 10) ? require("node:zlib").inflateRawSync(body) : body);
+        process.exit(0);
+      }
+      process.exit(1);' "$1" "$2" "$3"
+  else return 1; fi
+}
+# Everything happens in a private folder; the last step is one rename. A failure or a kill at any point leaves the old Bun in use.
+own_bun() (
+  own_bun_ready && exit 0
+  set +e
+  why() { echo "$(t "Elanous keeps using the Bun it has: $1. It tries again on its own." "지금 있는 Bun 으로 계속 씁니다: $1. 다음에 저절로 다시 합니다.")" >&2; exit 1; }
+  target="$(own_bun_target)" || why "$(t 'no official Bun for this computer' '이 컴퓨터에 맞는 공식 Bun 이 없습니다')"
+  root="$PREFIX/runtime/bun"
+  mkdir -p "$root" || why "$(t 'the folder cannot be written' '폴더에 쓸 수 없습니다')"
+  for old in "$root"/.new-*; do
+    [ -d "$old" ] || continue
+    kill -0 "${old##*-}" 2>/dev/null || rm -rf "$old"
+  done
+  me="$(sh -c 'echo $PPID')"
+  work="$root/.new-$me"
+  trap 'rm -rf "$work"' EXIT
+  trap 'exit 143' TERM; trap 'exit 130' INT; trap 'exit 129' HUP
+  mkdir "$work" || why "$(t 'the folder cannot be written' '폴더에 쓸 수 없습니다')"
+  base="${ELANOUS_BUN_RELEASE_BASE:-https://github.com/oven-sh/bun/releases/download}/bun-v$BUN_PIN"
+  zip="bun-$target.zip"
+  get() { curl -fsSL --retry 2 --connect-timeout 15 --speed-limit 1024 --speed-time 30 --max-time 600 -o "$2" "$1" 2>/dev/null; }
+  echo "$(t "Downloading Elanous's own Bun $BUN_PIN" "Elanous 전용 Bun $BUN_PIN 을 받는 중")" >&2
+  get "$base/SHASUMS256.txt" "$work/sums" && get "$base/$zip" "$work/$zip" || why "$(t 'the download did not finish' '내려받기가 끝나지 않았습니다')"
+  expected="$(awk -v name="$zip" '$2 == name || $2 == "*" name { print $1; exit }' "$work/sums")"
+  if command -v sha256sum >/dev/null 2>&1; then actual="$(sha256sum "$work/$zip" | cut -d ' ' -f 1)"
+  else actual="$(shasum -a 256 "$work/$zip" | cut -d ' ' -f 1)"; fi
+  [ "${#expected}" -eq 64 ] && [ "$expected" = "$actual" ] || why "$(t 'the file does not match its official checksum' '받은 파일이 공식 해시와 다릅니다')"
+  own_bun_unzip "$work/$zip" "$work" "bun-$target/bun" 2>/dev/null || why "$(t 'the file could not be unpacked' '압축을 풀지 못했습니다')"
+  chmod 755 "$work/bun-$target/bun"
+  [ "$("$work/bun-$target/bun" --version 2>/dev/null)" = "$BUN_PIN" ] || why "$(t 'the new Bun does not start here' '새 Bun 이 이 컴퓨터에서 켜지지 않습니다')"
+  mkdir -p "$root/$BUN_PIN" && mv -f "$work/bun-$target/bun" "$OWN_BUN_EXEC" || why "$(t 'the folder cannot be written' '폴더에 쓸 수 없습니다')"
+)
+# versions/<name>/bun -> the Bun that copy runs on, replaced in one rename.
+link_version_bun() { # <version folder> <bun>
+  ln -s "$2" "$1/.bun-$$" && "$2" -e 'require("node:fs").renameSync(process.argv.at(-2), process.argv.at(-1))' "$1/.bun-$$" "$1/bun" || { rm -f "$1/.bun-$$"; return 1; }
+}
+# Start-up definitions written by earlier releases name the person's Bun. Only ours are touched: they also name PREFIX/current.
+repoint_services() { # <old bun>
+  local file
+  for file in "$HOME"/Library/LaunchAgents/*elanous*.plist "${XDG_CONFIG_HOME:-$HOME/.config}"/systemd/user/*elanous*.service; do
+    [ -f "$file" ] && [ ! -L "$file" ] && grep -qF "$PREFIX/current/" "$file" && grep -qF "$1" "$file" || continue
+    "$PREFIX/current/bun" -e '
+      const fs = require("node:fs"), [file, from, to] = process.argv.slice(-3), text = fs.readFileSync(file, "utf8");
+      const next = text.split("<string>" + from + "</string>").join("<string>" + to + "</string>").replace(/^ExecStart=.*$/gm, l => l.split(from).join(to));
+      if (next !== text) { fs.writeFileSync(file + ".new", next, { mode: fs.statSync(file).mode }); fs.renameSync(file + ".new", file); }
+    ' "$file" "$1" "$PREFIX/bin/bun" || true
+  done
+  ! command -v systemctl >/dev/null 2>&1 || systemctl --user daemon-reload >/dev/null 2>&1 || true
+}
+if [ "$OWN_BUN_ONLY" -eq 1 ]; then
+  VERSION_LINK="$(readlink "$PREFIX/current")" && [ -d "$PREFIX/current/" ] || { echo "⛔ no installed copy in $PREFIX" >&2; exit 1; }
+  own_bun || exit 1
+  OLD_BUN="$(readlink "$PREFIX/current/bun" || true)"
+  link_version_bun "$PREFIX/$VERSION_LINK" "$OWN_BUN_EXEC"
+  [ -z "$OLD_BUN" ] || [ "$OLD_BUN" = "$OWN_BUN_EXEC" ] || repoint_services "$OLD_BUN"
+  exit 0
 fi
 BUN_NEEDS_INSTALL=0
 if ! command -v bun >/dev/null 2>&1; then
@@ -298,7 +403,14 @@ if [ "${#MISSING[@]}" -gt 0 ] || [ "$DEPS_INSTALL_FAILED" -eq 1 ]; then
   exit 127
 fi
 
-if [ "$BUN_NEEDS_INSTALL" -eq 1 ] && [ "$BOOTSTRAP_BUN" -eq 1 ]; then
+OWN_BUN_READY=0
+if [ "$OWN_BUN" -eq 1 ] && [ "$BOOTSTRAP_BUN" -eq 1 ] && own_bun; then
+  OWN_BUN_READY=1
+  bun() { "$OWN_BUN_EXEC" "$@"; }
+elif [ "$OWN_BUN" -eq 1 ] && [ "$BOOTSTRAP_BUN" -eq 1 ] && ! command -v bun >/dev/null 2>&1; then
+  echo "⛔ $(t 'Elanous was not installed: its Bun could not be downloaded. Check the internet connection and the free space, then run the same command again.' 'Elanous 를 설치하지 못했습니다: 필요한 Bun 을 받지 못했습니다. 인터넷 연결과 남은 공간을 확인하고 같은 명령을 다시 실행해 주세요.')" >&2
+  exit 127
+elif [ "$OWN_BUN" -eq 0 ] && [ "$BUN_NEEDS_INSTALL" -eq 1 ] && [ "$BOOTSTRAP_BUN" -eq 1 ]; then
   echo "installing bun ${BUN_PIN} with its official installer (https://bun.sh/install)" >&2
   if [ "$BUN_PIN" = latest ]; then BUN_ARGS=(); else BUN_ARGS=("bun-v${BUN_PIN}"); fi
   BUN_UNZIP_SHIM_DIR=''
@@ -378,6 +490,11 @@ case "$BUN_EXEC" in
   /*) [ -x "$BUN_EXEC" ] || { echo "⛔ bun executable is not available: $BUN_EXEC" >&2; exit 127; } ;;
   *) echo '⛔ bun executable absolute path is unavailable' >&2; exit 127 ;;
 esac
+
+[ "$OWN_BUN_READY" -eq 0 ] || BUN_EXEC="$OWN_BUN_EXEC"
+RUN_BUN="$BUN_EXEC"
+# The wrapper of a released copy follows `current`, so an update or a rollback changes the package and its Bun together.
+[ "$OWN_BUN" -eq 0 ] || RUN_BUN="$PREFIX/current/bun"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd -P)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd -P)"
@@ -759,6 +876,16 @@ mkdir -p "$INSTALL_DIR"
 if [ ! -f "$INSTALL_DIR/package.json" ]; then
   printf '{"private":true}\n' > "$INSTALL_DIR/package.json"
 fi
+if [ "$OWN_BUN" -eq 1 ]; then
+  # The Bun the installed copy ran on until now. The earlier copies keep it, so a rollback to one of them starts as before.
+  EARLIER_BUN="$(sed -n "s/^exec '\\([^']*\\)' .*/\\1/p" "$PREFIX/bin/elanous" 2>/dev/null | head -n 1 || true)"
+  [ "$EARLIER_BUN" != "$RUN_BUN" ] || EARLIER_BUN="$(readlink "$RUN_BUN" || true)"
+  for earlier in "$PREFIX"/versions/*/; do
+    [ -x "$EARLIER_BUN" ] && [ "$earlier" != "$VERSION_DIR/" ] && [ ! -e "${earlier}bun" ] || continue
+    link_version_bun "${earlier%/}" "$EARLIER_BUN" || true
+  done
+  link_version_bun "$INSTALL_DIR" "$BUN_EXEC" || { echo "⛔ $INSTALL_DIR cannot be written — current was not changed" >&2; exit 1; }
+fi
 # 🩸 2026-09-24 빈 GCP VM 실측: `--offline` 만 쓰면 bun 캐시가 빈 새 기계에서 의존성이 «전부» failed to resolve — 어떤
 #    새 기계에서도 설치가 안 됐다(이 맥은 캐시가 차 있어 가려졌다). ⇒ 캐시로 먼저(빠르고 네트워크 없음) ⊕ 실패하면 레지스트리.
 # Bun is the only runtime prerequisite. Skip lifecycle scripts: Bun otherwise runs optional
@@ -840,11 +967,11 @@ BUN_MISSING_MSG="$(t 'bun not found: %s — run the installer again' 'bun 을 �
   printf 'case ":$PATH:" in *:%s:*) ;; *) export PATH=%s:"$PATH" ;; esac\n' "$(shell_quote "$PREFIX/bin")" "$(shell_quote "$PREFIX/bin")"
   # HQ-CLI-RESIDENT: a gate-shaped read (work next · msg list · work hq-tool) is answered by the local nexus before bun starts.
   printf '[ -r %s ] && . %s\n' "$(shell_quote "$PREFIX/current/node_modules/elanous/bin/hq-fast.sh")" "$(shell_quote "$PREFIX/current/node_modules/elanous/bin/hq-fast.sh")"
-  printf 'if [ ! -x %s ]; then\n' "$(shell_quote "$BUN_EXEC")"
-  printf '  printf '\''%s\\n'\'' %s >&2\n' "$BUN_MISSING_MSG" "$(shell_quote "$BUN_EXEC")"
+  printf 'if [ ! -x %s ]; then\n' "$(shell_quote "$RUN_BUN")"
+  printf '  printf '\''%s\\n'\'' %s >&2\n' "$BUN_MISSING_MSG" "$(shell_quote "$RUN_BUN")"
   printf '  exit 127\n'
   printf 'fi\n'
-  printf 'exec %s %s "$@"\n' "$(shell_quote "$BUN_EXEC")" "$(shell_quote "$PREFIX/current/node_modules/elanous/bin/elanous.mjs")"
+  printf 'exec %s %s "$@"\n' "$(shell_quote "$RUN_BUN")" "$(shell_quote "$PREFIX/current/node_modules/elanous/bin/elanous.mjs")"
 } > "$WRAPPER"
 chmod +x "$WRAPPER"
 mv -f "$WRAPPER" "$PREFIX/bin/elanous"
@@ -874,7 +1001,7 @@ fi
 # 대화형 셸은 bun 도 같은 bin 에서 찾는다(래퍼 자체는 이 링크나 PATH 에 의존하지 않는다).
 case "$BUN_EXEC" in
   "$PREFIX/bin/bun"|"$PREFIX/bin/bun/") ;;   # 자기 자신에게 잇지 않는다(고리)
-  *) ln -sfn "$BUN_EXEC" "$PREFIX/bin/bun" ;;
+  *) ln -sfn "$RUN_BUN" "$PREFIX/bin/bun" ;;
 esac
 
 INSTALLED_PACKAGE="$VERSION_DIR/node_modules/elanous/package.json"
@@ -911,6 +1038,7 @@ bun -e '
 ' "$PREFIX" "versions/$VERSION_NAME"
 VERSION_ACTIVATED=1
 mv -f "$PREFIX/.install-$$.json" "$PREFIX/install.json"
+[ "$OWN_BUN_READY" -eq 0 ] || [ -z "$EARLIER_BUN" ] || [ "$EARLIER_BUN" = "$BUN_EXEC" ] || repoint_services "$EARLIER_BUN"
 
 # Darwin only: bun blocks dependency lifecycle scripts in the install prefix,
 # so the repo postinstall chmod never reaches this copy of spawn-helper.

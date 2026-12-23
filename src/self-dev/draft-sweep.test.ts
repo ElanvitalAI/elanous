@@ -545,10 +545,10 @@ describe('draft metrics', () => {
       }
       fixture.adapters.listDrafts = async () => [older, newer];
       fixture.adapters.listRecentClosed = async () => [{ ...merged, number: 7 }];
-      expect(collectDraftMetrics('owner/repo', fixture.adapters, now)).rejects.toThrow('Overlapping draft metric inventory');
+      await expect(collectDraftMetrics('owner/repo', fixture.adapters, now)).rejects.toThrow('Overlapping draft metric inventory');
       fixture.adapters.listDrafts = async () => [older, { ...newer, labels: [42 as unknown as string] }];
       fixture.adapters.listRecentClosed = async () => [merged];
-      expect(collectDraftMetrics('owner/repo', fixture.adapters, now)).rejects.toThrow('Incomplete draft metric inventory');
+      await expect(collectDraftMetrics('owner/repo', fixture.adapters, now)).rejects.toThrow('Incomplete draft metric inventory');
     } finally { log.mockRestore(); }
   });
 
@@ -589,15 +589,15 @@ describe('draft metrics', () => {
       converted48h: 0, cohort48h: 0, conversion48h: null,
     });
     fixture.adapters.listRecentClosed = undefined;
-    expect(collectDraftMetrics('owner/repo', fixture.adapters, now)).rejects.toThrow('48h closed cohort unavailable');
+    await expect(collectDraftMetrics('owner/repo', fixture.adapters, now)).rejects.toThrow('48h closed cohort unavailable');
     fixture.adapters.listRecentClosed = async () => [];
     fixture.adapters.listDrafts = async () => [draft(5)];
     fixture.adapters.getActiveClaimOwner = undefined;
-    expect(collectDraftMetrics('owner/repo', fixture.adapters, now)).rejects.toThrow('Draft owner lookup unavailable');
+    await expect(collectDraftMetrics('owner/repo', fixture.adapters, now)).rejects.toThrow('Draft owner lookup unavailable');
     fixture.adapters.getActiveClaimOwner = async () => undefined;
     fixture.adapters.listRecentClosed = async () => [{ number: 5, title: 'duplicate', branch: 'self-impl/duplicate', draft: true,
       labels: [], createdAt: '2026-09-28T00:00:00Z' }];
-    expect(collectDraftMetrics('owner/repo', fixture.adapters, now)).rejects.toThrow('Overlapping draft metric inventory');
+    await expect(collectDraftMetrics('owner/repo', fixture.adapters, now)).rejects.toThrow('Overlapping draft metric inventory');
   });
 
   it('aggregates needsOwnerBySeat (own-key, finite counts) and holds only that seat over the default cap', async () => {
@@ -912,7 +912,7 @@ describe('automatic draft claim lifecycle', () => {
 describe('overlap metrics', () => {
   // Shaped like the real 2026-10-07 rows: Pod-forwarded, payload as a JSON string, axis summaries not lists.
   const payload = (runId: string | null, warnings: Array<{ kind: string; name: string }>, extra: Record<string, unknown> = {}) => ({
-    inputSource: 'say', goalFile: '/home/ubuntu/repo/docs/goals/GOAL-src-a-ts-ed9934a2-2026-09-29.md', paths: ['src/a.ts'],
+    inputSource: 'say', goalFile: '/repo/docs/goals/GOAL-src-a-ts-ed9934a2-2026-09-29.md', paths: ['src/a.ts'],
     invokerBehindDefaultBranch: false, blockers: [], warnings, plannedBranchStatus: 'resolved',
     siblingPrCount: warnings.filter((w) => w.kind === 'sibling-pr').length,
     openPrs: { state: 'checked', count: 41 }, liveRuns: { state: 'checked', count: 0 }, unreadableRuns: 0, liveRunWindowMs: 1_800_000,

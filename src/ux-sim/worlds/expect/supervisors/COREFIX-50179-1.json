@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-50179-1": {
+      "expect": "green",
+      "reason": "Per-run staging path preserves existing same-name files and isolates concurrent rollouts.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

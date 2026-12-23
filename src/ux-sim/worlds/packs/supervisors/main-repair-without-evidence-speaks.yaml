@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: MAIN-REPAIR-WITHOUT-EVIDENCE-SPEAKS
+    module: src/ux-sim/sim-world/supervisors/main-repair-without-evidence-speaks.ts

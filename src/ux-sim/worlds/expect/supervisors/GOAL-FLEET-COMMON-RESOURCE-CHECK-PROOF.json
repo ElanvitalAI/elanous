@@ -15,6 +15,11 @@
       "expect": "green",
       "reason": "L2: capacity facts expire; next nodePlace launches nothing. Frozen evidence mutation is RED.",
       "greenSince": "2026-12-21 FLEET-COMMON-RESOURCE-CHECK"
+    },
+    "supervisors/FLEET-COMMON-RESOURCE-FIRST-PROOF": {
+      "expect": "green",
+      "reason": "The real room question admits the one spot that proves its image; without the request it takes nothing.",
+      "greenSince": "2026-12-23 SPOT-PROOF-EACH-IMAGE"
     }
   }
 }

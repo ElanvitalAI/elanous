@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: RELAY-CODEX-PER-MEMBER, module: src/ux-sim/sim-world/supervisors/RELAY-CODEX-PER-MEMBER.ts }

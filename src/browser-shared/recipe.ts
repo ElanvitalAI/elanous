@@ -2,6 +2,11 @@
 export type RecipeKind = 'web' | 'screen' | 'credential' | 'office';
 export type RecipeHeader<K extends RecipeKind = RecipeKind> = { schema: 'recipe@1'; kind: K };
 
+/** One guide for every entrance: an old recipe never runs and is never written over. */
+export const OLD_RECIPE_GUIDE = 'This recipe was saved in an older format, so it did not run. Move the old file away, then record it again.';
+export const isOldRecipe = (value: unknown): boolean =>
+  !!value && typeof value === 'object' && !Array.isArray(value) && !Object.hasOwn(value, 'schema');
+
 export function readRecipe<K extends RecipeKind>(value: unknown, kind: K): Record<string, unknown> & RecipeHeader<K> {
   if (!value || typeof value !== 'object' || Array.isArray(value)
     || !Object.hasOwn(value, 'schema') || !Object.hasOwn(value, 'kind')

@@ -321,6 +321,10 @@ export interface TriagePr {
   readonly held: boolean;
   /** SUMMARY.json status of a same-head PREGATE-GREEN receipt · null = none */
   readonly green: string | null;
+  /** when that head first passed (receipt time, ms) · null / absent = unknown */
+  readonly greenAt?: number | null;
+  /** GitHub says the PR conflicts with its base */
+  readonly conflicting?: boolean;
   /** a pregate receipt (GREEN) exists for an OLDER head of this PR */
   readonly olderReceipt: boolean;
   /** failed step names of same-head PREGATE-RED receipts */
@@ -463,6 +467,8 @@ export function triageRows(prs: readonly TriagePr[], pol: PrTriagePolicy, nowMs:
       row('candidate', (byHead.get(p.head) ?? 0) > 1 ? 'no cell · same head as another open PR' : `no cell · head ${Math.floor(age!)}h unchanged ≥ ${pol.candidateIdleHours}h`);
       continue;
     }
+    // PR-TRIAGE-COUNT-FINISHES: a draft that no gate ever looked at is not old news after a day.
+    if (p.draft && !p.olderReceipt && !p.redSteps.length && age !== null && age < pol.candidateIdleHours) { row('pregate', `no receipt of any head · head ${Math.floor(age)}h < ${pol.candidateIdleHours}h`); continue; }
     row('wait', p.redSteps.length ? `pregate RED on this head (${p.redSteps.join(', ')}) — the author's` : 'nothing to do this run');
   }
   return out;
@@ -499,7 +505,8 @@ export interface TriageKpi {
 }
 /** The three KPIs over the open set: drafts (not kept) with a same-head GREEN on the ready base and no conflict · heads unchanged ≥
  *  inactive_days · open PRs. `minus` = PR numbers the run just readied / closed (counted as gone). */
-export function triageKpi(prs: readonly TriagePr[], pol: PrTriagePolicy, nowMs: number, minus: { readied?: readonly number[]; closed?: readonly number[] } = {}): TriageKpi {
+export function triageKpi(prs: readonly TriagePr[], pol: PrTriagePolicy, nowMs: number, minus: { readied?: readonly number[]; closed?: readonly number[] } = {},
+  /** open PRs this run had no time to read: they are open all the same */ unanswered = 0): TriageKpi {
   const closed = new Set(minus.closed ?? []); const readied = new Set(minus.readied ?? []);
   const open = [...new Map(prs.map(p => [p.pr, p] as const)).values()].filter(p => !closed.has(p.pr));
   const working = (p: TriagePr) => { const a = ageHours(p, nowMs); return a === null || a < pol.harvest!.idleHours; }; // harvest: a hand still pushing
@@ -507,7 +514,7 @@ export function triageKpi(prs: readonly TriagePr[], pol: PrTriagePolicy, nowMs: 
     || readyHoldOf(p, pol) !== null; // a kept PR is never acted on — not counted as waiting (C9: a ready-held draft is not «waiting for ready»)
   const greenDrafts = open.filter(p => p.draft && !kept(p) && !readied.has(p.pr) && greenOf(p, pol) && p.base === pol.readyBase && !triageSignal(p, pol)).length;
   const inactive = open.filter(p => { const a = ageHours(p, nowMs); return a !== null && a >= pol.inactiveDays * 24; }).length;
-  const k = { green_draft_prs: greenDrafts, inactive_prs: inactive, open_prs: open.length };
+  const k = { green_draft_prs: greenDrafts, inactive_prs: inactive, open_prs: open.length + unanswered };
   const breaches = [
     ...(k.green_draft_prs > pol.kpi.greenDraftPrsMax ? ['green_draft_prs'] : []),
     ...(k.inactive_prs > pol.kpi.inactivePrsMax ? ['inactive_prs'] : []),

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SPOT-TAILNET-EPHEMERAL-TAG-ACL-REPAIR": {
+      "expect": "green",
+      "reason": "Previously observed transient peers missing from status cannot cause a false live Guardian hold.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

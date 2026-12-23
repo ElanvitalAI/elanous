@@ -1,3 +1,4 @@
+import { defaultJudge } from '../agent-substrate/acp-reviewer.js';
 import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { debug } from '../debug/log.js';
 import * as llm from '../llm.js';
@@ -299,6 +300,19 @@ describe('review-loop 분류 실패와 심판 범위 관측', () => {
 
   // TA-LAND-MUSTFIX-ZERO — 2차 심판 «merge» 자동 병합 출구: 심판 asks(미해결 지적)가 남거나 목록을 모르면 HITL.
   //   심판 응답은 «실제 심판 파서»(parseJudge — judgeWithAcp 가 쓰는 그것)로 읽는다.
+  test('심판을 맡을 두뇌가 없으면 멈추지 않고 까닭을 적어 사람에게 넘긴다', async () => {
+    const calls: string[] = [];
+    const result = await judgeAndFinalize('100', 'branch', ['ask'], {
+      autoMerge: true,
+      runGh: (args) => { calls.push(args.join(' ')); return args[1] === 'diff' ? 'diff' : ''; },
+      defaultJudge: () => { throw new Error('no review brain: codex at cap'); },
+      judge: () => { throw new Error('the judge must not start'); },
+    }, '', '/tmp', 2, true, 'light', []);
+    expect(result).toMatchObject({ action: 'parked', detail: expect.stringContaining('no-review-brain: no review brain: codex at cap') });
+    expect(calls.some(call => call.startsWith('pr comment 100') && call.includes('no-review-brain'))).toBe(true);
+    expect(calls.some(call => call.startsWith('pr merge'))).toBe(false);
+  });
+
   test.each([
     ['must-fix 1', '{"verdict":"merge","asks":["unresolved"],"reason":"mostly fine"}', 'review-warn-with-must-fix'],
     ['asks 필드 없음', '{"verdict":"merge","reason":"mostly fine"}', 'review-must-fix-unknown'],
@@ -626,7 +640,7 @@ describe('review-loop 사람이 제공한 참고 자료 — 최종 심판 경로
       const cases = [
         [{ judgeBackend: 'cli-backend', configuredJudgeBackend: 'config-backend' }, 'cli-backend', 'cli'],
         [{ configuredJudgeBackend: 'config-backend' }, 'config-backend', 'config'],
-        [{}, 'codex', 'default'],
+        [{}, defaultJudge().backend, 'default'],
       ] as const;
       for (const [opts, backend, source] of cases) {
         let seenBackend: string | undefined;

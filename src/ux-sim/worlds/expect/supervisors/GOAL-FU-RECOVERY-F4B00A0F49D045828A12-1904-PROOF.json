@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-F4B00A0F49D045828A12-1904-PROOF": {
+      "expect": "green",
+      "greenSince": "FU-RECOVERY-F4B00A0F49D045828A12-1904",
+      "reason": "Review escalates a judge shortage only for outstanding eligible fleet evidence and resumes dispatch when a judge worker is available."
+    }
+  }
+}

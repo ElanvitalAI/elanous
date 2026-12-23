@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RAIL-NEXUS-RESTART-DECOUPLE": {
+      "expect": "green",
+      "greenSince": "2026-12-23 RAIL-NEXUS-RESTART-DECOUPLE",
+      "reason": "Real rail door carries the prior installed export after build failure, restarts services, receipts versions and refuses missing or stale services."
+    }
+  }
+}

@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"elan-organ/M5-UNION-REAL-IMPL-RUN-V3-EDGE-E2":{"expect":"green","reason":"A member host lost mid-run is re-placed on another host and the union still publishes exactly one PR; the landed core faults keep their outcomes.","greenSince":"2026-12-22"}}}

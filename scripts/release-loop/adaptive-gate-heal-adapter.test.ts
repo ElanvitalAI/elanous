@@ -5,7 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { createGraphEventBus, type GraphEventBus } from '../../src/graph-runner/graph-events.js';
-import { runGraph, type GraphRunOptions } from '../../src/graph-runner/runner.js';
+import { decideGraphApproval, runGraph, type GraphRunOptions, type GraphRunState } from '../../src/graph-runner/runner.js';
 import { argCandidateDirectory } from '../../src/graph-runner/arg-open-proposal.js';
 import type { GateResult } from './gate-types.js';
 import { parseOptions } from './gate-node.js';
@@ -19,6 +19,14 @@ import { gateImagePinPath } from './gate-image-pin.js';
 import { syncPoolImages } from '../../src/task-orchestrator/surfaces/pod-pool.js';
 import type { GateRunner } from './gate-node.js';
 import { writeReleaseGraphFixture } from '../../test/helpers/release-graph-fixture.js';
+
+// e726e07d61d40f requires the owner decision before signed Windows assets can be uploaded.
+async function approveSignedUpload(state: GraphRunState, graphPath: string, deps: NonNullable<GraphRunOptions['deps']>) {
+  expect(state.status).toBe('awaiting-approval');
+  expect(state.pending?.nodeId).toBe('approve-win-signed-upload');
+  decideGraphApproval(state.graphId, state.runId, 'approved', 'OP', deps.root);
+  return runGraph(graphPath, { resumeRunId: state.runId, deps });
+}
 
 const gateFailure = (): GateResult => ({ outcome: 'regression', commit: 'a'.repeat(40),
   introduced: ['src/release.test.ts > introduced failure'], preexisting: 0, fixed: null, knownEnv: 0,
@@ -331,9 +339,10 @@ test('RLA-ALL-LIVE sim: receipt audit rejects host attribution gaps and residual
       }
       return { exitCode: 0, stdout: JSON.stringify({ outcome: 'ok' }), stderr: '' };
     };
-    const state = await runGraph(graphPath, { runId: 'rla-all-live-pod-retry', input: {
+    const pending = await runGraph(graphPath, { runId: 'rla-all-live-pod-retry', input: {
       version: '0.3.7', previousVersion: '0.3.6', gateExecutor: 'host', gatePodPool: 'pool-aws2@aws2:1', gateImagePin: 'cut-commit',
     }, deps: { root, runBash } });
+    const state = await approveSignedUpload(pending, graphPath, { root, runBash });
     expect(gateVisits).toBe(2);
     expect(gateExecutors).toEqual(['host', 'pod']);
     expect(auditOutcomes).toEqual(['fail', 'ok']);
@@ -515,11 +524,13 @@ test('RELEASE-RUN-HEAL-IMAGE-MISSING sim: same run builds and pins cut image, th
     return { exitCode: 0, stdout: JSON.stringify({ outcome: 'ok' }), stderr: '' };
   };
   try {
-    const state = await runGraph(join(import.meta.dir, '../../graphs/release/release-loop.yaml'), {
+    const graphPath = join(import.meta.dir, '../../graphs/release/release-loop.yaml');
+    const pending = await runGraph(graphPath, {
       runId,
       input: { version, previousVersion: '0.3.5', gateExecutor: 'pod', gatePodPool: pool },
       deps: { root, runBash },
     });
+    const state = await approveSignedUpload(pending, graphPath, { root, runBash });
     expect(state.status).toBe('done');
     expect(gateVisits).toBe(2);
     expect(imageBuildCommits).toEqual([cut]);
@@ -618,7 +629,8 @@ test('RLA-ARG-ADAPTIVE-HEAL runner: gate-triage outbox replays after dispatch in
     const savedPath = join(root, 'graph-runs', 'release-loop', 'arg-runner-outbox-replay.json');
     const saved = JSON.parse(readFileSync(savedPath, 'utf8')) as { pendingGraphEvents?: Array<{ type: string }> };
     expect(saved.pendingGraphEvents?.map(({ type }) => type)).toContain(RELEASE_GATE_FAILED_EVENT);
-    const resumed = await runGraph(graphPath, { resumeRunId: 'arg-runner-outbox-replay', deps: { root, runBash } });
+    const pending = await runGraph(graphPath, { resumeRunId: 'arg-runner-outbox-replay', deps: { root, runBash } });
+    const resumed = await approveSignedUpload(pending, graphPath, { root, runBash });
     expect(resumed.status).toBe('done');
     expect(resumed.path.filter((nodeId) => nodeId === 'gate')).toHaveLength(2);
     expect(resumed.adaptiveGateNodeAppends).toHaveLength(1);

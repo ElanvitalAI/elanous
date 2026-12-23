@@ -5,7 +5,7 @@ import { parse } from 'yaml';
 import { policiesDir } from '../kit/ops-values/reader.js';
 import { actOwner } from './order-doors.js';
 
-export interface OrderRoutes { readonly default_owner: string; readonly symptoms: Readonly<Record<string, { readonly act?: string; readonly cell?: string; readonly owner?: string }>> }
+export interface OrderRoutes { readonly default_owner: string; readonly symptoms: Readonly<Record<string, { readonly act?: string; readonly cell?: string; readonly owner?: string; readonly find?: boolean }>> }
 export type OrderDoor = (argv: readonly string[]) => { rc: number | null; out: string };
 /** Where the order went. `to` and `act` = the owner who got it · `cell` = nobody can act yet. */
 export interface Routed { readonly symptom: string; readonly named: string; readonly to?: string; readonly act?: string; readonly cell?: string }
@@ -38,12 +38,15 @@ export function sendOrder(door: OrderDoor, argv: readonly string[], symptom: str
   }
   const cell = route?.cell ?? `NO-DOOR-${slug(named)}-${slug(symptom)}`, routed: Routed = { symptom, named, cell };
   if (o.openCells?.has(cell)) return { rc: 0, out: `${symptom}→cell ${cell} (open)`, routed };
-  const add = door(['release', 'checklist', 'add', cell, `${named} cannot act on ${symptom}: build the act or name the owner who has it`,
+  const [title, done] = route?.find
+    ? [/unobserved|hq-overload/u.test(symptom) ? 'HQ stays overloaded and no known cause explains it: find the cause and fix it' : `${symptom.replace('cause-search:', '')} stays below its target: find the cause and fix it`, `The cause is named with its numbers, its fix has landed, and the next two CEO ticks no longer list ${symptom.replace('cause-search:', '')}`]
+    : [`${named} cannot act on ${symptom}: build the act or name the owner who has it`, `An order for ${symptom} runs an act, and graphs/policies/order-routes.yaml names that act`];
+  const add = door(['release', 'checklist', 'add', cell, title,
     // owner = the seat accountable for it (the hand that takes it holds the lease) · due = the release it is on
     ...(o.version ? ['--version', o.version] : []), '--priority', 'P0', '--kind', 'code', '--owner', route?.owner ?? routes.default_owner,
     // the cell door refuses a code cell that names no path (12-22: every such order was lost and the CEO tick ended rc 1)
     '--ref', 'graphs/policies/order-routes.yaml', '--body', body,
-    '--done', `An order for ${symptom} runs an act, and graphs/policies/order-routes.yaml names that act`]);
+    '--done', done]);
   // The cell from an earlier order is the same outcome.
   return add.rc === 0 || add.out.includes(`이미 있는 칸: ${cell}`) ? { rc: 0, out: `${symptom}→cell ${cell}`, routed } : add;
 }

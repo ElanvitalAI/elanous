@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RX-PROBE-READERS-WIRED": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Partial: file probe through the liaison sweep; other probe readers remain."
+    }
+  }
+}

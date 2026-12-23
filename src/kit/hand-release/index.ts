@@ -91,6 +91,49 @@ export function releaseHeldBoards(calledFor: string, working: string, scheduled:
   return out;
 }
 
+/** LAND-REPAIR-43630 (Terra must 1) — the working board is the live working version, not the board the ritual was called
+ *  for. Fail-closed: a working version that cannot be read is `undefined` (never the called-for board in disguise) and the
+ *  ritual then treats the hand's other WIP as unknown, so no session reset is requested. */
+export function releaseWorkingVersion(liveWorking: () => string): string | undefined {
+  try { const w = liveWorking().trim(); return w || undefined; } catch { return undefined; }
+}
+
+/** The marker `heldCells` returns when the working board could not be read: other WIP may exist, so reset is withheld. */
+export const WORKING_BOARD_UNKNOWN = 'working-board-unknown';
+
+/** The hand's other yellow cells on every board read (`holds` = this hand owns or writes it) · an unread working board adds
+ *  {@link WORKING_BOARD_UNKNOWN}, so the ritual keeps the session (fail-closed). */
+export function heldOnBoards<I extends { readonly id: string; readonly status: string }>(
+  boards: readonly string[], items: (version: string) => readonly I[], holds: (item: I) => boolean, except: string, workingKnown: boolean,
+): string[] {
+  const held = new Set<string>();
+  for (const v of boards) for (const i of items(v)) if (i.id !== except && i.status === 'yellow' && holds(i)) held.add(i.id);
+  if (!workingKnown) held.add(WORKING_BOARD_UNKNOWN);
+  return [...held];
+}
+
+/** Clear the board before closing the lease. An ambiguous restoration failure must not trigger another close:
+ *  the restore may have committed before its caller saw an error, leaving a live writer that needs its lease.
+ *  Report both failures for reconciliation; an orphaned lease may still require operator recovery. */
+export function clearWriterWithLease(
+  claim: HandClaim,
+  closeLease: (writer: string) => void,
+  setWriter: () => 'swapped' | 'lost' | 'missing',
+  restoreWriter: (writer: string) => void,
+): 'swapped' | 'lost' | 'missing' {
+  const out = setWriter();
+  if (out !== 'swapped' || !claim.writer) return out;
+  try { closeLease(claim.writer); } catch (e) {
+    const why = e instanceof Error ? e.message : String(e);
+    try { restoreWriter(claim.writer); } catch (r) {
+      const restoreWhy = r instanceof Error ? r.message : String(r);
+      throw new Error(`lease close failed (${why}), writer restore failed (${restoreWhy}); reconciliation required`);
+    }
+    throw new Error(`lease close failed — writer restored for retry: ${why}`);
+  }
+  return out;
+}
+
 // ── the ritual ──────────────────────────────────────────────────────────────────────────────────────
 
 export interface HandClaim { readonly cell: string; readonly status: string; readonly owner: string | null; readonly writer: string | null }
@@ -172,6 +215,7 @@ export interface HandReleaseReport {
   readonly stopped?: readonly number[];
   readonly stopFailed?: readonly number[];
   readonly mailForwarded?: ReadonlyArray<{ readonly id: number; readonly to: string; readonly as: number }>;
+  /** Omitted when other WIP or an unreadable WIP ledger protects the hand session. */
   readonly reset?: { readonly how: string; readonly requested: boolean };
   readonly secretFiles?: readonly string[];
   /** HAND-RELEASE-BLOCK-RESUME ② — the open blocks this return closed (closed-unanswered). */
@@ -297,14 +341,16 @@ export function releaseHand(input: { readonly seat: string; readonly cell: strin
     }
   }
 
-  // ③ session reset — a request (the runtime acts on it).
+  // Reset affects the whole hand. Other WIP (or an unreadable WIP ledger) protects its session.
   let reset: { how: string; requested: boolean } | undefined;
-  try {
-    // An unknown runtime gets no guessed reset word (Terra #40824 must-fix 5): «unknown», nothing requested.
-    const rt = deps.runtimeOf(seat); const how = rt ? policy.reset[rt] : undefined;
-    if (!how) reset = { how: 'unknown', requested: false };
-    else { let requested = false; try { requested = deps.requestReset(seat, how); } catch (e) { errors.push(`reset: ${err(e)}`); } reset = { how, requested }; }
-  } catch (e) { errors.push(`runtime: ${err(e)}`); }
+  if (!othersHeld.length) {
+    try {
+      // An unknown runtime gets no guessed reset word (Terra #40824 must-fix 5): «unknown», nothing requested.
+      const rt = deps.runtimeOf(seat); const how = rt ? policy.reset[rt] : undefined;
+      if (!how) reset = { how: 'unknown', requested: false };
+      else { let requested = false; try { requested = deps.requestReset(seat, how); } catch (e) { errors.push(`reset: ${err(e)}`); } reset = { how, requested }; }
+    } catch (e) { errors.push(`runtime: ${err(e)}`); }
+  }
 
   // ⑤ secret / env files — listed (removal is the next step).
   let secretFiles: string[] = [];

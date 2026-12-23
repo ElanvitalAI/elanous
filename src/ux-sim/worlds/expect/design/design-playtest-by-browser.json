@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DESIGN-PLAYTEST-BY-BROWSER": {
+      "expect": "green",
+      "reason": "The board playtest should use the browser and pin its findings.",
+      "greenSince": "0.4.25"
+    }
+  }
+}

@@ -7,7 +7,7 @@
 //   · VM start/stop allowed by the budget — executed only in `res.mode: live` with `res.vmStartCommand/vmStopCommand`;
 //     in shadow mode the decision is recorded as a guardian row («would») and nothing runs.
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -18,10 +18,12 @@ import { openMsgStore } from '../msg/msg-store.js';
 import { readResourceLedger, recordResDecision, resourceLedgerPath, type HostReadinessHeartbeat, type ResourceLedgerEvent } from '../resource-ledger/resource-ledger.js';
 import { applyChainPlan, planReap, readProcessTable, type ChainPlan, type ProcRow } from '../tui/restart-chain.js';
 import { getUserConfig } from '../user-config/reader.js';
-import { evaluatePatrol, EMPTY_PATROL_STATE, patrolCard, type PatrolCredential, type PatrolHost, type PatrolResult, type PatrolSnapshot, type PatrolState, type PatrolVm } from './patrol.js';
+import { evaluatePatrol, EMPTY_PATROL_STATE, patrolCard, type PatrolCredential, type PatrolHost, type PatrolResult, type PatrolSeat, type PatrolSnapshot, type PatrolState, type PatrolVm } from './patrol.js';
 import { logResDecision, resolveResPolicy, vmHourlyUsd, type ResConfigSection, type ResPolicy } from './policy.js';
 import { releaseWindowGuard, shadowCardStep, type ReleaseScheduleLike } from './shadow-cards.js';
 import { readGuardianVms, type GuardianVm } from './guardian-vms.js';
+import { nexusRootDir } from '../nexus/paths.js';
+import { readNexusMemoryFact } from '../nexus/memory-fact.js';
 
 /** Heartbeats older than this are not judged (the collector runs every 5 minutes). */
 const HEARTBEAT_FRESH_MS = 15 * 60_000;
@@ -77,19 +79,30 @@ export function localBunUsage(rows: readonly ProcRow[]): { bunProcesses: number;
 export interface LocalMemorySignals {
   readonly memoryAvailablePercent?: number;
   readonly swapUsedMb?: number;
+  readonly swapTotalMb?: number;
   readonly memoryPressureLevel?: 'normal' | 'warn' | 'critical';
   readonly memoryPsiSomeAvg10?: number;
 }
 
+const parseSwapSizeMb = (match: RegExpExecArray | null): number | undefined => {
+  if (!match) return undefined;
+  const mult = ({ K: 1 / 1024, M: 1, G: 1024 } as Record<string, number>)[match[2]!.toUpperCase()];
+  return mult ? Math.round(Number(match[1]) * mult) : undefined;
+};
+
 /** macOS: `memory_pressure` («System-wide memory free percentage: 91%») · `sysctl vm.swapusage` · kern.memorystatus_vm_pressure_level. */
 export function parseDarwinMemory(memoryPressure: string, swapUsage: string, pressureLevel: string): LocalMemorySignals {
   const free = /memory free percentage:\s*(\d+(?:\.\d+)?)%/i.exec(memoryPressure)?.[1];
-  const swap = /used\s*=\s*(\d+(?:\.\d+)?)([KMG])/i.exec(swapUsage);
-  const swapMb = swap ? Number(swap[1]) * ({ K: 1 / 1024, M: 1, G: 1024 } as Record<string, number>)[swap[2]!.toUpperCase()]! : undefined;
+  const swapMb = parseSwapSizeMb(/used\s*=\s*(\d+(?:\.\d+)?)([KMG])/i.exec(swapUsage));
+  const swapTotalMb = parseSwapSizeMb(/total\s*=\s*(\d+(?:\.\d+)?)([KMG])/i.exec(swapUsage));
   const level = Number(pressureLevel.trim());
   const memoryPressureLevel = level === 4 ? 'critical' : level === 2 ? 'warn' : level === 1 ? 'normal' : undefined;
-  return { ...(free !== undefined ? { memoryAvailablePercent: Number(free) } : {}), ...(swapMb !== undefined ? { swapUsedMb: Math.round(swapMb) } : {}),
-    ...(memoryPressureLevel ? { memoryPressureLevel } : {}) };
+  return {
+    ...(free !== undefined ? { memoryAvailablePercent: Number(free) } : {}),
+    ...(swapMb !== undefined ? { swapUsedMb: swapMb } : {}),
+    ...(swapTotalMb !== undefined && swapTotalMb > 0 ? { swapTotalMb } : {}),
+    ...(memoryPressureLevel ? { memoryPressureLevel } : {}),
+  };
 }
 
 /** Linux: /proc/meminfo (MemAvailable/MemTotal · SwapTotal−SwapFree) ⊕ /proc/pressure/memory `some avg10`. */
@@ -97,9 +110,13 @@ export function parseLinuxMemory(meminfo: string, psi: string): LocalMemorySigna
   const kb = (name: string) => { const m = new RegExp(`^${name}:\\s*(\\d+)\\s*kB`, 'mi').exec(meminfo); return m ? Number(m[1]) : undefined; };
   const total = kb('MemTotal'), available = kb('MemAvailable'), swapTotal = kb('SwapTotal'), swapFree = kb('SwapFree');
   const some = /^some\b.*\bavg10=(\d+(?:\.\d+)?)/m.exec(psi)?.[1];
-  return { ...(total && available !== undefined ? { memoryAvailablePercent: available / total * 100 } : {}),
+  const swapTotalMb = swapTotal !== undefined && swapTotal > 0 ? Math.round(swapTotal / 1024) : undefined;
+  return {
+    ...(total && available !== undefined ? { memoryAvailablePercent: available / total * 100 } : {}),
     ...(swapTotal !== undefined && swapFree !== undefined ? { swapUsedMb: Math.round((swapTotal - swapFree) / 1024) } : {}),
-    ...(some !== undefined ? { memoryPsiSomeAvg10: Number(some) } : {}) };
+    ...(swapTotalMb !== undefined ? { swapTotalMb } : {}),
+    ...(some !== undefined ? { memoryPsiSomeAvg10: Number(some) } : {}),
+  };
 }
 
 /** System memory signals of the patrol host; {} when unreadable (the heartbeat value stays). */
@@ -164,6 +181,32 @@ export function pidAlive(pid: number): boolean {
   try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === 'EPERM'; }
 }
 
+function defaultKillPid(pid: number, signal: NodeJS.Signals): { ok: boolean; detail: string } {
+  try {
+    process.kill(pid, signal);
+    return { ok: true, detail: `sent ${signal} to pid ${pid}` };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ESRCH') return { ok: true, detail: `pid ${pid} already exited` };
+    return { ok: false, detail: String(error) };
+  }
+}
+
+export function pressureGuardPath(statePath: string): string {
+  return join(dirname(statePath), 'pressure-guard.json');
+}
+
+function defaultWritePressureGuard(statePath: string, guard: PressureGuardState | null): void {
+  const path = pressureGuardPath(statePath);
+  if (!guard) {
+    if (existsSync(path)) rmSync(path, { force: true });
+    return;
+  }
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  const tmp = `${path}.${process.pid}.tmp`;
+  writeFileSync(tmp, `${JSON.stringify(guard)}\n`, { mode: 0o600 });
+  renameSync(tmp, path);
+}
+
 /**
  * Map the provider inventory onto policy hosts ⊕ the guardian's own VMs (VM ledger); running unlisted unprotected VMs keep their
  * instance name. A guardian VM is matched by its ledger instance id (or its host / `elanous-<host>` name) and marked `guardian`.
@@ -218,6 +261,23 @@ export function vmSpentTodayUsd(policy: ResPolicy, vms: readonly PatrolVm[], now
   return policySpend + guardianSpend;
 }
 
+export interface PressureGuardState {
+  readonly active: boolean;
+  readonly host: string;
+  readonly at: string;
+  readonly triggeredBy: 'warn' | 'critical';
+  readonly maxConcurrentHeavyTicks: number;
+  readonly maxConcurrentGitOps: number;
+}
+
+export interface PressureReclaimRunSummary {
+  readonly triggeredBy: 'warn' | 'critical';
+  readonly orphanHoldersReclaimed: ReadonlyArray<{ readonly pid: number; readonly stateRoot: string; readonly ok: boolean; readonly detail: string }>;
+  readonly seatsMigrated: ReadonlyArray<{ readonly seat: string; readonly id: string; readonly ok: boolean; readonly detail: string }>;
+  readonly maxConcurrentHeavyTicks: number;
+  readonly maxConcurrentGitOps: number;
+}
+
 export interface PatrolRunDeps {
   readonly now: () => Date;
   readonly config: () => ResConfigSection | undefined;
@@ -238,6 +298,14 @@ export interface PatrolRunDeps {
   readonly runVmCommand: (command: string) => { status: number | null; output: string };
   readonly recordDecision: typeof recordResDecision;
   readonly postCard: (card: { to: string; body: string }, key: string) => void;
+  /** Long-lived live TUI seats eligible for turn-boundary `els update-seat` during memory pressure. */
+  readonly longLivedSeats?: (minAgeMs: number, now: Date) => readonly PatrolSeat[];
+  /** Exact-PID signal sender for orphan test holders (never pkill / name-pattern). */
+  readonly killPid?: (pid: number, signal: NodeJS.Signals) => { ok: boolean; detail: string };
+  /** Turn-boundary migration for a long-lived TUI seat (`els update-seat --in-place`). */
+  readonly migrateSeat?: (seat: PatrolSeat) => Promise<{ ok: boolean; detail: string }>;
+  /** Persist or clear the heavy-tick / git-concurrency pressure guard state. */
+  readonly writePressureGuard?: (guard: PressureGuardState | null) => void;
   /** Optional isolated observer for simulation tests; absent from production dependencies. */
   readonly simulationObserver?: (now: Date, snapshot: PatrolSnapshot) => void;
   /** Release schedules for the release-window guard; null = unreadable (forces shadow). Absent = none known. */
@@ -250,6 +318,7 @@ export interface PatrolRunResult extends Pick<PatrolResult, 'findings' | 'fresh'
   readonly dormant: boolean;
   readonly reaped: ReadonlyArray<{ sessionId: string | null; action: string; ok: boolean; detail: string }>;
   readonly vm: ReadonlyArray<{ host: string; action: string; verdict: string; rule: string; executed: boolean; detail: string }>;
+  readonly pressureReclaim: PressureReclaimRunSummary | null;
   readonly carded: string | null;
   readonly unmeasured: readonly string[];
   /** Shadow-with-cards (asked, or forced by the release window): findings card, nothing acts. */
@@ -306,9 +375,18 @@ export async function runResPatrolWith(deps: PatrolRunDeps, opts: { dryRun?: boo
     try { credentials = await deps.credentials(); } catch (error) { unmeasured.push(`credentials: ${String(error)}`); }
   }
 
+  let longLivedSeats: readonly PatrolSeat[] = [];
+  if (deps.longLivedSeats) {
+    try { longLivedSeats = deps.longLivedSeats(policy.load.tuiSessionMaxAgeDays * 86_400_000, now); }
+    catch (error) { unmeasured.push(`long-lived-seats: ${String(error)}`); }
+  }
+
+  const nexusMemory = readNexusMemoryFact(nexusRootDir(), now);
   const snapshot: PatrolSnapshot = {
+    ...(nexusMemory && deps.alive(nexusMemory.pid) ? { nexusMemory } : {}),
     hosts: mergedHosts, chains: planReap(rows), pregateInflight: pregateInflight(deps.inflightDir(), deps.alive),
     vms, vmSpentTodayUsd: vmSpentTodayUsd(policy, vms, now, guardianVms), ...(credentials ? { credentials } : {}),
+    processes: rows, longLivedSeats,
   };
   deps.simulationObserver?.(now, snapshot);
   const result = evaluatePatrol(snapshot, policy, prev, now);
@@ -325,6 +403,58 @@ export async function runResPatrolWith(deps: PatrolRunDeps, opts: { dryRun?: boo
     const applied = await deps.applyReap(plan, rows);
     reaped.push({ sessionId: plan.sessionId, action: plan.action.kind, ...applied });
     debug.log('res.policy', 'allowed', { rule: 'reap-safe-chain', action: plan.action.kind, host: local, sessionId: plan.sessionId, ok: applied.ok, detail: applied.detail });
+  }
+
+  let pressureReclaim: PressureReclaimRunSummary | null = null;
+  const writeGuard = deps.writePressureGuard ?? ((g: PressureGuardState | null) => defaultWritePressureGuard(statePath, g));
+  if (result.pressureReclaim) {
+    const plan = result.pressureReclaim;
+    const orphanHoldersReclaimed: Array<{ pid: number; stateRoot: string; ok: boolean; detail: string }> = [];
+    const seatsMigrated: Array<{ seat: string; id: string; ok: boolean; detail: string }> = [];
+    const activeExec = !opts.dryRun && mode === 'live' && !observeOnly;
+    if (activeExec) {
+      const killFn = deps.killPid ?? defaultKillPid;
+      for (const holder of plan.orphanHolders) {
+        const res = killFn(holder.pid, 'SIGKILL');
+        orphanHoldersReclaimed.push({ pid: holder.pid, stateRoot: holder.stateRoot, ...res });
+        debug.log('res.policy', 'allowed', { rule: 'memory-pressure-reclaim-orphan-holder', host: local, pid: holder.pid, stateRoot: holder.stateRoot, ok: res.ok, detail: res.detail });
+        try {
+          deps.recordDecision({ source: 'guardian', action: 'reclaim-orphan-holder', host: local, decision: 'allow',
+            rule: 'memory-pressure-reclaim-orphan-holder', policyVersion: policy.version, ref: `pid=${holder.pid} stateRoot=${holder.stateRoot}` }, now);
+        } catch (error) { unmeasured.push(`record: ${String(error)}`); }
+      }
+      for (const seat of plan.tuiSeats) {
+        const res = deps.migrateSeat ? await deps.migrateSeat(seat) : { ok: false, detail: 'migrateSeat unavailable' };
+        seatsMigrated.push({ seat: seat.seat, id: seat.id, ...res });
+        debug.log('res.policy', 'allowed', { rule: 'memory-pressure-update-seat', host: local, seat: seat.seat, id: seat.id, ok: res.ok, detail: res.detail });
+        try {
+          deps.recordDecision({ source: 'guardian', action: 'update-seat', host: local, decision: 'allow',
+            rule: 'memory-pressure-update-seat', policyVersion: policy.version, ref: `seat=${seat.seat} id=${seat.id}` }, now);
+        } catch (error) { unmeasured.push(`record: ${String(error)}`); }
+      }
+      try {
+        writeGuard({ active: true, host: local, at: now.toISOString(), triggeredBy: plan.triggeredBy,
+          maxConcurrentHeavyTicks: plan.maxConcurrentHeavyTicks, maxConcurrentGitOps: plan.maxConcurrentGitOps });
+      } catch (error) { unmeasured.push(`pressure-guard: ${String(error)}`); }
+      for (const [action, rule, ref] of [
+        ['serialize-heavy-ticks', 'memory-pressure-serialize-heavy-ticks', `maxConcurrentHeavyTicks=${plan.maxConcurrentHeavyTicks}`],
+        ['limit-concurrent-git', 'memory-pressure-limit-git', `maxConcurrentGitOps=${plan.maxConcurrentGitOps}`],
+      ] as const) {
+        debug.log('res.policy', 'allowed', { rule, host: local, ref });
+        try {
+          deps.recordDecision({ source: 'guardian', action, host: local, decision: 'allow', rule, policyVersion: policy.version, ref }, now);
+        } catch (error) { unmeasured.push(`record: ${String(error)}`); }
+      }
+    }
+    pressureReclaim = {
+      triggeredBy: plan.triggeredBy,
+      orphanHoldersReclaimed,
+      seatsMigrated,
+      maxConcurrentHeavyTicks: plan.maxConcurrentHeavyTicks,
+      maxConcurrentGitOps: plan.maxConcurrentGitOps,
+    };
+  } else if (!opts.dryRun && mode === 'live' && !observeOnly) {
+    try { writeGuard(null); } catch { /* fail-soft clearing absent guard */ }
   }
 
   const vmOut: Array<{ host: string; action: string; verdict: string; rule: string; executed: boolean; detail: string }> = [];
@@ -379,9 +509,15 @@ export async function runResPatrolWith(deps: PatrolRunDeps, opts: { dryRun?: boo
       lastTick: { at: now.toISOString(), mode: observeOnly ? 'shadow' : mode, findings: result.findings, vm: vmOut, ...(forcedShadow ? { forcedShadow } : {}) } });
   }
   debug.log('res.patrol', 'tick', { mode, dormant, findings: result.findings.length, fresh: result.fresh.length, cleared: result.cleared.length,
-    reaped: reaped.length, vm: vmOut.length, carded, unmeasured: unmeasured.length, dryRun: opts.dryRun === true, observeOnly, forcedShadow });
+    reaped: reaped.length, vm: vmOut.length, pressureReclaim: pressureReclaim ? { orphans: pressureReclaim.orphanHoldersReclaimed.length, seats: pressureReclaim.seatsMigrated.length, heavyCap: pressureReclaim.maxConcurrentHeavyTicks, gitCap: pressureReclaim.maxConcurrentGitOps } : null,
+    carded, unmeasured: unmeasured.length, dryRun: opts.dryRun === true, observeOnly, forcedShadow });
   return { outcome: unmeasured.length ? 'partial' : 'ok', mode, dormant, findings: result.findings, fresh: result.fresh, cleared: result.cleared,
-    reaped, vm: vmOut, carded, unmeasured, observeOnly, forcedShadow };
+    reaped, vm: vmOut, pressureReclaim, carded, unmeasured, observeOnly, forcedShadow };
+}
+
+export function credentialsFromUsageCommand(run: { status: number | null; signal: NodeJS.Signals | null; stdout: string | Buffer | null }): PatrolCredential[] {
+  if (run.signal || (run.status !== 0 && run.status !== 1)) throw new Error(`eln usage --json rc=${run.status}`);
+  return credentialsFromUsageJson(JSON.parse(String(run.stdout)));
 }
 
 async function liveCredentials(): Promise<PatrolCredential[]> {
@@ -391,8 +527,7 @@ async function liveCredentials(): Promise<PatrolCredential[]> {
   if (grokExpiry) out.push({ provider: 'grok', account: 'subscription', expiresAt: grokExpiry });
   // Same binary and universe as this patrol: `eln usage --json` per account (11-25: the in-process reader misread team/third).
   const run = spawnElanousSync(['usage', '--json'], { encoding: 'utf8', timeout: 90_000, maxBuffer: 8 * 1024 * 1024 });
-  if (run.status !== 0) throw new Error(`eln usage --json rc=${run.status}`);
-  out.push(...credentialsFromUsageJson(JSON.parse(String(run.stdout))));
+  out.push(...credentialsFromUsageCommand(run));
   return out;
 }
 
@@ -428,6 +563,26 @@ export function defaultPatrolRunDeps(
     },
     statePath: () => patrolStatePath(root),
     applyReap: async (plan, rows) => applyChainPlan(plan, rows),
+    longLivedSeats: (minAgeMs, now) => {
+      const { listLongLivedLivePtyManifest } = require('../pty-shell/pty-manifest.js') as typeof import('../pty-shell/pty-manifest.js');
+      return listLongLivedLivePtyManifest(now.getTime(), minAgeMs)
+        .filter((row) => row.kind === 'tui' && row.alive && !!row.seat)
+        .map((row) => ({ id: row.id, seat: row.seat!, ageMs: row.ageMs }));
+    },
+    killPid: defaultKillPid,
+    migrateSeat: async (seat) => {
+      const { runSeatControl } = await import('../cli/seat-control-cli.js');
+      const { listPtyManifestRowsStrict, stampPtyManifestSeat } = await import('../pty-shell/pty-manifest.js');
+      const { requestRemotePtyControl } = await import('../pty-shell/pty-control-ipc.js');
+      const res = await runSeatControl(seat.seat.toUpperCase(), 'migrate', {
+        sender: () => 'OP',
+        rows: listPtyManifestRowsStrict,
+        send: (id, action, payload, options) => requestRemotePtyControl(id, action, payload, options),
+        stampSeat: stampPtyManifestSeat,
+      });
+      return { ok: res.status === 'success', detail: JSON.stringify(res) };
+    },
+    writePressureGuard: (guard) => defaultWritePressureGuard(patrolStatePath(root), guard),
     runVmCommand: (command) => {
       const run = spawnSync('sh', ['-c', command], { encoding: 'utf8', timeout: 300_000 });
       return { status: run.status, output: `${run.stdout ?? ''}${run.stderr ?? ''}`.slice(-2000) };

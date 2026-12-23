@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAPSULE-SHIP-TYPECHECK-ELSEWHERE": {
+      "expect": "green",
+      "greenSince": "CAPSULE-SHIP-TYPECHECK-ELSEWHERE",
+      "reason": "On a host without type-check room, checkShipHead skips only the type check while keeping security and rule gates and leaving typecheck-passed unrecorded for pregate."
+    }
+  }
+}

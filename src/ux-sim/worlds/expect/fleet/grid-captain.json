@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GRID-CAPTAIN-PLACES-BY-ITSELF": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A captain places its chunk itself and starts nothing after its lease ends."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-51762-2": {
+      "expect": "green",
+      "greenSince": "COREFIX-51762",
+      "reason": "UNION-MEMBER-TA-POD executes the submitted Pod command in isolation without fabricating branches or receipts."
+    }
+  }
+}

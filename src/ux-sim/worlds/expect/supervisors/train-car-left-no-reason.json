@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TRAIN-CAR-LEFT-NO-REASON": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "serveQueue drives runLandTrain; a diverted car and the cars that land each emit train.car-left with outcome and reason. Stripping those fields fails the scene. Live run mxj8crb2."
+    }
+  }
+}

@@ -1,7 +1,7 @@
 // ORGAN-REVIVE-VERIFY-ESCALATE: spawn receipts are not recovery. The CEO ledger owns each outage until a fresh tick lands.
 import { Database } from 'bun:sqlite';
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { parse } from 'yaml';
 import { parseRunTimeoutPolicy } from '../../loops/trigger-launch.js';
 import { triggerRegistryPath } from '../../loops/trigger-ledger-read.js';
@@ -46,6 +46,16 @@ export function revivalProbe(root: string, m: Mandate): RevivalProbe {
       holder: readHeldTick(join(root, 'loop-agents', agent), nowMs), alive, ...(fire ? { trigger: fire } : {}) };
   };
 }
+/** ORGAN-RUNNING-NOT-DOWN: a tick file is written at the end of a tick, so a long tick looks dead from the outside. On 12-22 OP
+ *  reported RUN-DOCTOR «down again» 27 s into a 137 s tick. The held tick lock says it runs; past its run timeout it counts as down. */
+export function tickRunning(root: string, m: Mandate, address: string, nowMs: number): boolean {
+  const file = m.inputs.elan_reports?.elans?.[address];
+  const holder = file ? readHeldTick(dirname(join(root, 'loop-agents', file)), nowMs) : undefined;
+  if (!holder) return false;
+  const p = parseRunTimeoutPolicy(readFileSync(join(REPO, 'graphs/policies/trigger-registry.yaml'), 'utf8'));
+  const agent = m.revival.agents[address] ?? '';
+  return holder.ageSec <= (p.perGraph[m.revival.triggers?.[address] ?? agent] ?? p.perGraph[`${agent}-agent`] ?? p.defaultSec);
+}
 /** Null policy = twice the target cadence, bounded by its actual run timeout. Explicit values are clamped at read time too. */
 export function verifyMinutes(m: Mandate, f: RevivalFacts): number {
   const n = m.revival.verify_within_min;
@@ -79,7 +89,7 @@ export async function verifyRevivals(o: { root: string; nowMs: number; m: Mandat
     if (beat && Date.parse(beat) > Date.parse(r.revived_at) && Date.parse(beat) <= nowMs) { r.verify = 'revived'; continue; }
     const f = probe(r.address, r, nowMs);
     const stale = f.holder && f.holder.ageSec > f.timeoutSec;
-    if (!stale && nowMs < r.deadline) continue;
+    if (!stale && (f.holder || nowMs < r.deadline)) continue; // it holds its tick lock within the limit: working, so no failure, restart or card yet
     r.verify = 'failed'; r.failures++; r.holder = f.holder;
     r.reason = stale ? 'stale-holder' : f.trigger ? 'trigger-starved' : r.exitCode !== undefined || f.alive === false ? 'child-exited'
       : f.alive && nowMs - Date.parse(r.revived_at) > f.timeoutSec * 1000 ? 'child-timeout' : 'tick-not-advanced';
@@ -118,6 +128,7 @@ export async function verifyRevivals(o: { root: string; nowMs: number; m: Mandat
     states.push(r);
   }));
   const fault = requested.find(r => o.audit[r.address]);
-  return { reviveRows: states, cards, rc: fault ? 2 : states.some(r => r.verify === 'failed') ? 1 : states.find(r => r.rc !== undefined && r.rc !== 0)?.rc ?? 0,
+  const failedAct = states.find(r => r.verify !== 'revived' && r.rc !== undefined && r.rc !== 0);
+  return { reviveRows: states, cards, rc: fault ? 2 : states.some(r => r.verify === 'failed') ? 1 : failedAct ? failedAct.rc : 0,
     out: fault ? `revive-map ${fault.address}: ${o.audit[fault.address]}` : states.map(r => `${r.address} ${r.verify}${r.reason ? ':' + r.reason : ''}`).join(' · ') };
 }

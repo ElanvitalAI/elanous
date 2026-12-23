@@ -67,6 +67,13 @@ test('the current worktree obeys the host path ratchet', () => {
   expect(runHostPathLiteralsGate()).toBe(0);
 }, WHOLE_TREE_SCAN_TIMEOUT_MS);
 
+test('a Swift file the TypeScript parser cannot read is still scanned, with the right line', () => {
+  const before = 'let task = Task { @MainActor in await createSession() }\n';
+  const files = { 'apps/ios/A.swift': { before, after: `${before}let a = "~/.new-place/x"\n` } };
+  expect(findHostPathLiterals('', [], files)).toEqual([{ file: 'apps/ios/A.swift', line: 2, text: '~/.new-place/x' }]);
+  expect(findHostPathLiterals('', [], { 'apps/ios/A.swift': { before, after: `${before}\n` } })).toEqual([]);
+});
+
 test('real git diff detects a changed path beyond hunk context', () => {
   const before = "const value = join(\n  homedir(),\n  /* one\n   * two\n   * three\n   * four\n   */\n  'legacy-bench');\n";
   const after = before.replace('legacy-bench', 'new-bench');

@@ -6,6 +6,7 @@ import surfaces from './gate-contract-surfaces.json';
 const runner = 'src/graph-runner/runner.ts';
 const gate = 'scripts/release-loop/gate-node.ts';
 
+// The runner's public surface grew through 1865aacd56e44c; the registry tracks those declarations.
 test('declared public export lists match the current source', () => {
   for (const [path, names] of Object.entries(surfaces))
     expect(publicContract(path, readFileSync(path, 'utf8')).names).toEqual(names);

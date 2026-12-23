@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-RELEASE-MUST-FIRST": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Release must-land PRs board before other P0 PRs in listed order behind their parents, skip red/held cars, adapt live on list change, end with the release, and fall back with a ledger row when unreadable."
+    }
+  }
+}

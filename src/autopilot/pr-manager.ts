@@ -25,7 +25,7 @@ import { openMsgStore } from '../msg/msg-store.js';
 import { isElanousRuntimeArtifactPath } from '../self-implement/gate-scope.js';
 import { isTransientExecutionFailure } from '../self-dev/execution-transient.js';
 import { withGhRestFallback } from './gh-rest-fallback.js';
-import { snapshotOpenPrSource } from '../kit/work-pull/open-pr-pages.js';
+import { completeOpenPrSource } from '../kit/work-pull/open-pr-pages.js';
 import { cardIdFromBody, cellIdFromBody, gitLocalPatch, guardNewPr, hasCardMarker, parseDiffHunks, readOpenPrs, recordGuardUnmeasured, sharedCensusDiffCache, sliceMarkerFromBody, spawnParallelCommands, type GuardVerdict, type HunkOverlapMode, type PrToolParallelCommand, type Seat } from '../pr-tool/census.js';
 import { labelsForAxis, PR_LABEL_NAMES } from '../github/pr-labels.js';
 import { getUserConfig } from '../user-config/reader.js';
@@ -530,7 +530,7 @@ function heldReleaseDevBump(input: UpsertPrInput, base: string, run: CmdRunner):
   return diff.ok && isReleaseDevBumpPrIdentity({ diff: diff.out, branch: input.branch, title: input.title }, policy).ok;
 }
 
-export function defaultPrCreateGuard(input: { cwd: string; base: string | undefined; seat: Seat | null; body: string; shallowDeepen?: number }, run: CmdRunner): GuardVerdict {
+export function defaultPrCreateGuard(input: { cwd: string; base: string | undefined; seat: Seat | null; body: string; shallowDeepen?: number }, run: CmdRunner, live = run === defaultCmdRunner): GuardVerdict {
   if (!input.base) return guardNewPr({ files: null, seat: input.seat }, { status: 'unknown', reason: '비교 base 없음' });
   const git = (...args: string[]) => run('git', ['-C', input.cwd, ...args]);
   const hasRef = (ref: string) => git('rev-parse', '--verify', '--quiet', ref).ok;
@@ -570,9 +570,11 @@ export function defaultPrCreateGuard(input: { cwd: string; base: string | undefi
   debug.log('pr.land', 'open-pr-census-start', { candidateFileCount: files?.length ?? null });
   let inventory: ReturnType<typeof readOpenPrs>;
   try {
+    // `live` comes from the manager: the runner it hands over is wrapped, so comparing it here sent every create to the REST census
+    // (12-23: 891 file reads for one PR, up to the rate limit).
     // GH-QUOTA-BURN-1204: the real runner reads the shared open-PR snapshot ⊕ local git patches (REST 0); an injected runner keeps the REST census.
     inventory = readOpenPrs(run, { cwd: input.cwd, ...(files ? { candidateFiles: files } : {}),
-      ...(run === defaultCmdRunner ? { runParallel: defaultCensusParallelRunner, sharedOpenPrs: snapshotOpenPrSource } : {}),
+      ...(live ? { runParallel: defaultCensusParallelRunner, sharedOpenPrs: completeOpenPrSource } : {}),
       diffCache: sharedCensusDiffCache, localPatch: gitLocalPatch });
   } catch (error) {
     debug.log('pr.land', 'open-pr-census-end', { elapsedMs: Date.now() - censusStarted, ok: false,
@@ -869,7 +871,7 @@ export function makePrManager(
     }
   };
   const run = withGhRestFallback(observedRunner);
-  const checkCreate = createGuard ?? (runner === defaultCmdRunner ? defaultPrCreateGuard : undefined);
+  const checkCreate = createGuard ?? (runner === defaultCmdRunner ? (input, wrapped) => defaultPrCreateGuard(input, wrapped, true) : undefined);
   const findPrForBranchOutcome = (branch: string, cwd?: string): FindPrForBranchOutcome => {
     // ⛔ 표식은 base 를 「생략했다」는 뜻이지 브랜치 이름이 아니다. 그대로 `gh --head` 로 넘기면
     //    gh 가 `no pull requests found for branch "elanous:default-branch"` 를 stderr 로 뱉는다.
@@ -1169,7 +1171,7 @@ export function makePrManager(
         try {
           const inventory = heldReleaseDevBump(input, comparisonBase, run) ? null : readOpenPrs(run, { cwd,
             ...(runner === defaultCmdRunner ? { runParallel: defaultCensusParallelRunner, diffCache: sharedCensusDiffCache,
-              sharedOpenPrs: snapshotOpenPrSource, localPatch: gitLocalPatch } : {}),
+              sharedOpenPrs: completeOpenPrSource, localPatch: gitLocalPatch } : {}),
           });
           const head = run('git', ['-C', cwd, 'rev-parse', 'HEAD'], opts);
           observedHead = head.ok && head.out.trim() ? head.out.trim() : null;

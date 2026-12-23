@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-D13CC180165C6CC7E3ED-PROOF": {
+      "expect": "green",
+      "reason": "driver-pty-link.test.ts runs green on main with agyBackend (#51914), and FU-MAIN-D13CC180165C6CC7E3ED re-places after first capsule abort and harvests with PR #51914 open.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

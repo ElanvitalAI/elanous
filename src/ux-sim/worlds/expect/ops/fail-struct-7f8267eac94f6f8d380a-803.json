@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FAIL-STRUCT-7F8267EAC94F6F8D380A-803": {
+      "expect": "green",
+      "reason": "Identical capability gaps do not inflate repeat failure counts across readiness sweeps and close on restoration",
+      "greenSince": "FAIL-STRUCT-7F8267EAC94F6F8D380A-803"
+    }
+  }
+}

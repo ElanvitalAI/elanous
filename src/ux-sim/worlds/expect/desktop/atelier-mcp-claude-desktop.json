@@ -1,6 +1,0 @@
-{
-  "schema": 1,
-  "entries": {
-    "desktop/ATELIER-MCP-CLAUDE-DESKTOP": { "expect": "green", "reason": "Atelier connects and disconnects the shared elanous-studio MCP server in Claude Desktop (including Windows Store MSIX), preserves other keys/servers and CRLF byte-for-byte, refuses conflicts, and recovers from write failure.", "greenSince": "2026-12-16" }
-  }
-}

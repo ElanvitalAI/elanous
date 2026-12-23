@@ -76,6 +76,9 @@ if (args[0] === 'api' && args[1] === 'graphql') {
   } } } }));
   process.exit(0);
 }
+if (args[0] === 'api' && args[1] === '-X') { // a close is a comment and a PATCH, both by REST
+  process.exit(args[3].endsWith('/issues/' + original.number + '/comments') || args[3].endsWith('/pulls/' + original.number) && args.includes('state=closed') ? 0 : 2);
+}
 if (args[0] !== 'pr') process.exit(2);
 switch (args[1]) {
   case 'list': console.log(JSON.stringify([original])); break;
@@ -85,7 +88,7 @@ switch (args[1]) {
     console.log(JSON.stringify(pr));
     break;
   }
-  case 'close': case 'comment': if (Number(args[2]) !== original.number) process.exit(2); break;
+  case 'comment': if (Number(args[2]) !== original.number) process.exit(2); break;
   default: process.exit(2);
 }
 `, { mode: 0o755 });
@@ -99,7 +102,7 @@ switch (args[1]) {
       actions: result.rebuildActions.map(row => row.action),
       evidence: result.rebuildActions.map(row => row.evidence),
       views: argv.filter(args => args[1] === 'view' && Number(args[2]) === replacement.number).length,
-      closes: argv.filter(args => args[1] === 'close' && Number(args[2]) === original.number).length,
+      closes: argv.filter(args => args[2] === 'PATCH' && args[3]?.endsWith(`/pulls/${original.number}`) && args.includes('state=closed')).length,
       comments: argv.filter(args => args[1] === 'comment' && Number(args[2]) === original.number && args[4]?.includes('needs-rebuild')).length,
       ledger: rows.map(row => 'rebuildGoal' in row ? 'submission' : row.why.includes('needs-rebuild') ? 'notice' : 'other'),
       queued: listHarnessQueue({ root }).filter(row => row.input.includes(`PR #${original.number}`)).length,

@@ -53,6 +53,22 @@ desktop_win_native_fallback:
     url: https://github.com/astral-sh/uv/releases/download/0.12.18/uv-x86_64-pc-windows-msvc.zip
     # https://github.com/astral-sh/uv/releases/download/0.12.18/uv-x86_64-pc-windows-msvc.zip.sha256
     sha256: cae6a3bc25239f83dffb467a4b180508d9da23986c04639ebfa44e43e6a84bff
+  # WIN-MANAGED-VENV-FREEZE-BEFORE-REPLACE: before doctor --fix replaces the managed venv, the old venv's `pip freeze` goes to
+  # a log next to it (the venv folder itself is deleted after a good repair). One line names how many packages sit outside
+  # requirements-python.txt and where the list is — the person reinstalls them with `pip install -r <list>`. A failed
+  # freeze never blocks the repair; the log keeps the reason. Windows, macOS and Linux read the same keys.
+  venv_freeze:
+    log_prefix: venv-freeze-
+    en:
+      extra: 'extra packages {n} · list {path}'
+      unknown: 'extra packages unknown ({reason}) · list {path}'
+      failed: 'freeze failed · {reason}'
+      list: 'list {path}'
+    ko:
+      extra: '추가 패키지 {n}개 · 목록 {path}'
+      unknown: '추가 패키지 미상 ({reason}) · 목록 {path}'
+      failed: 'freeze 실패 · {reason}'
+      list: '기록 {path}'
 
 # New installations only. An existing daemon or a pending kit resume keeps its host.
 windows:

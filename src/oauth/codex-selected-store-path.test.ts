@@ -36,6 +36,8 @@ function childEnv(root: string): Record<string, string> {
   env.NODE_ENV = 'production';
   env.ELANOUS_LLM_MODE = 'real';
   env.ELANOUS_REMOTE_CODEX_ACCESS_ONLY = '1';
+  // named on purpose: a fleet host that knows `third` never runs an unnamed turn on default (CODEX-UNNAMED-NEVER-DEFAULT)
+  env.ELANOUS_CODEX_ACCOUNT = 'default';
   return env;
 }
 

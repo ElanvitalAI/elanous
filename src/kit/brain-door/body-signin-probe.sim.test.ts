@@ -3,13 +3,13 @@
 // and placement could not see it. Scenes: offline hosts are not asked · a signed-out body on a host becomes a door fact · the door
 // then never places that body there (another body thinks there; the same body still thinks on a host where it is signed in).
 import { describe, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import type { BrainCandidate } from './door.js';
 import { BrainDoor, type DoorIo } from './live.js';
-import { reachableProbeHosts, runBrainSupplyNode, type SupplyPorts } from './supply-node.js';
+import { parseRemoteProbe, reachableProbeHosts, runBrainSupplyNode, type SupplyPorts } from './supply-node.js';
 import { liveRegisterSupervised, liveSupervisedGraphs } from '../supervised-graphs/index.js';
 import { recordBrainObservation } from '../../resource-ledger/resource-ledger.js';
 import { fileMemory } from '../../judge-butler/memory.js';
@@ -33,6 +33,45 @@ describe('the brain-supply graph is the guardian\'s and asks only hosts that can
     const presence = (h: string) => (h.startsWith('spot-aws-1204') ? 'offline' : h === 'minih' ? 'unknown' : 'online') as 'online' | 'offline' | 'unknown';
     expect(reachableProbeHosts(['msb1', 'minih', 'spot-aws-12041758-imux', 'mbp'], presence)).toEqual(['msb1', 'minih', 'mbp']);
   });
+});
+
+test('unreadable remote probe responses are failures, not empty rows', () => {
+  for (const value of [undefined, '', '{broken', 'null', '{}', '{"rows":null}', '{"rows":[null]}', '{"rows":[{"provider":"codex"}]}']) {
+    expect(parseRemoteProbe(value)).toHaveProperty('error');
+  }
+  expect(parseRemoteProbe('{"rows":[]}')).toEqual({ rows: [] });
+  const row = { provider: 'codex', signedIn: true, via: 'detection', ping: 'skipped', detail: null };
+  expect(parseRemoteProbe(JSON.stringify({ rows: [row] }))).toEqual({ rows: [row] });
+});
+
+test('a throwing remote probe does not prevent the next host from being observed', async () => {
+  const state = mkdtempSync(join(tmpdir(), 'brain-door-fail-'));
+  const ledgerPath = join(state, 'resource-ledger.jsonl');
+  const door = new BrainDoor({ ledgerPath, now: () => NOW, gradeSteps: () => [], append: f => recordBrainObservation(f, ledgerPath),
+    buildFacts: () => ({ usage: [], caps: {}, defaultCapPct: 95, pace: {}, routerUses: {}, routerRoutes: {} }) });
+  const ports: SupplyPorts = { door, host: 'hq', hosts: () => ['broken', 'healthy'], probeLocal: async () => [],
+    probeRemote: host => { if (host === 'broken') throw new Error('transport failed'); return { rows: [{ provider: 'agy', signedIn: true, ping: 'skipped', detail: null }] }; } };
+  const r = await runBrainSupplyNode('probe-hosts', {}, ports);
+  expect(r.outcome).toBe('partial');
+  expect(JSON.stringify(r.result)).toContain('transport failed');
+  expect(readFileSync(ledgerPath, 'utf8')).toContain('healthy');
+});
+
+test('one host ledger failure does not prevent later hosts from being observed', async () => {
+  const state = mkdtempSync(join(tmpdir(), 'brain-door-write-fail-'));
+  const ledgerPath = join(state, 'resource-ledger.jsonl');
+  const door = new BrainDoor({ ledgerPath, now: () => NOW, gradeSteps: () => [],
+    append: f => { if (f.host === 'unwritable') throw new Error('ledger write failed'); recordBrainObservation(f, ledgerPath); },
+    buildFacts: () => ({ usage: [], caps: {}, defaultCapPct: 95, pace: {}, routerUses: {}, routerRoutes: {} }) });
+  const ports: SupplyPorts = { door, host: 'local', hosts: () => ['unwritable', 'reachable'], probeLocal: async () => [],
+    probeRemote: () => ({ rows: [{ provider: 'agy', signedIn: true, ping: 'skipped', detail: null }] }) };
+  try {
+    const r = await runBrainSupplyNode('probe-hosts', {}, ports);
+    expect(r.outcome).toBe('partial');
+    expect(r.result).toMatchObject({ unreachable: 0, writeFailed: 1 });
+    expect(JSON.stringify(r.result)).toContain('ledger write failed');
+    expect(readFileSync(ledgerPath, 'utf8')).toContain('reachable');
+  } finally { rmSync(state, { recursive: true, force: true }); }
 });
 
 describe('the guardian registers brain-supply through its own register door', () => {

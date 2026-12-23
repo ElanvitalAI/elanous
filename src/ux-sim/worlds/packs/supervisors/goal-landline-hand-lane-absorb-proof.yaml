@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-LANDLINE-HAND-LANE-ABSORB-PROOF
+    module: src/ux-sim/sim-world/supervisors/goal-landline-hand-lane-absorb-proof.ts

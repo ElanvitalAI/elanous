@@ -24,11 +24,11 @@ export function runDoor(argv: readonly string[], now = Date.now()): { code: numb
   const paths = harvestPaths(state, policy);
   const by = arg(argv, 'by') as Harvester | undefined;
   const pr = Number(arg(argv, 'pr'));
-  const head = arg(argv, 'head');
+  const head = arg(argv, 'head')?.toLowerCase();
   if (cmd === 'claim' || cmd === 'row') {
     if (by !== 'shell' && by !== 'fleet') return { code: 2, out: { error: '--by shell|fleet is required' } };
     if (!Number.isSafeInteger(pr) || pr <= 0) return { code: 2, out: { error: '--pr <number> is required' } };
-    if (!head || !/^[0-9a-f]{7,40}$/i.test(head)) return { code: 2, out: { error: '--head <sha> is required' } };
+    if (!head || !/^[0-9a-f]{40}$/.test(head)) return { code: 2, out: { error: '--head <full sha> is required' } };
   }
   if (cmd === 'claim') {
     return { code: 0, out: claimHarvest(paths, { pr, head: head!, by: by! }, now, policy) };

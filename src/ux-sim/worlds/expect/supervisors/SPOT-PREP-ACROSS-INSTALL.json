@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SPOT-PREP-ACROSS-INSTALL": {
+      "expect": "green",
+      "greenSince": "2026-12-23 SPOT-PREP-ACROSS-INSTALL",
+      "reason": "A new spot starts on the version HQ had at launch and stays on it without rebuilding from source when HQ installs a newer version meanwhile, and follows HQ back to an older version when reverted."
+    }
+  }
+}

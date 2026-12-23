@@ -1,0 +1,5 @@
+schema: 1
+world: mail
+scenarios:
+  - id: MSG-COORD-REPLY-BLOCKED-NO-ACT-DOOR
+    module: src/ux-sim/sim-world/mail/msg-coord-reply-blocked-no-act-door.ts

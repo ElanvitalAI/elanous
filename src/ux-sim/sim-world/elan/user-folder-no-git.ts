@@ -45,7 +45,7 @@ const BRAIN = `
 const { mkdirSync, writeFileSync } = require('node:fs');
 const { join } = require('node:path');
 const dir = process.env.ELANOUS_ELAN_ARTIFACTS;
-const role = /\\[role:([a-z-]+)\\]/.exec(process.argv[2] || '')[1];
+const role = /\\[role:([a-z-]+)\\]/.exec(process.argv.slice(2).join(' '))[1];
 const id = role === 'writer' ? 'report.brief' : 'research.notes';
 mkdirSync(dir, { recursive: true });
 writeFileSync(join(dir, id + '.md'), '# ' + id + '\\n3 sources\\n');
@@ -87,7 +87,7 @@ export async function userFolderNoGit(): Promise<{ ok: boolean; reason?: string;
     const policy: FleetDriverPolicy = {
       id: 'child-harness', label: 'child harness', contractKind: 'cli', receives: [], operations: ['spawn', 'collect', 'stop'],
       collectTailLines: 5, defaultRuntime: 'graph',
-      runtimes: { graph: ['false'], 'work-graph': [process.execPath, brainJs, '{work_input}'] },
+      runtimes: { graph: ['false'], 'work-graph': [process.execPath, brainJs, '{work_graph}', '{work_input}'] },
       cost: { rssMb: null, minutes: null, source: 'sim' }, workspaceDir: '.worktrees/capsule', salvageDir: '.worktrees/capsule-salvage',
     };
     const driver = createChildHarnessFleetDriver(host, { afterDone: null });

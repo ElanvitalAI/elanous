@@ -2,7 +2,7 @@ import { BODY_ENVIRONMENT_GUARD } from './body-environment.js';
 import type { PlacementVersion } from '../../worker/fleet-placement-version.js';
 import { remoteUniverseScript, treeArgv, type RemoteUniversePolicy, type UniverseCapture } from '../../worker/remote-universe.js';
 import { prodInstanceRoot, sameInstanceRoot } from '../../instance/resolve.js';
-import { workLimitsEnv } from '../../worker/work-limits.js';
+import { launchEnv } from '../../agent-mission/launch-env.js';
 import { parseBatchOut, remoteHomePath, shellQuote } from './index.js';
 
 /** The parent captures its universe before sending any work to the remote host. */
@@ -55,7 +55,7 @@ export function fleetBatchScript(batch: RemoteFleetBatch, policy: RemoteUniverse
       `if [ ! -e ${remoteHomePath(policy.repoDir)}/.git ]; then (\n${checkout}\n) || exit $?; fi`,
       remoteUniverseScript({ stamp, patch, argv, runTag: batch.runId, policy, child: 'agent' }),
     ].join('\n');
-  const exports = Object.entries({ ...workLimitsEnv(), ...env }).filter(([key]) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(key))
+  const exports = Object.entries({ ...launchEnv(), ...env }).filter(([key]) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(key))
     .map(([key, value]) => `export ${key}=${shellQuote(value)}`);
   return [
     'export PATH="$HOME/.bun/bin:$PATH"',

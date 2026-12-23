@@ -107,7 +107,7 @@ describe('fleet pin (SPOT · acp-hq-relay)', () => {
   test('relay up = hq:<backend> ⊕ URL ⊕ fallback model — no credential name in the env', () => {
     const acc = loadFleetConductorPolicy().placement.account;
     const pin = accountPinFor(true, acc, pick, { url: 'http://100.64.0.9:7841', backend: 'claude', why: 'up' });
-    expect(pin.env).toEqual({ ELANOUS_LLM_PROVIDER: 'openrouter', ELANOUS_LLM_MODEL: 'hq:claude', ELANOUS_BRAIN_RELAY_URL: 'http://100.64.0.9:7841', ELANOUS_BRAIN_RELAY_FALLBACK_MODEL: 'vendor/sim-or-model' });
+    expect(pin.env).toEqual({ ELANOUS_PAID_FALLBACK: '0', ELANOUS_LLM_PROVIDER: 'openrouter', ELANOUS_LLM_MODEL: 'hq:claude', ELANOUS_BRAIN_RELAY_URL: 'http://100.64.0.9:7841', ELANOUS_BRAIN_RELAY_FALLBACK_MODEL: 'vendor/sim-or-model' });
     expect(Object.keys(pin.env!).some(k => /TOKEN|KEY|AUTH|CODEX_HOME|CLAUDE_CONFIG/.test(k))).toBe(false);
     expect(pin.account).toBeNull();
   });

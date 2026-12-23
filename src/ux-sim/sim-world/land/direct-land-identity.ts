@@ -1,8 +1,9 @@
 // Evidence over the actual direct-land graph node bodies and receipt-identity, using a local synthetic git history.
-import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { parse } from 'yaml';
+import { FAST_CHECKS } from '../../../land-graph/train/fast-lane.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
 const runtime = resolve(import.meta.dir, '../../../..');
@@ -55,5 +56,42 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const expected = [0, true, 3, 3, 'ratchet-preflight', 'tsc-preflight', 'isolation', 'waiver', 10, true, 10, true, 'incident'];
     ctx.recorder.event('land:direct-land-identity', { observed });
     return JSON.stringify(observed) === JSON.stringify(expected) ? { ok: true } : simWorldFailure('identity graph mismatch', JSON.stringify({ observed, expected, carried, invalid, missing, held, unknown }));
+  },
+}, {
+  id: 'GUARD-READS-CARRIED-MAIN',
+  title: 'A passed check lands over a main that moved elsewhere, and not over one that touched the change',
+  async run(ctx) {
+    const repo = join(ctx.universeRoot, 'repo'), root = join(ctx.universeRoot, 'state'), receipts = join(root, 'land-graph/train-receipts');
+    mkdirSync(repo, { recursive: true }); mkdirSync(receipts, { recursive: true });
+    const git = (...args: string[]): string => {
+      const p = spawnSync('git', args, { cwd: repo, encoding: 'utf8' });
+      if (p.status !== 0) throw new Error(`git ${args[0]}: ${p.stderr}`);
+      return p.stdout.trim();
+    };
+    const commit = (from: string, file: string, text: string): string => {
+      git('checkout', '-q', '--detach', from); writeFileSync(join(repo, file), text); git('add', '.'); git('commit', '-qm', `${file} ${text.trim()}`);
+      return git('rev-parse', 'HEAD');
+    };
+    git('init', '-q'); git('config', 'user.name', 'Sim'); git('config', 'user.email', 'sim@example.invalid');
+    writeFileSync(join(repo, 'base.md'), 'base\n'); writeFileSync(join(repo, 'change.md'), 'one\n\n\n\n\nlast\n'); git('add', '.'); git('commit', '-qm', 'base');
+    const checked = git('rev-parse', 'HEAD'), head = commit(checked, 'change.md', 'two\n\n\n\n\nlast\n');
+    const elsewhere = commit(checked, 'other.md', 'other\n'), touched = commit(checked, 'change.md', 'one\n\n\n\n\nmain\n'), foreign = commit(head, 'x.md', 'x\n');
+    const doc = parse(readFileSync(join(runtime, 'graphs/ops/direct-land.yaml'), 'utf8')) as { nodes: Array<{ node_id: string; input?: { run?: string } }> };
+    const guardId = 'batch-receipt', body = doc.nodes.find(n => n.node_id === guardId)!.input!.run!;
+    /** The graph node itself on `main`, with the receipt of a check that passed on `on`. */
+    const guard = (name: string, main: string, on = checked, forHead = head, ageSec = 0) => {
+      const runDir = join(ctx.universeRoot, name); mkdirSync(runDir, { recursive: true }); writeFileSync(join(runDir, 'main'), main);
+      const file = join(receipts, `${head.slice(0, 12)}.json`);
+      writeFileSync(file, JSON.stringify({ status: 'passed', main: on, commit: head, epoch: Date.now() / 1000 - ageSec, prs: { '42': forHead }, checks: FAST_CHECKS, by: 'land-train' }));
+      const p = spawnSync('bash', ['-c', body], { cwd: repo, encoding: 'utf8', env: { ...process.env, HOME: join(ctx.universeRoot, 'home'), OPS_STATE_ROOT: root, OPS_RUNTIME: runtime, OPS_RUN_DIR: runDir, OPS_IN_PR: '42', OPS_IN_HEAD: head, OPS_IN_BATCH_RECEIPT: file } });
+      const mark = join(runDir, 'fast-verified');
+      return { rc: p.status, verified: existsSync(mark) ? readFileSync(mark, 'utf8') === main : false, err: `${p.stdout}${p.stderr}`.slice(-400) };
+    };
+    const seen = { sameMain: guard('same', checked), movedElsewhere: guard('elsewhere', elsewhere), touchedTheChange: guard('touched', touched),
+      notInMain: guard('foreign', elsewhere, foreign), otherHead: guard('head', elsewhere, checked, touched), old: guard('old', elsewhere, checked, head, 6000) };
+    const observed = Object.fromEntries(Object.entries(seen).map(([k, v]) => [k, `${v.rc} ${v.verified}`]));
+    ctx.recorder.event('land:guard-reads-carried-main', { observed });
+    const expected = { sameMain: '0 true', movedElsewhere: '0 true', touchedTheChange: '75 false', notInMain: '75 false', otherHead: '75 false', old: '75 false' };
+    return JSON.stringify(observed) === JSON.stringify(expected) ? { ok: true } : simWorldFailure('the last guard reads the receipt otherwise than the train', JSON.stringify(seen));
   },
 }];

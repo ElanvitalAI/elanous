@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-TO-MAIN-WRAPPED": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "implement walks body-wrap before gates and repairs red checks in the same session."
+    },
+    "land/GOAL-TO-MAIN-SESSION-GONE": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "When the prior session is gone, repair falls back to a new body."
+    },
+    "land/GOAL-TO-MAIN-WRAP-UP": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "When body-wrap goes up, goal-to-main goes to person without asking any gate."
+    },
+    "land/GOAL-TO-MAIN-LIVE-WRAP-FAIL": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "liveFlowPorts.wrap.step verifies commit/push/pr and sends missing delivery to person."
+    },
+    "land/GOAL-TO-MAIN-LIVE-MISSION-ID": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "liveFlowPorts collects initial body missionId and runGoal accepts missionId for same-session repair."
+    }
+  }
+}

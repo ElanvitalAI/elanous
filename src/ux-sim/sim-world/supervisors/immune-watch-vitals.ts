@@ -65,7 +65,7 @@ export async function proveWatchVitals(root: string): Promise<void> {
   assert.equal(rx!.deputy, policy.deputy);
   assert.ok(page.includes(rx!.finding) && page.includes(rx!.deadline));
   const repeated = await cycle();
-  assert.match(readFileSync(repeated.page, 'utf8'), /Prescription rows 1$/m);
+  assert.match(readFileSync(repeated.page, 'utf8'), /Prescription rows 1 · verified 0 · self-healed 0$/m);
   assert.deepEqual(repeated.view.prescriptionRows, readRx());
   assert.equal(repeated.diagnosis.prescriptions.length, 0);
   assert.deepEqual(section(readFileSync(repeated.page, 'utf8'), 'Prescriptions'), section(page, 'Prescriptions'));
@@ -77,8 +77,8 @@ export async function proveWatchVitals(root: string): Promise<void> {
   unknown = false; overdue = 0;
   now = new Date(now.getTime() + policy.signs.promises.deadlineMin * 60_000);
   const healed = await cycle();
-  assert.deepEqual(readRx().map(row => row.state), ['open', 'verified']);
-  assert.ok(section(readFileSync(healed.page, 'utf8'), 'Prescriptions')[0]?.includes('| verified |'));
+  assert.deepEqual(readRx().map(row => row.state), ['open', 'self-healed']);
+  assert.ok(section(readFileSync(healed.page, 'utf8'), 'Prescriptions')[0]?.includes('| self-healed |'));
   assert.ok(!sent.some(to => policy.neverCard.includes(to)));
   overdue = 1;
   await cycle();

@@ -6,7 +6,7 @@ import type { Command } from 'commander';
 import { debug } from '../debug/log.js';
 import { getElanousConfigDirOverride } from '../elanous-config-dir.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
-import { CHECKLIST_EVIDENCE_RUN_EVENT, EVIDENCE_COMMIT_ABBREV, checklistEvidenceChain, checklistEvidenceRunLine, evidenceCommandCandidateOf, evidenceCommandOf, evidenceCommandResolution, evidenceFallbackNote, isTestRunCommand, listChecklist, ownerMatches, parseOwner, parityGap, setItemIfSnapshot, summarizeChecklist, type ChecklistEvidenceStage, type ChecklistItem } from '../release-loop/checklist.js';
+import { CHECKLIST_EVIDENCE_RUN_EVENT, EVIDENCE_COMMIT_ABBREV, checklistEvidenceChain, checklistEvidenceRunLine, evidenceCommandCandidateOf, evidenceCommandOf, evidenceCommandResolution, evidenceFallbackNote, isTestRunCommand, listChecklist, ownerMatches, parseOwner, parityGap, setItemIfSnapshot, type ChecklistEvidenceStage, type ChecklistItem } from '../release-loop/checklist.js';
 import { collectStaleMergedChecklistProposals, type StaleMergedChecklistScan } from '../release-loop/merged-pr-checklist.js';
 import { userConfigPath } from '../user-config.js';
 import { hqLocalHostName } from '../hq/hq.js';
@@ -16,7 +16,8 @@ import { CliUserError } from './cli-user-error.js';
 import { readRemoteChecklist, requestChecklistClaim } from './release-checklist-remote.js';
 import { writeStdoutJson } from './stdout-json.js';
 import { mayWriteReleaseChecklist } from './release-checklist-write.js';
-import { dispatchEvidenceRun, evidenceCommandParts, evidenceRunPlan, evidenceTestHosts, healthyTestHosts, parseEvidenceRunCommand, registryHostName, runInIsolatedUniverse, type EvidenceDispatchOutcome, type EvidencePackageFs, type EvidencePackagePart, type EvidenceRunReceipt, type EvidenceRunRequest, type RegistryHostEntry, type TestHostHealth } from '../release-loop/checklist-evidence-run.js';
+import { committedPackageFs, dispatchEvidenceRun, evidenceCommandParts, evidenceRunPlan, evidenceTestHosts, healthyTestHosts, parseEvidenceRunCommand, registryHostName, runInIsolatedUniverse, type EvidenceDispatchOutcome, type EvidencePackageFs, type EvidencePackagePart, type EvidenceRunReceipt, type EvidenceRunRequest, type RegistryHostEntry, type TestHostHealth } from '../release-loop/checklist-evidence-run.js';
+import { proofWaitLine, summarizeProven } from '../release-loop/checklist-proof-wait.js';
 import { evidencePrRefs, HQ_REPO_DIR } from '../release-loop/green-triage.js';
 import { ledgerRemoteHosts, resolveGateRemoteSettings, withoutGitRepositoryOverrides, type GateRemoteSettings } from '../self-implement/gate-remote.js';
 import { JUDGE_BODY_PURPOSES } from '../kit/resource-facts/route.js';
@@ -69,10 +70,11 @@ export async function checklistOutput(v: string, codenames: Record<string, strin
 
 export async function renderChecklist(snapshot: ReturnType<typeof listChecklist>, codenames: Record<string, string>,
   mode: 'list' | 'status', json: boolean | undefined, owner: string | undefined, includeHistory: boolean,
-  log: (line: string) => void, writeJson: (text: string) => Promise<void>) {
+  log: (line: string) => void, writeJson: (text: string) => Promise<void>, summarize: typeof summarizeProven = summarizeProven) {
   const v = snapshot.version;
   const data = owner === undefined ? snapshot : { ...snapshot, items: snapshot.items.filter((item) => ownerMatches(item.owner, owner)) };
-  const summary = summarizeChecklist(data);
+  const summary = summarize(data);
+  const waiting = new Set(summary.proofWait?.map(w => w.id));
   const parity = data.items.flatMap((item) => {
     const why = item.kind === 'screen' ? parityGap(item.evidence) : null;
     return why ? [{ id: item.id, why }] : [];
@@ -88,8 +90,10 @@ export async function renderChecklist(snapshot: ReturnType<typeof listChecklist>
   }
   log(`⚠ 짝 경고 ${parity.length}: ${parity.map(({ id }) => id).join(', ') || '없음'}`);
   log(`${v}${result.codename ? ` (${result.codename})` : ''} · 공개 ${data.released || '없음'} · 개발 ${data.dev}`);
+  const proof = proofWaitLine(summary.proofWait);
+  if (proof) log(proof);
   if (mode === 'list') {
-    for (const item of data.items) log(`${({ green: '🟢', yellow: '🟡', red: '🔴', done: '✅' } as const)[item.status]} ${item.id} ${item.title}${item.owner ? ` · ${item.owner}` : ''}${item.reserve ? ' · 예비' : ''}${item.ceoMinutes !== undefined ? ` · 대표 손 ${item.ceoMinutes}분${item.ceoDate ? ` (${item.ceoDate})` : ''}` : ''}`);
+    for (const item of data.items) log(`${({ green: '🟢', yellow: '🟡', red: '🔴', done: '✅' } as const)[item.status]} ${item.id} ${item.title}${item.owner ? ` · ${item.owner}` : ''}${item.reserve ? ' · 예비' : ''}${waiting.has(item.id) ? ' · 실제 증명 대기' : ''}${item.ceoMinutes !== undefined ? ` · 대표 손 ${item.ceoMinutes}분${item.ceoDate ? ` (${item.ceoDate})` : ''}` : ''}`);
   } else {
     log(`🟢 ${summary.green} · 🟡 ${summary.yellow} · 🔴 ${summary.red} · ✅ ${summary.done}`);
     log(`🔴 칸: ${summary.blocked.join(', ') || '없음'}`);
@@ -577,7 +581,7 @@ export function evidenceRouteOpen(host: string, reserved: boolean): boolean {
 }
 
 /** `treeRoot` = the tree this run executes in (default: this checkout) — r1c: a scene points the real defaults at a scratch repository. */
-export function defaultChecklistEvidenceRunDeps(by: string, hqWriteAllowed: () => boolean, opts: { treeRoot?: string } = {}): ChecklistEvidenceRunDeps {
+export function defaultChecklistEvidenceRunDeps(by: string, hqWriteAllowed: () => boolean, opts: { treeRoot?: string; hqRepo?: string } = {}): ChecklistEvidenceRunDeps {
   const root = opts.treeRoot ?? RUNNING_TREE_ROOT;
   return {
     hqWriteAllowed,
@@ -598,6 +602,9 @@ export function defaultChecklistEvidenceRunDeps(by: string, hqWriteAllowed: () =
     headSha: () => evidenceHeadSha(root),
     treeClean: () => evidenceTreeClean(root),
     localTreeRunsTests: () => gitHeadSha(root) !== null,
+    // EVIDENCE-PACKAGE-DIR-FROM-COMMIT: an installed tree ships no workspace package.json, so apps/desktop tests were planned at the
+    // repo root while the test host ran them in the package: a passing run left no evidence and a spanning command was refused.
+    ...(gitHeadSha(root) ? {} : { packageFs: committedPackageFs(root, opts.hqRepo ?? HQ_REPO_DIR, () => evidenceHeadSha(root)) }),
     dispatch: (request, reserved) => {
       if (!evidenceRouteOpen(request.host, reserved === true)) return { kind: 'unreachable', reason: 'unmeasured: no eligible test route' };
       let settings: GateRemoteSettings;

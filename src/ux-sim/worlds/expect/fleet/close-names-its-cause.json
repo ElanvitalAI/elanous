@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/CLOSE-NAMES-ITS-CAUSE": {
+      "expect": "green",
+      "reason": "Autopsy names failure causes and unnamed failures wait for the doctor.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

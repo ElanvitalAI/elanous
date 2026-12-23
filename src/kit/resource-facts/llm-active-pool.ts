@@ -3,6 +3,7 @@ import { isObj, type LlmPackRaw } from './llm-pack-reader.js';
 
 /** HANDS-ACTIVE-POOL-WIRE (0.4.3 P1): `hands.yaml active_pool` parsed for DSP hand assignment. */
 export interface ActivePoolPolicy {
+  readonly ttlMs?: number;
   readonly paced?: boolean;
   readonly size: number;
   readonly models: Readonly<Record<string, number>>;
@@ -18,6 +19,7 @@ export function activePoolOf(p: LlmPackRaw): ActivePoolPolicy | null {
   if (p.hands.active_pool === undefined) return null;
   const ap = isObj(p.hands.active_pool) ? p.hands.active_pool : null;
   if (!ap) throw new Error('llm pack hands.yaml: invalid active_pool');
+  if (ap.paced !== undefined && typeof ap.paced !== 'boolean') throw new Error('Invalid hand pacing mode');
   const size = ap.size;
   if (typeof size !== 'number' || !Number.isInteger(size) || size <= 0) {
     throw new Error('llm pack hands.yaml: invalid active_pool.size');
@@ -63,7 +65,11 @@ export function activePoolOf(p: LlmPackRaw): ActivePoolPolicy | null {
   if (ap.paced === true && !Object.keys(models).length) {
     for (const id of Object.keys(modelSpecs)) models[id] = size;
   }
-  return { ...(ap.paced === true ? { paced: true } : {}), size, models, spread, others, paid, modelSpecs };
+  const ttl = ap.ttl_minutes;
+  if (ap.paced === true && (typeof ttl !== 'number' || !Number.isSafeInteger(ttl) || ttl <= 0)) {
+    throw new Error('Invalid hand supply TTL');
+  }
+  return { ...(ap.paced === true ? { paced: true, ttlMs: Math.min(24 * 60, Number(ttl)) * 60_000 } : {}), size, models, spread, others, paid, modelSpecs };
 }
 
 export interface ActivePoolHandLike {
@@ -168,7 +174,7 @@ export function filterByActivePool<T extends ActivePoolHandLike>(
       continue;
     }
     if (!alias || !Object.hasOwn(pool.models, alias) || (pool.models[alias] ?? 0) <= 0) {
-      if (pool.others === 'no-new-cell') {
+      if (pool.paced || pool.others === 'no-new-cell') {
         excluded.push({ seat: h.seat, reason: `active_pool: model ${alias ?? 'unknown'} not in active_pool (${Object.keys(pool.models).join('·')})` });
         continue;
       }

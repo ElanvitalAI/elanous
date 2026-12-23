@@ -97,3 +97,16 @@ describe('permanent fleet capsule relay placement', () => {
     expect(pin(false, 'remote', serving.url, serving.why)).toMatchObject(codexBecause('relay process 1234 is gone (stale url file)'));
   });
 });
+
+test('preemptible capsules wait when every brain was rejected', () => {
+  const result = accountPinFor(true, acc, pick, { url: null, backend: null, why: 'no live brain' }, { wait: 'no mission brain: login missing' }, true);
+  expect(result).toMatchObject({ account: null, wait: 'no mission brain: login missing' });
+  expect(result.env).toBeUndefined();
+});
+
+test('gateway capsules wait if the selected relay cannot be used', () => {
+  const result = accountPinFor(true, acc, pick, { url: null, backend: null, why: 'relay unavailable' },
+    { door: 'relay', agent: 'fixture', route: 'fixture', payer: 'fixture', model: 'fixture', account: null, pace: null, why: 'selected' }, true);
+  expect(result.wait).toContain('relay unavailable');
+  expect(result.env).toBeUndefined();
+});

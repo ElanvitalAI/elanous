@@ -1,11 +1,12 @@
 // FLEET-CANDIDATES-TRUTH (12-22: 184 broken PRs waited up to 43 hours; 18 ticks each asked for 8 repairs and leased one in total, while the
 // same ticks placed small cells). The real place node. Stand-ins: host facts, room, launches, PR view.
-import { expect, test } from 'bun:test';
+import { expect, setDefaultTimeout, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadFleetConductorPolicy, nodePlace, readLedger, type ConductorPorts, type GoalRow, type Ledger } from '../../../kit/fleet-conductor/graph-nodes.js';
 
+setDefaultTimeout(60_000); // the real place node: 5 to 12 seconds on a server at load 45
 const base = loadFleetConductorPolicy();
 const policy = { ...base, yield: { ...base.yield, explorationShare: 0 } };
 const now = new Date('2026-12-22T05:33:28Z');
@@ -33,7 +34,7 @@ function world(cells: number, repairs: number, pads: Record<string, Pad>, stage 
     accountPin: () => ({ account: null, why: 'sim' }), openPrs: () => [], mail: () => true,
     prView: pr => ({ state: 'OPEN', isDraft: true, title: 'fleet: repair', branch: `fleet/${pr}`, labels: [], head: 'a'.repeat(40) }),
     readMission: () => ({ status: 'running' }),
-    implementationCap: () => ({ cap: stage, limit: 'stage-table', why: 'sim' }),
+    implementationCap: () => ({ cap: stage, limit: 'ceiling', why: 'sim' }),
     launchMission: (host, batch, text) => { order.push([host, [text.split(' ')[0]!]]); return { ok: true, id: batch }; },
     launch: (host, _b, rows) => { order.push([host, rows.map(g => g.id)]); return { ok: true, detail: 'launched' }; },
   };
@@ -55,11 +56,12 @@ test('C1 · a full queue of small cells leaves the broken PRs their share of eve
   expect(w.cells.length).toBeGreaterThan(0);
 });
 
-test('C2 · the share stays a share: repairs never pass what the tick asked for', () => {
+test('C2 · past its share a repair takes only a seat the cells cannot use', () => {
   const w = world(200, 40, Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`p${i}`, pad()])));
-  expect(w.tick.repair.leased).toBe(8);
-  expect(new Set(w.repairs).size).toBe(8);
-  expect(w.cells.length).toBeGreaterThan(8);
+  // PLACE-MANY-IN-ONE-PASS lends idle seats: 24 mission seats, 8 asked for, 16 lent. Every seat for small cells holds a cell.
+  expect(w.tick.repair).toMatchObject({ requested: 8, leased: 24, lent: 16 });
+  expect(new Set(w.repairs).size).toBe(24);
+  expect(w.order.filter(([, ids]) => ids[0]!.startsWith('CELL'))).toHaveLength(24);
 });
 
 test('E1 · a pad without a mission door, a brain or room for a mission still takes the small cells', () => {

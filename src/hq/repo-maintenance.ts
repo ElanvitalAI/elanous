@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync }
 import { spawnSync } from 'node:child_process';
 import { hostname, homedir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { EVERY_OPEN_PR } from '../git-fs/every-open-pr.js';
 import { remoteUrlVia } from '../git-fs/origin-url.js';
 const TRAIN_REF_TTL_MS = 24 * 60 * 60 * 1000;
 // Pack/ref limits and six-hour cadence come from PLAN-GIT-FILE-IO-MIN-1105.md §1.
@@ -104,7 +105,7 @@ function isValidBranchName(value: string): boolean {
 export function parseOpenPrRefsJson(stdout: string): Set<string> | null {
   try {
     const rows: unknown = JSON.parse(stdout);
-    if (!Array.isArray(rows) || rows.length >= 1000 || rows.some((row) => {
+    if (!Array.isArray(rows) || rows.length >= EVERY_OPEN_PR || rows.some((row) => {
       if (!row || typeof row !== 'object') return true;
       const headRefName = (row as { headRefName?: unknown }).headRefName;
       return typeof headRefName !== 'string' || !isValidBranchName(headRefName);
@@ -115,8 +116,8 @@ export function parseOpenPrRefsJson(stdout: string): Set<string> | null {
 function readOpenPrRefs(originUrl: string): Set<string> | null {
   const slug = originRepoSlug(originUrl);
   if (!slug) return null;
-  const result = spawnSync('gh', ['pr', 'list', '--repo', slug, '--state', 'open', '--limit', '1000', '--json', 'headRefName'], {
-    encoding: 'utf8', timeout: 30_000, maxBuffer: 4 * 1024 * 1024,
+  const result = spawnSync('gh', ['pr', 'list', '--repo', slug, '--state', 'open', '--limit', String(EVERY_OPEN_PR), '--json', 'headRefName'], {
+    encoding: 'utf8', timeout: 90_000, maxBuffer: 64 * 1024 * 1024,
   });
   if (result.status !== 0) return null;
   return parseOpenPrRefsJson(result.stdout ?? '');

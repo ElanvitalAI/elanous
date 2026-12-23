@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TRAIN-TSC-SHARD-RAM-FLOOR": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "The train shard excludes hosts below the RAM floor."
+    }
+  }
+}

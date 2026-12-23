@@ -2,7 +2,7 @@
 // remote hand and prints one answer line. It is reached only through a remote hand's wrapper (src/kit/remote-hand · the wrapper
 // fixes ELANOUS_TRACK to the hand's seat and sets ELANOUS_REMOTE_HOST); without that mark it refuses, so a misnamed wrapper on a
 // remote host can never turn the door into a local write.
-import { closeSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ToolRuntime, ToolRuntimeContext } from '../../tool-runtime/types.js';
 import { HQ_ACCOUNT_PACE, HQ_LLM_STATE, HQ_SEAT_MAIL_READ, HQ_SEAT_MAIL_RECEIPTS, HQ_WORK_CELLS, type HqDoorAnswer, type RemoteHandEnv } from './hq-ledger.js';
@@ -34,12 +34,22 @@ function liveRequestsDir(): string {
   return join(effectiveInstanceRoot(), 'remote-hand', 'hq-requests');
 }
 
-/** Drop kept answers older than a day (a retry of a lost write comes within minutes). Fail-soft. */
+// Source: the remote side reuses a lost write's id for 15 min (hq-ledger writeRequestId).
+const KEPT_MS = 2 * 3_600_000, PRUNE_EVERY_MS = 10 * 60_000;
+
+/** Drop kept answers no retry asks for any more. Every process of HQ shares the folder, so the mark is a file in it: each write used to read
+ *  the date of every kept answer (12-23: 44,000 of them, a second of the nexus per write). Fail-soft. */
 function pruneRequests(dir: string, now: number): void {
+  const mark = join(dir, '.pruned');
   try {
+    if (Math.abs(now - statSync(mark).mtimeMs) < PRUNE_EVERY_MS) return;
+  } catch { /* never pruned */ }
+  try {
+    writeFileSync(mark, '');
+    utimesSync(mark, now / 1000, now / 1000);
     for (const name of readdirSync(dir)) {
-      // Source: the remote side reuses a lost write's id for 15 min (hq-ledger writeRequestId) — a day keeps every retry with room.
-      try { if (now - statSync(join(dir, name)).mtimeMs > 24 * 3_600_000) rmSync(join(dir, name), { force: true }); } catch { /* raced */ }
+      if (name === '.pruned') continue;
+      try { if (now - statSync(join(dir, name)).mtimeMs > KEPT_MS) rmSync(join(dir, name), { force: true }); } catch { /* raced */ }
     }
   } catch { /* no dir yet */ }
 }

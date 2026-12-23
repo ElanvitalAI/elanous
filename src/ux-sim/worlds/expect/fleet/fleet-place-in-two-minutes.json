@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/FLEET-PLACE-IN-TWO-MINUTES": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "FLEET-PLACE-IN-TWO-MINUTES: a seat freed while a conductor run is on its way gets its next goal at once, the run keeps that placement and its own plan, the ledger never has two writers, a dead holder holds nothing, a refusing host is not asked again until something changes, and the hosts are asked in one read-only look that a silent host cannot hold up."
+    }
+  }
+}

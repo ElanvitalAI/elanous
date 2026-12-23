@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MAIN-RED-WAVE-673": {
+      "expect": "green",
+      "greenSince": "2026-12-22 MAIN-RED-WAVE-673",
+      "reason": "landRepairPlan tracks train heads and train.landed, consecutiveDoorFailures escalates mid-audit streaks and resets on rc=0, and unused landing-audit-intent.json is removed with idempotent restart."
+    }
+  }
+}

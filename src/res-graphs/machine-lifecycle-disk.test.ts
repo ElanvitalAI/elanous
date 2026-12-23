@@ -7,6 +7,7 @@ import { opsNumber } from '../kit/ops-values/reader.js';
 import type { HostFact } from '../kit/resource-facts/types.js';
 import { diskNext, diskPlan, diskShort, machinePlan } from './machine-lifecycle.js';
 import { ladderScenes } from '../ux-sim/sim-world/ops/disk-ladder.js';
+import { fixedInstance, rootGrowScript } from './machine-live.js';
 
 const fixed = { host: 'synthetic-fixed', roles: ['test', 'test-shard'], paid: true, paidApproved: true, registryHealth: 'degraded' } as unknown as HostFact;
 const at = (n: number) => new Date(Date.UTC(2026, 11, 21, 2, n)).toISOString();
@@ -61,3 +62,39 @@ test('a degraded fixed VM whose readiness passes again recovers', () => {
 });
 
 for (const [name, scene] of Object.entries(ladderScenes)) test('ladder scene · ' + name, scene);
+
+test('guest script follows the mounted partition and refuses mismatched or unsupported roots', async () => {
+  const { writeFileSync, readFileSync } = await import('node:fs');
+  const { spawnSync } = await import('node:child_process');
+  const dir = mkdtempSync(join(tmpdir(), 'root-grow-'));
+  try {
+    const mock = (name: string, body: string) => writeFileSync(join(dir, name), '#!/bin/sh\n' + body + '\n', { mode: 0o755 });
+    mock('findmnt', 'case "$*" in *SOURCE*) echo /dev/nvme2n1p3 ;; *) echo "${FS:-ext4}" ;; esac');
+    mock('readlink', 'echo "$2"');
+    mock('id', 'echo 0');
+    mock('lsblk', 'case "$*" in *TYPE*) echo part ;; *PARTN*) echo 3 ;; *PKNAME*) echo nvme2n1 ;; *SERIAL*) echo "${SERIAL:-volabc123}" ;; esac');
+    for (const name of ['growpart', 'resize2fs', 'xfs_growfs']) mock(name, `echo '${name}' "$@" >> "$LOG"`);
+    const log = join(dir, 'calls');
+    const run = (env: Record<string, string> = {}) => spawnSync('sh', ['-c', rootGrowScript('vol-abc123', '/dev/sda1')], {
+      env: { ...process.env, PATH: dir + ':' + process.env.PATH, LOG: log, ...env }, encoding: 'utf8',
+    });
+    expect(run().status).toBe(0);
+    expect(readFileSync(log, 'utf8')).toBe('growpart /dev/nvme2n1 3\nresize2fs /dev/nvme2n1p3\n');
+    writeFileSync(log, '');
+    expect(run({ SERIAL: 'vol-other' }).status).not.toBe(0);
+    expect(run({ FS: 'btrfs' }).status).not.toBe(0);
+    expect(readFileSync(log, 'utf8')).toBe('');
+    expect(run({ FS: 'xfs' }).status).toBe(0);
+    expect(readFileSync(log, 'utf8')).toBe('growpart /dev/nvme2n1 3\nxfs_growfs /\n');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('fixed inventory identity is unique, running, and unprotected', async () => {
+  const h = { host: 'fixed-test', tags: ['cloud:aws'] } as unknown as HostFact;
+  const vm = { provider: 'aws' as const, id: 'i-fixed', name: 'fixed-test', state: 'running', protected: null };
+  const census = (hosts: typeof vm[]) => async () => ({ hosts, providers: [] });
+  expect((await fixedInstance(h, census([vm]))).id).toBe('i-fixed');
+  await expect(fixedInstance(h, census([vm, vm]))).rejects.toThrow('Unverified');
+  await expect(fixedInstance(h, census([{ ...vm, state: 'stopped' }]))).rejects.toThrow('Unverified');
+  await expect(fixedInstance(h, async () => ({ hosts: [{ ...vm, protected: true }], providers: [] }))).rejects.toThrow('Unverified');
+});

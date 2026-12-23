@@ -65,3 +65,27 @@ test('delegates an aged request and reports sustained backlog through the real q
     rmSync(stateRoot, { recursive: true, force: true });
   }
 });
+
+test('delegation includes every request for the owner to answer', async () => {
+  const stateRoot = mkdtempSync(join(tmpdir(), 'mail-queue-many-'));
+  const storePath = join(stateRoot, 'messages.db');
+  const store = new MsgStore(storePath, { now: () => new Date('2026-01-01T00:00:00Z') });
+  try {
+    const card = loadCard('steward-mail');
+    const env = { stateRoot, card };
+    const ladder = buildFederationLadder({ spaces: [{ coordinator: 'OP', seats: ['DSP', 'SIM-SENDER'] }] });
+    const live = liveMailQueueDeps(env, { storePath, ladder });
+    const body = createMailQueueBody(env, { ...live, stewardTick: async () => null,
+      jev: async () => ({ word: 'decision', p: 0.9 }), calibration: () => null });
+    for (let i = 0; i < 7; i++) store.post({ from: 'SIM-SENDER', to: 'OP', kind: 'request', intent: 'decision',
+      body: `Distinct request ${i}`, refs: ['decision-kind:hand-assign'] }, { dedupe: false });
+    const ctx: BodyCtx = { now: new Date('2026-01-01T01:00:00Z'), card, state: emptyAgentState(), recall: null, level: 'live' };
+    await withPolicies(card.policies, async () => {
+      const obs = await body.observe(ctx);
+      expect((await body.actions.delegate!.run('DSP', { ...ctx, obs, by: 'COS' })).ok).toBe(true);
+      const mail = store.list('DSP', 0, 10)[0];
+      expect(mail).toBeDefined();
+      for (let i = 0; i < 7; i++) expect(mail!.body).toContain(`Distinct request ${i}`);
+    });
+  } finally { store.close(); rmSync(stateRoot, { recursive: true, force: true }); }
+});

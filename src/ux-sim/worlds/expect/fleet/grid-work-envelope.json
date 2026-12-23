@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GRID-ENVELOPE-KEEPS-EVERY-LINE": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Every body reads every line of the envelope and answers per line."
+    },
+    "fleet/GRID-ENVELOPE-REFUSES-SECRETS": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Secrets, servers, unknown fields and paths outside are refused by name."
+    }
+  }
+}

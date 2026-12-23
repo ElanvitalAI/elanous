@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -180,6 +181,15 @@ async function loadCredentialsFromCodexFile(
   } catch (error) {
     return { ok: false, kind: 'auth', message: `Unable to read Codex auth file: ${errorMessage(error)}` };
   }
+}
+
+/** Whose login a Codex auth file holds (null = unreadable or it does not say). For comparing only — never shown. */
+export function codexAuthFileAccountId(path: string): string | null {
+  try {
+    const tokens = objectValue(objectValue(JSON.parse(readFileSync(path, 'utf8')))?.tokens);
+    if (typeof tokens?.account_id === 'string' && tokens.account_id) return tokens.account_id;
+    return typeof tokens?.access_token === 'string' ? extractChatGPTClaims(tokens.access_token)?.accountId ?? null : null;
+  } catch { return null; }
 }
 
 function defaultCodexAuthPath(env: NodeJS.ProcessEnv): string {

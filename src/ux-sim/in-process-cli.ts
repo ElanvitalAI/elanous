@@ -434,7 +434,7 @@ async function runInProcessCli(args: readonly string[], options: InProcessCliOpt
       console.info = (...items: unknown[]) => { stdout.push(format(...items) + '\n'); };
       console.warn = (...items: unknown[]) => { stderr.push(format(...items) + '\n'); };
       console.error = (...items: unknown[]) => { stderr.push(format(...items) + '\n'); };
-      process.exit = ((code?: number) => { throw new SimulatedExit(code ?? 0); }) as typeof process.exit;
+      process.exit = Object.assign((code?: number) => { throw new SimulatedExit(code ?? 0); }, { borrowed: true }) as typeof process.exit;
       try {
         await program.parseAsync(['bun', 'elanous', ...commandArgs]);
         options.afterDispatch?.();

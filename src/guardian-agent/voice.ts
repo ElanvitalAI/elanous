@@ -27,15 +27,16 @@ const RIGHTS = `혼자 할 수 있는 행동(이 JSON 명령만):
 - {"cmd":"propose-hands"} — 준비 칸 대비 손 늘리기/줄이기 제안(OP 에)
 - {"cmd":"escalate","to":"OP","why":"…"} — 정책·돈·월 예산 밖 = 권한 밖(OP) · 기술 막힘이면 "to":"TC" · 배정이면 "DSP" · 판정이면 "JUDGE-BUTLER" · 착지·pregate 면 "TRAIN-MANAGER" (결정 라우팅 표의 주인)
 - {"cmd":"demote","to":"L1|shadow|off|live"} — 보낸 이가 RES·OP·CLAUDE-OP·CEO 일 때만
-하지 않는 것: 유료 VM 켜기 · 사람 세션/브라우저 종료 · 패턴 밖 프로세스 종료`;
+스팟 VM: 스팟 함대 그래프(guardian-spot-workers)가 승인된 예산 안에서 수요대로 스스로 늘리고 줄인다. 예산을 넘으면 그 그래프가 직접 묻는다. 그러니 스팟 증설이나 유료 VM 판단을 OP 에 올리지 않는다. 돈으로 OP 에 묻는 것은 고정 VM 을 새로 사는 일뿐이다.
+하지 않는 것: 고정 VM 새로 사기 · 스팟을 손으로 켜기 · 사람 세션/브라우저 종료 · 패턴 밖 프로세스 종료`;
 /** Without a rights profile the voice runs no commands at all; with one, «프로필 밖 명령» is the line (never both). */
 const NO_SHELL = ' · 셸 실행.'; const PROFILE_ONLY = ' · 프로필 밖 명령.';
 
 export function guardianFacts(view: GuardianView, worldText?: string): string {
   const plan = planGuardian(view);
   const hosts = view.probes.map(p => `${p.host} ${p.reachable && p.load1 !== null ? `${p.load1.toFixed(1)}/${p.ncpu} = ${ratio(p).toFixed(2)}` : 'unreachable'}`).join(' · ');
-  const orphans = [...plan.reap].map(([h, c]) => `${h} ${c.length}`).join(' · ') || '0';
-  return `${worldText ? `${worldText}\n` : ''}호스트 load/ncpu: ${hosts}\n고아·만료 시험 우주(>2h): ${orphans}\n경로(가장 한가한 로컬): ${plan.route.host ?? '없음'} — ${plan.route.why}\n준비 칸 ${view.ready?.total ?? '?'} (P0 ${view.ready?.p0 ?? '?'}) · 유휴 손 ${view.hands?.filter(h => h.state === 'idle').length ?? '?'}${plan.scaleUp ? ` · 손 늘리기 후보 ${plan.scaleUp.hosts.join(',')}` : ''}${plan.paidEscalation ? ` · 유료 VM 판단 필요(OP)` : ''}`;
+  const orphans = view.unswept ? '이 답에서는 재지 않았다 (reap 으로 확인)' : [...plan.reap].map(([h, c]) => `${h} ${c.length}`).join(' · ') || '0';
+  return `${worldText ? `${worldText}\n` : ''}호스트 load/ncpu: ${hosts}\n고아·만료 시험 우주(>2h): ${orphans}\n경로(가장 한가한 로컬): ${plan.route.host ?? '없음'} — ${plan.route.why}\n쌓인 준비 칸 ${view.ready?.total ?? '?'} (P0 ${view.ready?.p0 ?? '?'}) · 유휴 손 ${view.hands?.filter(h => h.state === 'idle').length ?? '?'}${plan.scaleUp ? ` · 손 늘리기 후보 ${plan.scaleUp.hosts.join(',')}` : ''}${view.spotFleet ? `\n스팟 함대(스스로 정한 대수): ${view.spotFleet}` : ''}`;
 }
 
 export async function guardianVoiceTurn(msg: VoiceMessage, view: GuardianView, deps: { memory: ButlerMemory; llm: VoiceLlm | null; cmds: GuardianCommands; soulText: string; goalText: string; budgetOk: boolean; foldWhy?: string; worldText?: string;

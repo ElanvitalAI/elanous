@@ -1,0 +1,20 @@
+# SUBAGENT-TOOLS-PARITY: capability inventory for mission / child-harness / subagent bodies.
+# Tool names below are the Elanous door; external mission CLIs may use provider-specific names.
+# Safety stays in the shared dispatcher, never in the body selection or model prompt.
+version: 1
+capabilities:
+  shell: { tool: Bash, policy: 'Shared shell approval/allowlist, sandbox, timeout and write boundary' }
+  file-edit: { tool: Edit, policy: 'Shared native file dispatcher, assigned workspace' }
+  file-write: { tool: Write, policy: 'Shared native file dispatcher, assigned workspace' }
+  file-read: { tool: Read, policy: 'Shared native file dispatcher, assigned workspace' }
+  test: { tool: Bash, policy: 'bun test with explicit files in the assigned workspace; shell policy applies' }
+  git-commit: { tool: Bash, policy: 'git add explicit paths and git commit in the assigned workspace; shell policy applies' }
+  gh-read: { tool: Bash, policy: 'gh read commands through the shared shell gate' }
+  eln-read: { tool: Bash, policy: 'eln CLI read doors through the shared shell gate and inherited instance scope' }
+  mcp: { tool: '<server>.<tool>', policy: 'Configured MCP proxy registry and existing surface/approval dispatcher' }
+  browser: { tool: browser, policy: 'Shared MCP browser door, no raw browser bypass' }
+  web-search: { tool: WebSearch, policy: 'Configured search provider and its shared dispatcher' }
+# These are session UI controls, not work capabilities. Any other parent-only tool is a test failure.
+exceptions:
+  Plan: 'Requires the owning harness feedback session; capsule reports progress to its parent.'
+  MarkStepDone: 'Requires the owning harness plan session; capsule cannot mark its parent steps complete.'

@@ -136,13 +136,14 @@ test('msg post: an eln-mail-watch wake starts the 60s checker once; any other wa
   let result = 'eln-mail-watch';
   const program = new Command();
   registerMsgCommands(program, {
+    callerSeat: () => 'OP', // #41528: this fixture posts as its own caller, independent of the host seat.
     openStore: () => new MsgStore(path), out: { log: () => {}, error: () => {} }, setExitCode: () => {}, registerLogSink: async () => undefined,
     wake: async (address, msgId) => ({ wake: 'herdr', source: 'seat-registry', address, msgId, result: result as never }),
     spawnMailFallback: input => { spawned.push(input); },
   });
-  await program.parseAsync(['msg', 'post', '--from', 'OP', '--to', 'HAND-X', '--body', 'b1', '--kind', 'info'], { from: 'user' });
+  await program.parseAsync(['msg', 'post', '--from', 'OP', '--to', 'HAND-X', '--body', 'first mail', '--kind', 'info'], { from: 'user' });
   result = 'injected';
-  await program.parseAsync(['msg', 'post', '--from', 'OP', '--to', 'HAND-X', '--body', 'b2', '--kind', 'info'], { from: 'user' });
+  await program.parseAsync(['msg', 'post', '--from', 'OP', '--to', 'HAND-X', '--body', 'second mail', '--kind', 'info'], { from: 'user' });
   expect(spawned).toEqual([{ messageId: 1, recipient: 'HAND-X', from: 'OP' }]);
 });
 
@@ -193,6 +194,7 @@ test('MAIL-SOURCE-AND-FALLBACK: one post starts the 60s checker, and opening a m
   const spawned: Array<{ messageId: number; recipient: string; from: string }> = [];
   const program = new Command();
   registerMsgCommands(program, {
+    callerSeat: () => 'OP', // #41528: this fixture posts as its own caller, independent of the host seat.
     openStore: () => new MsgStore(path), out: { log: () => {}, error: () => {} }, setExitCode: () => {}, registerLogSink: async () => undefined,
     wake: async (address, msgId) => ({ wake: 'herdr', source: 'seat-registry', address, msgId, result: 'eln-mail-watch' }),
     spawnMailFallback: input => { spawned.push(input); },

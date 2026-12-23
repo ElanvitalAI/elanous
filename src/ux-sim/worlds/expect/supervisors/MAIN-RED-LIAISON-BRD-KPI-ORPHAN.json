@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MAIN-RED-LIAISON-BRD-KPI-ORPHAN": {
+      "expect": "green",
+      "greenSince": "2026-12-21 MAIN-RED-LIAISON-BRD-KPI-ORPHAN",
+      "reason": "The shipped liaison map ties BRD's supply KPIs to the KPI tree through the 공급 domain (pickable_per_idle #48625 ⊕ the four roster-depth KPIs #49191 left orphaned), so the real liaison lint has no BRD kpi-orphan; removing those links in the scene's map copy brings back exactly one BRD kpi-orphan line naming all five."
+    }
+  }
+}

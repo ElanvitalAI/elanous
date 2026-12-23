@@ -1,0 +1,71 @@
+schema: 1
+world: land
+scenarios:
+  - id: CANARY-DOORS-GRAPH-STOPS
+    module: src/ux-sim/sim-world/land/canary-doors.ts
+  - id: CANARY-DOORS-LANDS-WHAT-IS-NAMED
+    module: src/ux-sim/sim-world/land/canary-doors.ts
+  - id: CANARY-DOORS-NO-RESULT
+    module: src/ux-sim/sim-world/land/canary-doors.ts
+  - id: CANARY-DOORS-HEAD-MOVED
+    module: src/ux-sim/sim-world/land/canary-doors.ts
+  - id: CANARY-DOORS-CONFLICT
+    module: src/ux-sim/sim-world/land/canary-doors.ts
+  - id: CANARY-DOORS-MAIN-RED-TYPES
+    module: src/ux-sim/sim-world/land/canary-doors.ts
+  - id: CANARY-DOORS-MAIN-RED-TEST
+    module: src/ux-sim/sim-world/land/canary-doors.ts
+  - id: CANARY-DOORS-HELD
+    module: src/ux-sim/sim-world/land/canary-doors.ts
+  - id: CANARY-DOORS-HELD-DURING-CHECK
+    module: src/ux-sim/sim-world/land/canary-doors.ts
+  - id: CANARY-DOORS-HELD-AT-THE-LOCK
+    module: src/ux-sim/sim-world/land/canary-doors.ts
+  - id: CANARY-DOORS-REVIEW-FAIL
+    module: src/ux-sim/sim-world/land/canary-doors.ts
+  - id: CANARY-DOORS-REVIEW-FAIL-AT-THE-LOCK
+    module: src/ux-sim/sim-world/land/canary-doors.ts
+  - id: CANARY-DOORS-TWO-LINES
+    module: src/ux-sim/sim-world/land/canary-doors.ts
+  - id: CANARY-DOORS-GITHUB-ERROR
+    module: src/ux-sim/sim-world/land/canary-doors.ts
+  - id: CANARY-DOORS-GITHUB-ERROR-AFTER-MERGE
+    module: src/ux-sim/sim-world/land/canary-doors.ts
+  - id: CANARY-DOORS-DIES-BEFORE-MERGE
+    module: src/ux-sim/sim-world/land/canary-doors.ts
+  - id: CANARY-DOORS-DIES-AFTER-MERGE
+    module: src/ux-sim/sim-world/land/canary-doors.ts
+  - id: CANARY-DOORS-ONE-LEFT
+    module: src/ux-sim/sim-world/land/canary-doors.ts
+  - id: CANARY-DOORS-NONE-OPENED
+    module: src/ux-sim/sim-world/land/canary-doors.ts
+  - id: CANARY-DOORS-ONE-LEFT-TWO-LINES
+    module: src/ux-sim/sim-world/land/canary-doors.ts
+  - id: CANARY-DOORS-ONE-LEFT-RETRY
+    module: src/ux-sim/sim-world/land/canary-doors.ts
+  - id: CANARY-DOORS-ONE-LEFT-LOST-AT-THE-LOCK
+    module: src/ux-sim/sim-world/land/canary-doors.ts
+  - id: CANARY-DOORS-COUNT-CHANGES-AT-THE-LOCK
+    module: src/ux-sim/sim-world/land/canary-doors.ts
+  - id: CANARY-DOORS-ONE-MORE-WAKES
+    module: src/ux-sim/sim-world/land/canary-doors.ts
+  - id: CANARY-DOORS-ONE-MORE-WAKES-FAST
+    module: src/ux-sim/sim-world/land/canary-doors.ts
+  - id: CANARY-DOORS-ONE-MORE-WAKES-INDIVIDUAL
+    module: src/ux-sim/sim-world/land/canary-doors.ts
+  - id: CANARY-DOORS-NO-COUNT-IN-THE-POLICY
+    module: src/ux-sim/sim-world/land/canary-doors.ts
+  - id: CANARY-DOORS-TURNED-OFF
+    module: src/ux-sim/sim-world/land/canary-doors.ts
+  - id: CANARY-DOORS-TURNED-OFF-AT-THE-LOCK
+    module: src/ux-sim/sim-world/land/canary-doors.ts
+  - id: CANARY-DOORS-KIND-TAKEN-AT-THE-LOCK
+    module: src/ux-sim/sim-world/land/canary-doors.ts
+  - id: CANARY-DOORS-ONE-MORE-AFTER-A-FAILURE
+    module: src/ux-sim/sim-world/land/canary-doors.ts
+  - id: CANARY-DOORS-TWO-REASONS-AT-THE-LOCK
+    module: src/ux-sim/sim-world/land/canary-doors.ts
+  - id: CANARY-DOORS-MAIN-RED-LANDS
+    module: src/ux-sim/sim-world/land/canary-doors.ts
+  - id: CANARY-DOORS-EVERY-PR-HAS-A-LINE
+    module: src/ux-sim/sim-world/land/canary-doors.ts

@@ -1,12 +1,12 @@
 import { createHash } from 'node:crypto';
 import { parse } from 'yaml';
-import type { FeedFetch, verifiedFeedPointer } from '../../apps/desktop/src/feed-pointer.js';
+import type { FeedFetch, FeedTrustedKeys } from '../../apps/desktop/src/feed-pointer.js';
 import type { FeedPolicy } from './desktop-feed-publish.js';
 
 // Missing promised rows are RED, even when another platform at the same version is healthy.
 // The release CLI loads this module eagerly; the feed and signing code load only when a check runs.
 export async function checkReleaseFeed(version?: string, given?: FeedPolicy, get: FeedFetch = fetch,
-  keys?: Parameters<typeof verifiedFeedPointer>[1]) {
+  keys?: FeedTrustedKeys) {
   const { verifiedFeedPointer, resolveMacFeed } = await import('../../apps/desktop/src/feed-pointer.js');
   const policy = given ?? (await import('./desktop-feed-publish.js')).loadFeedPolicy();
   const read = async (path: string, artifact = false) => {
@@ -53,7 +53,7 @@ export async function checkReleaseFeed(version?: string, given?: FeedPolicy, get
 
 /** One platform's own publish step answers for that platform only. */
 export async function checkPlatformFeed(platform: string, version: string, given?: FeedPolicy, get?: FeedFetch,
-  keys?: Parameters<typeof verifiedFeedPointer>[1]) {
+  keys?: FeedTrustedKeys) {
   const policy = given ?? (await import('./desktop-feed-publish.js')).loadFeedPolicy();
   return checkReleaseFeed(version, { ...policy, promised_platforms: [platform] }, get, keys);
 }

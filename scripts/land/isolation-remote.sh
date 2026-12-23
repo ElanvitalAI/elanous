@@ -6,11 +6,11 @@ repo=
 root="$HOME/.cache/op-land-isolation"
 run_dir= merged_wt= main_wt=
 result=unmeasured reason=unexpected_error warn=
+command -v discard >/dev/null 2>&1 || discard(){ rm -rf -- "$@"; } # sent ahead of this script (discard.sh); alone, it deletes here
 finish() {
   trap - EXIT
-  if [[ -n "$merged_wt" ]]; then git -C "$repo" worktree remove --force "$merged_wt" >/dev/null 2>&1 || true; fi
-  if [[ -n "$main_wt" ]]; then git -C "$repo" worktree remove --force "$main_wt" >/dev/null 2>&1 || true; fi
-  if [[ -n "$run_dir" ]]; then rm -rf -- "$run_dir"; fi
+  discard "$merged_wt" "$main_wt" "$run_dir"
+  [[ -z "$merged_wt$main_wt" ]] || git -C "$repo" worktree prune >/dev/null 2>&1 || true
   if [[ -n "$bundle" && -f "$bundle" ]]; then rm -f -- "$bundle"; fi
   printf 'ISOLATION_PREFLIGHT result=%s main=%s head=%s' "$result" "$main" "$head"
   [[ -z "$repo" ]] || printf ' src=%s' "$repo"

@@ -37,9 +37,13 @@ export async function handleHostRegistryPost(req: Request): Promise<Response> {
   const bad = [body.addTags !== undefined && !addTags ? 'addTags' : '', body.removeTags !== undefined && !removeTags ? 'removeTags' : '',
     body.kind !== undefined && body.kind !== 'vm' && body.kind !== 'host' ? 'kind' : ''].filter(Boolean);
   if (bad.length) return jsonResponse({ error: 'invalid-fields', fields: bad, need: 'addTags/removeTags: string[] · kind: vm|host' }, 400);
-  const plan = hr.writeHost({ op: body.op as 'add', host: body.host, reason: body.reason, by: 'CROWN',
-    ...(addTags ? { addTags } : {}), ...(removeTags ? { removeTags } : {}), ...(body.kind === 'vm' || body.kind === 'host' ? { kind: body.kind } : {}) });
-  return jsonResponse({ result: plan.result, why: plan.why, after: plan.after }, plan.result === 'refused' ? 422 : 200);
+  try {
+    const plan = hr.writeHost({ op: body.op as 'add', host: body.host, reason: body.reason, by: 'CROWN',
+      ...(addTags ? { addTags } : {}), ...(removeTags ? { removeTags } : {}), ...(body.kind === 'vm' || body.kind === 'host' ? { kind: body.kind } : {}) });
+    return jsonResponse({ result: plan.result, why: plan.why, after: plan.after }, plan.result === 'refused' ? 422 : 200);
+  } catch (error) {
+    return jsonResponse({ error: 'host-registry-write-failed', why: error instanceof Error ? error.message : String(error) }, 503);
+  }
 }
 
 // HOST-CHANGE-RECORD (대표 12-06 18:1x «외부에서도 머신 변경사항을 기록하게끔»):

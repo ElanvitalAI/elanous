@@ -17,6 +17,7 @@
 //   agent.yaml `rights:` block / 수복과 인계 = backup ⊕ undo argv on the ledger · deny = one L0 card · exec failure = refused line.
 import { existsSync, readFileSync } from 'node:fs';
 import { basename, isAbsolute, join, normalize, resolve } from 'node:path';
+import { tickTimeoutMs } from '../tick-clock/index.js';
 import { actionPrompt, installedCommands, targetCommands, vocabularyGap, type CommandSource } from '../elan-organ/action-commands.js';
 import { parse } from 'yaml';
 import { loadRights, parseRights, rightsPrompt, runRight, type RightNotice, type RightOutcome, type RightsPorts, type RightsTable } from './index.js';
@@ -305,6 +306,8 @@ export interface ProfilePorts {
   /** argv, no shell · bounded by timeoutMs · rc null = timeout / spawn failure · `cwd` = the profile's working dir (YAML
    *  `profile.cwd` · JUDGE-SIM-INFRA-ERROR-NOT-REFUSAL: «git show HEAD:…» ran in the daemon's cwd → rc 128 not a git repository). */
   exec(argv: readonly string[], timeoutMs: number, cwd?: string): { rc: number | null; out: string };
+  /** The build a local command runs when started in `cwd` · null or absent = unknown (its command list is asked every time). */
+  installOf?(binary: string, cwd?: string): string | null;
   /** The federation hosts ssh may reach. */
   hosts(): readonly string[];
   /** Copy what a change touches · returns the backup path · null = nothing to back up (no prior file) · throws = backup failed. */
@@ -434,14 +437,19 @@ function execUnit(eff: EffectiveRights, argv: readonly string[], c: Extract<Chec
   const unit = c.remote?.unit ?? c.unit;
   const base = c.remote ? argv.slice(argv.indexOf(c.remote.host) + 1) : argv;
   const binary = base[0];
+  // Nothing here outlives the round that answers with it: the time left is read before each command, the list of commands included.
+  const left = (sec: number) => tickTimeoutMs(sec * 1000); // not-policy: seconds to milliseconds
+  const late = (): RightOutcome => ({ status: 'refused', id: 'run', line: `run «${cut(c.text, 120)}»: 이번 바퀴에 남은 시간이 없어 시작하지 않았다`, refs: [] });
   if (binary === 'eln' || binary === 'elanous' || unit.id === 'elanous-tree') {
     const tree = unit.id === 'elanous-tree';
     const args = base.slice(tree ? unit.argv.length : 1);
-    const timeoutMs = p.timeoutSec * 1000; // not-policy: seconds to milliseconds
+    const timeoutMs = left(p.timeoutSec);
+    if (timeoutMs <= 0) return late();
     // Relative PATH entries resolve under the expanded profile cwd. Use the action port for that lookup.
-    const table = c.remote || tree || (p.cwd && !eff.commands)
-      ? targetCommands(ports, argv.slice(0, argv.length - args.length), timeoutMs, c.remote ? undefined : p.cwd)
-      : (eff.commands ?? installedCommands)(binary!, timeoutMs);
+    const table = c.remote || tree || !eff.commands
+      ? targetCommands(ports, argv.slice(0, argv.length - args.length), timeoutMs, c.remote ? undefined : p.cwd, c.remote || tree ? undefined : binary)
+      : eff.commands(binary!, timeoutMs);
+    if (left(p.timeoutSec) <= 0) return late(); // a list cut by the clock is no proof that the command does not exist
     const gap = vocabularyGap(table, args);
     if (gap) return { status: 'refused', id: 'run', line: gap, refs: [] };
   }
@@ -481,7 +489,8 @@ function execUnit(eff: EffectiveRights, argv: readonly string[], c: Extract<Chec
   const undoLocal = undoTpl ? fillUndo(undoTpl, base, backup) : null;
   const undo = undoLocal && c.remote ? argv.slice(0, argv.indexOf(c.remote.host) + 1).concat(undoLocal) : undoLocal;
   const want = typeof cmd.timeout_sec === 'number' && cmd.timeout_sec > 0 ? cmd.timeout_sec : p.timeoutSec;
-  const timeoutMs = Math.min(want, p.timeoutMaxSec) * 1000;
+  const timeoutMs = left(Math.min(want, p.timeoutMaxSec));
+  if (timeoutMs <= 0) return late();
   const t0 = Date.now();
   let r: { rc: number | null; out: string };
   try { r = c.remote || !p.cwd ? ports.exec(argv, timeoutMs) : ports.exec(argv, timeoutMs, p.cwd); } catch (e) { r = { rc: null, out: (e as Error).message }; }
@@ -529,7 +538,7 @@ function runWrite(p: RightsProfileDef, cmd: Record<string, unknown>, ports: Prof
 /** The voice's «할 수 있는 명령» lines for the profile ⊕ the agent's own tables. */
 export function profilePrompt(eff: EffectiveRights): string {
   const p = eff.profile;
-  const table = p.allow.some(a => a.argv[0] === 'eln') ? (eff.commands ?? installedCommands)('eln', p.timeoutSec * 1000) : null;
+  const table = p.allow.some(a => a.argv[0] === 'eln') ? (eff.commands ?? installedCommands)('eln', tickTimeoutMs(p.timeoutSec * 1000) || 1) : null; // not-policy: 1 ms, because no limit at all is what 0 means to a spawn
   const units = p.allow.filter(a => a.argv[0] !== 'eln' || !table
     || (a.argv.length > 1 && !vocabularyGap(table, a.argv.slice(1))));
   const byCat = DENY_CATEGORIES.map(c => `${c}(→ ${p.decider[c]}): ${[...Object.entries(p.intents).filter(([, v]) => v === c).map(([k]) => k), ...p.deny.filter(d => d.category === c).map(d => d.why)].slice(0, 14).join(' · ')}`);

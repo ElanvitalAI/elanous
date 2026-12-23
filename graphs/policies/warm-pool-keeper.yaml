@@ -2,6 +2,14 @@
 enabled: false
 interval_min: 5
 idle_share: 0.20
+# SPOT-WARM-POOL-LEND-CLEAN-RETURN: a prepared spot is lent whole to one fleet job, cleaned, and lent again. Works without `enabled` above.
+lend:
+  warm: 1              # kept ready while waiting work can start now · 0 = off (loans that run still end and are cleaned)
+  idle_min: 7          # unused this long with nothing to wait for = returned to the cloud; the keeper runs every 3 min, so gone within 10
+  stale_hours: 6       # a spot whose build is this much older than HQ's takes no new job and is replaced
+  start_min: 10        # a loan whose job never reached the fleet ledger ends after this
+  alert_min: 60        # a spot kept because its unsaved work did not reach HQ: HEAL is told after this
+  step_timeout_s: 300  # one question to the host
 bundles:
   B-PREGATE:
     role: gate

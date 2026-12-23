@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RELAY-RESTART-WAIT": {
+      "expect": "green",
+      "reason": "A body with no other brain (or an ended fallback key) waits out relay drain/unreachable and completes when the new relay answers; stays-away or non-restart refusals fail closed.",
+      "greenSince": "RELAY-RESTART-WAIT"
+    }
+  }
+}

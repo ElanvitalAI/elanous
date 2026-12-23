@@ -2,7 +2,7 @@
 // The scenes run the real check-box.sh through the real launch script. Only the Linux parts it asks (proc, systemd) and the ssh wire stand in.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { userInfo } from 'node:os';
 import { dirname, join } from 'node:path';
 import { launchScript } from '../../../kit/gate-desk/detached.js';
@@ -15,16 +15,17 @@ const HEAD = 'a'.repeat(40);
 const RED = "echo TSC_PREFLIGHT result=failed; printf '\\n__GATE_REMOTE_RC=1\\n' >&2; [ -z \"$ELN_SIM_OVER\" ] || { printf half-a-line >&2; sleep 5; echo TSC_PREFLIGHT result=passed; }";
 
 /** A Linux host of `gb` GB. `over` = its kernel ends a process of the scope that ran. `scope` = systemd gives user scopes. */
-function host(root: string, gb: number, over: boolean, scope = true) {
+export function host(root: string, gb: number, over: boolean, scope = true) {
   const put = (path: string, text: string) => { mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), text); };
   put('proc/meminfo', `MemTotal:       ${gb * 1048576} kB\n`); put('proc/self/oom_score_adj', '0');
   put(`var/lib/systemd/linger/${userInfo().username}`, '');
   // `over`: the kernel ends the whole scope a moment after the check has printed, as OOMPolicy=kill does.
   const run = over ? 'case "$*" in true) exec true;; esac\nexport ELN_SIM_OVER=1\n"$@" <&0 & p=$!; sleep 0.5; kill -9 $p; kill -9 $$' : 'exec "$@"';
-  put('bin/systemd-run', `#!/bin/bash\necho "$*" >> '${root}/scopes'\n${scope ? `while [ "$1" != -- ]; do shift; done; shift\n${run}` : 'exit 1'}\n`);
-  put('bin/systemctl', `#!/bin/sh\ncase "$*" in *Result*) echo ${over ? 'oom-kill' : 'success'};; esac\n`);
+  put('bin/systemd-run', `#!/bin/bash\necho "$*" >> '${root}/scopes'\n${scope ? `while [ "$1" != -- ]; do case "$1" in --unit=*) export ELN_SIM_SCOPE="\${1#--unit=}";; esac; shift; done; shift\n${run}` : 'exit 1'}\n`);
+  put('bin/systemctl', `#!/bin/sh\ncase "$*" in *Result*) echo ${over ? 'oom-kill' : 'success'};; "--user stop "*) echo "$3" >> '${root}/stopped'; kill -9 $(cat '${root}'/members/"$3" 2>/dev/null) 2>/dev/null;; esac\n`);
+  mkdirSync(join(root, 'members'), { recursive: true });
   // The remote end of the ssh call: the same command text, run on this host.
-  put('wire/ssh', `#!/bin/sh\nexport ELN_BOX_ROOT='${root}' PATH='${root}/bin':"$PATH"\nfor c; do :; done\nexec sh -c "$c"\n`);
+  put('wire/ssh', `#!/bin/sh\nexport ELN_BOX_ROOT='${root}' HOME='${root}' PATH='${root}/bin':"$PATH"\nfor c; do :; done\nexec sh -c "$c"\n`);
   for (const f of ['bin/systemd-run', 'bin/systemctl', 'wire/ssh']) chmodSync(join(root, f), 0o755);
   const env = { ...process.env, HOME: root, ELANOUS_GATE_RUNS_DIR: join(root, 'runs'), ELN_BOX_ROOT: root, PATH: `${root}/bin:${process.env.PATH}` };
   return {
@@ -86,5 +87,25 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     rmSync(join(root('mac'), 'proc'), { recursive: true });
     const m = mac.land('exit 7');
     assert.deepEqual([m.status, m.stderr.trim()], [7, 'CHECK_BOX none: not a Linux host']);
+  }),
+  scene('CHECK-ENDS-WITH-ITS-CHILDREN', 'What a check left running in a session of its own ends with the check; a neighbour and the exit code stay', async root => {
+    // The child leaves its parent's process group, as a pane holder does; the stand-in for the kernel notes which scope it is in.
+    const leave = (at: string) => `perl -MPOSIX -e 'POSIX::setsid(); exec "sleep", "60"' >/dev/null 2>&1 </dev/null & echo $! >> '${at}'/members/"$ELN_SIM_SCOPE.scope"`;
+    const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+    const pids = (at: string) => readdirSync(join(at, 'members')).flatMap(f => readFileSync(join(at, 'members', f), 'utf8').trim().split('\n').map(Number));
+    const neighbour = Bun.spawn(['sleep', '60'], { stdio: ['ignore', 'ignore', 'ignore'] });
+    try {
+      for (const [name, rc] of [['green', 0], ['red', 7]] as const) {
+        const at = root(name), h = host(at, 63, false);
+        writeFileSync(join(at, 'members', 'other.scope'), String(neighbour.pid));
+        assert.equal(h.land(`${leave(at)}\nexit ${rc}`).status, rc);
+        const left = pids(at).filter(p => p !== neighbour.pid);
+        assert.equal(left.length, 1);
+        for (let i = 0; i < 80 && alive(left[0]!); i++) await Bun.sleep(25);
+        assert.deepEqual([alive(left[0]!), alive(neighbour.pid)], [false, true]);
+        const stopped = readFileSync(join(at, 'stopped'), 'utf8').trim().split('\n');
+        assert.equal(stopped.length, 1); assert.match(stopped[0]!, /^eln-check-\d+-\d+\.scope$/);   // its own scope and no other
+      }
+    } finally { neighbour.kill(); }
   }),
 ];

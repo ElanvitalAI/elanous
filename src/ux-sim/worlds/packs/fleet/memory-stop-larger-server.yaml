@@ -1,0 +1,9 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: MEMORY-STOP-LARGER-SERVER
+    module: src/ux-sim/sim-world/fleet/memory-stop-larger-server.ts
+  - id: MEMORY-STOP-LARGER-SERVER-FULL
+    module: src/ux-sim/sim-world/fleet/memory-stop-larger-server.ts
+  - id: MEMORY-STOP-LARGER-SERVER-NONE-LARGER
+    module: src/ux-sim/sim-world/fleet/memory-stop-larger-server.ts

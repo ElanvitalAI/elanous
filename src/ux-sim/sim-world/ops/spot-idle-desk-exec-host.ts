@@ -19,7 +19,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       publicIp: null, tailnetIp: null, hourlyUsd: 0.1115, state: 'ready', launchedAt: '2026-12-17T00:56:00Z', stateAt: '2026-12-17T00:58:00Z',
       idleSince, lastBusyAt: idleSince } as SpotWorker;
     const deskJobs = () => [{ status: 'running', host: spot, runner: { host: 'desk-machine.local', pid: 1 }, updatedAt: now.toISOString() }];
-    const d = { root, now, policy, res: () => ({ status: 0, stdout: '0.02 0 0\n1\n', stderr: '' }), leases: () => [],
+    const d = { root, now, policy, res: () => ({ status: 0, stdout: '0.02 0 0\n1\nhand-work 0\n', stderr: '' }), leases: () => [],
       deskJobs, placedBatches: () => ({}), worldHosts: () => null, deskRows: () => [],
       rosterSampleMin: () => 5, runRateUsd: () => 0, facts: { register: () => undefined, retire: () => undefined } } as unknown as SpotDeps;
     saveFleet(d, { ...emptyFleet(), workers: [worker] });

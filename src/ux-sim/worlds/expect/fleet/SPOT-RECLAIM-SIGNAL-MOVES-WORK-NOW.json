@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SPOT-RECLAIM-SIGNAL-MOVES-WORK-NOW": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The work of a server that is taken back goes on once on another server from the copy its stopped body left, while the first server still runs. Without that word it waits.",
+      "redReason": "the work waits until the server is off, or a second body works beside the first"
+    }
+  }
+}

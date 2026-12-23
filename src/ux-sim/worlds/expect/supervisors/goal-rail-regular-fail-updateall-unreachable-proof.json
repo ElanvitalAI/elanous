@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-RAIL-REGULAR-FAIL-UPDATEALL-UNREACHABLE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Successful installs skip retired and unavailable tabs without a regular rail exception; a live migration failure remains fatal."
+    }
+  }
+}

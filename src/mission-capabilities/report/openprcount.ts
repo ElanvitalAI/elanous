@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { EVERY_OPEN_PR } from '../../git-fs/every-open-pr.js';
 import type { CapabilityProbeContext, CapabilityProbeResult, CapabilityProvider } from '../registry.js';
 
 type ProbeResult = CapabilityProbeResult;
@@ -6,13 +7,14 @@ type ExecFile = typeof execFileSync;
 export type ReadOpenPullRequestSnapshot = (authorityRoot: string) => string;
 type OpenPullRequest = { number: number; state: 'OPEN' };
 
-export const openPullRequestListLimit = 200;
+export const openPullRequestListLimit = EVERY_OPEN_PR;
 
 export function readOpenPullRequestSnapshot(authorityRoot: string, execFile: ExecFile = execFileSync): string {
   return execFile('gh', ['pr', 'list', '--state', 'open', '--limit', String(openPullRequestListLimit), '--json', 'number,state'], {
     cwd: authorityRoot,
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
+    maxBuffer: 64 * 1024 * 1024,
   });
 }
 

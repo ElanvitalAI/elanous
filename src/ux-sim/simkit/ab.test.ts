@@ -11,6 +11,15 @@ const side = (metrics: Record<string, number>): SimKitReceipt => ({
   totals: { runs: 1, pass: 1, failures: 0, wallMs: 100, metrics },
 } as unknown as SimKitReceipt);
 
+test('comparison refuses unmatched or empty scene and seed coverage', () => {
+  const policy = loadSimKitPolicy();
+  const a = side({});
+  const b = { ...side({}), runs: [{ ...side({}).runs[0]!, seed: 2 }] };
+  expect(() => compareSides(a, b, policy.ab)).toThrow(/coverage/);
+  const empty = { ...a, runs: [], totals: { ...a.totals, runs: 0, pass: 0 } };
+  expect(() => compareSides(empty, empty, policy.ab)).toThrow(/coverage/);
+});
+
 test('joint design metrics are compared; one-sided metrics are absent and existing axes survive', async () => {
   const policy = loadSimKitPolicy();
   mkdirSync('.elanous-test', { recursive: true });

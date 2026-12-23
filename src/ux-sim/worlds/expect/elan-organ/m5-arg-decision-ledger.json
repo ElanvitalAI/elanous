@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/M5-ARG-DECISION-LEDGER": {
+      "expect": "green",
+      "greenSince": "M5-ARG-DECISION-LEDGER",
+      "reason": "The production supervisor records the adjustment and measured throughput, restores a flat result, rejects a cycle, and opens a budget card."
+    }
+  }
+}

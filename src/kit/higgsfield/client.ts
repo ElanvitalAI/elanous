@@ -1,24 +1,74 @@
 import { randomUUID } from 'node:crypto';
 import { rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
 import { failureReason, HiggsfieldAuth, HiggsfieldFailure, limit, readLimited } from './auth.js';
 
-const execFileAsync = promisify(execFile);
+interface IsoBox {
+  type: string;
+  dataStart: number;
+  end: number;
+}
 
-/** Fail closed if ffmpeg is unavailable or cannot decode the complete video stream. */
-async function validMp4(file: string): Promise<boolean> {
-  try {
-    await execFileAsync('ffmpeg', ['-v', 'error', '-xerror', '-f', 'mov', '-i', file,
-      '-map', '0:v:0', '-f', 'null', '-'], { timeout: 120_000, maxBuffer: 1024 * 1024 });
-    const { stdout } = await execFileAsync('ffprobe', ['-v', 'error', '-select_streams', 'v:0',
-      '-read_intervals', '%+#1', '-show_entries', 'frame=media_type', '-of', 'csv=p=0', file],
-      { timeout: 30_000, maxBuffer: 1024 * 1024 });
-    return stdout.split(/\r?\n/).some(line => line.trim() === 'video');
-  } catch {
-    return false;
+function readIsoBox(bytes: Buffer, offset: number, limitOffset: number): IsoBox | null {
+  if (offset + 8 > limitOffset) return null;
+  let size = bytes.readUInt32BE(offset);
+  const type = bytes.toString('ascii', offset + 4, offset + 8);
+  let headerSize = 8;
+  if (size === 1) {
+    if (offset + 16 > limitOffset) return null;
+    const bigSize = bytes.readBigUInt64BE(offset + 8);
+    if (bigSize < 16n || bigSize > BigInt(limitOffset - offset)) return null;
+    size = Number(bigSize);
+    headerSize = 16;
+  } else if (size === 0) {
+    size = limitOffset - offset;
+  } else if (size < 8 || offset + size > limitOffset) {
+    return null;
   }
+  return { type, dataStart: offset + headerSize, end: offset + size };
+}
+
+function walkIsoBoxes(bytes: Buffer, start: number, end: number, onBox: (box: IsoBox) => boolean | void): boolean {
+  let offset = start;
+  while (offset < end) {
+    const box = readIsoBox(bytes, offset, end);
+    if (!box) return false;
+    if (onBox(box) === false) return false;
+    offset = box.end;
+  }
+  return offset === end;
+}
+
+/** Validate an ISOBMFF MP4 container: well-formed boxes, a video track (`vide`), and non-empty `mdat`. */
+function isValidMp4(bytes: Buffer): boolean {
+  if (bytes.length < 16) return false;
+  const first = readIsoBox(bytes, 0, bytes.length);
+  if (!first || first.type !== 'ftyp' || first.end < 16) return false;
+
+  let hasVideoTrack = false;
+  let hasMediaData = false;
+  const ok = walkIsoBoxes(bytes, 0, bytes.length, box => {
+    if (box.type === 'mdat' && box.end > box.dataStart) {
+      hasMediaData = true;
+      return;
+    }
+    if (box.type === 'moov') {
+      return walkIsoBoxes(bytes, box.dataStart, box.end, moovChild => {
+        if (moovChild.type !== 'trak') return;
+        return walkIsoBoxes(bytes, moovChild.dataStart, moovChild.end, trakChild => {
+          if (trakChild.type !== 'mdia') return;
+          return walkIsoBoxes(bytes, trakChild.dataStart, trakChild.end, mdiaChild => {
+            if (mdiaChild.type === 'hdlr' && mdiaChild.dataStart + 12 <= mdiaChild.end) {
+              if (bytes.toString('ascii', mdiaChild.dataStart + 8, mdiaChild.dataStart + 12) === 'vide') {
+                hasVideoTrack = true;
+              }
+            }
+          });
+        });
+      });
+    }
+  });
+  return ok && hasVideoTrack && hasMediaData;
 }
 
 export type ImageInput = string | Blob;
@@ -36,8 +86,7 @@ function formatOf(bytes: Buffer): string | undefined {
   if (bytes.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))) return 'png';
   if (bytes.subarray(0, 3).equals(Buffer.from('ffd8ff', 'hex'))) return 'jpg';
   if (bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP') return 'webp';
-  if (bytes.length >= 16 && bytes.toString('ascii', 4, 8) === 'ftyp' &&
-      bytes.readUInt32BE(0) >= 16 && bytes.readUInt32BE(0) <= bytes.length) return 'mp4';
+  if (isValidMp4(bytes)) return 'mp4';
   if (bytes.length >= 20 && bytes.toString('ascii', 0, 4) === 'glTF' &&
       bytes.readUInt32LE(4) === 2 && bytes.readUInt32LE(8) === bytes.length) return 'glb';
 }
@@ -128,7 +177,6 @@ export class HiggsfieldClient {
               const temporary = join(this.outputDir, `${basename}.partial`);
               try {
                 await writeFile(temporary, bytes, { flag: 'wx', mode: 0o600 });
-                if (format === 'mp4' && !await validMp4(temporary)) throw new HiggsfieldFailure('invalid-result');
                 await rename(temporary, file);
               } finally {
                 await rm(temporary, { force: true });

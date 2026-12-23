@@ -1,0 +1,40 @@
+// Real inbox close and sweep doors against temporary conductor ledgers.
+import { afterEach, beforeEach, expect, test } from 'bun:test';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { conductorDir } from '../../../kit/failure-inbox/close-evidence.js';
+import { closeFailure, failures, recordFailure, sweepFailures } from '../../../kit/failure-inbox/index.js';
+const now = Date.parse('2026-12-22T05:00:00Z');
+let root: string;
+beforeEach(() => { root = mkdtempSync(join(tmpdir(), 'post-land-49958-')); mkdirSync(conductorDir(root), { recursive: true }); });
+afterEach(() => rmSync(root, { recursive: true, force: true }));
+const goal = (s: string) => `FU-RECOVERY-${s.repeat(20)}`;
+const fail = (s: string) => recordFailure(`test/a.test.ts > ${s}`, { kind: 'test', ref: `test/a.test.ts > ${s}`, goalId: goal(s), evidence: 'failure' }, root, now);
+const ledger = () => join(conductorDir(root), 'ledger.json');
+const read = () => JSON.parse(readFileSync(ledger(), 'utf8'));
+const write = (x: unknown) => writeFileSync(ledger(), JSON.stringify(x));
+test('close merge retires the goal while holding the conductor lock without re-locking', async () => {
+ const kept = fail('A'), other = fail('B');
+ write({ batches: {}, pregates: {}, goals: { [goal('A')]: { id: goal('A'), status: 'verified', why: `failure-inbox ${kept}` }, [goal('B')]: { id: goal('B'), status: 'verified', why: `failure-inbox ${other}` } } });
+ await closeFailure(other, `merged-into ${kept}`, root, now);
+ expect(failures(root).find(x => x.id === other)).toMatchObject({ status: 'closed', proof: `merged-into ${kept}` });
+ expect(read().goals[goal('B')].status).toBe('done');
+});
+test('sweep reaps only idle closed goals, never placed, PR or host work', async () => {
+ const ids = ['A','B','C','D'].map(fail);
+ write({ batches: {}, pregates: {}, goals: Object.fromEntries(ids.map((id,i) => [goal('ABCD'[i]!), { id: goal('ABCD'[i]!), status: 'verified', why: `failure-inbox ${id}` }])) });
+ for (const id of ids) await closeFailure(id, 'test green pregate receipt', root, now);
+ const l = read();
+ Object.assign(l.goals[goal('A')], { status: 'verified' });
+ Object.assign(l.goals[goal('B')], { status: 'placed' });
+ Object.assign(l.goals[goal('C')], { status: 'verified', pr: 42 });
+ Object.assign(l.goals[goal('D')], { status: 'verified', host: 'host-1' });
+ write(l);
+ await sweepFailures(root, now + 1000, { brain: async () => 'P0 long STRUCTURAL', register() {} });
+ const g = read().goals;
+ expect(g[goal('A')].status).toBe('done');
+ expect(g[goal('B')].status).toBe('placed');
+ expect(g[goal('C')]).toMatchObject({ status: 'verified', pr: 42 });
+ expect(g[goal('D')]).toMatchObject({ status: 'verified', host: 'host-1' });
+});

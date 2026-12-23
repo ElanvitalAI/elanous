@@ -127,6 +127,7 @@ export interface LiveOrganMission {
 }
 
 export interface LiveOrganPorts {
+  now?: () => Date;
   implementWorld?: import('../../kit/elan-implement/live.js').ElanImplementWorld;
   repairSource?: import('../../kit/elan-organ/form-source.js').LandRepairFormDeps;
   stateRoot?: string;
@@ -144,10 +145,11 @@ export async function runLiveOrganCli(id: string, unitsFile: string | undefined,
   const { loadOrgans, driveLiveOrgan, formLandRepairUnits, landLedgerRefusedRows, organMaxTicks, readAttempts, readTried, recordStartedUnits, repairLaneTouched, writeLastRun } = await import('../../kit/elan-organ/index.js');
   const { liveOrganDeps } = await import('../../kit/elan-organ/live-wiring.js');
   const stateRoot = ports.stateRoot ?? liveStateRoot();
-  const startedAt = new Date().toISOString();
+  const clock = ports.now ?? (() => new Date());
+  const startedAt = clock().toISOString();
   let implementation: Record<string, unknown> | undefined;
   const out = (report: Record<string, unknown>): void => {
-    const full = { organ: id, at: startedAt, endedAt: new Date().toISOString(), ...(implementation ? { implementation } : {}), ...report };
+    const full = { organ: id, at: startedAt, endedAt: clock().toISOString(), ...(implementation ? { implementation } : {}), ...report };
     try { writeLastRun(stateRoot, id, full); } catch (e) { console.error(`eln elan organs --run: last-run.json: ${(e as Error).message}`); }
     if (mission.onReport) mission.onReport(full);
     else if (json) console.log(JSON.stringify(full));
@@ -237,7 +239,7 @@ export async function runLiveOrganCli(id: string, unitsFile: string | undefined,
     }
     const prefix = repairPolicy.cell.idPrefix;
     const goals = readLedger({ dir: join(stateRoot, 'loop-agents', 'fleet-conductor') }).goals;
-    const now = new Date();
+    const now = clock();
     const repairProgressMin = organ.spec.form.repairProgressMin;
     const f = await formLandRepairUnits(organ.spec, now, ports.repairSource ?? {
       needsNewHead: (cls) => repairPolicy.reviewClasses?.includes(cls) ?? false,
@@ -285,7 +287,7 @@ export async function runLiveOrganCli(id: string, unitsFile: string | undefined,
     const { confirmOrganSlotStopped, organOwnerGone, STALE_ORGAN_OWNER } = await import('../../kit/elan-organ/store.js');
     const { ledger } = await core(stateRoot, process.cwd());
     try {
-      const selected = await selectLiveOrganGeneration(stateRoot, id, mission, new Date(), (slot, state, reason) => {
+      const selected = await selectLiveOrganGeneration(stateRoot, id, mission, clock(), (slot, state, reason) => {
         let rows = ledger.list();
         const owner = state.generationOwner;
         if (reason === STALE_ORGAN_OWNER && owner && organOwnerGone(owner)) {
@@ -333,6 +335,7 @@ export async function runLiveOrganCli(id: string, unitsFile: string | undefined,
   const maxTicks = organMaxTicks(spec, tickEveryMs, maxTicksOpt)
     + (maxTicksOpt !== null && Number.isFinite(maxTicksOpt) && maxTicksOpt > 0 ? 0 : shutdownTicks);
   const r = await driveLiveOrgan({ spec, units, maxTicks, tickEveryMs,
+    ...(formed ? { sourceFormation: formed.reason } : {}),
     ...(mission.supersedeStaleOnly ? { startDormant: true } : {}),
     ...(mission.folder ? { missionFolder: resolve(mission.folder) } : {}),
     ...(packFolder ? { packFolder } : {}),

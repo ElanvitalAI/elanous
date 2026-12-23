@@ -1,6 +1,6 @@
 import { publishMacFeed } from './desktop-mac-feed.js';
 import { checkPlatformFeed } from './release-feed-check.js';
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { desktopReleaseManifest, desktopReleasePolicy, runDesktopBuild } from './desktop-build-node.js';
 import { macSignSecretNames } from './desktop-mac-sign.js';
@@ -140,7 +140,9 @@ export async function runDailyDesktop([nodeId, version, out, cut]: string[], rec
     if (!verification || !hasVerifiedWindowsSignature({ signed, signing, verification, assets })) throw new WindowsPathError('Windows signing proof does not match the installer', 'missing');
     evidence.windowsSigned = path;
     result = { outcome, verdict, signed, signing, verification, assetsDir, assets, version, commit };
-    Object.assign(evidence, { signed, signing, assetsDir, signature: verification.signature, timestamped: true, sha256: verification.sha256 });
+    const installer = assets.find(asset => asset.name.endsWith('.exe') && asset.sha256.toLowerCase() === verification.sha256.toLowerCase());
+    if (!installer) throw new WindowsPathError('Signed installer missing from assets', 'missing');
+    Object.assign(evidence, { signed, signing, assetsDir, installer: installer.name, signature: verification.signature, timestamped: true, sha256: verification.sha256 });
   } else {
     await deps.feed(context, { finish(_node, _version, value) { result = value; return 0; } });
     if (nodeId === 'desktop-feed-publish' && result.outcome === 'ok') {
@@ -170,6 +172,21 @@ export async function runDailyDesktopCli(
   },
 ): Promise<number> {
   const [nodeId, version, , cut] = args;
+  let previous: { receipt: Buffer; output: Buffer; outputPath: string } | undefined;
+  if (nodeId && visits.includes(nodeId) && receipt && receipt === join(dirname(receipt), nodeId + '.receipt.json')) {
+    try {
+      const priorReceipt = readFileSync(receipt);
+      const parsed = JSON.parse(priorReceipt.toString()) as { outcome?: string; version?: string; commit?: string };
+      const outputPath = join(dirname(receipt), nodeId + '.output.json');
+      const priorOutput = readFileSync(outputPath);
+      const output = JSON.parse(priorOutput.toString()) as { outcome?: string; version?: string; commit?: string };
+      if (parsed.outcome === 'ok' && output.outcome === 'ok' && parsed.version && parsed.commit &&
+          parsed.version === version && cut && readFileSync(cut, 'utf8').trim() === parsed.commit &&
+          output.version === parsed.version && output.commit === parsed.commit) {
+        previous = { receipt: priorReceipt, output: priorOutput, outputPath };
+      }
+    } catch { /* no complete prior success to preserve */ }
+  }
   try {
     await runDailyDesktop(args, receipt, {
       build: deps?.build ?? runDesktopBuild,
@@ -183,7 +200,12 @@ export async function runDailyDesktopCli(
     const logError = deps?.logError ?? console.error;
     logError(`[${nodeId || 'desktop'}] causeKind=${causeKind} cause=${cause}`);
     logError(`${nodeId === 'desktop-build' ? 'Mac' : 'Windows'} desktop release incomplete. Check the preceding receipt and signing or feed configuration.`);
-    if (nodeId && visits.includes(nodeId) && receipt && receipt === join(dirname(receipt), nodeId + '.receipt.json')) {
+    if (previous && receipt) {
+      try {
+        writeFileSync(previous.outputPath, previous.output, { mode: 0o600 });
+        writeFileSync(receipt, previous.receipt);
+      } catch { /* keep CLI exit code non-zero if restoration fails */ }
+    } else if (nodeId && visits.includes(nodeId) && receipt && receipt === join(dirname(receipt), nodeId + '.receipt.json')) {
       let commit: string | undefined;
       if (cut) {
         try { commit = readFileSync(cut, 'utf8').trim() || undefined; } catch { /* cut may be unreadable */ }
@@ -209,16 +231,32 @@ export async function runDailyDesktopCli(
 /**
  * One desktop visit as the release graph starts it. The Mac visit signs, so it runs in the login session (the graph ticks from
  * cron). A refusal, or a job that ends without its own receipt, leaves the same failed receipt as any other Mac failure; an
- * earlier attempt's receipt is gone before the job starts. The Windows visits stay where they are.
+ * complete earlier success is available to the child for restoration. The Windows visits stay where they are.
  */
 export async function runDailyDesktopVisit(script: string, args: string[], receipt: string | undefined, session: LoginSessionDeps = {},
   deps: Parameters<typeof runDailyDesktopCli>[2] = {}): Promise<number> {
   if (args[0] !== 'desktop-build') return runDailyDesktopCli(args, receipt, deps);
   let build = deps.build;
+  let priorStat: ReturnType<typeof statSync> | undefined;
   try {
     const code = await runInLoginSession({ name: `desktop-build-${args[1]}`, script, args: ['--daily', ...args],
-      timeoutMs: desktopReleasePolicy().login_session_timeout_ms, beforeStart: () => { if (receipt) rmSync(receipt, { force: true }); } }, session);
-    if (code !== null && receipt && !existsSync(receipt)) throw new Error(`Mac signing job exited ${code} without a receipt`);
+      timeoutMs: desktopReleasePolicy().login_session_timeout_ms, beforeStart: () => {
+        if (!receipt) return;
+        try {
+          const prior = JSON.parse(readFileSync(receipt, 'utf8'));
+          const output = JSON.parse(readFileSync(join(dirname(receipt), 'desktop-build.output.json'), 'utf8'));
+          if (prior.outcome === 'ok' && output.outcome === 'ok' && prior.version && prior.commit &&
+              output.version === prior.version && output.commit === prior.commit) {
+            priorStat = statSync(receipt);
+            return;
+          }
+        } catch { /* no complete prior success */ }
+        rmSync(receipt, { force: true });
+      } }, session);
+    if (code !== null && receipt && (!existsSync(receipt) || (priorStat && (() => {
+      const current = statSync(receipt);
+      return current.ino === priorStat.ino && current.ctimeMs === priorStat.ctimeMs;
+    })()))) throw new Error(`Mac signing job exited ${code} without a receipt`);
     if (code !== null) return code;
   } catch (error) {
     if (error instanceof LoginJobBusy) { (deps.logError ?? console.error)(`[desktop-build] ${error.message}`); return 1; }

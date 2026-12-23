@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-48952-PROOF": {
+      "expect": "green",
+      "reason": "The kernel strips inherited and explicit train paths before P0 review autofire writes its queue.",
+      "greenSince": "LAND-REPAIR-48952"
+    }
+  }
+}

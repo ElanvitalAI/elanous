@@ -12,10 +12,15 @@ export function paysCredits(provider: string): boolean {
   return !loadLlmCatalog().models.some(m => m.routes.some(r => r.provider === provider && r.billing === 'subscription'));
 }
 
-/** May a run move to a paid brain by itself? On a host only an explicit `fallback_credits: false` says no. A Pod child
+/** A launcher's word for one body: `0` = it was given a subscription, so it never starts spending, whatever the switch says. It can only
+ *  close the door; a body given a paid model is not marked and pays as chosen. */
+export const PAID_FALLBACK_ENV = 'ELANOUS_PAID_FALLBACK';
+
+/** May a run move to a paid brain by itself? On a host only an explicit `fallback_credits: false`, or a launcher's `0`, says no. A Pod child
  *  follows its host's answer in the Job's environment (podJobManifest), whatever config or pack the image has. No answer there is a
  *  no: money is not spent on a guess. */
 export function paidFallbackAllowed(): boolean {
-  if (podChild()) return process.env.ELANOUS_PAID_FALLBACK === '1';
+  if (podChild()) return process.env[PAID_FALLBACK_ENV] === '1';
+  if (process.env[PAID_FALLBACK_ENV] === '0') return false;
   try { return loadLlmAccountPack().pack?.fallbackCredits !== false; } catch { return true; }
 }

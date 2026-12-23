@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { greenReceiptOf, ledgerPath, loadFleetConductorPolicy, missionLaneDropped, nodeHarvest, nodePass, nodePregate, prViewOf, readLedger, type ConductorPorts } from '../../../kit/fleet-conductor/graph-nodes.js';
+import { nodeShipRound } from '../../../kit/fleet-conductor/ship-round.js';
 import { loadMissionHarvestPolicy, registerSupervisorMission } from '../../../kit/fleet-conductor/mission-harvest.js';
 import { queueDropFile } from '../../../land-graph/train/queue-drop.js';
 import type { SimWorldScenario } from '../types.js';
@@ -65,6 +66,7 @@ export async function expiredHarvest(root: string, title: string, body: string, 
     } as unknown as ConductorPorts;
     const d = { dir, ports, missionHarvest, policy: loadFleetConductorPolicy(), now: new Date('2026-12-16T01:00:00Z'), runId: 'respect', pregateClock: () => 0 };
     nodeHarvest(d);
+    await nodeShipRound(d);
     if (oldLane && legacyShips !== 1) throw new Error(`expected one legacy ship, saw ${legacyShips}`);
     nodePregate(d);
     nodePregate(d);

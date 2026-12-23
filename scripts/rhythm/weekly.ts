@@ -215,7 +215,11 @@ export async function runWeekly(options: { dryRun?: boolean; stage?: 'collect' |
     if (!existsSync(file)) throw new Error(`수집 파일 없음: ${file}`);
     markdown = readFileSync(file, 'utf8');
     header = markdown.split('\n').slice(2, 6).join('\n');
-    if (!header.startsWith('S: ') || Object.values(labels).some(label => !markdown.includes(`## ${label}\n`))) throw new Error(`리뷰 파일 형식 오류: ${file}`);
+    if (!header.startsWith('S: ') || Object.entries(labels).some(([key, label]) => key !== 'union' && !markdown.includes(`## ${label}\n`))) throw new Error(`리뷰 파일 형식 오류: ${file}`);
+    if (!markdown.includes(`## ${labels.union}\n`)) {
+      markdown = `${markdown.trimEnd()}\n\n## ${labels.union}\nUnavailable · Not collected in this legacy report. Collect again.\n`;
+      writeFileSync(file, markdown);
+    }
     sections = Object.fromEntries(Object.entries(labels).map(([k, label]) => [k, markdown.split(`## ${label}\n`)[1]?.match(/^(못 읽음 ·|Unavailable ·)/) ? 'unreadable' : 'ok'])) as typeof sections;
     if (sections.issues === 'unreadable') { issuesOpen = 0; issuesOverdue = 0; }
     else {

@@ -12,7 +12,7 @@ import { makeMissionShipper } from '../llm/brain-relay/mission-shipping.js';
 import { loadShipToHqPolicy } from '../worker/capsule-ship-to-hq.js';
 import { classifyEnvelope } from '../kit/fleet-conductor/index.js';
 import { loadFleetConductorPolicy } from '../kit/fleet-conductor/graph-nodes.js';
-import { loadHqRelayMissionPolicy, prepareHqRelayMission, relayFailoverOrder, relayMissionWorkerEnv, runRelayMissionShell } from './hq-relay-mission.js';
+import { defaultShipQueueDir, loadHqRelayMissionPolicy, prepareHqRelayMission, relayFailoverOrder, relayMissionWorkerEnv, runRelayMissionShell, runShipmentSender } from './hq-relay-mission.js';
 
 test('spot mission CLI accepts the HQ relay hand with no local agent CLI', async () => {
   const program = new Command();
@@ -49,6 +49,8 @@ function spot() {
   };
   git('init', '-q');
   git('-c', 'user.email=test@spot.invalid', '-c', 'user.name=Sim', 'commit', '-qm', 'base', '--allow-empty');
+  // a mission's checkout is a worktree of a clone: it knows main (since #51199 the shipment tells own commits from main's by it)
+  git('update-ref', 'refs/remotes/origin/main', 'HEAD');
   const store = createMissionOutStore(root);
   const record = store.create({ agent: 'acp-hq-relay', cwd, prompt: 'Add a file', outputPath: join(root, 'internal'), targetOutputPath: join(root, 'result') });
   const env = { PATH: '/usr/bin:/bin', HOME: root, ELANOUS_LLM_MODEL: 'hq:claude', OPENAI_API_KEY: 'must-not-inherit',
@@ -166,6 +168,25 @@ test('a relay mission declared a document completes on its answer without a comm
         expect(r.seen).toHaveLength(2);
         expect(readFileSync(record.targetOutputPath, 'utf8')).toBe('There is no greeting yet.');
       } else expect(s.store.read(record.missionId)?.error).toContain('no-commit-after-');
+    } finally { s.dispose(); }
+  }
+});
+
+// RELAY-WORK-IS-ITS-OWN-COMMITS: main moved between the start of the worktree and the body's first command (12-23, 5 missions)
+test('commits that main made are not this mission\'s work: a progress report is nudged, and only an own commit is shipped', async () => {
+  const id = '-c user.email=t@spot.invalid -c user.name=Sim';
+  const start = `git ${id} commit -q --allow-empty -m "main moved" && git update-ref refs/remotes/origin/main HEAD && git checkout -q -B OP/goal refs/remotes/origin/main`;
+  for (const commits of [false, true]) {
+    const s = spot();
+    const r = relayScript(s, (_backend, turn) => turn === 1 ? { type: 'tool_call', id: 'start', name: 'RunShell', args: { command: start } }
+      : turn === 3 && commits ? editTool : { type: 'text', delta: 'I will read the code next.' });
+    try {
+      await r.run();
+      const end = s.store.read(s.record.missionId);
+      expect(end?.status).toBe(commits ? 'completed' : 'failed');
+      expect(r.shipped()).toBe(commits);
+      if (!commits) expect(end?.error).toContain('no-commit-after-');
+      if (!commits) expect(end?.error).toContain('I will read the code next.');
     } finally { s.dispose(); }
   }
 });
@@ -304,6 +325,32 @@ test('a stalled relay turn hits the deadline and leaves no final reply', async (
   } finally { s.dispose(); }
 });
 
+test('HQ asks again when the sender address is missing from the peer lookup', async () => {
+  const head = 'a'.repeat(40);
+  let launches = 0;
+  const shipMission = makeMissionShipper({
+    peers: async () => [{ hostName: 'other', ips: ['100.64.0.8'], dnsName: 'other', online: true }],
+    hosts: () => [{ host: 'worker-one', state: 'active', hq: false }],
+    spots: () => [],
+    launch: async () => { launches++; return { head, url: 'https://github.example/o/r/pull/17' }; },
+  });
+  const policy = { ...RELAY_OFF, enabled: true };
+  const handler = makeBrainRelayHandler({
+    policy: () => policy, admission: new RelayAdmission(policy), token: () => 'relay-only',
+    tailnetPeer: () => '100.64.0.7', refOf: () => null,
+    provider: () => { throw new Error('unexpected provider'); }, endSession: () => 0, record: () => {}, shipMission,
+  });
+  const goalId = '4576da44-46b9-4e63-a97b-34aeef980a12';
+  const { branchPrefix } = loadShipToHqPolicy(join(import.meta.dir, '../../graphs/policies/worker-fleet.yaml'));
+  const response = await handler.handle(new Request('http://hq.invalid/v1/brain/relay/ship-mission', {
+    method: 'POST', headers: { authorization: 'Bearer relay-only' },
+    body: JSON.stringify({ capsule: 'worker-one', host: 'worker-one', goalId, branch: branchPrefix + goalId, expectedHead: head, title: 'Edit', body: 'Evidence' }),
+  }));
+  expect(response.status).toBe(503);
+  expect(await response.json()).toEqual({ error: { code: 'shipment-peer-unverified', detail: 'HQ has no peer row for the sender yet' } });
+  expect(launches).toBe(0);
+});
+
 test('HQ accepts a fixed fleet worker and refuses unknown, HQ, retired and mismatched peers', async () => {
   const policy = { ...RELAY_OFF, enabled: true };
   const audit: RelayAuditRow[] = [];
@@ -322,6 +369,7 @@ test('HQ accepts a fixed fleet worker and refuses unknown, HQ, retired and misma
       { host: 'hq-peer', state: 'active', hq: true },
       { host: 'retired-peer', state: 'retired', hq: false },
     ],
+    spots: () => [],
     launch: async input => {
       launches.push(input);
       return input.title === 'Refuse' ? { detail: 'fetch: fatal: couldn\'t find remote ref refs/heads/capsule/x' } : { head, url };
@@ -340,11 +388,15 @@ test('HQ accepts a fixed fleet worker and refuses unknown, HQ, retired and misma
     method: 'POST', headers: { authorization: `Bearer ${token}` }, body: JSON.stringify(data),
   }));
   expect((await submit(payload, 'wrong')).status).toBe(401);
-  for (const host of ['unknown-peer', 'hq-peer', 'retired-peer', 'other-worker']) {
+  for (const host of ['hq-peer', 'retired-peer', 'other-worker']) {
     const refused = await submit({ ...payload, host });
     expect(refused.status).toBe(403);
-    expect(await refused.json()).toEqual({ error: { code: 'shipment-peer-mismatch' } });
+    expect(await refused.json()).toMatchObject({ error: { code: 'shipment-peer-mismatch' } });
   }
+  // HARVEST-REGARDLESS-OF-HEALTH: no row yet is «ask again» — still nothing launched for it (asserted below)
+  const unknown = await submit({ ...payload, host: 'unknown-peer' });
+  expect(unknown.status).toBe(503);
+  expect(await unknown.json()).toMatchObject({ error: { code: 'shipment-host-unknown' } });
   expect((await submit({ ...payload, branch: 'main' })).status).toBe(400);
   expect(launches).toHaveLength(0);
   expect(await (await submit(payload)).json()).toEqual({ head, url });
@@ -364,7 +416,7 @@ test('HQ accepts a fixed fleet worker and refuses unknown, HQ, retired and misma
 for (const scenario of ['cancel-before-shipment', 'cancel-during-shipment', 'lost-receipt'] as const) test(`shipment handles ${scenario}`, async () => {
   const s = spot();
   const outputUrl = 'https://github.example/team/project/pull/17';
-  let shipment: { expectedHead: string; branch: string } | undefined;
+  let shipment: { expectedHead: string; branch: string } | undefined, senders = 0;
   const fetchRelay = (async (input, init) => {
     const path = new URL(String(input)).pathname;
     if (path.endsWith('/close')) {
@@ -389,7 +441,7 @@ for (const scenario of ['cancel-before-shipment', 'cancel-during-shipment', 'los
   }) as typeof fetch;
   try {
     await runMissionOutWorker(s.root, s.record.missionId, undefined, {
-      relay: { env: s.env, slotsDir: join(s.root, 'slots'), relay: { url: () => 'http://hq.invalid', token: () => 'relay-only', fetch: fetchRelay } },
+      relay: { env: s.env, slotsDir: join(s.root, 'slots'), spawnSender: () => { senders++; }, relay: { url: () => 'http://hq.invalid', token: () => 'relay-only', fetch: fetchRelay } },
     });
     if (scenario === 'cancel-before-shipment') {
       expect(shipment).toBeUndefined();
@@ -398,9 +450,18 @@ for (const scenario of ['cancel-before-shipment', 'cancel-during-shipment', 'los
     } else if (scenario === 'lost-receipt') {
       expect(shipment).toBeDefined();
       expect(s.git('rev-parse', shipment!.branch)).toBe(shipment!.expectedHead);
-      expect(s.store.read(s.record.missionId)).toMatchObject({
-        status: 'failed', error: expect.stringContaining(`Check the HQ PR for retained branch ${shipment!.branch} before retrying`),
-      });
+      // COREFIX-50954: no answer is not a failure. The mission waits, a sender asks again for the same head, and HQ returns the PR it has.
+      expect(s.store.read(s.record.missionId)).toMatchObject({ status: 'running', shipmentWaiting: true });
+      expect(senders).toBe(1);
+      const asked: string[] = [];
+      const again = (async (_url: string | URL | Request, init?: RequestInit) => {
+        const request = JSON.parse(String(init?.body)) as { expectedHead: string };
+        asked.push(request.expectedHead);
+        return Response.json({ head: request.expectedHead, url: outputUrl });
+      }) as typeof fetch;
+      expect(await runShipmentSender({ queueDir: defaultShipQueueDir(s.root, s.record.outputPath), env: s.env, relay: { url: () => 'http://hq.invalid', token: () => 'relay-only', fetch: again } })).toMatchObject({ shipped: 1, waiting: 0, failed: 0 });
+      expect(asked).toEqual([shipment!.expectedHead]);
+      expect(s.store.read(s.record.missionId)?.status).toBe('completed');
     } else {
       expect(shipment).toBeDefined();
       expect(s.store.read(s.record.missionId)?.status).toBe('completed');
@@ -506,4 +567,46 @@ test('a setsid child survives neither the shell exit nor re-parenting', async ()
     await Bun.sleep(100);
     expect(alive(sid)).toBe(false);
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('prepareHqRelayMission catches RelayFailure from saturated backend and fails over to next backend', async () => {
+  const s = spot();
+  let clock = 1_000;
+  const tried: string[] = [];
+  const fetchRelay = (async (input, init) => {
+    const path = new URL(String(input)).pathname;
+    if (path.endsWith('/close')) return Response.json({ parkedEnded: 0 });
+    const body = JSON.parse(String(init?.body)) as { backend: string; messages: { content: unknown }[] };
+    tried.push(body.backend);
+    if (body.backend === 'codex') {
+      return Response.json({ error: { code: 'saturated', status: 429, retryable: false, detail: 'codex: full', retryAfterSec: 10, retryForSec: 20 } }, { status: 429 });
+    }
+    const last = body.messages.at(-1)?.content;
+    const isToolResult = Array.isArray(last) && last[0]?.type === 'tool_result';
+    const event = isToolResult
+      ? { type: 'text', delta: 'Done on claude.' }
+      : editTool;
+    return new Response([JSON.stringify({ admitted: { backend: body.backend, ref: 'claude:sim' } }), JSON.stringify({ event }), JSON.stringify({ done: true })].join('\n'),
+      { headers: { 'content-type': 'application/x-ndjson' } });
+  }) as typeof fetch;
+  try {
+    const rec = { ...s.record, prompt: 'Answer only: say ok' };
+    const relayPolicy = {
+      ...RELAY_OFF, enabled: true, order: ['codex', 'claude'],
+      backends: {
+        codex: { id: 'codex', route: 'codex', payer: 'openai-codex', maxSessions: 1, enabled: true },
+        claude: { id: 'claude', route: 'claude', payer: 'claude-code', maxSessions: 1, enabled: true },
+      },
+    };
+    const prepared = await prepareHqRelayMission(rec, {
+      env: { ...s.env, ELANOUS_LLM_MODEL: 'hq:codex' }, slotsDir: join(s.root, 'slots'), relayPolicy,
+      relay: { url: () => 'http://hq.invalid', token: () => 'relay-only', fetch: fetchRelay, now: () => clock, sleep: async (ms) => { clock += ms; }, log: () => {} },
+    });
+    try {
+      const outcome = await prepared.run(rec, rec.prompt);
+      expect(outcome).toEqual({ code: 0 });
+      expect(tried).toContain('codex');
+      expect(tried).toContain('claude');
+    } finally { prepared.release(); }
+  } finally { s.dispose(); }
 });

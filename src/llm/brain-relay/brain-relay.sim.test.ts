@@ -65,9 +65,9 @@ function world(o: { policy?: Partial<RelayPolicy>; max?: Record<string, number>;
   }) as typeof fetch;
   const fallbackCalls: string[] = [];
   const fallbackProvider = scripted('openrouter', async function* (m) { fallbackCalls.push('fb'); yield* toolThenAnswer('fallback')(m, {}, 0); });
-  const capsule = (backend: string, name = 'spot-a') => makeHqRelayProvider(backend, {
-    url: () => 'http://100.64.0.1:7841', token: () => TOKEN, capsuleBase: () => name, fetch: fetchImpl, downForMs: 1,
-    fallback: async () => ({ provider: fallbackProvider, model: 'vendor/sim-or-model' }), log: () => {},
+  const capsule = (backend: string, name = 'spot-a', clock: { now?: () => number; sleep?: (ms: number) => Promise<void> } = {}) => makeHqRelayProvider(backend, {
+    url: () => 'http://100.64.0.1:7841', token: () => TOKEN, capsuleBase: () => name, fetch: fetchImpl, downForMs: 1, restartWaitMs: 0,
+    fallback: async () => ({ provider: fallbackProvider, model: 'vendor/sim-or-model' }), log: () => {}, ...clock,
   });
   const toolRuns: string[] = [];
   const runOnSpot = (command: string, cwd: string) => { toolRuns.push(`${command}@${cwd}`); return { exit: 0, out: `spot-host\n${cwd}` }; };
@@ -125,7 +125,7 @@ describe('HQ-ACP-RELAY scenes', () => {
     expect(w.fallbackCalls).toEqual([]);
   });
 
-  test('all capped backends are named in the refusal before fallback', async () => {
+  test('all capped backends are named in the refusal and never fall back to OpenRouter', async () => {
     _resetRelayClientForTest();
     const w = world({ max: { agy: 1, codex: 1, claude: 1 }, providers: {}, payerFactor: () => 0 });
     const response = await w.relay.handle(new Request('http://hq/v1/brain/relay', {
@@ -135,9 +135,8 @@ describe('HQ-ACP-RELAY scenes', () => {
     expect(response.status).toBe(503);
     const body = await response.json() as { error: { detail: string } };
     expect(body.error.detail).toContain('tried agy:payer-at-cap codex:payer-at-cap claude:payer-at-cap');
-    const r = await relayTryLoop(w.capsule('agy') as never, 'x', '/a', w.runOnSpot);
-    expect(r.answer).toStartWith('fallback saw:');
-    expect(w.fallbackCalls.length).toBe(2);
+    await expect(relayTryLoop(w.capsule('agy') as never, 'x', '/a', w.runOnSpot)).rejects.toThrow('tried agy:payer-at-cap codex:payer-at-cap claude:payer-at-cap');
+    expect(w.fallbackCalls.length).toBe(0);
   });
   test('① relay up → the capsule thinks with HQ claude · the tool runs on the spot checkout · audit rows · no credential byte back', async () => {
     _resetRelayClientForTest();
@@ -153,7 +152,7 @@ describe('HQ-ACP-RELAY scenes', () => {
     expect(w.frames.join('\n')).not.toContain(TOKEN);
   });
 
-  test('② relay saturated → queue, then OpenRouter fallback (no wait past queue_wait_sec)', async () => {
+  test('② relay saturated → queue, then named refusal with zero OpenRouter fallback (no wait past queue_wait_sec)', async () => {
     _resetRelayClientForTest();
     let release!: () => void;
     const gate = new Promise<void>(r => { release = r; });
@@ -161,11 +160,8 @@ describe('HQ-ACP-RELAY scenes', () => {
     const w = world({ max: { claude: 1 }, providers: { claude } });
     const busy = relayTryLoop(w.capsule('claude', 'spot-a') as never, 'x', '/a', w.runOnSpot);
     await sleep(10);
-    const r = await relayTryLoop(w.capsule('claude', 'spot-b') as never, 'x', '/b', w.runOnSpot);
-    expect(r.ok).toBe(false);                                                         // `relay try` does not call a fallback a relay proof
-    expect(r.error).toContain('not the HQ relay');
-    expect(r.answer).toStartWith('fallback saw:');
-    expect(r.provider).toBe('openrouter vendor/sim-or-model');
+    await expect(relayTryLoop(w.capsule('claude', 'spot-b') as never, 'x', '/b', w.runOnSpot)).rejects.toThrow('brain relay saturated');
+    expect(w.fallbackCalls.length).toBe(0);
     expect(w.audit.some(a => a.capsule.startsWith('spot-b') && a.outcome === 'refused' && a.code === 'saturated')).toBe(true);
     release();
     expect((await busy).ok).toBe(true);
@@ -191,7 +187,7 @@ describe('HQ-ACP-RELAY scenes', () => {
     expect(again.answer).toStartWith('fallback saw:');
   });
 
-  test('③b HQ relay unreachable → straight to fallback (no retry storm)', async () => {
+  test('③b HQ relay unreachable for good (the wait for a swap is over) → fallback (no retry storm)', async () => {
     _resetRelayClientForTest();
     const w = world({ providers: { claude: scripted('acp:claude', toolThenAnswer('claude')) } });
     w.setDown(true);
@@ -268,6 +264,26 @@ describe('HQ-ACP-RELAY scenes', () => {
     expect(clock).toBe(whole + slow);
   });
 
+  test('a body in the middle of its work outlives five full minutes, also when the asked brain is at its cap and the others are full; a cap alone ends the turn at once', async () => {
+    for (const atCap of [false, true]) {
+      _resetRelayClientForTest();
+      const answers = { agy: scripted('agy', toolThenAnswer('agy')), codex: scripted('codex', async function* () { yield { type: 'text', delta: 'codex went on' }; }) };
+      const w = world({ max: { agy: 1, codex: 1 }, policy: { queueWaitSec: 60, fullRetrySec: 10, bodyFullWaitSec: 900 }, providers: answers, payerFactor: p => (atCap && p === 'agy' ? 0 : 1) });
+      const held = await w.admission.admit('codex', 'holder'), other = atCap ? null : await w.admission.admit('agy', 'other'); if (!held.ok) throw new Error(held.detail);
+      let clock = 0, asks = 0; const free = 300_000;   // not-policy: scene clock
+      const p = makeHqRelayProvider('agy', { url: () => 'http://100.64.0.1:7841', token: () => TOKEN, capsuleBase: () => 'spot-m', now: () => clock, log: () => {}, fallback: async () => null,
+        fetch: (async (input: string, init?: RequestInit) => { asks++; return w.relay.handle(new Request(input, init)); }) as never, sleep: async (ms: number) => { clock += ms; if (clock >= free) held.release(); } } as never);
+      let said = ''; for await (const d of p.chat([{ role: 'user', content: 'x' }])) said += d;
+      expect(said).toBe('codex went on');
+      expect(clock).toBeGreaterThanOrEqual(free);
+      expect(asks < 20).toBe(true);   // 출처: 내부 문서 `UNION-SPEC` (more and more slowly: every ask carries the whole conversation)
+      if (other?.ok) other.release();
+    }
+    const capped = world({ max: { agy: 1 }, providers: { agy: scripted('agy', toolThenAnswer('agy')) }, payerFactor: () => 0 });
+    await expect(relayTryLoop(capped.capsule('agy') as never, 'x', '/a', capped.runOnSpot)).rejects.toThrow('payer-at-cap');
+    expect(capped.audit).toHaveLength(1);
+  });
+
   test('⑤ eln OP keeps its brain: relayed turns never exceed the spot share · a payer at its cap is refused (HQ keeps the window)', async () => {
     _resetRelayClientForTest();
     let live = 0; let peak = 0;
@@ -278,8 +294,8 @@ describe('HQ-ACP-RELAY scenes', () => {
     expect(peak).toBeLessThanOrEqual(2);                                              // the declared spot share — HQ's own seats run outside it
 
     const capped = world({ max: { claude: 2 }, providers: { claude: scripted('acp:claude', toolThenAnswer('claude')) }, payerFactor: (p) => (p === 'claude' ? 0 : 1) });
-    const r = await relayTryLoop(capped.capsule('claude') as never, 'x', '/a', capped.runOnSpot);
-    expect(r.answer).toStartWith('fallback saw:');
+    await expect(relayTryLoop(capped.capsule('claude') as never, 'x', '/a', capped.runOnSpot)).rejects.toThrow('brain relay payer-at-cap');
+    expect(capped.fallbackCalls.length).toBe(0);
     expect(capped.audit[0]).toMatchObject({ outcome: 'refused', code: 'payer-at-cap' });
   });
 
@@ -452,11 +468,13 @@ describe('HQ-ACP-RELAY scenes', () => {
     const gate = new Promise<void>(r => { release = r; });
     const claude = scripted('acp:claude', async function* (m, o, call) { if (call === 1) await gate; yield* toolThenAnswer('claude')(m, o, call); });
     const w = world({ max: { claude: 2 }, providers: { claude } });
-    const cap = w.capsule('claude', 'spot-one');
+    let t = Date.now(); const waits: number[] = []; // SUBSCRIPTION-BODY-NEVER-PAYS: the refused turn first waits for its own seat, on this scene's clock
+    const cap = w.capsule('claude', 'spot-one', { now: () => t, sleep: async ms => { waits.push(ms); t += ms; } });
     const first = relayTryLoop(cap as never, 'x', '/a', w.runOnSpot, 6, 'conv-1');
     await sleep(10);
     const second = await relayTryLoop(cap as never, 'x', '/b', w.runOnSpot, 6, 'conv-2');   // same capsule, a free slot: still refused
     expect(second.answer).toStartWith('fallback saw:');
+    expect(waits).not.toEqual([]);
     expect(w.audit.some(a => a.code === 'capsule-busy')).toBe(true);
     release();
     expect((await first).ok).toBe(true);
@@ -469,7 +487,7 @@ describe('HQ-ACP-RELAY scenes', () => {
     const claude = scripted('acp:claude', toolThenAnswer('claude'));
     const w = world({ providers: { claude } });
     const cap = makeHqRelayProvider('claude', {
-      url: () => 'http://100.64.0.1:7841', token: () => TOKEN, capsuleBase: () => 'spot-h', downForMs: 0, log: () => {},
+      url: () => 'http://100.64.0.1:7841', token: () => TOKEN, capsuleBase: () => 'spot-h', downForMs: 0, restartWaitMs: 0, log: () => {},
       fetch: (async (i: string | URL | Request, init?: RequestInit) => { if (down) { down = false; throw new TypeError('connection refused'); } return w.relay.handle(new Request(String(i), init)); }) as typeof fetch,
       fallback: async () => ({ provider: scripted('openrouter', toolThenAnswer('fallback')), model: 'vendor/sim-or-model' }),
     });

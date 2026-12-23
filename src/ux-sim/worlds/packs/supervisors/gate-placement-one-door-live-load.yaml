@@ -1,0 +1,7 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GATE-PLACEMENT-ONE-DOOR-LIVE-LOAD
+    module: src/ux-sim/sim-world/supervisors/GATE-PLACEMENT-ONE-DOOR-LIVE-LOAD.ts
+  - id: GOAL-LAND-REPAIR-49204-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-LAND-REPAIR-49204-PROOF.ts

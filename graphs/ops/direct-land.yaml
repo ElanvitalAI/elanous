@@ -43,13 +43,14 @@ nodes:
   # The run's main: fetched once (retried once · a «cannot lock ref» race → HOLD 75 · any other fetch failure → rc 3 as the old chain ·
   # an archive failure → rc 3 (pipefail)) and pinned in OPS_RUN_DIR/main — every later
   # guard measures the same main, and the merge node rechecks against it. main's own guard modules are unpacked from it (git archive) so a
-  # stale seat checkout never runs an old guard.
+  # stale seat checkout never runs an old guard. Through a file, not a pipe: tar ends at the archive's own end mark, and git that was still
+  # writing the padding died of it with no word (rc 141 · 12-23 stopped the first system landing, #52024).
   - node_id: fetch-main
     kind: agent
     recipe: 'cmd:ops-step'
     max_visits: 6
     input:
-      run: 'set -o pipefail; test -n "${OPS_RUN_DIR:-}" || { echo "STOP no run dir"; exit 3; }; e=$(git fetch -q origin main 2>&1) || { sleep 3; e=$(git fetch -q origin main 2>&1); } || { printf "%s\n" "$e" >&2; case "$e" in *"cannot lock ref"*) echo "HOLD fetch origin main: cannot lock ref — requeue"; exit 75;; esac; echo "STOP fetch origin main failed"; exit 3; }; M=$(git rev-parse origin/main) || exit 3; printf "%s\n" "$M" > "$OPS_RUN_DIR/main"; git fetch -q origin "refs/pull/$OPS_IN_PR/head" 2>/dev/null || echo "WARN pr-head-fetch-failed($OPS_IN_PR)"; rm -rf "$OPS_RUN_DIR/main-src" && mkdir -p "$OPS_RUN_DIR/main-src" && git archive "$M" src/land-guard src/kit/smart-merge src/kit/customer-name-guard src/git-fs | tar -x -C "$OPS_RUN_DIR/main-src" || { echo "STOP main guard modules archive"; exit 3; }; echo "MAIN $M visit=$OPS_VISIT"'
+      run: 'set -o pipefail; test -n "${OPS_RUN_DIR:-}" || { echo "STOP no run dir"; exit 3; }; e=$(git fetch -q origin main 2>&1) || { sleep 3; e=$(git fetch -q origin main 2>&1); } || { printf "%s\n" "$e" >&2; case "$e" in *"cannot lock ref"*) echo "HOLD fetch origin main: cannot lock ref — requeue"; exit 75;; esac; echo "STOP fetch origin main failed"; exit 3; }; M=$(git rev-parse origin/main) || exit 3; printf "%s\n" "$M" > "$OPS_RUN_DIR/main"; git fetch -q origin "refs/pull/$OPS_IN_PR/head" 2>/dev/null || echo "WARN pr-head-fetch-failed($OPS_IN_PR)"; rm -rf "$OPS_RUN_DIR/main-src" && mkdir -p "$OPS_RUN_DIR/main-src" && git archive "$M" src/land-guard src/kit/smart-merge src/kit/customer-name-guard src/git-fs > "$OPS_RUN_DIR/main-src.tar" && tar -x -f "$OPS_RUN_DIR/main-src.tar" -C "$OPS_RUN_DIR/main-src" || { echo "STOP main guard modules archive"; exit 3; }; echo "MAIN $M visit=$OPS_VISIT"'
       cwd: '{seatState}/../seats/OP'
       timeout_ms: 180000
   - node_id: base-main

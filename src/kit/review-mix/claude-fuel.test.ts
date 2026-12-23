@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { bodyCommand, loadBodyLoginPolicy } from '../body-login/index.js';
 import { loadClaudeHandsPolicy } from '../claude-hands/index.js';
 import { acquireLockSync } from '../../storage/file-lock.js';
-import { claudeFuelPath, liveClaudeAccounts, readFuel, saveFuel } from './claude-fuel.js';
+import { claudeFuelPath, liveClaudeAccounts, readFuel, rememberedIdentity, saveFuel } from './claude-fuel.js';
 import { loadReviewMixPolicy, pickClaudeAccount } from './index.js';
 
 const now = 1_800_000_000_000;
@@ -123,5 +123,37 @@ test('weekly placement rejects an org-only switch and missing identity even with
     expect(usable(login)).toBe(true);
     expect(usable({ ...login, orgId: 'replacement' })).toBe(false);
     expect(usable(null)).toBe(false);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('the CLI is asked who is signed in once per login, again after a switch or past the age limit, and an unread answer is not kept', () => {
+  const root = mkdtempSync(join(tmpdir(), 'claude-identity-')), home = join(root, 'home');
+  try {
+    let at = now, calls = 0, answer: { email: string; orgId: string } | null = { email: 'a@example.test', orgId: 'org-a' };
+    const signIn = (n: string) => writeFileSync(join(home, '.claude.json'), JSON.stringify({ oauthAccount: { accountUuid: n, organizationUuid: 'org-' + n }, other: at }));
+    const ask = () => rememberedIdentity(root, 60_000, () => { calls++; return answer; }, () => at, root)(home, false);
+    mkdirSync(home);
+    expect(ask()).toEqual(answer); ask();
+    expect(calls).toBe(2); // a home that names no account is asked every time
+    signIn('a'); ask(); at += 1000; signIn('a'); // the CLI rewrites this file all the time: only the account in it counts
+    expect(ask()).toEqual({ email: 'a@example.test', orgId: 'org-a' });
+    expect(calls).toBe(3);
+    signIn('b'); answer = null;
+    expect(ask()).toBeNull(); expect(ask()).toBeNull();
+    expect(calls).toBe(5);
+    answer = { email: 'b@example.test', orgId: 'org-b' };
+    expect(ask()).toEqual(answer); expect(ask()).toEqual(answer);
+    expect(calls).toBe(6);
+    writeFileSync(join(home, '.credentials.json'), '{}'); ask();
+    expect(calls).toBe(7);
+    at += 60_001; ask();
+    expect(calls).toBe(8);
+    // A → B while the CLI answers: the answer is B's, so it is not kept under A
+    signIn('a');
+    const during = rememberedIdentity(root, 60_000, () => { signIn('b'); return { email: 'b@example.test', orgId: 'org-b' }; }, () => at, root);
+    during(home, false);
+    signIn('a'); answer = { email: 'a@example.test', orgId: 'org-a' };
+    expect(ask()).toEqual(answer);
+    expect(calls).toBe(9);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-SCENE-AUTHOR-714AD59900785351BEB27155-PROOF
+    module: src/ux-sim/sim-world/supervisors/GUARDIAN-SPOT-DEMAND-FLEET-QUEUE.ts

@@ -42,7 +42,8 @@ const cases: Record<string, { title: string; run(root: string): Promise<void> }>
   } },
   'MISSION-APPROVAL-WAIT-WORDS-ONLY': { title: 'An answer that only talks about approval proves no refusal', async run(root) {
     const m = await mission(root, 'The review said: rejected due to unacceptable risk. Reason: none.\nRESULT: CELL blocked=approval required', '');
-    assert.deepEqual([m.state.state, m.last, m.waiting.count], ['done', 'done', 0]);
+    // nothing proves that claim, so the mission is no longer «done» on it either (MISSION-BLOCKED-IS-A-CLAIM)
+    assert.deepEqual([m.state.state, m.last, m.waiting.count], ['failed', 'failed', 0]);
   } },
   'MISSION-APPROVAL-WAIT-HARVEST': { title: 'The harvester says «waiting for approval» for a refused mission and only for that one', async run(root) {
     const { tried } = await mission(root, 'RESULT: CELL blocked=approval required', REFUSAL);

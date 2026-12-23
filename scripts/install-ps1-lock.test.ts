@@ -421,6 +421,49 @@ describe('scripts/install.ps1 — real lock-safe replacement & transactional rol
     assertOldVersionRunnable(fx);
   }, 60_000);
 
+  // WIN-KEEP-CHANGED-COMMAND-FILE — 12-23, a real Korean Windows: a line added to eln.cmd was gone after setup ran again.
+  const copies = (fx: Ps1LockFixture) => readdirSync(fx.binDir).filter((name) => name.endsWith('.bak')).sort();
+  const mine = (text: string) => `${text}rem my own line\r\n`;
+
+  test.skipIf(!powershell)('a changed command file is copied beside itself before it is rewritten; an untouched one is not', () => {
+    const fx = createLockFixture();
+    const garbled = fx.oldShimContent.replace(process.execPath, 'C:\\Users\\???\\AppData\\Local\\Elanous\\runtime\\bun\\1.4.2\\bun.exe');
+    writeFileSync(fx.elanousShim, garbled); writeFileSync(fx.elnShim, mine(garbled));
+    const run = runInstaller(fx, createTarball(fx.home, { version: '0.4.18', includeEntrypoint: true }));
+    expect(run.status, `${run.stdout}\n${run.stderr}`).toBe(0);
+    const kept = copies(fx);
+    expect(kept).toHaveLength(1);
+    expect(kept[0]).toMatch(/^eln\.cmd\.\d{8}\.bak$/);
+    expect(readFileSync(join(fx.binDir, kept[0]!), 'utf8')).toBe(mine(garbled));
+    expect(readFileSync(fx.elnShim, 'utf8')).not.toContain('my own line');
+    const said = run.stdout.split(/\r?\n/).filter((line) => line.includes('your copy is kept'));
+    expect(said).toEqual([`eln.cmd had been changed; your copy is kept as ${kept[0]}`]);
+
+    // changed again the same day: the first copy stays; the same change is not copied twice
+    writeFileSync(fx.elnShim, `${mine(garbled)}rem two\r\n`); writeFileSync(fx.elanousShim, mine(garbled));
+    for (const version of ['0.4.19', '0.4.20']) {
+      if (version === '0.4.20') writeFileSync(fx.elnShim, mine(garbled));
+      const again = runInstaller(fx, createTarball(fx.home, { version, includeEntrypoint: true }));
+      expect(again.status, again.stderr).toBe(0);
+    }
+    const day = kept[0]!.slice(8, 16);
+    expect(copies(fx)).toEqual([`elanous.cmd.${day}.bak`, `eln.cmd.${day}-2.bak`, `eln.cmd.${day}.bak`]);
+    expect(readFileSync(join(fx.binDir, kept[0]!), 'utf8')).toBe(mine(garbled));
+  }, 120_000);
+
+  test.skipIf(!powershell)('no copy can be made → the changed file is not overwritten, and the reason is said', () => {
+    const fx = createLockFixture();
+    writeFileSync(fx.elnShim, mine(fx.oldShimContent));
+    const installer = join(fx.home, 'standalone', 'install.ps1'), script = readFileSync(installer, 'utf8');
+    const broken = script.replace('$stream = [IO.File]::Open($copy, [IO.FileMode]::CreateNew)', "throw [IO.IOException]::new('disk full')");
+    expect(broken).not.toBe(script); writeFileSync(installer, broken);
+    const run = runInstaller(fx, createTarball(fx.home, { version: '0.4.18', includeEntrypoint: true }));
+    expect(run.status).not.toBe(0);
+    expect(`${run.stdout}${run.stderr}`).toContain('could not keep a copy of the changed eln.cmd, so it was not overwritten: IOException');
+    expect(readFileSync(fx.elnShim, 'utf8')).toBe(mine(fx.oldShimContent));
+    expect(copies(fx)).toEqual([]); assertOldVersionRunnable(fx);
+  }, 60_000);
+
   test.skipIf(!powershell)('eln-shim-swap failure rolls back bun.exe, elanous.cmd, and eln.cmd while keeping current on old version', () => {
     const fx = createLockFixture();
     const tarball = createTarball(fx.home, { version: '0.4.18', includeEntrypoint: true });

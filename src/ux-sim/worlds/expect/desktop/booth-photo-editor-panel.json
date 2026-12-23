@@ -1,8 +1,0 @@
-{
-  "schema": 1,
-  "entries": {
-    "desktop/BOOTH-PHOTO-EDITOR-PANEL": { "expect": "green", "reason": "Preview and edit history produce an assigned copy preserving the original asset.", "greenSince": "2026-12-14" },
-    "desktop/BOOTH-PHOTO-EDITOR-PANEL-EDGES": { "expect": "green", "reason": "Bridge refusal, engine skips, slider merging and Esc are observable.", "greenSince": "2026-12-14" },
-    "desktop/BOOTH-PHOTO-EDITOR-PANEL-EVENT": { "expect": "green", "reason": "Role steps only affect the render plan after explicit confirmation.", "greenSince": "2026-12-14" }
-  }
-}

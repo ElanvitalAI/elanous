@@ -18,7 +18,7 @@ import { dirname } from 'node:path';
 import { withFileLockSync } from '../storage/file-lock.js';
 import { guardConfigWrite } from '../kit/config-overwrite-guard/index.js';
 
-export interface CasResult { readonly ok: boolean; readonly current: unknown; readonly line: string }
+export interface CasResult { readonly ok: boolean; readonly wrote: boolean; readonly current: unknown; readonly line: string }
 
 /** #47623 r1 ④: a real deep equality — key order never matters · an absent key ≠ null · arrays by position. */
 export function deepEqual(a: unknown, b: unknown): boolean {
@@ -52,23 +52,28 @@ function setAt(o: Record<string, unknown>, keys: readonly string[], v: unknown):
 export function casUserConfigPath(o: { readonly path: string; readonly key: string; readonly expected: unknown; readonly next: unknown;
   readonly gate?: GateCommit;
   readonly undoGateId?: string;
-  /** test seam: the lock (default = the shared `<config>.lock`) */ readonly lock?: <T>(fn: () => T) => T }): CasResult {
+  /** test seam: the lock (default = the shared `<config>.lock`) */ readonly lock?: <T>(fn: () => T) => T;
+  /** test seam: directory fsync after rename (default = openSync(dir, 'r') + fsyncSync) */ readonly fsyncDir?: (dir: string) => void }): CasResult {
   const keys = o.key.split('.').filter(Boolean);
-  if (!keys.length || keys.some(k => k === '__proto__' || k === 'constructor' || k === 'prototype')) return { ok: false, current: undefined, line: `bad key ${o.key}` };
+  if (!keys.length || keys.some(k => k === '__proto__' || k === 'constructor' || k === 'prototype')) return { ok: false, wrote: false, current: undefined, line: `bad key ${o.key}` };
   const lock = o.lock ?? (<T,>(fn: () => T): T => withFileLockSync(`${o.path}.lock`, fn));
+  const fsyncDir = o.fsyncDir ?? ((dir: string) => {
+    const dfd = openSync(dir, 'r');
+    try { fsyncSync(dfd); } finally { closeSync(dfd); }
+  });
   try {
     return lock(() => {
-      if (!existsSync(o.path)) return { ok: false, current: undefined, line: `${o.path} missing — nothing written` };
+      if (!existsSync(o.path)) return { ok: false, wrote: false, current: undefined, line: `${o.path} missing — nothing written` };
       let raw: Record<string, unknown>;
-      try { raw = JSON.parse(readFileSync(o.path, 'utf8')) as Record<string, unknown>; } catch { return { ok: false, current: undefined, line: `${o.path} unreadable — nothing written` }; }
+      try { raw = JSON.parse(readFileSync(o.path, 'utf8')) as Record<string, unknown>; } catch { return { ok: false, wrote: false, current: undefined, line: `${o.path} unreadable — nothing written` }; }
       const cur = getAt(raw, keys);
-      if (!same(cur, o.expected)) return { ok: false, current: cur, line: `${o.key} is ${JSON.stringify(cur ?? null)} — not the expected ${JSON.stringify(o.expected ?? null)} · nothing written` };
+      if (!same(cur, o.expected)) return { ok: false, wrote: false, current: cur, line: `${o.key} is ${JSON.stringify(cur ?? null)} — not the expected ${JSON.stringify(o.expected ?? null)} · nothing written` };
       const pool = ['harness', 'podPool'];
       const previous = poolSnapshot(o.path, getAt(raw, pool));
       const writesPool = keys[0] === 'harness' && (keys.length === 1 || keys[1] === 'podPool');
       if ((o.gate && (!same(keys, pool) || !same(previous, o.gate.expected)))
         || (o.undoGateId !== undefined && (previous.row?.writer !== 'guardian' || previous.row.id !== o.undoGateId))) {
-        return { ok: false, current: cur, line: 'pool writer changed — nothing written' };
+        return { ok: false, wrote: false, current: cur, line: 'pool writer changed — nothing written' };
       }
       setAt(raw, keys, o.next);
       const text = `${JSON.stringify(raw, null, 2)}\n`;
@@ -90,10 +95,19 @@ export function casUserConfigPath(o: { readonly path: string; readonly key: stri
         rmSync(tmp, { force: true });
         throw error;
       }
-      const dfd = openSync(dirname(o.path), 'r');
-      try { fsyncSync(dfd); } finally { closeSync(dfd); }
+      try {
+        fsyncDir(dirname(o.path));
+      } catch (e) {
+        try { chmodSync(o.path, 0o600); } catch { /* best-effort */ }
+        return {
+          ok: false,
+          wrote: true,
+          current: o.next,
+          line: `config CAS: ${(e instanceof Error ? e.message : String(e)).slice(0, 160)} — written but not finalized`,
+        };
+      }
       try { chmodSync(o.path, 0o600); } catch { /* best-effort */ }
-      return { ok: true, current: o.next, line: `${o.key} ${JSON.stringify(cur ?? null)} → ${JSON.stringify(o.next)}` };
+      return { ok: true, wrote: true, current: o.next, line: `${o.key} ${JSON.stringify(cur ?? null)} → ${JSON.stringify(o.next)}` };
     });
-  } catch (e) { return { ok: false, current: undefined, line: `config CAS: ${(e instanceof Error ? e.message : String(e)).slice(0, 160)} — nothing written` }; }
+  } catch (e) { return { ok: false, wrote: false, current: undefined, line: `config CAS: ${(e instanceof Error ? e.message : String(e)).slice(0, 160)} — nothing written` }; }
 }

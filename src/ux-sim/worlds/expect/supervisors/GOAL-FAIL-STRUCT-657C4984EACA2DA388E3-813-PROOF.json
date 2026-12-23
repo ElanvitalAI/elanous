@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FAIL-STRUCT-657C4984EACA2DA388E3-813-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Fixed gate host aws11 B-PREGATE capability gap deduplicates in handoffGaps and clears when data_disk is restored and remeasured."
+    }
+  }
+}

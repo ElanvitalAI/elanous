@@ -16,10 +16,10 @@ supervisors:
   - { ref: 'loop:steward-mail@2', role: primary, scope: run, authority: [repair, hitl] }
   - { ref: 'loop:guardian@1', role: healer, scope: run, authority: [repair] }
 loop:
-  title: COS 파이프라인 회의 — 맨 앞 빨강 단계 처방 · 다음 회의 검증 · 주인 → COS → OP
+  title: TC 파이프라인 회의 — 막힌 단계 1~3개에 실제 조치 · 20분 뒤 확인
   managed_by: trigger-registry
-  description: "매시 COS 주재: 단계표(준비칸→claim→구현→PR→리뷰→pregate→판정→착지) → 맨 앞 빨강 1개 → rnr 주인에게 처방 원장 행 ⊕ 깨움 · 지난 처방 재측정(안 줄면 상향) · 상한 묶인 단계 = COS 단계 상한 문"
-  owner: COS
+  description: "매시 TC 주재(COS 는 표·기록·기한 추적): 단계표(준비칸→claim→구현→PR→리뷰→pregate→판정→착지) → 맨 앞 빨강 1개 → rnr 주인에게 처방 원장 행 ⊕ 깨움 · 지난 처방 재측정(안 줄면 상향) · 상한 묶인 단계 = COS 단계 상한 문"
+  owner: TC   # chair · COS prepares the table, writes the minutes and follows the deadlines
   trigger:
     cron: '7 * * * *'
   goal:
@@ -87,8 +87,9 @@ nodes:
       mode: llm
       choices: [front, alternate]
       prompt: >-
-        COS chairs the hourly pipeline council. The front-most red stage has two or more red signals (gather.table · gather.verdicts:
-        id · values · depth = how far into red). front = prescribe the first declared red signal of that stage; alternate = the second.
+        COS chairs the hourly pipeline council. The front-most red stage has two or more red signals (gather_board holds
+        every stage with its number, target and queue, then the signals: id, values, depth = how far into red, and which signal each
+        choice stands for; «unknown» was not measured and is no evidence). front = prescribe the first declared red signal of that stage; alternate = the second.
         Choose alternate only when the second signal is the upstream cause of the first (for example hands not getting work explains
         idle hands; an upgrade stall explains empty trains). When unsure choose front.
   - { node_id: prescribe, kind: agent, recipe: 'cmd:pipeline-council-node', input: { operation: prescribe }, max_visits: 1 }

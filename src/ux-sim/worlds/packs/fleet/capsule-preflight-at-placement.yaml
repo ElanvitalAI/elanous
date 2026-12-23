@@ -1,0 +1,23 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: GOAL-CAPSULE-PREFLIGHT-AT-PLACEMENT-PROOF
+    module: src/ux-sim/sim-world/fleet/capsule-preflight-at-placement.ts
+  - id: CAPSULE-PREFLIGHT-MISSING-TEST
+    module: src/ux-sim/sim-world/fleet/capsule-preflight-at-placement.ts
+  - id: CAPSULE-PREFLIGHT-MISSING-CONTRACT
+    module: src/ux-sim/sim-world/fleet/capsule-preflight-at-placement.ts
+  - id: CAPSULE-PREFLIGHT-HQ
+    module: src/ux-sim/sim-world/fleet/capsule-preflight-at-placement.ts
+  - id: CAPSULE-PREFLIGHT-DRIFT
+    module: src/ux-sim/sim-world/fleet/capsule-preflight-at-placement.ts
+  - id: CAPSULE-PREFLIGHT-MIXED
+    module: src/ux-sim/sim-world/fleet/capsule-preflight-at-placement.ts
+  - id: CAPSULE-PREFLIGHT-UNKNOWN-DISPATCHED
+    module: src/ux-sim/sim-world/fleet/capsule-preflight-at-placement.ts
+  - id: CAPSULE-PREFLIGHT-UNKNOWN-LOCAL
+    module: src/ux-sim/sim-world/fleet/capsule-preflight-at-placement.ts
+  - id: CAPSULE-PREFLIGHT-PARTIAL
+    module: src/ux-sim/sim-world/fleet/capsule-preflight-at-placement.ts
+  - id: CAPSULE-PREFLIGHT-IDENTITY-DIED
+    module: src/ux-sim/sim-world/fleet/capsule-preflight-at-placement.ts

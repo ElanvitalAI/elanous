@@ -37,6 +37,7 @@ runtimes:
 # and paid: allow. An ops-value models map with --why limits the mix until unset or expired.
 active_pool:
   paced: true
+  ttl_minutes: 20  # two convergence intervals
   acp: [gemini-acp, claude-acp]
   size: 44
   models: {}

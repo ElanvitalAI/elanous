@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: OPS-VALUE-KEPT-IN-RANGE
+    module: src/ux-sim/sim-world/supervisors/OPS-VALUE-KEPT-IN-RANGE.ts

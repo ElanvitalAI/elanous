@@ -30,6 +30,7 @@
 
 import { requirePosixShell } from '../platform/default-shell.js';
 import { shellChildEnv } from './child-env.js';
+import { withoutBareCodex } from '../oauth/bare-codex-home.js';
 import { debug } from '../debug/log.js';
 import { terminateTree, TERMINATE_TREE_GRACE_MS, TERMINATE_TREE_KILL_WAIT_MS } from '../shell-primitive/terminate-tree.js';
 import { registerOwnedChildPid } from '../tui/defunct-reaper.js';
@@ -437,7 +438,7 @@ function spawnChild(
 ): ChildProcessWithoutNullStreams {
   const spawnOpts: SpawnOptions = {
     cwd: req.cwd ?? process.cwd(),
-    env: shellChildEnv(process.env, req.env) as NodeJS.ProcessEnv,
+    env: withoutBareCodex(shellChildEnv(process.env, req.env)) as NodeJS.ProcessEnv,
     stdio: ['pipe', 'pipe', 'pipe'],
     // own process group → terminateTree can kill the whole tree (and only it).
     detached: process.platform !== 'win32',

@@ -7,8 +7,10 @@ import { fileProfileStore, parseProfilesPolicy, ProfileBook } from '../browser-c
 import { BROWSER_MODEL_STEPS, parseWorldPolicy, type BrowserModelStep } from '../browser-world/policy.js';
 import { browserRunContext, StepLedger, validBrowserActorKey } from '../browser-world/receipts.js';
 import { liveBrowserPlaybooks, playbookSite } from '../browser-world/live-playbooks.js';
+import { officeRecipeFor, officeFormEffects } from '../browser-shared/office-webapp-pack.js';
 import { liveBrowserBrains, runBrowserModelStep, type BrowserBrainPorts } from '../nexus/worker-registry/browser-router-step.js';
 import { getElanousConfigDir } from '../elanous-config-dir.js';
+import { insideScope, scopeOf, stoppedScope } from '../rtcu/run-scope.js';
 import type { LLMToolSpec } from '../llm/tool-spec.js';
 import { BROWSER_CONTRACT_TOOL_NAMES, type BrowserContractToolName } from './browser-contract-catalog.js';
 import { COMPANION_BROWSER_RUNTIMES, companionHubPresent } from './companion-browser-runtimes.js';
@@ -92,7 +94,7 @@ async function run(name: BrowserContractToolName, req: Record<string, unknown>):
 }
 
 export async function runBrowserAction(
-  contract: Pick<BrowserContract, 'act'>,
+  contract: Pick<BrowserContract, 'act'> & Partial<Pick<BrowserContract, 'task'>>,
   req: Record<string, unknown>,
   args: Record<string, unknown>,
   brains: BrowserBrainPorts = liveBrowserBrains,
@@ -116,6 +118,29 @@ export async function runBrowserAction(
   if ((args.actorId !== undefined || args.runId !== undefined) && !browserRunContext(args)) {
     return { ok: false, code: 'bad-request', output: 'Supply both a valid browser actor ID and a run ID to group receipts.' };
   }
+  const ref = browserRunContext(args);
+  const scope = ref && scopeOf(ref.run);
+  if (ref && stoppedScope(ref.run)) return { ok: false, code: 'outside-approval', output: 'This run was stopped.' };
+  if (ref && scope) {
+    let url: unknown = args.url;
+    if (url === undefined) {
+      try {
+        const steps = new StepLedger(configDir(), parseWorldPolicy()).list({ run: ref.run });
+        url = steps.sort((a, b) => b.at.localeCompare(a.at))[0]?.url;
+      } catch { url = undefined; }
+    }
+    const decision = insideScope(scope, ref.run, { kind: 'site', url }, Date.now());
+    if (!decision.ok) return { ok: false, code: 'outside-approval', output: decision.why };
+  }
+  if (requested === 'fill-form') return fillOfficeForm(contract, req, args, configDir());
+  const checkedAct: typeof contract.act = async request => {
+    const result = await contract.act(request);
+    if (ref && scope && result.url !== undefined) {
+      const decision = insideScope(scope, ref.run, { kind: 'site', url: result.url }, Date.now());
+      if (!decision.ok) return { ok: false, code: 'outside-approval', output: decision.why };
+    }
+    return result;
+  };
   const goal = typeof args.goal === 'string' ? args.goal.trim() : '';
   const step = requested === 'snapshot' && goal ? 'read-snapshot' : requested as BrowserModelStep;
   const target = {
@@ -124,19 +149,50 @@ export async function runBrowserAction(
     args,
     ...(typeof req.profile === 'string' ? { profile: req.profile, owner: typeof req.owner === 'string' ? req.owner : undefined } : {}),
   };
-  if (!BROWSER_MODEL_STEPS.includes(step)) return contract.act({ action: requested as ContractAction, ...target });
+  if (!BROWSER_MODEL_STEPS.includes(step)) return checkedAct({ action: requested as ContractAction, ...target });
   if (!goal) return { ok: false, code: 'bad-request', output: 'Describe what this browser step should accomplish.' };
   const worldPolicy = parseWorldPolicy();
   return runBrowserModelStep({
     action: step, goal, policy: worldPolicy, brains,
     ledger: new StepLedger(configDir(), worldPolicy),
-    snapshot: () => contract.act({
+    snapshot: () => checkedAct({
       ...target, action: 'snapshot', args: {
         tabId: args.tabId,
         ...(args.runId && args.actorId ? { runId: args.runId, actorId: args.actorId } : {}),
       },
     }),
   });
+}
+
+/** One known office form, filled in from its saved recipe in the agent's own tab. The person sends it. */
+async function fillOfficeForm(contract: Parameters<typeof runBrowserAction>[0], req: Record<string, unknown>, args: Record<string, unknown>, root: string): Promise<ToolRunResult> {
+  const url = typeof args.url === 'string' ? args.url : '';
+  const recipe = contract.task ? officeRecipeFor(root, url) : null;
+  if (!recipe || !contract.task) {
+    return { ok: false, code: 'no-recipe', output: 'No saved form for this page. Fill it in with open, snapshot and type, or ask the person to save it: eln browser form-site <url> <form>.' };
+  }
+  const values = (req.values && typeof req.values === 'object' ? req.values : {}) as Record<string, string>;
+  const keys = recipe.fields.map(field => field.key);
+  if (keys.some(key => typeof values[key] !== 'string' || !values[key].trim()) || Object.keys(values).some(key => !keys.includes(key))) {
+    return { ok: false, code: 'bad-request', output: `Give values for exactly these fields of the ${recipe.form} form: ${keys.join(', ')}.` };
+  }
+  const run = args.runId && args.actorId ? { runId: args.runId, actorId: args.actorId } : {};
+  const body = 'desktop';
+  const opened = await contract.act({ action: 'open', need: 'signed-in', body, args: { url, ...run } });
+  // A sign-in page is not the form. The saved sign-in or the person comes first, then this is asked again.
+  if (opened.ok !== true || opened.handoff || opened.signIn || opened.otpCode) return { ...opened, filled: [] };
+  if (!officeRecipeFor(root, String(opened.url ?? ''))) {
+    return { ok: false, code: 'other-page', filled: [], output: 'The site opened another page, probably its sign-in. Nothing was typed. Finish that page, then try again.' };
+  }
+  const { effects, filled } = officeFormEffects(recipe, values, (action, more) => contract.act({ action, body, args: { ...more, ...run } }));
+  const { rows, value } = await contract.task({ url, goal: `Fill in the ${recipe.form} form`, readOnly: false }, effects, { body });
+  const handed = rows.at(-1)?.outcome === 'handed-off';
+  const done = filled.length === keys.length;
+  return {
+    ok: done && handed, ...(done && handed ? {} : { code: done ? 'handoff-failed' : 'form-incomplete' }), form: recipe.form, filled, sent: false, stages: rows.map(row => `${row.stage}:${row.outcome}`),
+    ...(handed ? { handoff: (value as { handoff?: unknown }).handoff ?? true } : {}),
+    output: done ? 'The form is filled in and was not sent. The person checks and sends it.' : `Filled ${filled.length} of ${keys.length} fields. Nothing was sent. The person finishes the form.`,
+  };
 }
 
 const policy = parseContractPolicy();
@@ -152,7 +208,7 @@ const SPECS: Record<BrowserContractToolName, LLMToolSpec> = {
     parameters: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: [...CONTRACT_ACTIONS, ...BROWSER_MODEL_STEPS, 'playbook-fact', 'result'], description: 'open/visit (url) · snapshot · screenshot · click (selector) · type (selector, text) · state · tabs · handoff (reason, prompt) · takeover · read-snapshot / judge-page / draft-form (goal) · playbook-fact (url, actorId) · result (actorId, runId): completed run card with recipe, Weave and video draft actions' },
+        action: { type: 'string', enum: [...CONTRACT_ACTIONS, ...BROWSER_MODEL_STEPS, 'playbook-fact', 'result', 'fill-form'], description: 'open/visit (url) · snapshot · screenshot · click (selector) · type (selector, text) · state · tabs · handoff (reason, prompt) · takeover · read-snapshot / judge-page / draft-form (goal) · playbook-fact (url, actorId) · result (actorId, runId): completed run card with recipe, Weave and video draft actions · fill-form (url, values): fill in an office form the person saved, then hand it to them to check and send' },
         need: { type: 'string', enum: Object.keys(policy.needs), description: `How the step must be done (default ${policy.defaultNeed}).` },
         body: { type: 'string', enum: Object.keys(policy.bodies), description: 'Force one browser (normally leave empty).' },
         url: { type: 'string' },
@@ -164,6 +220,7 @@ const SPECS: Record<BrowserContractToolName, LLMToolSpec> = {
         consentCardId: { type: 'string', description: 'After the person approves a signed-in step card, retry the same action with this card ID.' },
         reason: { type: 'string', description: 'handoff reason: login · 2fa · captcha · agent-request' },
         prompt: { type: 'string', description: 'handoff: what the person should do' },
+        values: { type: 'object', additionalProperties: { type: 'string' }, description: 'fill-form: the value for each field of the saved form' },
         goal: { type: 'string', description: 'What to read, evaluate, or draft from the current page' },
         actorId: { type: 'string', description: 'Browser session correlation ID for receipts and playbook facts' },
         runId: { type: 'string', description: 'Task run ID shared by browser actions on the same actor' },

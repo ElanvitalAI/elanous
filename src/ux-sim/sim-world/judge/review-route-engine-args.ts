@@ -10,7 +10,7 @@ import { reportResult, type RouterState } from '../../../llm-route/router.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
-  id: 'REVIEW-ROUTE-ENGINE-ARGS',
+  id: 'REVIEW-ROUTE-ENGINE-ARGS-JUDGE',
   title: 'Route reviews by reviewer row and reject mismatched or missing engines',
   async run(ctx) {
     const reviewers = loadReviewMixPolicy().reviewers;

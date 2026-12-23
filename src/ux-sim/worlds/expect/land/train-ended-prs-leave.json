@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/TRAIN-ENDED-PRS-LEAVE-LEFT-BY-AN-OLDER-SERVE": {
+      "expect": "green",
+      "reason": "#48709 was parked, the serve restarted, another line merged it: one row says that it left, and its queue line goes",
+      "greenSince": "2026-12-23 TRAIN-ENDED-PRS-LEAVE"
+    },
+    "land/TRAIN-ENDED-PRS-LEAVE-PARKED-AFTER-ITS-END": {
+      "expect": "green",
+      "reason": "#49711 got a new waiting row after it had ended: the next lists clear it again",
+      "greenSince": "2026-12-23 TRAIN-ENDED-PRS-LEAVE"
+    },
+    "land/TRAIN-ENDED-PRS-LEAVE-NOT-IN-THE-LIST-YET": {
+      "expect": "green",
+      "reason": "A pull request opened, or opened again, after the list was read stays",
+      "greenSince": "2026-12-23 TRAIN-ENDED-PRS-LEAVE"
+    },
+    "land/TRAIN-ENDED-PRS-LEAVE-OPENED-AGAIN": {
+      "expect": "green",
+      "reason": "Absent from two lists, opened again right after the second was read, and queued again or parked again: both stay",
+      "greenSince": "2026-12-23 TRAIN-ENDED-PRS-LEAVE"
+    },
+    "land/TRAIN-ENDED-PRS-LEAVE-LINE-REPLACED-MEANWHILE": {
+      "expect": "green",
+      "reason": "Another writer puts a new line for the PR between the judging and the taking: the new line stays, and no row says that it left",
+      "greenSince": "2026-12-23 TRAIN-ENDED-PRS-LEAVE"
+    },
+    "land/TRAIN-ENDED-PRS-LEAVE-LEDGER-REPLACED": {
+      "expect": "green",
+      "reason": "A longer ledger took the place of the old one: it is read from its start",
+      "greenSince": "2026-12-23 TRAIN-ENDED-PRS-LEAVE"
+    },
+    "land/TRAIN-ENDED-PRS-LEAVE-LEDGER-WRITE-FAILS": {
+      "expect": "green",
+      "reason": "The ledger cannot be written in one round: both leave the train at once, and each row is written once by the next list",
+      "greenSince": "2026-12-23 TRAIN-ENDED-PRS-LEAVE"
+    },
+    "land/TRAIN-ENDED-PRS-LEAVE-QUEUE-LOCKED": {
+      "expect": "green",
+      "reason": "The queue is locked for the first of two: the second leaves now, and is told; the first leaves with the next list",
+      "greenSince": "2026-12-23 TRAIN-ENDED-PRS-LEAVE"
+    },
+    "land/TRAIN-ENDED-PRS-LEAVE-REPAIR-HOLDS-IT": {
+      "expect": "green",
+      "reason": "A line that the repair lane holds stays: its own result ends it",
+      "greenSince": "2026-12-23 TRAIN-ENDED-PRS-LEAVE"
+    },
+    "land/TRAIN-ENDED-PRS-LEAVE-NO-LIST": {
+      "expect": "green",
+      "reason": "No list, or the same old list again, proves nothing",
+      "greenSince": "2026-12-23 TRAIN-ENDED-PRS-LEAVE"
+    },
+    "land/TRAIN-ENDED-PRS-LEAVE-EMPTY-LIST": {
+      "expect": "green",
+      "reason": "A list without a pull request is no proof that all of them ended",
+      "greenSince": "2026-12-23 TRAIN-ENDED-PRS-LEAVE"
+    },
+    "land/TRAIN-ENDED-PRS-LEAVE-SECOND-LINE-MEANWHILE": {
+      "expect": "green",
+      "reason": "Another writer adds a second line for the PR between the judging and the taking: both lines stay",
+      "greenSince": "2026-12-23 TRAIN-ENDED-PRS-LEAVE"
+    },
+    "land/TRAIN-ENDED-PRS-LEAVE-LOCKED-THEN-OPENED": {
+      "expect": "green",
+      "reason": "The queue is locked, and the PR is open again in the next list: its line stays",
+      "greenSince": "2026-12-23 TRAIN-ENDED-PRS-LEAVE"
+    },
+    "land/TRAIN-ENDED-PRS-LEAVE-LOCKED-THEN-REPAIR": {
+      "expect": "green",
+      "reason": "The queue is locked, and the repair lane takes the PR before the next list: its line stays",
+      "greenSince": "2026-12-23 TRAIN-ENDED-PRS-LEAVE"
+    }
+  }
+}

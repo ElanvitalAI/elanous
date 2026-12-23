@@ -27,8 +27,9 @@
  */
 import { existsSync, readFileSync } from 'node:fs';
 import { parse } from 'yaml';
-import { moveCase, readCases, type Case } from '../kit/case-ledger/index.js';
+import { isOpen, moveCase, readCases, type Case } from '../kit/case-ledger/index.js';
 import { coordinatorOf as kitCoordinatorOf, loadIncidentPolicy as loadKitPolicy, raise, tick, type IncidentIo, type IncidentPolicy as KitPolicy } from '../kit/incident/index.js';
+import { deliverOpIncidentNotice } from '../kit/incident/live.js';
 import { parseWriterRules, resolveWriterSeat, type WriterBasis } from '../kit/writer-seat/index.js';
 
 export const INCIDENT_DOMAIN = 'land-refusal';
@@ -48,6 +49,8 @@ export interface IncidentPolicy {
   readonly branchRules: readonly BranchRule[];
   /** AUTHOR-RESOLVE: the owner when neither the PR nor its cell names a writer (`owner_fallback` · the assigner DSP). */
   readonly ownerFallback: string;
+  /** The owner of repairs: gets the last step of the clock too, and one mail per PR and day (absent = every step as its own mail). */
+  readonly repairTo?: string;
   /** Prescription per refusal class: `{pr}` `{head}` `{extra}` are filled in. Missing class → the land graph's fixFor. */
   readonly fix: Readonly<Record<string, string>>;
   /** Classes that never open a case (transient · the land graph's own retries). */
@@ -82,6 +85,7 @@ export function parseIncidentPolicy(text: string): IncidentPolicy | null {
       writerLine: wr.writerLine,
       branchRules: wr.branchRules,
       ownerFallback: wr.fallback,
+      ...(typeof s.repair_to === 'string' && s.repair_to.trim() ? { repairTo: s.repair_to.trim() } : {}),
       fix,
       skip: Array.isArray(s.skip) ? s.skip.filter((x): x is string => typeof x === 'string') : [],
       actionRequiredClasses: Array.isArray(s.action_required_classes)
@@ -165,8 +169,30 @@ export function reconcileIncidents(o: {
   const cases = new Map(readCases(stateRoot, domain).map(c => [c.id, c] as const));
   const nowIds = new Set(o.refusals.map(r => caseId(r.pr, r.cls)));
 
-  const io: IncidentIo | null = (() => { const k = landKitPolicy(p); return k ? { stateRoot, policy: k, domain,
-    notify: n => { if (n.kind === 'mail' && n.deadlineAt) o.post(n.to, n.body, { kind: n.mailKind, deadlineAt: n.deadlineAt, correlationId: n.key, threadRef: n.threadRef }); } } : null; })();
+  // The PRs whose repair owner has a mail, by day. The case ledger is the record: a case of that owner is mailed when it opens or moves.
+  const dayOf = (at: string) => at.slice(0, 10), prOf = (id: string) => /^pr-\d+-/u.exec(id)?.[0] ?? `${id}-`;
+  // the clock ran out on a case (a case that OPENS on eln OP stays its own: COS keeps that intake row)
+  const ranOut = (c: Case | undefined, to: unknown): boolean => !!c && isOpen(c.state) && to === p.elnOp;
+  const toRepair = (c: Case | undefined): boolean => !!p.repairTo && !!c && (c.owner === p.repairTo || (Number(c.meta.step) > 0 && c.meta.holder === p.elnOp));
+  const told = new Set([...cases.values()].filter(toRepair).flatMap(c => [c.detectedAt, c.updatedAt].map(at => prOf(c.id) + dayOf(at))));
+  const io: IncidentIo | null = (() => {
+    const k = landKitPolicy(p);
+    return k ? {
+      stateRoot, policy: k, domain,
+      notify: n => {
+        if (n.kind !== 'mail' || !n.deadlineAt) return;
+        if (p.repairTo && (n.to === p.repairTo || ranOut(cases.get(n.key), n.to) || cases.get(n.key)?.owner === p.repairTo)) {
+          const today = prOf(n.key) + dayOf(now.toISOString());
+          if (told.has(today)) return; // one mail per PR and day, whatever the class
+          told.add(today);
+          o.post(p.repairTo, n.body, { kind: n.mailKind, deadlineAt: n.deadlineAt, correlationId: n.key, threadRef: n.threadRef });
+          return;
+        }
+        const { to, body } = deliverOpIncidentNotice(stateRoot, n, { intakeSender: 'LAND-GRAPH', now });
+        o.post(to, body, { kind: n.mailKind, deadlineAt: n.deadlineAt, correlationId: n.key, threadRef: n.threadRef });
+      },
+    } : null;
+  })();
 
   // ① resolve: the owner pushed (head moved) · the class cleared on this head · the PR left the queue (landed / closed).
   for (const c of cases.values()) {

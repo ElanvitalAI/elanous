@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MAIN-RED-WAVE-654": {
+      "expect": "green",
+      "greenSince": "2026-12-22 MAIN-RED-WAVE-654",
+      "reason": "PR #50793 follow-up: ledger.jsonl append failures queue pendingLedger in state.json and recover exactly once on restart; legacy leases without RxTaskRef.step cannot overwrite bounced succession rows even when actor matches."
+    }
+  }
+}

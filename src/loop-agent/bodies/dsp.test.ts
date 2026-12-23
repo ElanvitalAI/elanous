@@ -71,7 +71,7 @@ describe('dsp card', () => {
   test('card loads · address = id upper · knowhow parses', () => {
     const c = loadCard('dsp');
     expect(c).toMatchObject({ id: 'dsp', address: 'DSP', supervisor: 'OP', name: 'DSP (배정자)', kpi: { name: 'idle_hands_with_ready_cells', dir: 'at_most', target: 0 } });
-    expect(c.rights.actions).toEqual(['assign', 'unassign', 'claim-for', 'unclaim', 'release-unhealthy-lease', 'requeue-stalled-hand', 'recover-stalled-hand', 'recover-stopped-hand', 'spawn-hand', 'risk-report-answer']);
+    expect(c.rights.actions).toEqual(['assign', 'unassign', 'claim-for', 'unclaim', 'release-unhealthy-lease', 'requeue-stalled-hand', 'recover-stalled-hand', 'recover-stopped-hand', 'spawn-hand', 'seat-goals', 'risk-report-answer']);
     const kh = readFileSync(resolve(import.meta.dir, '../../../graphs/loop-agents/dsp/knowhow.md'), 'utf8');
     expect(parseKnowhowItems(kh, 'DSP').length).toBeGreaterThanOrEqual(3);
   });
@@ -715,6 +715,44 @@ describe('DIGEST-REF: a parked card wakes nobody · no mail-seen readback', () =
       } else {
         expect([woken, hinted]).toEqual([[778], ['READY-P']]);
         expect(line).toContain('READY-P 힌트');
+      }
+      rmSync(h.root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('ELAN-GAP-DSP-7AB148265DE4DD46 board-owned stalled assignment reclaim', () => {
+  test('reclaims board-owned cell via recover-stopped-hand when hand pool omits cell and age >= release_min, and skips < release_min', async () => {
+    for (const ageMin of [20, 54] as const) {
+      const h = harness(15);
+      const cells = [{ id: 'CELL-STALLED', title: 'Stalled', status: 'yellow' as const, priority: 'P0' as const, owner: 'HAND-100', paths: [] }];
+      const unclaimed: string[] = [];
+      const body = createBody({ stateRoot: h.root, card: h.card }, {
+        ...h.deps,
+        readHands: () => [{ seat: 'HAND-100', state: 'working' }],
+        readCells: () => ({ version: '0.4.24', cells }),
+        readStuck: () => ({
+          line: `막힌 손 1 · 최장 HAND-100 ${ageMin}분`, fuel: [],
+          tally: {
+            count: 1,
+            oldest: { seat: 'HAND-100', owner: 'OP', ageMs: ageMin * 60_000, sources: ['hand'], why: `blocked ${ageMin}m` },
+            owners: [['OP', 1]], unobserved: [],
+            hands: [{ seat: 'HAND-100', owner: 'OP', ageMs: ageMin * 60_000, sources: ['hand'], why: `blocked ${ageMin}m` }],
+          },
+        }),
+        unclaim: (cell, seat) => { unclaimed.push(`${cell}@${seat}`); return true; },
+      });
+      const obs = await withPolicies(h.card.policies, async () => body.observe({ card: h.card, state: emptyAgentState(), now: T0, recall: null, level: 'L1' })) as {
+        elan?: { organChoices?: Array<{ action: string; target: string }> };
+      };
+      const t = await tickAgent(h.card, body, h.ports, T0);
+      if (ageMin === 54) {
+        expect(obs.elan?.organChoices?.some(c => c.action === 'recover-stopped-hand' && c.target === 'CELL-STALLED@HAND-100')).toBe(true);
+        expect(t.acted).toContain('recover-stopped-hand:CELL-STALLED@HAND-100');
+        expect(unclaimed).toEqual(['CELL-STALLED@HAND-100']);
+      } else {
+        expect(obs.elan?.organChoices?.some(c => c.action === 'recover-stopped-hand')).toBe(false);
+        expect(unclaimed).toEqual([]);
       }
       rmSync(h.root, { recursive: true, force: true });
     }

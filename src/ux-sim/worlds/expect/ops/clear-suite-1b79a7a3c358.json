@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/CLEAR-SUITE-1B79A7A3C358": {
+      "expect": "green",
+      "reason": "Clear-sweep suite reporting and fleet-conductor capsule retry/PR harvest pass on main.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

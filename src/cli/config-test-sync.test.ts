@@ -346,7 +346,7 @@ describe('config promote — 테스트→운영 필드 단위 전파 (ISO-4)', (
     expect(isPromotable('discord.enabled')).toBe(false);
     expect(isPromotable('_testSyncedAt')).toBe(false);
     expect(isPromotable('voice.tts.voiceId')).toBe(true);
-    expect(isPromotable('logs.retention.maxAgeDays')).toBe(true);
+    expect(isPromotable('logs.instanceName')).toBe(true);
   });
 
 });

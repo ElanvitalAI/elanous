@@ -233,6 +233,7 @@ export function cycle(root: string, facts: Facts, candidate: Candidate | undefin
       .map(row => ({ cause: row.cause_key, age_min: Math.max(0, Math.floor((at - row.opened) / MINUTE)) }));
     const noDoor = state.episodes.find(row => row.cause_key === selected?.cause_key && row.state !== 'verified')?.no_act_door;
     const report = { at: new Date(at).toISOString(), outcome, cause: selected?.cause_key ?? unresolved?.cause ?? null,
+      ...(facts.landsSource ? { landsSource: facts.landsSource } : {}),
       ...(noDoor ? { no_act_door: noDoor } : {}),
       ...(open.length ? { open } : {}),
       ...(rx ? { rx } : {}),

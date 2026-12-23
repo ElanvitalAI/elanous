@@ -1,6 +1,0 @@
-{
-  "schema": 1,
-  "entries": {
-    "desktop/ATELIER-RECOVER-REFUSAL-STATES": { "expect": "green", "reason": "Paid video and 3D recovery refusals show the specific locked card without a second submission.", "greenSince": "2026-12-16" }
-  }
-}

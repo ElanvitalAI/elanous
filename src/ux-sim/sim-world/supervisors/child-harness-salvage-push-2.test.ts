@@ -12,8 +12,8 @@ test('GOAL-CHILD-HARNESS-SALVAGE-PUSH-2-PROOF', async () => {
     const ctx = { universeRoot, recorder: { event(_kind: string, data: unknown) { events.push(data); } } } as SimWorldScenarioContext;
     expect(await simWorldScenarios[0]!.run(ctx)).toEqual({ ok: true });
     expect(events).toEqual([
-      { outcome: 'draft-failed', rows: 2 },
-      { outcome: 'push-failed', rows: 1 },
+      { outcome: 'draft-failed', rows: 3 },
+      { outcome: 'push-failed', rows: 2 },
       { outcome: 'opened', rows: 2 },
     ]);
   } finally {

@@ -1,3 +1,4 @@
+import { resolveCatalog } from '../kit/resource-facts/llm-catalog.js';
 import type { BatchEnvelope, BatchRemoteRoom } from './fleet-batch.js';
 
 /** FLEET-BATCH-NO-REFUSE: the batch's one line opens with «launched K of N» (K = capsules spawned) — 12-06 msb1 «nothing launched
@@ -35,4 +36,23 @@ export function fleetBatchEnvelopeLines(envelopes: readonly BatchEnvelope[], ref
     }
   }
   return lines;
+}
+
+/** The model behind a route name, an ACP reference (`agy:<model>`) or a relay name (`hq:<backend>`), without the backend in front. */
+function modelNamed(name: string): string {
+  const known = resolveCatalog(name);
+  return (known?.route?.modelId ?? known?.model.id ?? name).replace(/^[a-z]+:/, '');
+}
+
+/** FLEET-BRAIN-ASKED-NOT-RAN: a goal that asked for one brain and was answered by another says so, in a field and in its summary. A
+ *  body that did not name its brain stays as it is: nobody knows. */
+export function nameOtherBrain(envelopes: readonly BatchEnvelope[], askedFor: (id: string) => string | undefined): BatchEnvelope[] {
+  return envelopes.map(e => {
+    const asked = askedFor(e.id), ran = e.answeredBy?.at(-1);
+    if (!asked || !ran?.model || e.otherBrain) return e;
+    const relay = /^hq:([a-z]+)$/.exec(asked)?.[1];
+    // A relay name asks for a subscription, not for a model.
+    const same = relay ? `${ran.provider}:${ran.model}`.split(/[:/]/).includes(relay) : modelNamed(asked) === modelNamed(ran.model);
+    return same ? e : { ...e, otherBrain: { asked, answered: ran.model }, summary: `other brain: asked ${asked}, ${ran.model} answered · ${e.summary}` };
+  });
 }

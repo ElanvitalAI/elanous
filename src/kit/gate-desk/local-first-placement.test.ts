@@ -41,6 +41,11 @@ test('a gate-role host short of gate_reserve_cores free cores takes no fleet bat
   expect((rows[0]!.skipped as Record<string, string>)['gate-host']).toBe('gate cores reserved');
 });
 
+test('a spot rented to implement keeps no cores for gates; a full one and a local gate host still take no fleet batch', () => {
+  const both = ['gate', 'hand'], spot = { roles: both, paid: true, preemptible: true, ncpu: 8 };
+  expect(order([fact('busy-spot', { ...spot, load1: 3 }), fact('full-spot', { ...spot, load1: 16 }), fact('local-gate', { roles: both, ncpu: 8, load1: 3 })])).toEqual(['busy-spot']);
+});
+
 test('pregate route order: a local host ranks with local_bonus_cores more free cores', () => {
   const pol: CapacityPolicy = { minFreeCores: 1, maxLoadPerCpu: 0.95, maxFactAgeMin: 15, localBonusCores: 8 };
   const hosts = [

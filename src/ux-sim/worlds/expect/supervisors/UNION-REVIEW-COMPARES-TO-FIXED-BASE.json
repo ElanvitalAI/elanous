@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/UNION-REVIEW-COMPARES-TO-FIXED-BASE": {
+      "expect": "green",
+      "greenSince": "UNION-REVIEW-COMPARES-TO-FIXED-BASE",
+      "reason": "Union verify and review prompts pin merge-base and combined head SHAs plus changed files so a stale host main cannot widen the diff."
+    }
+  }
+}

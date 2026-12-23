@@ -35,7 +35,7 @@ export interface LandChecksPolicy {
   sshConnectTimeoutSec: number; copyTimeoutSec: number;
   timeoutSec: { tsc: number; isolation: number };
   /** Per-host heavy-check slots from RAM (graphs/policies/land-checks-remote.yaml `slots:`) · absent = no slot gate. */
-  slots?: { ratchetPerHost?: number; ratchetInstallSec?: number; memReserveGb: number; memReserveGateSpotGb?: number; boxGb?: number; memGb: { tsc: number; isolation: number; ratchet?: number }; waitSec?: number; pollSec?: number; probeCacheSec?: number };
+  slots?: { ratchetPerHost?: number; ratchetInstallSec?: number; memReserveGb: number; memReserveGateSpotGb?: number; boxGb?: number; memGb: { tsc: number; isolation: number; ratchet?: number; /** the train's gates without the types */ gates?: number }; waitSec?: number; pollSec?: number; probeCacheSec?: number };
 }
 export interface RemoteIo {
   createBundle(tree: string, pr: string, head: string, main: string): string | null;
@@ -104,7 +104,7 @@ export interface SlotVerdict { readonly ok: boolean; readonly why: string; reado
  * 12-04 00:3x: gcp4 (125 GB) ran 6 land tsc ⊕ a pregate tsc at once → load 107 · mem 104/125 GB · ssh timeouts.
  * Unparseable or invalid probe → fail closed: capacity is not established (including hosts without /proc/meminfo).
  */
-export function slotVerdictFromParsed(kind: LandCheckKind | 'ratchet', p: { totalGb: number; availGb: number; tscN: number; isoN: number },
+export function slotVerdictFromParsed(kind: LandCheckKind | 'ratchet' | 'gates', p: { totalGb: number; availGb: number; tscN: number; isoN: number },
   slots: NonNullable<LandChecksPolicy['slots']>, hostKind: ReserveKind = 'permanent'): SlotVerdict {
   const { totalGb, availGb, tscN, isoN } = p;
   const usedGb = tscN * slots.memGb.tsc + isoN * slots.memGb.isolation;
@@ -118,7 +118,7 @@ export function slotVerdictFromParsed(kind: LandCheckKind | 'ratchet', p: { tota
   return { ok: true, why: `slot ${running + 1}/${cap}`, cap, running };
 }
 
-export function slotVerdict(kind: LandCheckKind | 'ratchet', probeOut: string, slots: NonNullable<LandChecksPolicy['slots']>, hostKind: ReserveKind = 'permanent'): SlotVerdict {
+export function slotVerdict(kind: LandCheckKind | 'ratchet' | 'gates', probeOut: string, slots: NonNullable<LandChecksPolicy['slots']>, hostKind: ReserveKind = 'permanent'): SlotVerdict {
   const p = parseSlotProbe(probeOut);
   if (!p) return { ok: false, why: 'slots unmeasured', cap: null, running: null };
   return slotVerdictFromParsed(kind, p, slots, hostKind);
@@ -140,7 +140,7 @@ export function hostSlots(slots: NonNullable<LandChecksPolicy['slots']>, f: Knob
 }
 
 /** The free RAM one more `kind` check needs on a host: slots.mem_gb[kind] ⊕ the host kind's reserve (the same YAML numbers slotVerdict uses). */
-export const memFloorGb = (kind: LandCheckKind | 'ratchet', slots: NonNullable<LandChecksPolicy['slots']>, hostKind: ReserveKind = 'permanent'): number => (slots.memGb[kind] ?? slots.memGb.tsc) + reserveGbFor(slots, hostKind);
+export const memFloorGb = (kind: LandCheckKind | 'ratchet' | 'gates', slots: NonNullable<LandChecksPolicy['slots']>, hostKind: ReserveKind = 'permanent'): number => (slots.memGb[kind] ?? slots.memGb.tsc) + reserveGbFor(slots, hostKind);
 
 export interface TscMemoryOrder {
   /** `hosts` in their order, minus every host MEASURED short of the tsc floor (an unmeasured host keeps its place). */
@@ -402,7 +402,7 @@ export function parseLandChecksPolicy(text: string): LandChecksPolicy {
   return { sourceDirs, sshConnectTimeoutSec, copyTimeoutSec, timeoutSec, slots: { memReserveGb: positive(sr.mem_reserve_gb, 'slots.mem_reserve_gb'), ...(sr.box_gb === undefined ? {} : { boxGb: Math.floor(positive(sr.box_gb, 'slots.box_gb')) }), ...(gateSpotReserve !== undefined ? { memReserveGateSpotGb: gateSpotReserve } : {}),
     ...(limit === undefined ? {} : { ratchetPerHost: Math.min(1, Math.ceil(limit)) }),
     ...(install === undefined ? {} : { ratchetInstallSec: Math.max(1, Math.min(Math.floor(install), timeoutSec.isolation)) }),
-    memGb: { ...(m.ratchet === undefined ? {} : { ratchet: Math.max(1, positive(m.ratchet, 'slots.mem_gb.ratchet')) }),
+    memGb: { ...(m.gates === undefined ? {} : { gates: positive(m.gates, 'slots.mem_gb.gates') }), ...(m.ratchet === undefined ? {} : { ratchet: Math.max(1, positive(m.ratchet, 'slots.mem_gb.ratchet')) }),
       tsc: positive(m.tsc, 'slots.mem_gb.tsc'), isolation: positive(m.isolation, 'slots.mem_gb.isolation') },
     ...(waitSec !== undefined ? { waitSec } : {}), ...(pollSec !== undefined ? { pollSec } : {}), ...(probeCacheSec !== undefined ? { probeCacheSec } : {}) } };
 }
@@ -499,7 +499,9 @@ export function liveRemoteIo(policy: LandChecksPolicy, bundleNamespace = 'land-c
           ...(waitSec === undefined ? [] : [quote(`${SLOT_WAIT_ENV}=${waitSec}`)])];
         const command = ['env', quote(`ELN_LAND_SRC_DIRS=${args[4] ?? ''}`), ...slotEnv, ...(box ? ['sh', '-c', quote(box.program), 'check-box', ...box.args] : []), 'bash', '-s', '--', ...args.slice(0, 4).map(quote), ...args.slice(5).map(quote)].join(' ');
         const sshArgs = ['-o', 'BatchMode=yes', '-o', connect, '-o', 'ServerAliveInterval=30', host, command];
-        const input = readFileSync(stdinFile);
+        const script = readFileSync(stdinFile, 'utf8');
+        // The checks that delete a whole checkout hand it to the one deleter of that server (scripts/land/discard.sh).
+        const input = script.includes('discard ') ? `${readFileSync(join(import.meta.dir, '../../scripts/land/discard.sh'), 'utf8')}\n${script}` : script;
         const result = bundleNamespace === 'op-ratchet-preflight'
           ? spawnSync('python3', ['-c', ratchetSsh, String(timeoutMs), 'ssh', ...sshArgs], { input, encoding: 'utf8' })
           : spawnSync('ssh', sshArgs, { input, encoding: 'utf8', timeout: timeoutMs });
@@ -518,7 +520,7 @@ export function liveRemoteIo(policy: LandChecksPolicy, bundleNamespace = 'land-c
   };
 }
 
-export function runRemoteCheck(kind: LandCheckKind, input: { pr: string; head: string; main: string; tree: string; hosts: string[]; fast?: boolean }, io: RemoteIo, policy: LandChecksPolicy): LandCheckResult {
+export function runRemoteCheck(kind: LandCheckKind, input: { pr: string; head: string; main: string; tree: string; hosts: string[]; fast?: boolean; /** false = the fast gates without the type check */ types?: boolean }, io: RemoteIo, policy: LandChecksPolicy): LandCheckResult {
   const started = io.now();
   const tried: LandCheckResult['tried'] = [];
   const prefix = kind === 'tsc' ? 'TSC' : 'ISOLATION';
@@ -540,7 +542,7 @@ export function runRemoteCheck(kind: LandCheckKind, input: { pr: string; head: s
     const copied = bundle !== null && copyBudget > 0 && io.copy(host, bundle, remote, Math.min(policy.copyTimeoutSec * 1000, copyBudget));
     const timeoutMs = kind === 'tsc' ? Math.max(0, policy.timeoutSec.tsc * 1000 - (io.now() - started)) : policy.timeoutSec[kind] * 1000;
     const result = timeoutMs > 0 && !(kind === 'tsc' && copied === 'timeout')
-      ? io.ssh(host, [input.pr, input.head, input.main, copied === true ? remote : '-', (policy.sourceDirs ?? []).join(':'), ...(input.fast ? ['fast'] : [])], scriptPath(kind), timeoutMs)
+      ? io.ssh(host, [input.pr, input.head, input.main, copied === true ? remote : '-', (policy.sourceDirs ?? []).join(':'), ...(input.fast ? [input.types === false ? 'gates' : 'fast'] : [])], scriptPath(kind), timeoutMs)
       : { status: 124, stdout: '', stderr: '' };
     const parsed = parseCheckOutput(kind, result.stdout), over = overMemory(result.stderr);
     if (over) parsed.status = 'unmeasured';
@@ -560,7 +562,7 @@ export function runRemoteCheck(kind: LandCheckKind, input: { pr: string; head: s
       for (const host of input.hosts) {
         if (policy.slots && io.probe) {
           const p = io.probe(host, policy.sshConnectTimeoutSec * 3000);
-          const v = p.status === 0 ? slotVerdict(kind, p.stdout, hostSlots(policy.slots, io.knobs?.(host)), io.hostKind?.(host)) : { ok: false, why: `probe exit ${p.status}`, cap: null };
+          const v = p.status === 0 ? slotVerdict(input.fast && input.types === false ? 'gates' : kind, p.stdout, hostSlots(policy.slots, io.knobs?.(host)), io.hostKind?.(host)) : { ok: false, why: `probe exit ${p.status}`, cap: null };
           if (!v.ok) { if (v.cap !== null) full++; tried.push({ host, status: 'skipped', why: v.why }); continue; }
         }
         ran = true;
@@ -601,7 +603,7 @@ export function radiusSkipForRange(repo: string, head: string, main: string): st
 /** The runner's own files that decide a land check. A land run from a seat checkout on an old branch ran the pre-#42914 probe
  *  (Linux-only) for hours on 12-06 while main had the fix — the land never said which code it ran. */
 export const RUNNER_FILES = ['src/land-graph/land-checks-remote.ts', 'src/land-graph/land-check-hosts.ts', 'src/kit/resource-facts/capacity.ts',
-  'graphs/policies/land-checks-remote.yaml', 'scripts/land/tsc-remote.sh', 'scripts/land/isolation-remote.sh'] as const;
+  'graphs/policies/land-checks-remote.yaml', 'scripts/land/tsc-remote.sh', 'scripts/land/isolation-remote.sh', 'scripts/land/discard.sh'] as const;
 
 /** Runner tree (this file's checkout) vs origin/main for RUNNER_FILES → the differing files ([] = same · null = cannot tell). */
 export function runnerDrift(root = resolve(import.meta.dir, '../..')): string[] | null {
@@ -633,8 +635,13 @@ export function readRatchetRegistry() {
   // The guardian writes the paid approval of a machine it bought in its own ledger, not on the registry row. Without it a healthy gate
   // machine was never offered while every other gate was overloaded (12-22 14:14-14:37 · 03350428 load 1.2 of 8). Approval only:
   // membership, tags and health still come from the registry.
-  const approved = new Set(registry.hosts.some(h => h.paid && !h.paidApproved) ? resourceFacts().hosts.filter(h => h.paidApproved).map(h => h.host) : []);
-  const facts = { ...registry, hosts: registry.hosts.map(h => h.paid && !h.paidApproved && approved.has(h.host) ? { ...h, paidApproved: true } : h) };
+  // MAIN-CHECK-SEES-EVERY-GATE: the same file holds the roles of most check machines. Only the registry rows were asked for roles, so main could go to
+  // 4 of 26 gates; when those four were short of room it had none for 45 minutes (12-23 23:48). State and health still come from the registry.
+  const known = new Map(resourceFacts().hosts.map(h => [h.host, h]));
+  const facts = { ...registry, hosts: registry.hosts.map(h => {
+    const k = known.get(h.host);
+    return k ? { ...h, paidApproved: h.paidApproved || k.paidApproved, roles: [...new Set([...h.roles, ...k.roles])] } : h;
+  }) };
   return { facts, schema } as const;
 }
 
@@ -751,7 +758,7 @@ if (import.meta.main) {
       } else {
         const drift = runnerDrift();
         if (drift?.length) console.error(`LAND_CHECK_RUNNER_DRIFT tree=${resolve(import.meta.dir, '../..')} differs from origin/main: ${drift.join(' ')}`);
-        const result = runRemoteCheck(kind, { pr, head, main, tree: repo, fast, hosts: hosts ?? defaultHostsFor(kind) }, liveRemoteIo(policy), policy);
+        const result = runRemoteCheck(kind, { pr, head, main, tree: repo, fast, types: process.env.LAND_TRAIN_TYPES !== '0', hosts: hosts ?? defaultHostsFor(kind) }, liveRemoteIo(policy), policy);
         console.error(`LAND_CHECK_TRIED ${result.tried.map(t => `${t.host}:${t.status}${t.why ? `:${t.why.replace(/\s+/g, '_')}` : ''}`).join(',') || '-'}`);
         if (json) console.log(JSON.stringify(result));
         else {

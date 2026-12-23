@@ -31,6 +31,8 @@ import {
   useSetDesignDirection,
   type RulebookRowStatus,
 } from '@/nexus/hooks/use-design-check';
+import { checkFrame, type AxisResult } from '../../../../../src/design/frame-check';
+import type { DesignBoard } from '../../../../../src/design/design-model';
 import { DirectionCards } from './DirectionCards';
 import { MakeMySystem } from './MakeMySystem';
 
@@ -95,8 +97,16 @@ const STATUS_ICON = {
   available: CircleDashed,
 } as const;
 
-export function DesignCheckPanel({ lang = 'ko' }: { readonly lang?: DesignCheckLang } = {}) {
+export function DesignCheckPanel({ lang = 'ko', board, frameId, badge }: { readonly lang?: DesignCheckLang; readonly board?: DesignBoard; readonly frameId?: string; readonly badge?: string } = {}) {
   const client = useOptionalNexusClient();
+  if (board && frameId) {
+    const result = checkFrame(board, frameId);
+    const words = lang === 'ko'
+      ? { title: '프레임 점검', contrast: '대비', overflow: '영역 벗어남', touch: '터치 크기', warnings: (n: number | null) => `경고 ${n}개`, missing: '측정할 대상이 없거나 필요한 정보가 없습니다.' }
+      : { title: 'Frame check', contrast: 'Contrast', overflow: 'Overflow', touch: 'Touch', warnings: (n: number | null) => `${n} warnings`, missing: 'Unmeasured: no applicable layers or required information is missing.' };
+    const row = (key: 'contrast' | 'overflow' | 'touch', axis: AxisResult<number>) => <li data-el={`design.check.${key}`}>{words[key]}: {axis.measured ? words.warnings(axis.value) : words.missing}</li>;
+    return <section data-el="design.check.frame" aria-label={words.title}><h2>{words.title} · {board.frames.find(frame => frame.id === frameId)?.title ?? frameId}</h2><ul>{row('contrast', result.contrast)}{row('overflow', result.overflow)}{row('touch', result.touch)}</ul>{badge && <p data-el="design.check.ab">A/B: {badge}</p>}</section>;
+  }
   const w = DESIGN_CHECK_WORDS[lang];
   if (!client) {
     return (

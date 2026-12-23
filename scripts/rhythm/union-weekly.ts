@@ -15,8 +15,16 @@ export function unionWeeklyRow(root: string, from: Date, to: Date, landings: Sec
   const runs: GraphRunState[] = [];
   for (const name of readdirSync(directory).filter(n => n.endsWith('.json') && !n.endsWith('.decision.json'))) {
     const run = JSON.parse(readFileSync(join(directory, name), 'utf8')) as GraphRunState;
+    const validTime = (v: unknown) => typeof v === 'string' && Number.isFinite(Date.parse(v));
+    const evidenceNodes = new Set<string>([...policy.milestones, 'receipt']);
     if (run.graphId !== policy.graph_id || name !== `${run.runId}.json` || !Array.isArray(run.nodes) ||
-        !Number.isFinite(Date.parse(run.startedAt ?? ''))) throw new Error(`Invalid union run: ${name}`);
+        !validTime(run.startedAt) || !['running', 'paused', 'cancelled', 'done', 'failed', 'budget-exceeded', 'awaiting-approval'].includes(run.status) ||
+        (run.status === 'done' && !validTime(run.finishedAt)) || (run.finishedAt !== undefined && (!validTime(run.finishedAt) ||
+          (!run.dryRun && Date.parse(run.startedAt!) >= from.getTime() && Date.parse(run.startedAt!) < to.getTime() && Date.parse(run.finishedAt) < Date.parse(run.startedAt!)))) ||
+        !run.nodes.every(n => n && typeof n.nodeId === 'string' && n.nodeId.trim() && typeof n.ok === 'boolean' && typeof n.executed === 'boolean' &&
+          (!n.executed || validTime(n.endedAt)) &&
+          (!n.executed || !n.ok || !evidenceNodes.has(n.nodeId) || typeof lastJsonObject(n.output)?.outcome === 'string')))
+      throw new Error(`Invalid union run: ${name}`);
     const started = Date.parse(run.startedAt!);
     if (!run.dryRun && started >= from.getTime() && started < to.getTime()) runs.push(run);
   }
@@ -28,8 +36,9 @@ export function unionWeeklyRow(root: string, from: Date, to: Date, landings: Sec
   const durations = completed.map(r => (Date.parse(r.finishedAt!) - Date.parse(r.startedAt!)) / 60_000).sort((a, b) => a - b);
   const middle = Math.floor(durations.length / 2);
   const p50 = durations.length ? (durations[middle]! + durations[Math.floor((durations.length - 1) / 2)]!) / 2 : null;
-  const cells = new Set(runs.map(r => ((r.input as { context?: { cell?: unknown } })?.context)?.cell).filter((v): v is string => typeof v === 'string' && !!v));
-  const landed = landings.status === 'ok' ? new Set(landings.value.filter(l => inWindow(l.mergedAt) &&
+  const runCells = runs.map(r => ((r.input as { context?: { cell?: unknown } })?.context)?.cell);
+  const cells = new Set(runCells.filter((v): v is string => typeof v === 'string' && v.trim().length > 0));
+  const landed = landings.status === 'ok' && runCells.every(v => typeof v === 'string' && v.trim().length > 0) ? new Set(landings.value.filter(l => inWindow(l.mergedAt) &&
     [...cells].some(cell => l.title.endsWith(`(${cell})`))).map(l => l.prNumber ?? `${l.title}\0${l.mergedAt}`)).size : 'unavailable';
   const milestones = runs.reduce((sum, run) => sum +
     [...new Set<string>(policy.milestones)].filter(node => passed(run, node)).length, 0);

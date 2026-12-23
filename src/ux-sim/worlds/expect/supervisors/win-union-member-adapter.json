@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/WIN-UNION-MEMBER-ADAPTER": {
+      "expect": "green",
+      "reason": "Product enrollment, lease and runAssignment return two fixed office receipts; wrong members, replay and command text are refused; silence is bounded.",
+      "greenSince": "2026-12-22 WIN-UNION-MEMBER-ADAPTER"
+    }
+  }
+}

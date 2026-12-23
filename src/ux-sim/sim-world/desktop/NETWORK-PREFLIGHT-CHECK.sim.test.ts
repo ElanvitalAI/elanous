@@ -16,7 +16,7 @@ test('NETWORK-PREFLIGHT-CHECK: registry + our domain blocked → named · altern
       device: () => { throw new Error('no device'); }, recorder });
     expect(res).toEqual({ ok: true });
   }
-  expect(events).toEqual(['desktop.network-preflight.blocked-two', 'desktop.network-preflight.mutation']);
+  expect(events).toEqual(['desktop.network-preflight.blocked-two', 'desktop.network-preflight.mutation', 'desktop.network-preflight.windows-direct']);
 }, TIMEOUT_MS);
 
 // This exercises the real preflight and CLI formatter with a fake network. HEAD probes are

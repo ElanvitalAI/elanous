@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: MAIN-RED-A31051B7E163
+    module: src/ux-sim/sim-world/land/main-red-a31051b7e163.ts

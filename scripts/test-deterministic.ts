@@ -29,6 +29,8 @@
 //     not hunt processes by name, and it never signals this process's own
 //     group. If group termination fails it falls back to the direct child and
 //     reports the failure.
+//   - 2026-12-23: a runner that dies without a signal handler left its child running (minih: one test run at 100 GB for 100 minutes
+//     after its remote gate was gone, and 56 browsers of finished runs). `endGroupWithRunner` ends the group in both cases.
 
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
@@ -40,6 +42,8 @@ import * as ts from 'typescript';
 // behind `import.meta.main` / `runDeterministicTests()`, but the filter stays
 // in the helper so an untested credential check cannot rot silently.
 import { GIT_LOCATION_ENV_KEYS, prepareIsolatedTestEnv } from './lib/deterministic-env.js';
+import { TEST_MEMORY_RUN_ENV, memoryWatchSaid } from './lib/test-memory.js';
+import { evaluateHqTestDoor, TEST_DOOR_CHECKED_ENV, type HqTestDoorDecision, type HqTestDoorInput } from './lib/hq-test-door.js';
 
 export const TEMP_ROOT_PREFIX = 'elanous-deterministic-test-';
 export const CHILD_EXIT_GRACE_MS = 2_000;
@@ -106,6 +110,7 @@ export type DeterministicRunnerDeps = {
   killProcessGroup?: KillProcessGroup;
   getProcessGroupId?: GetProcessGroupId;
   gitConfig?: (cwd: string, args: string[]) => string | undefined;
+  checkHqDoor?: (input: HqTestDoorInput) => HqTestDoorDecision;
 };
 
 export function isLivePid(pid: number): boolean {
@@ -314,16 +319,32 @@ export async function scanNamePatternStderr(
     return evidence;
 }
 
-const defaultSpawn: SpawnDirectChild = (opts) => {
+// TEST-RUN-ORPHANS: a runner that is killed outright (SIGKILL, a dropped remote gate) cannot signal its child, and a finished child can
+// leave browsers behind. A small shell outside both groups waits for whichever ends first and then ends the child's group.
+const REAP_GROUP = `while kill -0 "$1" 2>/dev/null && kill -0 "$2" 2>/dev/null; do sleep 1; done
+end() { kill "-$1" -- "-$2" 2>/dev/null || kill "-$1" "-$2" 2>/dev/null; }
+end TERM "$2" || exit 0
+sleep 2
+end KILL "$2"
+exit 0`;
+export function endGroupWithRunner(leader: number, runner: number = process.pid): void {
+  if (process.platform === 'win32') return;
+  Bun.spawn({ cmd: ['/bin/sh', '-c', REAP_GROUP, 'sh', String(runner), String(leader)], stdin: 'ignore', stdout: 'ignore', stderr: 'ignore', detached: true }).unref();
+}
+
+export const defaultSpawn: SpawnDirectChild = (opts) => {
+  const run = crypto.randomUUID();
   const child = Bun.spawn({
     cmd: opts.cmd,
     cwd: opts.cwd,
-    env: opts.env,
+    env: { ...opts.env, [TEST_MEMORY_RUN_ENV]: run },
     stdin: 'inherit',
     stdout: 'inherit',
     stderr: opts.captureNoMatch ? 'pipe' : 'inherit',
     detached: true,
   });
+  endGroupWithRunner(child.pid);
+  void child.exited.then(() => { for (const line of memoryWatchSaid(child.pid, run)) reportVisible(line, console.error); });
   if (!opts.captureNoMatch) return child;
   const stderrEvidence = scanNamePatternStderr(
     child.stderr as unknown as AsyncIterable<Uint8Array>, opts.namePatterns ?? [],
@@ -835,6 +856,14 @@ export async function runDeterministicTests(deps: DeterministicRunnerDeps = {}):
   const spawn = deps.spawn ?? defaultSpawn;
   const argv = deps.argv ?? process.argv.slice(2);
   const cwd = deps.cwd ?? process.cwd();
+  const doorDecision = (deps.checkHqDoor ?? evaluateHqTestDoor)({ kind: 'deterministic', argv, cwd, env: deps.env ?? process.env });
+  if (!doorDecision.allow) {
+    report(doorDecision.message);
+    return doorDecision.exitCode;
+  }
+  if (doorDecision.reason !== null) {
+    report(`[hq-test-door] remote test execution unavailable (${doorDecision.reason}); running locally on headquarters host ${doorDecision.host}`);
+  }
   const config = deps.gitConfig ?? gitConfig;
   const commonDir = config(cwd, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
   if (commonDir === undefined) throw new Error('git common directory is unset');
@@ -976,9 +1005,11 @@ export async function runDeterministicTests(deps: DeterministicRunnerDeps = {}):
   };
 
   try {
-    testRoot = makeTemp(join(tempBase(), TEMP_ROOT_PREFIX));
+    // The runner's pid is in the name: the reaper (src/kit/reap) leaves the browsers of a run alone while that process lives.
+    testRoot = makeTemp(join(tempBase(), TEMP_ROOT_PREFIX) + process.pid + '-');
     const env = prepareIsolatedTestEnv(deps.env ?? process.env, testRoot);
     env.ELANOUS_INSTALL_TEST_TIER = 'deterministic';
+    env[TEST_DOOR_CHECKED_ENV] = '1';
     gate = deps.waitForSignal
       ? undefined
       : installShutdownSignalGate(deps.signalTarget ?? process, deps.onAbsorbSignal);

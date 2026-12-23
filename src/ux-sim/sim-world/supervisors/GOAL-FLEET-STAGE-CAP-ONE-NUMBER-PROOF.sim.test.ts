@@ -5,7 +5,7 @@ import { expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { nodeExecution, nodePlace, readLedger, type ConductorPorts } from '../../../kit/fleet-conductor/graph-nodes.js';
+import { nodeExecution, nodePlace, readLedger, runConductorNode, type ConductorPorts } from '../../../kit/fleet-conductor/graph-nodes.js';
 import { missionPad } from '../../../kit/fleet-conductor/mission-pad.js';
 import { fleetResourceRoom, gatePlacement, hostBatchLimit, typecheckKeepGb } from '../../../kit/gate-desk/placement.js';
 import { healMeasurements } from '../../../kit/host-readiness/capability.js';
@@ -50,7 +50,7 @@ function world(goals: number, cap: ConductorPorts['implementationCap'] | undefin
   l.goals = Object.fromEntries(Array.from({ length: goals }, (_, i) => { const g = { ...first, id: `GOAL-${i}`, isolationLevel: 'L3', files: [] }; edit(g, i); return [g.id, g]; }));
   writeFileSync(join(c.dir, 'ledger.json'), JSON.stringify(l));
   const events = () => readFileSync(join(c.dir, 'events.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
-  return { root, fact, launches, events, tick: () => events().filter(e => e.kind === 'place-tick').at(-1),
+  return { root, fact, launches, events, deps: () => c.d(now), tick: () => events().filter(e => e.kind === 'place-tick').at(-1),
     stuck: () => JSON.parse(readFileSync(join(c.dir, 'place-stuck.json'), 'utf8')), ledger: () => readLedger(c.d(now)),
     place: () => { const d = c.d(now); nodeExecution(d);
       // the live plan of 12-22: implement goals go out as missions
@@ -80,7 +80,7 @@ test('C4 · a host filled to its limit can still start the type check of a body,
   const slots = loadTscRadiusPolicy().slots;
   for (const [total, spot] of [[123, false], [61, false], [30, true]] as const) for (const body of ['subagent', 'child-harness', 'codex-mission'] as const) {
     const f = { ncpu: 64, memAvailGb: total - 2, preemptible: spot, ...(spot ? { spotProfile: { tailnetIp: null, ramGiB: total } } : {}) };
-    const gib = fleet.body_gib![body]!, n = hostBatchLimit({ ...fleet, batches_max: 64, body_cores: undefined }, f, FLOOR, body, 0);   // RAM alone
+    const gib = fleet.body_gib![body]!, n = hostBatchLimit({ ...fleet, batches_max: 64, body_cores: undefined }, f, FLOOR, body, 0, undefined, true);   // RAM alone, on a host where a body may check types
     expect(n).toBeGreaterThan(0);
     // the real queue of the host, with every body at the cost it is charged
     const left = { totalGb: total, availableGb: f.memAvailGb - n * gib };
@@ -91,15 +91,15 @@ test('C4 · a host filled to its limit can still start the type check of a body,
 });
 
 test('C2 · the stage cap that stops a tick with a host still free is named: limit, numbers, free host, owner', () => {
-  const cap: FleetStageCap = { cap: 2, limit: 'stage-table', why: 'host room 9 · stage table 2 · ceiling 40' };
+  const cap: FleetStageCap = { cap: 2, limit: 'host-room', why: 'host room 2 · ceiling 40' };
   const w = world(12, () => cap);
   try {
     w.place();
     expect(w.launches).toHaveLength(2);
-    expect(w.events().filter(e => e.kind === 'stage-cap-held')).toMatchObject([{ limit: 'stage-table', cap: 2, running: 0, started: 2, waiting: 10, hostsFree: ['pad-16'], why: cap.why }]);
+    expect(w.events().filter(e => e.kind === 'stage-cap-held')).toMatchObject([{ limit: 'host-room', cap: 2, running: 0, started: 2, waiting: 10, hostsFree: ['pad-16'], why: cap.why }]);
     expect(w.tick()).toMatchObject({ placed: 2, placeable: 10, placeableRepairs: 0 });
     expect(w.tick().holds).toMatchObject([{ code: 'stage-cap', goals: 10, owner: 'GUARDIAN' }]);
-    expect(w.tick().holds[0].why).toContain('cap 2 is reached (stage-table · 0 running, 2 started');
+    expect(w.tick().holds[0].why).toContain('cap 2 is reached (host-room · 0 running, 2 started');
   } finally { w.end(); }
 });
 
@@ -117,6 +117,32 @@ test('C3 · with one number the pad fills to its admission cap, and what is left
   } finally { w.end(); }
 });
 
+// 12-23 15:28: every host was measured again at 15:30:06 while a pass that began at 15:28:18 was still on its way to the launches. To that pass
+// the new rows lay in the future, so no host counted: «cap 3 · running 3», 95 goals waited beside room for 24.
+test('C7 · a host measured again while a pass runs keeps its room; a clock that is hours ahead does not', () => {
+  const measured = (min: number) => (f: HostFact): HostFact => {
+    const at = new Date(+now + min * 60_000).toISOString(), readiness = { ...f.readiness!, at };
+    return { ...f, loadAt: at, readiness, capability: healMeasurements(readiness, null) };
+  };
+  const launched = (min: number) => {
+    const w = world(6, (at, ledger) => liveFleetSlots({ now: at, stateRoot: w.root, inflight: fleetInflight(ledger), facts: [w.fact] }), {}, measured(min));
+    try { w.place(); return w.launches.length; } finally { w.end(); }
+  };
+  expect(launched(0)).toBe(6);
+  expect(launched(2)).toBe(6);
+  expect(launched(14)).toBe(6);
+  expect(launched(24 * 60)).toBe(0);
+});
+
+test('C8 · a live node takes the time when its turn starts, not when it began to wait', async () => {
+  const w = world(1, undefined);
+  try {
+    const turn = new Date(+now + 9 * 60_000), waited = w.deps();
+    await runConductorNode('place', { ...waited, liveNow: () => turn });
+    expect(w.tick().ts).toBe(turn.toISOString());
+  } finally { w.end(); }
+});
+
 test('E1 · a ceiling, a missing brain and a full lane are not demand for another host', () => {
   const ceiling = world(5, () => ({ cap: 1, limit: 'ceiling', why: '' }));
   const brain = world(5, () => 40, { missionBrain: () => ({ wait: 'codex login missing' }) });
@@ -124,7 +150,8 @@ test('E1 · a ceiling, a missing brain and a full lane are not demand for anothe
   try {
     for (const w of [ceiling, brain, lane]) w.place();
     expect(ceiling.tick()).toMatchObject({ placed: 1, placeable: 0, holds: [{ code: 'stage-cap', goals: 4 }] });
-    expect(brain.tick()).toMatchObject({ placed: 0, placeable: 0, holds: [{ code: 'brain-wait', goals: 5 }] });
+    expect(brain.tick()).toMatchObject({ placed: 0, placeable: 0, holds: [{ code: 'brain-wait', servers: 1 }] });
+    expect(brain.tick().holds[0].goals).toBeUndefined();   // one server that takes none of the 5 is one, not 5
     expect(lane.tick()).toMatchObject({ placed: 1, placeable: 0, holds: [{ code: 'file-lane', goals: 2 }] });
   } finally { for (const w of [ceiling, brain, lane]) w.end(); }
 });
@@ -149,14 +176,20 @@ test('E4 · a relay spot without the mission bundle raises the stage cap by what
   } finally { w.end(); }
 });
 
-test('E2 · an unreadable stage table says so instead of a silent zero', () => {
-  const root = mkdtempSync(join(tmpdir(), 'stage-cap-read-'));
+test('C5 · an older, lower number in the guardian table does not hold back hosts that have room now', () => {
+  const w = world(12, (at, ledger) => liveFleetSlots({ now: at, stateRoot: w.root, inflight: fleetInflight(ledger), facts: [w.fact] }));
   try {
-    const path = stageSlotsSnapshotPath(root);
+    const path = stageSlotsSnapshotPath(w.root), room = fleetMissionRoom([w.fact], +now, new Map());
     mkdirSync(dirname(path), { recursive: true });
-    const read = liveFleetSlots({ now: +now, stateRoot: root, inflight: new Map() });
-    expect(read.why).toContain('no fresh table');
-    writeFileSync(path, JSON.stringify({ at: now.toISOString(), stages: { 'fleet-impl': { cap: 7 } } }));
-    expect(liveFleetSlots({ now: +now, stateRoot: root, inflight: new Map() }).why).toContain('stage table 7');
-  } finally { rmSync(root, { recursive: true, force: true }); }
+    for (const cap of [1, 40]) {
+      writeFileSync(path, JSON.stringify({ at: now.toISOString(), stages: { 'fleet-impl': { cap, blocked: 'host-room' } } }));
+      expect(liveFleetSlots({ now: +now, stateRoot: w.root, inflight: new Map(), facts: [w.fact] })).toMatchObject({ cap: room, limit: 'host-room' });
+    }
+    writeFileSync(path, JSON.stringify({ at: now.toISOString(), stages: { 'fleet-impl': { cap: 1, blocked: 'host-room' } } }));
+    w.place();
+    expect(room).toBeGreaterThan(1);
+    expect(w.launches).toHaveLength(room);
+    // the memory floor of the hosts still decides: a host whose RAM is spent adds nothing to what runs
+    expect(liveFleetSlots({ now: +now, stateRoot: w.root, inflight: new Map(), facts: [{ ...w.fact, memAvailGb: 5 }] }).cap).toBe(room);
+  } finally { w.end(); }
 });

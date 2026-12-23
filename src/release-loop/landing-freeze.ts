@@ -1,6 +1,9 @@
 import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
+import { parse } from 'yaml';
+import { policiesDir } from '../kit/ops-values/reader.js';
+import { debug } from '../debug/log.js';
 import { effectiveInstanceRoot, prodInstanceRoot } from '../instance/resolve.js';
 
 export interface LandingFreeze {
@@ -15,7 +18,19 @@ export function landingFreezePath(root = effectiveInstanceRoot()): string {
   return join(root, 'landing-freeze.json');
 }
 
+/** Why the freeze file cannot be read, or null. The watch tells the owner; nothing stops for it. */
+export function landingFreezeFault(root = effectiveInstanceRoot()): string | null {
+  try { parseLandingFreeze(root, new Date()); return null; } catch (error) { return error instanceof Error ? error.message : String(error); }
+}
+
+/** The freeze in force. A broken file is no freeze: it says so and the landings and launches go on (it used to stop both until a person
+ *  repaired it, and nothing told anyone). */
 export function readLandingFreeze(root = effectiveInstanceRoot(), now = new Date()): LandingFreeze | null {
+  try { return parseLandingFreeze(root, now); }
+  catch (error) { debug.log('harness.merge', 'freeze-unreadable', { path: landingFreezePath(root), error: String(error) }); return null; }
+}
+
+export function parseLandingFreeze(root: string, now: Date): LandingFreeze | null {
   const path = landingFreezePath(root);
   let text: string;
   // Read without an existence pre-check: a concurrent `freeze off` between the two would surface as ENOENT.
@@ -32,7 +47,9 @@ export function readLandingFreeze(root = effectiveInstanceRoot(), now = new Date
   }
   // An expired freeze reads as «off». The file is left alone: deleting it here could race a concurrent `freeze on`
   // that just wrote a new one (only `freeze off` removes it; the next `freeze on` overwrites it).
-  if (freeze.until && Date.parse(freeze.until) <= now.getTime()) return null;
+  // One written without an end (older versions) ends too: nothing stays held because nobody came back.
+  const end = freeze.until ? Date.parse(freeze.until) : Date.parse(freeze.startedAt) + landingFreezeDefaultMin() * 60_000;
+  if (end <= now.getTime()) return null;
   return { ...freeze, holdLaunches: freeze.holdLaunches ?? false } as LandingFreeze;
 }
 
@@ -41,12 +58,19 @@ export function landingFreezeState(freeze: LandingFreeze | null): 'on' | 'off' {
   return freeze === null ? 'off' : 'on';
 }
 
+/** How long a freeze lasts when the person who sets it names no end (graphs/policies/landing-freeze.yaml). */
+export function landingFreezeDefaultMin(): number {
+  const min = (parse(readFileSync(join(policiesDir(), 'landing-freeze.yaml'), 'utf8')) as { default_min?: unknown }).default_min;
+  if (typeof min !== 'number' || !(min > 0)) throw new Error('landing-freeze.yaml: default_min must be a positive number');
+  return min;
+}
+
 export function enableLandingFreeze(opts: { reason?: string; until?: string; by?: string; holdLaunches?: boolean }, root = effectiveInstanceRoot(), now = new Date()): LandingFreeze {
-  const until = opts.until === undefined ? null : opts.until;
-  if (until !== null && (!/^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:\d\d)$/.test(until) || !Number.isFinite(Date.parse(until)) || Date.parse(until) <= now.getTime())) {
+  const until = opts.until ?? new Date(now.getTime() + landingFreezeDefaultMin() * 60_000).toISOString();
+  if (!/^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:\d\d)$/.test(until) || !Number.isFinite(Date.parse(until)) || Date.parse(until) <= now.getTime()) {
     throw new Error('--until must be a future ISO timestamp with timezone');
   }
-  const freeze: LandingFreeze = { reason: opts.reason?.trim() || 'operator freeze', startedAt: now.toISOString(), until: until === null ? null : new Date(until).toISOString(), by: opts.by?.trim() || process.env.ELANOUS_TRACK || process.env.USER || 'cli', holdLaunches: opts.holdLaunches ?? false };
+  const freeze: LandingFreeze = { reason: opts.reason?.trim() || 'operator freeze', startedAt: now.toISOString(), until: new Date(until).toISOString(), by: opts.by?.trim() || process.env.ELANOUS_TRACK || process.env.USER || 'cli', holdLaunches: opts.holdLaunches ?? false };
   const path = landingFreezePath(root);
   mkdirSync(root, { recursive: true });
   const tmp = `${path}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;

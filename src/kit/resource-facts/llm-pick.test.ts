@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { loadLlmAccountPack, resetLlmAccountPackCache } from './llm-accounts.js';
 import { decideLlmAccounts, resetLlmDecisionCache } from './llm-decide.js';
 import { llmAccountsViewYaml } from './llm-pack.js';
-import { judgeAccount, liveAccountHomes, pickLlm, remoteMirrorHome, type AccountHomes, type HomeSignal, type PickInput } from './llm-pick.js';
+import { judgeAccount, liveAccountHomes, pickLlm, remoteMirrorHome, remoteMirrorHomeIfPresent, type AccountHomes, type HomeSignal, type PickInput } from './llm-pick.js';
 import type { ResolvedModel } from './llm-roles.js';
 
 let dir = '';
@@ -49,6 +49,27 @@ function input(o: { overlay?: string; homes?: Record<string, string[]>; signals?
 }
 
 describe('pickLlm — the shells hold no value; the ledgers move the answer', () => {
+  test('remote mirror excludes default when msb1 holds only team and third', () => {
+    const probe = { accounts: ['team', 'third'].map(account => ({ account, auth: true, config: true, expiresAt: NOW.getTime() + 60000, lastRefresh: null, mtimeMs: null, refresh: false })), leases: [] };
+    expect(remoteMirrorHomeIfPresent('default', probe, NOW.getTime())).toBeNull();
+    expect(remoteMirrorHomeIfPresent('team', probe, NOW.getTime())).toBe('$HOME/.elanous/remote-parent-credentials/cli-mirror/codex-accounts/team');
+    expect(remoteMirrorHomeIfPresent('team', null, NOW.getTime())).toBeNull();
+    expect(remoteMirrorHomeIfPresent('team', { accounts: [], leases: [] }, NOW.getTime())).toBeNull();
+    expect(remoteMirrorHomeIfPresent('team', { ...probe, accounts: [{ ...probe.accounts[0]!, expiresAt: NOW.getTime() }] }, NOW.getTime())).toBeNull();
+    expect(remoteMirrorHomeIfPresent('team', { ...probe, accounts: [{ ...probe.accounts[0]!, consumerIssue: 'unreadable' as const }] }, NOW.getTime())).toBeNull();
+    const i = input({ host: 'msb1', order: [codexStep] });
+    const result = pickLlm({ ...i, use: 'review', decision: { ...i.decision, route: { ...i.decision.route, 'openai-codex': ['default', 'team', 'third'] } }, remoteHome: (_p, a) => remoteMirrorHomeIfPresent(a, probe, NOW.getTime()) });
+    expect([result.account, result.candidates[0]?.account, result.candidates[0]?.verdict]).toEqual(['team', 'default', 'refused']);
+    const none = pickLlm({ ...i, remoteHome: () => null });
+    expect(none.verdict).toBe('refused');
+    expect(none.why).toContain('msb1');
+    const full = (a: string) => [sig(`/h/.codex-${a}`, 100, 1)];
+    const capped = input({ host: 'msb1', order: [codexStep], overlay: 'providers:\n  openai-codex:\n    accounts:\n      default: { credits: false }\n', signals: { team: full('team'), third: full('third'), default: full('default') } });
+    const closed = pickLlm({ ...capped, remoteHome: (_p, a) => remoteMirrorHomeIfPresent(a, probe, NOW.getTime()) });
+    expect(closed.verdict).toBe('refused');
+    expect(closed.why).toContain('msb1');
+    expect(closed.candidates.map(c => c.account)).toEqual(['team', 'third', 'default']);
+  });
   test('baseline: the pack order (team first) · the declared home · subscription with usage unknown', () => {
     const r = pickLlm(input());
     expect([r.verdict, r.provider, r.account, r.home, r.model]).toEqual(['subscription', 'openai-codex', 'team', '/h/.codex-team', 'codex-terra']);
@@ -60,7 +81,7 @@ describe('pickLlm — the shells hold no value; the ledgers move the answer', ()
   });
   test('scene 2 · window reset passed: an old «100 %» is unknown → subscription first', () => {
     const before = pickLlm(input({ account: 'team', signals: { team: [sig('/h/.codex-team-owner', 100, 30)] } }));
-    expect([before.verdict, before.candidates[0]!.why]).toEqual(['refused', 'subscription full (100% ≥ cap 100% · /h/.codex-team-owner 30 min) · credits off ([pack] providers.openai-codex.accounts.team.credits=false)']);
+    expect([before.verdict, before.candidates[0]!.why]).toEqual(['refused', 'subscription full (100% ≥ cap 95% · /h/.codex-team-owner 30 min) · credits off ([pack] providers.openai-codex.accounts.team.credits=false)']);
     const after = pickLlm(input({ account: 'team', signals: { team: [sig('/h/.codex-team-owner', 100, 30, 'reset-passed')] } }));
     expect([after.verdict, after.account, after.signalState, after.usedPercent]).toEqual(['subscription', 'team', 'reset-passed', null]);
   });
@@ -68,7 +89,7 @@ describe('pickLlm — the shells hold no value; the ledgers move the answer', ()
     const stale = pickLlm(input({ account: 'team', signals: { team: [sig('/h/.codex-team-owner', 100, 1879, 'stale')] } }));
     expect([stale.verdict, stale.signalAge, stale.signalState]).toEqual(['subscription', 1879, 'stale']);
     const both = pickLlm(input({ account: 'team', signals: { team: [sig('/h/.codex-team-owner', 100, 1879, 'stale'), sig('/h/.codex-new', 3, 2)] } }));
-    expect([both.verdict, both.usedPercent, both.signalAge, both.why]).toEqual(['subscription', 3, 2, 'subscription 3% < cap 100% (/h/.codex-new 2 min)']);
+    expect([both.verdict, both.usedPercent, both.signalAge, both.why]).toEqual(['subscription', 3, 2, 'subscription 3% < cap 95% (/h/.codex-new 2 min)']);
   });
   test('scene 4 · policy cap change: the overlay lowers the cap — the same 85 % flips from run to refused (next account picked)', () => {
     const signals = { team: [sig('/h/.codex-team', 85, 5)] };

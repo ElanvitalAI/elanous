@@ -56,6 +56,9 @@ interface ReactHookHarness {
   textOf(element: unknown): string;
   /** Run `fn` (typically an onClick), then re-render and flush effects. */
   act(fn: () => void): void;
+  /** Supply a context value `useContext` reads during renders of this harness.
+   *  Set before `render` — the value stays until replaced or `unmount`. */
+  provide(context: unknown, value: unknown): void;
   /** Await pending promises, then re-render and flush effects. */
   settle(): Promise<void>;
 }
@@ -107,6 +110,10 @@ export function createReactHookHarness(react: ReactModuleLike): ReactHookHarness
   let renders = 0;
   const RENDER_BUDGET_PER_STEP = 60;
 
+  /** Values `useContext` returns — filled by `provide()`, so a caller can render
+   *  a context consumer (e.g. `useDaemon`) without mounting the provider tree. */
+  const contextValues = new Map<unknown, unknown>();
+
   function useState<T>(initial: T | (() => T)) {
     const slot = cursor++;
     if (!(slot in states)) states[slot] = typeof initial === 'function' ? (initial as () => T)() : initial;
@@ -149,6 +156,7 @@ export function createReactHookHarness(react: ReactModuleLike): ReactHookHarness
     useState, useRef, useMemo, useCallback, useEffect, useLayoutEffect: useEffect,
     useDebugValue: () => {},
     useId: () => 'harness-id',
+    useContext: (context: unknown) => contextValues.get(context),
   } as Record<string, unknown>, {
     get(target, key: string) {
       if (key in target) return target[key];
@@ -250,6 +258,9 @@ export function createReactHookHarness(react: ReactModuleLike): ReactHookHarness
       return found[0]!;
     },
     textOf,
+    provide(context: unknown, value: unknown): void {
+      contextValues.set(context, value);
+    },
     act(fn) {
       renders = 0;
       fn();

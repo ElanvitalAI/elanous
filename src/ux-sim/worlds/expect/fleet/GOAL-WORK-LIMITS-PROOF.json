@@ -25,6 +25,11 @@
       "expect": "green",
       "reason": "L1: a relay mission command asks for 90 minutes and gets it. RED before: 120 seconds for every command.",
       "greenSince": "2026-12-22 SUBAGENT-NO-LIMITS"
+    },
+    "fleet/GOAL-WORK-LIMITS-PROOF-HANDED-ON": {
+      "expect": "green",
+      "reason": "L2: a batch on HQ hands a goal to another host through the real script. Set, the time arrives there; taken back, it stops arriving. RED before: on 12-22 at 23:49 a batch on minih started with no value while HQ held 600.",
+      "greenSince": "2026-12-23 SUBAGENT-NO-LIMITS"
     }
   }
 }

@@ -12,6 +12,7 @@ import { join } from 'node:path';
 import { effectiveInstanceRoot } from '../../../../src/instance/resolve.js';
 import { elanousCliArgv } from '../../../../src/instance/cli-bin.js';
 import { liveReadinessGate, loadReadinessPolicy } from '../../../../src/kit/host-readiness/index.js';
+import { liveServerAddresses } from '../../../../src/kit/host-readiness/server-address.js';
 import { liveRoleCtx, originTipEpoch, liveSsh, liveWriteRows, sweepReadiness, sweepTargets, type SweepDeps, type SweepReport } from '../../../../src/kit/host-readiness/live.js';
 import { liveAuthDoor } from '../../../../src/kit/host-readiness/auth-restore.js';
 import { debug } from '../../../../src/debug/log.js';
@@ -20,13 +21,15 @@ import { recordFailure } from '../../../../src/kit/failure-inbox/index.js';
 import { liveApply } from '../../../../src/kit/host-readiness/normalize.js';
 import { acquireLockAsync } from '../../../../src/storage/file-lock.js';
 import { autopsyStep } from './organs.js';
+import { autopsyCause, unverifiedHosts, verifyStep } from './host-readiness-report.js';
+export { autopsyCause, verifyStep } from './host-readiness-report.js';
 
 const GRAPH = 'host-readiness';
 const dir = (root: string) => join(root, 'host-readiness');
 
-const unverifiedHosts = (rep: SweepReport) => rep.results.filter(r => r.actions?.includes('verification:failed')).map(r => r.host);
 
-// GUARDIAN and the readiness trigger can wake together. Share the same successful wave.
+// GUARDIAN and the readiness trigger can wake together. Share the same successful wave. Half an interval is «together»: with a whole one the
+// 5-minute trigger found its own last sweep a few seconds too young and skipped every other turn (12-23: servers were read every 10 minutes).
 export async function scheduledSweep(root: string, intervalMs: number, notify?: (body: string) => boolean) {
   mkdirSync(dir(root), { recursive: true });
   const lock = await acquireLockAsync(join(dir(root), 'sweep.lock'), { breakDeadHolder: true, retryBusyMs: 1000 });
@@ -34,7 +37,7 @@ export async function scheduledSweep(root: string, intervalMs: number, notify?: 
     try {
       const report: SweepReport = JSON.parse(readFileSync(join(dir(root), 'last.json'), 'utf8'));
       const age = Date.now() - Math.min(Date.parse(report.at), ...report.results.map(r => Date.parse(r.measuredAt)));
-      if (Number.isFinite(intervalMs) && age >= 0 && age < intervalMs && !report.writeFailed.length && report.measured && !unverifiedHosts(report).length)
+      if (Number.isFinite(intervalMs) && age >= 0 && age < intervalMs / 2 && !report.writeFailed.length && report.measured && !unverifiedHosts(report).length)
         return { outcome: 'ok', skipped: true };
     } catch { /* Missing evidence requires a sweep. */ }
     return await sweepStep(root, { notify: notify ?? notifyGuardian });
@@ -90,13 +93,18 @@ export async function sweepStep(root: string, deps: Partial<SweepDeps> & { notif
     hosts = [...targets.slice(start), ...targets.slice(0, start)];
     writeFileSync(cursor, hosts[policy.sweep.concurrency]!.host);
   }
+  let first: readonly string[] = [];
+  try { first = (JSON.parse(readFileSync(join(dir(root), 'last.json'), 'utf8')) as SweepReport).left ?? []; } catch { /* first pass */ }
   const rep: SweepReport = await sweepReadiness({
+    first,
     tipEpoch: deps.tipEpoch === undefined ? originTipEpoch(policy) : deps.tipEpoch,
     role: deps.role ?? liveRoleCtx(),
+    addresses: deps.addresses ?? (deps.ssh || deps.hosts || deps.loadHosts ? undefined : liveServerAddresses()),
     policy, done: deps.done !== undefined ? deps.done : gate.done,
     hosts, inboxRoot: root, tabRoots: deps.tabRoots ?? { root, seatRoot: (await import('../../../../src/loops/msg-wake.js')).resolveSeatStateRoot({}) },
     authDoor: deps.authDoor,
-    apply: deps.apply ?? (deps.ssh || deps.hosts || deps.loadHosts ? undefined : liveApply(policy, liveSsh)),
+    apply: deps.apply ?? (deps.ssh || deps.hosts || deps.loadHosts ? undefined : liveApply(policy, liveSsh, undefined, root)),
+    again: deps.again ?? (deps.ssh ? undefined : { afterS: policy.sweep.askAgainAfterS, wait: ms => new Promise(r => { setTimeout(r, ms); }) }),
     ssh: deps.ssh ?? liveSsh, now: deps.now ?? (() => new Date()),
     writeRows: deps.writeRows ?? (rows => liveWriteRows(rows)),
   });
@@ -114,7 +122,7 @@ export async function sweepStep(root: string, deps: Partial<SweepDeps> & { notif
   }
   mkdirSync(dir(root), { recursive: true });
   writeFileSync(join(dir(root), 'last.json'), `${JSON.stringify({ ...rep, info: gate.info })}\n`);
-  appendFileSync(join(dir(root), 'sweep.jsonl'), `${JSON.stringify({ at: rep.at, measured: rep.measured, written: rep.written, tscLocks: rep.tscLocks,
+  appendFileSync(join(dir(root), 'sweep.jsonl'), `${JSON.stringify({ at: rep.at, measured: rep.measured, written: rep.written, tscLocks: rep.tscLocks, left: rep.left,
     hosts: rep.results.map(r => `${r.host}:${r.outcome}${r.failed.length ? `(${r.failed.join(',')})` : ''}`) })}\n`);
   // one coord line per run for the hosts whose row moved to not-ready (a standing verdict is not re-announced)
   const newlyHeld = rep.results.filter(r => r.outcome === 'not-ready' && rep.changed.includes(r.host));
@@ -139,27 +147,6 @@ export async function authStep(root: string, deps: Parameters<typeof sweepStep>[
   } });
   writeFileSync(join(dir(root), 'auth-last.json'), JSON.stringify(result) + '\n');
   return result;
-}
-
-export function verifyStep(root: string, sinceMs: number): Record<string, unknown> {
-  try {
-    const rep = JSON.parse(readFileSync(join(dir(root), 'last.json'), 'utf8')) as SweepReport;
-    if (!Number.isFinite(Date.parse(rep.at)) || Date.parse(rep.at) < sinceMs) return { outcome: 'fail', why: `last.json is from ${rep.at}` };
-    if (unverifiedHosts(rep).length) return { outcome: 'fail', why: 'Repair unverified on ' + unverifiedHosts(rep).join(', ') };
-    if (rep.writeFailed?.length) return { outcome: 'fail', why: `verdict rows not written: ${rep.writeFailed.join(' · ').slice(0, 300)}` };
-    if (rep.results.length && !rep.measured) return { outcome: 'fail', why: `no host answered the probe (${rep.results.map(r => `${r.host}: ${r.why}`).join(' · ').slice(0, 300)})` };
-    return { outcome: 'ok', measured: rep.measured, ready: rep.results.filter(r => r.outcome === 'ready').length };
-  } catch (e) { return { outcome: 'fail', why: `no report (${(e as Error).message.slice(0, 120)})` }; }
-}
-
-export function autopsyCause(root: string): { cls: string; detail: string } {
-  try {
-    const rep = JSON.parse(readFileSync(join(dir(root), 'last.json'), 'utf8')) as SweepReport;
-    if (unverifiedHosts(rep).length) return { cls: 'repair-unverified', detail: unverifiedHosts(rep).join(', ') };
-    if (rep.writeFailed?.length) return { cls: 'row-write-failed', detail: rep.writeFailed.join(' · ').slice(0, 200) };
-    if (rep.results.length && !rep.measured) return { cls: 'probe-unreachable', detail: rep.results.map(r => `${r.host}: ${r.why}`).join(' · ').slice(0, 200) };
-    return { cls: 'unknown', detail: 'the report shows no failure — the run failed outside the sweep (timeout · crash)' };
-  } catch (e) { return { cls: 'no-report', detail: (e as Error).message.slice(0, 160) }; }
 }
 
 const notifyGuardian = (body: string): boolean => { const [cmd, ...pre] = elanousCliArgv(); const r = spawnSync(cmd!, [...pre, 'msg', 'post', '--from', 'GUARDIAN', '--to', 'OP', '--kind', 'coord', '--body', body], { encoding: 'utf8', timeout: 30_000 }); return !r.error && r.status === 0; };

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LOOP-VIEW-KPI-SIGN": {
+      "expect": "green",
+      "greenSince": "LOOP-VIEW-KPI-SIGN",
+      "reason": "Tick history and honest KPI evaluate measured values against their targets."
+    }
+  }
+}

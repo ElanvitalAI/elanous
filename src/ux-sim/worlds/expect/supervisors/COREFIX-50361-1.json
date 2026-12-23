@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-50361-1": {
+      "expect": "green",
+      "reason": "Manifest write failure leaves no blocking orphan and retries/recovers to exactly 1 scene file and 1 manifest row.",
+      "greenSince": "2026-12-23 COREFIX-50361"
+    }
+  }
+}

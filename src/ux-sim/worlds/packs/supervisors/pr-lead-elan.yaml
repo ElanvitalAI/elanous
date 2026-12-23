@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: PR-LEAD-ELAN
+    module: src/ux-sim/sim-world/supervisors/PR-LEAD-ELAN.ts

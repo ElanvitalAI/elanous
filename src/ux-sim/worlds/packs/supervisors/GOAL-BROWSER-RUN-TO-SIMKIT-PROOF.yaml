@@ -1,6 +1,0 @@
-schema: 1
-world: supervisors
-scenarios:
-  - id: GOAL-BROWSER-RUN-TO-SIMKIT-PROOF
-    module: src/ux-sim/sim-world/supervisors/GOAL-BROWSER-RUN-TO-SIMKIT-PROOF.ts
-    packages: [apps/desktop]

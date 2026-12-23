@@ -1067,15 +1067,8 @@ function queueProdFreezeRoot(root: string, deps: HarnessQueueDeps): string {
 }
 
 function launchFreezeHold(root: string, now: Date, prodRoot: string = root): { reason: string; freezeReason: string; until: string | null } | null {
-  let freeze: ReturnType<typeof readLandingFreeze> = null;
-  try {
-    for (const authority of new Set([prodRoot, root])) {
-      const found = readLandingFreeze(authority, now);
-      if (found?.holdLaunches === true) { freeze = found; break; }
-    }
-  }
-  catch { return { reason: '동결 상태 읽기 실패', freezeReason: '동결 상태 읽기 실패', until: null }; }
-  if (freeze?.holdLaunches !== true) return null;
+  const freeze = [...new Set([prodRoot, root])].map(authority => readLandingFreeze(authority, now)).find(found => found?.holdLaunches === true);
+  if (!freeze) return null;
   return { reason: `동결 — ${freeze.reason}${freeze.until ? ` · ~${freeze.until}` : ''}`, freezeReason: freeze.reason, until: freeze.until };
 }
 

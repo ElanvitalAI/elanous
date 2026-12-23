@@ -70,13 +70,16 @@ describe('registry (pure)', () => {
     expect(checkValue(m, 'llm/mix.yaml#mix.hand-easy.subscription', { luna: 50, grok: 40 }, {})).toContain('sum to 90');
     expect(checkValue(r, MAX, 40, undefined)).toContain('no such path');
   });
-  test('overlay: ledger over YAML · an expired row = YAML · a row out of the current range is skipped (YAML wins)', () => {
+  test('overlay: ledger over YAML · an expired row = YAML · a row out of the current range is cut to it · a wrong shape is skipped (YAML wins)', () => {
     const doc = yamlOf('burst-actuators.yaml');
     const now = Date.parse('2026-12-18T12:00:00Z');
     const row = (value: number, until: string | null = null): OpsValueRow => ({ key: MAX, value, rev: 1, by: 'OP', why: 't', until, setAt: '2026-12-18T11:00:00Z' });
     expect((applyOverlay(REG, 'burst-actuators.yaml', doc, [row(40)], now).doc as { hand_pool: { max_hands: number } }).hand_pool.max_hands).toBe(40);
     expect(applyOverlay(REG, 'burst-actuators.yaml', doc, [row(40, '2026-12-18T11:30:00Z')], now).doc).toEqual(doc);
-    const skipped = applyOverlay(REG, 'burst-actuators.yaml', doc, [row(999)], now);
+    const cut = applyOverlay(REG, 'burst-actuators.yaml', doc, [row(999)], now), top = ruleFor(REG, MAX)!.max;
+    expect((cut.doc as { hand_pool: { max_hands: number } }).hand_pool.max_hands).toBe(top!);
+    expect(cut.notes.join()).toContain(`cut to ${top}`);
+    const skipped = applyOverlay(REG, 'burst-actuators.yaml', doc, [row(3.5)], now);
     expect(skipped.doc).toEqual(doc);
     expect(skipped.notes.join()).toContain('skipped');
   });
@@ -143,6 +146,21 @@ describe('the door ⊕ the reader hook (live · isolated state root)', () => {
     const doc = { claude_code: { scale: { max: 0 } } };
     expect(applyOverlay(narrowed, 'llm/hands.yaml', doc, resolveOpsValues(root).rows, Date.now()).applied[0]?.value).toBe(1);
     expect((await unsetOpsValue(key, 'CROWN', why, deps)).ok).toBe(true);
+  });
+
+  test('the switch that deletes fixed machines moves on the words of the CEO only, and anyone may take it back', async () => {
+    const key = 'machine-lifecycle.yaml#replace_deletes', deps = { stateRoot: root };
+    const set = (by: string, why: string) => setOpsValue({ key, value: 1, by, why }, deps);
+    for (const by of ['GUARDIAN', 'OP', 'TC']) expect((await set(by, 'CEO «yes»')).forbidden).toBe(true); // a quote in the wrong hands
+    expect((await set('DIRECTOR', 'disk is short')).forbidden).toBe(true);                               // the right hand without a quote
+    expect((await set('CROWN', 'CEO « »')).forbidden).toBe(true);                                         // an empty quote
+    expect(resolveOpsValues(root).rows.length).toBe(0);
+    expect((await set('DIRECTOR', 'CEO «synthetic yes»')).ok).toBe(true);
+    expect((await setOpsValue({ key, value: 0, by: 'GUARDIAN', why: 'stop' }, deps)).ok).toBe(true); // off by value, as a person would type it
+    expect((await set('GUARDIAN', 'on again')).forbidden).toBe(true);
+    expect((await unsetOpsValue(key, 'GUARDIAN', 'done', deps)).ok).toBe(true);
+    // its neighbour stays with the guardian
+    expect((await setOpsValue({ key: 'machine-lifecycle.yaml#disk_clean', value: 1, by: 'GUARDIAN', why: 'short' }, deps)).ok).toBe(true);
   });
 
   test('transitions: a value leaning on a temporary one is refused (expiry) · an unset that would break the rest is refused', async () => {

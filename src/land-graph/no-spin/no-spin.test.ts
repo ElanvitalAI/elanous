@@ -20,6 +20,7 @@ import { replayServe } from './replay.js';
 
 const policy = parseNoSpinPolicy(readFileSync(NO_SPIN_POLICY_FILE, 'utf8'));
 const trainPolicy = parseLandTrainPolicy(readFileSync(join(import.meta.dir, '../../../graphs/policies/land-train.yaml'), 'utf8'));
+trainPolicy.check.unmeasuredLands = false; // these scenes are about the car that goes back (UNMEASURED-DOES-NOT-HOLD switched off)
 const sha = (n: number) => n.toString(16).padStart(40, '0');
 const N = policy.loop.repeatN;
 

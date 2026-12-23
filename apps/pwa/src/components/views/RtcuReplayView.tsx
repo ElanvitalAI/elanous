@@ -25,6 +25,8 @@ export function RtcuReplayView({ card, open, onClose }: { card: OutputCard; open
         <p>{card.result}</p>
         <p data-replay-status>{card.status} · {card.evidence.mode}</p>
         <p>{outputCardLayerRow(card.evidence.layerCounts)}</p>
+        {card.evidence.layerDetails?.map((line, i) => <p key={i}>{line}</p>)}
+        {card.evidence.screenWarning && <p role="alert">{card.evidence.screenWarning}</p>}
         <p>Started: {card.evidence.startedAt ?? 'Unavailable'} · Ended: {card.evidence.endedAt ?? 'Unavailable'}</p>
         <p>Stop reason: {card.evidence.stopReason || 'Unavailable'}</p>
         {card.blocked && <p role="alert">{card.blocked.what} — {card.blocked.humanAction}</p>}

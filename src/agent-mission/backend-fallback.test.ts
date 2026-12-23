@@ -164,7 +164,7 @@ describe('⑶ 소스 계약 — 배선이 «지워지지» 않게 문다', () =>
 
   it('store 가 판정기를 실제로 소비한다', () => {
     expect(STORE).toContain('decideFallback');
-    expect(STORE).toContain('normalizeFallbackChain');
+    expect(STORE).toContain('effectiveFallbackChain');
     expect(STORE).toContain('resolveGrokCredential');
   });
 

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REPAIR-PER-TICK-OPS-VALUE": {
+      "expect": "green",
+      "greenSince": "2026-12-22 REPAIR-PER-TICK-OPS-VALUE",
+      "reason": "The owner nodes read per_tick_max through the operating-value ledger: the file value, a raised value, a refused out-of-range value, and the file value again after unset."
+    }
+  }
+}

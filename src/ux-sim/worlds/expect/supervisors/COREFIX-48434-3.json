@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-48434-3": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A missing retry envelope clears earlier stage ownership before autopsy and card routing."
+    }
+  }
+}

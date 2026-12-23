@@ -15,3 +15,5 @@ scenarios:
     module: src/ux-sim/sim-world/supervisors/GOAL-HQ-MIRROR-AND-ALERT-SEND-RECOVERY-PROOF.ts
   - id: GOAL-HQ-MIRROR-AND-ALERT-SEND-RECOVERY-PROOF-stage-then-hash
     module: src/ux-sim/sim-world/supervisors/GOAL-HQ-MIRROR-AND-ALERT-SEND-RECOVERY-PROOF.ts
+  - id: GOAL-HQ-MIRROR-AND-ALERT-SEND-RECOVERY-PROOF-long-step
+    module: src/ux-sim/sim-world/supervisors/GOAL-HQ-MIRROR-AND-ALERT-SEND-RECOVERY-PROOF.ts

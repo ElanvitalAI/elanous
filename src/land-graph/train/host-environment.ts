@@ -25,15 +25,15 @@ export function retryHost(root: string, pr: number, red: Receipt, now: number,
     const kind = 'pregate-light';
     const params = { pr: String(pr), head, failed_host: host, regate: token, infra_retry: token };
     const key = launchKey(kinds.kinds.get(kind)!, params);
-    // File before dispatch so a busy inbox cannot lose the handoff once a GREEN arrives.
     const current = store.read(key);
-    if (current?.params.regate !== token) {
+    const outcome = submit(store, kinds, { kind, by: 'TRAIN', params }, now,
+      job => job.params.regate === token && job.status === 'done' ? 'already measured' : undefined);
+    // Record only when the desk actually accepted this regate token (a running or superseded job keeps its own params).
+    if (current?.params.regate !== token && outcome.job.params.regate === token) {
       const id = recordFailure('Host environment failed pregate', { kind: 'host', ref: host, by: 'TRAIN',
         evidence: JSON.stringify({ ...event, receipt: red.dir }) }, root, now);
       ledger({ ...event, id, job: key, action: 'retry-other-host' });
     }
-    submit(store, kinds, { kind, by: 'TRAIN', params }, now,
-      job => job.params.regate === token && job.status === 'done' ? 'already measured' : undefined);
   } catch (error) {
     ledger({ ...event, action: 'retry-pending', error: String(error) });
   }

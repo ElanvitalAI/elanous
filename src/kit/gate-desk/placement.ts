@@ -8,12 +8,15 @@ import { hostSlots, parseLandChecksPolicy, memFloorGb, reserveKindOf } from '../
 import { busyWhy, capacityPolicyPath, parseCapacityPolicy } from '../resource-facts/capacity.js';
 import { capabilityView } from '../host-readiness/capability.js';
 import { resourceFacts } from '../resource-facts/facts.js';
-import { eligibility, newWorkHold, PURPOSE_ROLE, type RoutePurpose } from '../resource-facts/route.js';
+import { readSpotOnboardFailures } from '../res-organs/world-rows-live.js';
+import { eligibility, newWorkHold, onboardStateRoot, PURPOSE_ROLE, type RoutePurpose } from '../resource-facts/route.js';
+import { barredGateHostSet, movedGateHostSet } from '../resource-facts/check-pool.js';
 import { hostCostClass } from '../resource-facts/cost-class.js';
-import { liveHostSlots } from '../stage-slots/live.js';
+import { ledgerInflight, liveHostSlots, type Inflight } from '../stage-slots/live.js';
 import type { PlacementProfile } from '../host-readiness/contract.js';
 import { liveReadinessGate, readinessBlocks, readinessCurrent } from '../host-readiness/index.js';
-import { readRecentDispatchCounts, recordHostDispatch } from '../resource-facts/host-spread.js';
+import { loadHostClaimsPolicy } from '../resource-facts/host-claims.js';
+import { liveHostSpreadPolicy, readRecentDispatchCounts, recordHostDispatch } from '../resource-facts/host-spread.js';
 import { workerMarket } from '../resource-facts/spot-fact.js';
 import { loadTscRadiusPolicy } from '../tsc-radius/live.js';
 import { effectiveReserveGb } from '../tsc-radius/slot-ledger.js';
@@ -23,7 +26,7 @@ import { fileDeskStore, judgeKind } from './index.js';
 import { deskRoot } from './paths.js';
 import { clearInformationalBinding, requestFleetHeal } from '../failure-inbox/index.js';
 
-export type Candidate = { bodies?: readonly RunningBody[]; proof?: boolean; idleSpot?: boolean; tried?: boolean; host: string; tags?: readonly string[]; free?: number; spent?: number; inflight?: number; route?: RoutePurpose };
+export type Candidate = { bodies?: readonly RunningBody[]; /** the asked body may start a type check on the host · absent = as its kind does */ checksTypes?: boolean; proof?: boolean; idleSpot?: boolean; tried?: boolean; host: string; tags?: readonly string[]; free?: number; spent?: number; inflight?: number; route?: RoutePurpose };
 const actions = {
   'cheap-check': 'cheap-check', pregate: 'gate-pregate', 'full-gate': 'rail', tsc: 'test-shard', review: 'review',
   'hand-placement': 'hand-tab', 'ta-launch': 'fleet-goal',
@@ -37,6 +40,8 @@ export type PlacementBody = 'subagent' | 'child-harness' | 'codex-mission' | 'ta
 type Request = {
   body?: PlacementBody;
   rooms?: Record<string, PlacementRoom>;
+  /** filled with how many starts each accepted host can take now (its free slots and RAM) · changes no answer */
+  starts?: Record<string, number>;
   /** Observers only: name every refusal of a host, not just the first. The answer itself does not change. */
   explain?: boolean;
   action?: Action;
@@ -52,6 +57,7 @@ type Request = {
   worldGates?: boolean;
   need?: number;
   allows?: (tags?: readonly string[]) => boolean;
+  requiredTools?: readonly string[];
 };
 type Score = { costClass: number; idleSpot?: boolean; tried?: boolean; assigned: number; host: string; score: number; free: number; ageMs: number; load: number; memAvailGb: number; busy?: boolean };
 
@@ -72,9 +78,16 @@ export function typecheckKeepGb(f: Pick<HostFact, 'spotProfile'>): number {
   const slots = slotPolicy ??= loadTscRadiusPolicy().slots;
   return effectiveReserveGb({ totalGb: f.spotProfile?.ramGiB ?? Infinity, availableGb: 0 }, slots) + Math.max(slots.gbTsgo.affected, slots.gbTsgo['pwa-env']);
 }
+/** Whether a body may start a type check on its host. A subagent on a spot runs none: the conductor's launch tells it so by this same
+ *  answer, and the check host reads its types. Kept anyway, that room (24 of the 28 GiB free on an 8-core spot) held such a host at two
+ *  bodies. A relay mission weighs what a subagent does but checks types itself, so its caller says so. */
+export const checksTypesThere = (body: PlacementBody | 'tsc' | undefined, preemptible: boolean | null | undefined): boolean => !(body === 'subagent' && preemptible);
+export const bodyChecksTypes = (r: RunningBody, preemptible: boolean | null | undefined): boolean =>
+  typeof r === 'string' ? checksTypesThere(r, preemptible) : (r.checksTypes ?? checksTypesThere(r.body, preemptible));
+const keepGb = (f: Pick<HostFact, 'spotProfile'>, checksTypes: boolean): number => checksTypes ? typecheckKeepGb(f) : 0;
 
 /** One running body (each goal of a batch has its own). `at` = when it was placed · absent = treated as just placed. */
-export type RunningBody = PlacementBody | { readonly body: PlacementBody; readonly at?: string };
+export type RunningBody = PlacementBody | { readonly body: PlacementBody; readonly at?: string; readonly checksTypes?: boolean };
 type BodyCosts = Pick<PlacementProfile, 'body_gib'>;
 /** The one rule for running work: what was placed within one fact window of the measurement is still charged, the rest is already in it.
  *  An unknown time is charged. */
@@ -93,15 +106,43 @@ export function unmeasuredBodies(p: BodyCosts, running: readonly RunningBody[], 
  *  With a body the limit is that body's measured RAM, above what one type check needs, and its cores. A plain count made a subagent
  *  as heavy as a mission (12-22); `batches_max` remains for work whose cost nobody measured. */
 export function hostBatchLimit(p: Pick<PlacementProfile, 'batches_max' | 'cores_per_batch' | 'spot_gib_per_batch' | 'body_gib' | 'body_cores'>,
-  f: Pick<HostFact, 'ncpu' | 'memAvailGb' | 'preemptible' | 'spotProfile'> & Partial<Pick<HostFact, 'load1'>>, floorGb: number, body: PlacementBody | 'tsc' | undefined, inflight: number, owed?: { count: number; gib: number }): number {
+  f: Pick<HostFact, 'ncpu' | 'memAvailGb' | 'preemptible' | 'spotProfile'> & Partial<Pick<HostFact, 'load1'>>, floorGb: number, body: PlacementBody | 'tsc' | undefined, inflight: number, owed?: { count: number; gib: number }, checksTypes = checksTypesThere(body, f.preemptible)): number {
   const gib = body && p.body_gib?.[body];
   if (!gib) return fleetBatchCap(f.ncpu, p.batches_max!, p.cores_per_batch!, f.preemptible ? f.spotProfile?.ramGiB ?? f.memAvailGb : null, p.spot_gib_per_batch);
   if (!f.ncpu || f.memAvailGb == null) return Math.max(1, inflight);
-  const byRam = Math.floor(Math.max(0, f.memAvailGb - Math.max(floorGb, typecheckKeepGb(f)) - (owed?.gib ?? inflight * gib)) / gib);
+  const byRam = Math.floor(Math.max(0, f.memAvailGb - Math.max(floorGb, keepGb(f, checksTypes)) - (owed?.gib ?? inflight * gib)) / gib);
   if (!p.body_cores) return Math.min(p.batches_max!, f.ncpu, inflight + byRam);
   const byCpu = Math.floor(Math.max(0, f.ncpu - (f.load1 ?? 0) - (owed?.count ?? inflight) * p.body_cores) / p.body_cores);
   return inflight + Math.min(byRam, byCpu);   // no count on top: a settled body's cost is in the load and the RAM
 }
+
+/** Cores of the work placed on a host that its load reading does not show yet: checks from the desk and missions from the fleet.
+ *  Each lane counted only its own, so several filled the same idle machine within one reading (12-23 08:42: minih at 618 % with five
+ *  missions and the main verification together). A reading shows a start after `load_lag_sec`; from then on nothing is charged twice. */
+type DeskJobs = ReturnType<ReturnType<typeof fileDeskStore>['open']>;
+/** The desk's open jobs for the readers of one process: half a second to read, and a pass makes a new reader after each start (12-23 21:40).
+ *  A list up to `keepMs` old decides as well: a check placed since then is in the next one. */
+export function deskJobsKept(stateRoot: string, keepMs: number, clock = Date.now, read = (): DeskJobs => fileDeskStore(deskRoot(stateRoot), clock).open()): () => DeskJobs {
+  let kept: { at: number; jobs: DeskJobs } | undefined;
+  return () => (kept && clock() - kept.at < keepMs ? kept : kept = { at: clock(), jobs: read() }).jobs;
+}
+export function unseenCores(now: number, stateRoot: string, bodyCores: number, open = (): DeskJobs => fileDeskStore(deskRoot(stateRoot), () => now).open()): (f: Pick<HostFact, 'host' | 'loadAt'>) => { checks: number; missions: number } {
+  const lag = loadHostClaimsPolicy().loadLagSec * 1000;   // not-policy: unit conversion
+  const cores = liveHostSpreadPolicy().jobCpuWeight;
+  let checks: DeskJobs = [], fleet: Inflight | undefined;
+  try { checks = open().filter(j => j.status === 'running' && j.host); } catch { /* no desk here */ }
+  // The fleet's ledger is 60 MB, and a fleet question names its bodies itself: read only when somebody asks for the missions.
+  const missionsOf = (host: string) => { if (!fleet) try { fleet = ledgerInflight(stateRoot); } catch { fleet = new Map(); /* no fleet here */ } return fleet.get(host) ?? []; };
+  return f => {
+    const started = checks.filter(j => sameHost(j.host!, f.host)).map(j => ({ at: j.startedAt }));
+    return { checks: unsettled(started, f.loadAt, lag).length * cores,
+      get missions() {
+        const bodies = missionsOf(f.host);
+        return typeof bodies === 'number' ? 0 : unsettled(bodies.map(b => typeof b === 'string' ? {} : b), f.loadAt, lag).length * bodyCores;
+      } };
+  };
+}
+const sameHost = (a: string, b: string) => a.slice(a.lastIndexOf('@') + 1).toLowerCase() === b.toLowerCase();
 
 export function routeSkipReason(why: string) {
   return why.startsWith('no tag ') || why.startsWith('no role ') ? 'tag-mismatch' : 'not-ready';
@@ -131,9 +172,15 @@ function snapshot(now: number, inputs?: Inputs) {
 }
 
 export function gatePlacement(now = Date.now(), store?: { event(row: Record<string, unknown>): void },
-  stateRoot = effectiveInstanceRoot(), inputs?: Inputs) {
+  stateRoot = effectiveInstanceRoot(), inputs?: Inputs, jobs?: () => DeskJobs) {
   let view: ReturnType<typeof snapshot> | null | undefined;
-  return ({ kind, key, purpose, action = (actions as Partial<Record<RoutePurpose, Action>>)[purpose], candidates, worldGates, allows, need = 1, body, rooms, skipped: excluded, expressHost, first, explain }: Request): string[] => {
+  let unseen: ReturnType<typeof unseenCores> | undefined, seenJobs: DeskJobs | undefined;
+  // ROOM-ASKED-ONCE (12-23 12:38Z: 52 s of a pass of 174 s went to the room question; each one read the whole failure inbox and the last 4000
+  // acts again, 40 ms or more). One caller of this function decides over one snapshot, so both are read once for it.
+  let onboard: ReturnType<typeof readSpotOnboardFailures> | undefined;
+  const readOnce = { get onboardFailures() { return onboard ??= readSpotOnboardFailures(onboardStateRoot()); } };
+  const clearedBindings = new Set<string>();
+  return ({ kind, key, purpose, action = (actions as Partial<Record<RoutePurpose, Action>>)[purpose], candidates, worldGates, allows, requiredTools, need = 1, body, rooms, starts, skipped: excluded, expressHost, first, explain }: Request): string[] => {
     if (rooms) for (const host of Object.keys(rooms)) delete rooms[host];
     const top: Score[] = [];
     const bundleMisses = new Map<string, { action: string; bundle: string; owner_cell: string; reason: string }>();
@@ -151,6 +198,11 @@ export function gatePlacement(now = Date.now(), store?: { event(row: Record<stri
     const recent = action === 'test-shard' ? readRecentDispatchCounts({ stateRoot, nowMs: now, purpose: action }) : {};
     if (view && (!action || profile)) {
       const { facts, slots, policy, capOf, activeOf, gate: readiness } = view;
+      // ROOM-FACTS-ONCE: one caller keeps one snapshot for its whole pass. What other programs start meanwhile is in the desk's list, so a newer
+      // list is counted anew; the fleet's own new bodies come with the question (`bodies`).
+      let open: DeskJobs | undefined;
+      try { open = jobs?.(); } catch { /* counted as before */ }
+      if (!unseen || (open && open !== seenJobs)) { unseen = unseenCores(now, stateRoot, view.placement.actions['fleet-goal']?.body_cores ?? 0, open ? () => open! : jobs); seenJobs = open; }
       if (worldGates) {
         candidates = [];
         for (const f of facts.hosts) {
@@ -165,7 +217,7 @@ export function gatePlacement(now = Date.now(), store?: { event(row: Record<stri
         const offered = new Set(candidates.map(c => c.host));
         for (const f of facts.hosts) {
           if (offered.has(f.host) || !f.roles.includes(PURPOSE_ROLE[purpose])) continue;
-          const route = eligibility(f, purpose, undefined, readiness);
+          const route = eligibility(f, purpose, undefined, readiness, undefined, readOnce);
           if (!route.ok) skipped[f.host] = routeSkipReason(route.why);
         }
       }
@@ -176,26 +228,40 @@ export function gatePlacement(now = Date.now(), store?: { event(row: Record<stri
       const owedOf = (f: HostFact, c?: Request['candidates'][number]) => c?.bodies && unmeasuredBodies(weight ?? {}, c.bodies, f.loadAt, policy.maxFactAgeMin * 60_000);
       const byDiskOf = (f: HostFact, c?: Request['candidates'][number]): number => folder
         ? Math.floor(((f.diskFreeMb ?? 0) / 1024 - view!.diskGb) / folder) - (owedOf(f, c)?.count ?? c?.inflight ?? 0) : Infinity;
+      // hostBatchLimit charges the bodies a fleet question names (`bodies`, or the bare count), so there only the checks are added.
+      const fleetAsk = action === 'fleet-goal' || action === 'mission';
+      const addedOf = (f: HostFact, c?: Request['candidates'][number]): number => {
+        const work = unseen!(f);
+        return work.checks + (fleetAsk && (c?.bodies || c?.inflight) ? 0 : work.missions);
+      };
+      const loaded = (f: HostFact, added: number): HostFact => added && typeof f.load1 === 'number' ? { ...f, load1: f.load1 + added } : f;
       // Select from the entire world, so successive batches cannot each pick a different fixed fallback.
       const pad = purpose === 'cheap-check' || purpose === 'ta-launch' || purpose === 'review' || purpose === 'hand-placement';
-      // The fixed pads (up to the policy's count) and the one fixed gate. A judge body lent by the hand lane counts as a pad (JUDGE-USES-HAND-PAD).
+      // The fixed pads and the fixed gates, each up to the policy's count. A judge body lent by the hand lane counts as a pad (JUDGE-USES-HAND-PAD).
       const fixedOf = (pad: boolean, lane: RoutePurpose, fits: (f: HostFact) => boolean = () => true) => view!.hosts.filter(f => !f.hq && f.paidApproved && f.health === 'healthy'
         && workerMarket(f) === 'fixed' && f.roles.includes(view!.placement.fixed_fallback[pad ? 'pad' : 'gate']) && !newWorkHold(f.host, facts)
-        && eligibility(f, lane, undefined, readiness, now).ok && fits(f))
+        && eligibility(f, lane, undefined, readiness, now, readOnce).ok && fits(f))
         .sort((a, b) => {
           const ready = (f: HostFact) => !profile?.bundle || capabilityView(f, now, readiness.contract).bundles.includes(profile.bundle);
           // An overloaded machine refuses the work anyway: as the one fallback it kept an idle peer out (12-22 aws9 load 14.7/8 · 828a 0.5/16).
           // So does one whose disk has no room for this work.
-          const busy = (f: HostFact) => busyWhy(f, view!.policy) !== null || (profile && f.diskFreeMb != null && f.diskFreeMb / 1024 < view!.diskGb)
+          // No batch limit is applied here, so a fleet question's own missions are added too (`addedOf` without the candidate).
+          const busy = (f: HostFact) => busyWhy(loaded(f, addedOf(f)), view!.policy) !== null || (profile && f.diskFreeMb != null && f.diskFreeMb / 1024 < view!.diskGb)
             || byDiskOf(f, candidates.find(c => c.host === f.host)) <= 0;
           return Number(busy(a)) - Number(busy(b)) || Number(ready(b)) - Number(ready(a)) || a.priority - b.priority || a.host.localeCompare(b.host);
-        }).slice(0, pad ? view!.placement.fixed_pads_max ?? 1 : 1);
-      const fallbacks = fixedOf(pad, purpose === 'cheap-check' ? purpose : pad ? 'ta-launch' : 'pregate');
+        }).slice(0, (pad ? view!.placement.fixed_pads_max : view!.placement.fixed_gates_max) ?? 1);
+      const hasTools = (f: HostFact) => !requiredTools?.length || requiredTools.every(t => f.readiness?.toolchain?.tools?.[t] === true);
+      const fallbacks = fixedOf(pad, purpose === 'cheap-check' ? purpose : pad ? 'ta-launch' : 'pregate', hasTools);
       const lentPads = judgeKind(kind) && candidates.some(c => c.route === 'hand-placement')
         ? fixedOf(true, 'hand-placement', f => !fallbacks.some(p => p.host === f.host) && !f.tags?.includes('role:mission-pad') && (!allows || allows(f.tags))) : fallbacks;
+      const movedCheckHosts = (purpose === 'pregate' || purpose === 'cheap-check') ? (purpose === 'pregate' ? barredGateHostSet : movedGateHostSet)(view.hosts, { stateRoot }) : new Set<string>();
       for (const c of candidates) {
         const host = c.host;
-        const f = view.hosts.find(h => h.host === host);
+        const measured = view.hosts.find(h => h.host === host);
+        const added = measured ? addedOf(measured, c) : 0;
+        // The main check (`first`) keeps little on disk: a host that is only asked to take less work still takes it. A host told to stop does not.
+        const spared = first && measured?.roomHold?.stage === 'less' ? { ...measured, roomHold: undefined } : measured;
+        const f = spared && loaded(spared, added);
         if (!f || f.hq) { skipped[host] = 'not-ready'; continue; }
         // The first refusal decides. An observer (`explain`) hears every one: fixing the first alone opens nothing when three hold.
         const refusals: string[] = [];
@@ -215,17 +281,24 @@ export function gatePlacement(now = Date.now(), store?: { event(row: Record<stri
         // safety checks and require the review bundle only for the borrowed body.
         const parityAction = purpose === 'test-run' && c.route ? 'review' : action;
         const binding = parityAction && view.placement.actions[parityAction];
-        if (!first && !borrowed && action !== 'release-prepare' && purpose !== 'burst' && workerMarket(f) === 'fixed'
+        const isMovedCheckHost = movedCheckHosts.has(host.toLowerCase());
+        if (purpose === 'pregate' && isMovedCheckHost && refuse('moved to cheap-check pool')) continue;
+        if (!first && !borrowed && !(purpose === 'cheap-check' && isMovedCheckHost) && action !== 'release-prepare' && purpose !== 'burst' && workerMarket(f) === 'fixed'
           && !(c.route === 'hand-placement' ? lentPads : fallbacks).some(p => p.host === host)) {
           if (refuse('outside fixed fallback')) continue;
         }
         if (allows && !allows(f.tags)) { refuse('tag-mismatch'); all[host] = refusals; continue; }
+        if (requiredTools?.length) {
+          const missingTools = requiredTools.filter(t => f.readiness?.toolchain?.tools?.[t] !== true);
+          if (missingTools.length && refuse(`missing tool: ${missingTools.join(',')}`)) continue;
+        }
         const reserved = newWorkHold(host, facts);
         if (reserved && refuse('not-ready', reserved)) continue;
         const route = c.route ?? purpose;
         // The conductor's single proof capsule may demonstrate the hand role. All other checks still apply.
         const proof = action === 'fleet-goal' && route === 'ta-launch' && c.proof && f.preemptible;
-        const admitted = eligibility(proof ? { ...f, roles: [...f.roles, PURPOSE_ROLE[route]] } : f, route, undefined, readiness, now);
+        const movedToCheap = route === 'cheap-check' && isMovedCheckHost && !f.roles.includes(PURPOSE_ROLE[route]);
+        const admitted = eligibility(proof || movedToCheap ? { ...f, roles: [...f.roles, PURPOSE_ROLE[route]] } : f, route, undefined, readiness, now, readOnce);
         if (!admitted.ok && refuse(routeSkipReason(admitted.why), admitted.why)) continue;
         // A hand doing a relayed review never consumes the native reviewer's GitHub/Codex login.
         const runtime = action === 'review' && workerMarket(f) === 'spot'
@@ -240,35 +313,41 @@ export function gatePlacement(now = Date.now(), store?: { event(row: Record<stri
         }
         const ageMs = now - Date.parse(f.loadAt ?? '');
         // LOCAL-FIRST-PLACEMENT: a gate-role host keeps gate_reserve_cores free for gates (the ledger value) instead of going last
-        const gateReserve = action === 'fleet-goal' && f.roles.includes(PURPOSE_ROLE.pregate) ? profile?.gate_reserve_cores ?? 0 : 0;
+        // A spot rented to implement keeps none: with 8 cores and 8 reserved, any load at all kept the fleet out of it (12-23 10:35).
+        // Nor does the one that is to prove its image: it is still a check machine then, and checks kept its one goal out three times (12-23 20:06).
+        const gateReserve = action === 'fleet-goal' && !proof && f.roles.includes(PURPOSE_ROLE.pregate) && !(f.preemptible && f.roles.includes(PURPOSE_ROLE['ta-launch'])) ? profile?.gate_reserve_cores ?? 0 : 0;
         if (gateReserve > 0 && f.ncpu != null && f.load1 != null && f.ncpu - f.load1 < gateReserve) { if (refuse('gate cores reserved')) continue; }
-        if (!(ageMs >= 0 && ageMs <= policy.maxFactAgeMin * 60_000)) { refuse('stale or missing facts'); all[host] = refusals; continue; }
+        if (!(Math.abs(ageMs) <= policy.maxFactAgeMin * 60_000)) { refuse('stale or missing facts'); all[host] = refusals; continue; }
         if (![f.ncpu, f.load1, f.memAvailGb].every(n => typeof n === 'number' && Number.isFinite(n)) || !f.ncpu || f.ncpu < 0 || f.load1 == null || f.load1 < 0 || f.memAvailGb == null) { refuse('incomplete facts'); all[host] = refusals; continue; }
-        const busy = busyWhy(f, policy);
-        if (busy && (!first || busy.includes('RAM')) && refuse(busy.includes('RAM') ? 'below RAM floor' : 'overloaded', busy)) continue;
+        // REVIEW-ROOM-BY-CAP: a review body waits for a model. The CPU load of other work and the slots it holds do not refuse it.
+        const waitsOnModel = kind === 'review-body';
+        const busy = busyWhy(waitsOnModel ? { ...f, load1: 0 } : f, policy);
+        if (busy && (!first || busy.includes('RAM')) && refuse(busy.includes('RAM') ? 'below RAM floor' : 'overloaded', added && !busy.includes('RAM') ? `${busy} (${added} cores just placed)` : busy)) continue;
         const load = f.load1 / f.ncpu;
         if (profile && f.diskFreeMb != null && f.diskFreeMb / 1024 < view.diskGb && refuse('below disk floor')) continue;
-        const check = profile?.mem_gb === 'shard' && (kind === 'isolation' || kind === 'ratchet') ? kind : 'tsc';
+        const check = profile?.mem_gb === 'shard' && (kind === 'isolation' || kind === 'ratchet' || kind === 'gates') ? kind : 'tsc';
         const floor = profile?.mem_gb === 'capacity' || purpose === 'test-run' ? policy.minMemAvailGb ?? 0
           : memFloorGb(check, hostSlots(slots, f), reserveKindOf(f));
         if (f.memAvailGb < floor && !refusals.some(r => r.includes('RAM')) && refuse('below RAM floor')) continue;
         const ramSlots = Math.floor((f.memAvailGb - floor) / (slots.memGb[check] ?? slots.memGb.tsc)) + 1;
         // Desk room already debits earlier launches in the pass. The snapshot has not seen them yet.
-        const room = Math.min((capOf(host) ?? f.ncpu) - activeOf(host), ramSlots) - (c.spent ?? 0);
+        const room = Math.min(waitsOnModel ? Infinity : (capOf(host) ?? f.ncpu) - activeOf(host), ramSlots) - (c.spent ?? 0);
         const gib = body && weight?.body_gib?.[body];
         if (body && !(typeof gib === 'number' && gib > 0)) { refuse('body policy unavailable'); all[host] = refusals; continue; }
         // Occupancy is charged by recorded body; old rows use the heaviest policy allowance.
-        const owed = owedOf(f, c);
+        const owed = owedOf(f, c), checksTypes = c.checksTypes ?? checksTypesThere(body, f.preemptible);
+        const keepsTypecheck = checksTypes || !!c.bodies?.some(r => bodyChecksTypes(r, f.preemptible));
         const batchCap = (action === 'fleet-goal' || action === 'mission') && weight?.batches_max && weight.cores_per_batch
-          ? hostBatchLimit(weight, f, floor, body, c.inflight ?? 0, owed)
+          ? hostBatchLimit(weight, f, floor, body, c.inflight ?? 0, owed, keepsTypecheck)
           : room;
         const byDisk = byDiskOf(f, c);
         if (byDisk <= 0 && refuse('below disk floor', `${f.diskFreeMb == null ? 'unknown' : Math.floor(f.diskFreeMb / 1024)} GiB disk free (${view.diskGb} kept) holds no further ${body} of ${folder} GiB`)) continue;
         const left = Math.max(0, Math.min(batchCap - (c.inflight ?? 0), byDisk));
         if ((action === 'fleet-goal' || action === 'mission') && left <= 0
-          && refuse('batch cap', gib && !(byDisk <= 0) ? `no room for one more ${body}: ${f.memAvailGb} GiB free (${Math.max(floor, typecheckKeepGb(f))} kept for a type check, ${gib} each) · ${(f.ncpu - f.load1).toFixed(1)} cores free (${weight?.body_cores ?? 0} each)` : undefined)) continue;
+          && refuse('batch cap', gib && !(byDisk <= 0) ? `no room for one more ${body}: ${f.memAvailGb} GiB free (${Math.max(floor, keepGb(f, keepsTypecheck))} kept${keepsTypecheck ? ' for a type check' : ''}, ${gib} each) · ${(f.ncpu - f.load1).toFixed(1)} cores free (${weight?.body_cores ?? 0} each)` : undefined)) continue;
         if (refusals.length) { all[host] = refusals; continue; }
-        const free = Math.min(c.free ?? Infinity, room);
+        // The desk's own seats are sized by type checks. A subagent on a spot runs none, so its host's room for that body is the whole limit.
+        const free = Math.min(c.free ?? Infinity, (action === 'fleet-goal' || action === 'mission') && !checksTypes ? left : room);
         if (rooms) rooms[host] = { cap: batchCap, left, slots: Math.max(0, free) };
         if (free < need) { if (rooms) delete rooms[host]; skipped[host] = 'room-0'; continue; }
         const score = idlePlacementPenalty(stateRoot, host, now) + view.load * load + view.memory * floor / Math.max(1, f.memAvailGb) + view.room / free;
@@ -285,6 +364,7 @@ export function gatePlacement(now = Date.now(), store?: { event(row: Record<stri
               reason: `${binding.bundle} missing ${gaps || 'evidence'} (${binding.owner_cell})` });
           }
         }
+        if (starts) starts[host] = free;
         top.push({ costClass: hostCostClass(f), ...(action === 'fleet-goal' ? { idleSpot: !!c.idleSpot, tried: !!c.tried } : {}),
           assigned: Math.max(recent[host] ?? 0, c.spent ?? 0, c.inflight ?? 0, activeOf(host)), host, score, free, ageMs, load, memAvailGb: f.memAvailGb, ...(first && busy ? { busy: true } : {}) });
       }
@@ -296,11 +376,11 @@ export function gatePlacement(now = Date.now(), store?: { event(row: Record<stri
         const dropped = [...hosts].filter(host => bundleMisses.get(host)?.action === boundAction).sort();
         if (dropped.length * 100 <= hosts.size * limit) {
           // Bookkeeping only: an unreadable inbox or a held lock must never stop a placement that used to succeed (review 50632).
-          try { clearInformationalBinding(stateRoot, now, boundAction); }
+          if (!clearedBindings.has(boundAction)) try { clearInformationalBinding(stateRoot, now, boundAction); clearedBindings.add(boundAction); }
           catch (error) { console.error(`BINDING_CLEAR_SKIPPED ${boundAction}: ${String((error as Error)?.message ?? error).slice(0, 160)}`); }
           continue;
         }
-        informational.add(boundAction);
+        informational.add(boundAction); clearedBindings.delete(boundAction);   // the alarm below opens it again
         const binding = view.placement.actions[boundAction]!;
         const alarm = { ev: 'bundle-binding-canary', action: boundAction, bundle: binding.bundle,
           to: ['GUARDIAN', binding.owner_cell], owner_cell: binding.owner_cell, mode: 'informational',
@@ -351,12 +431,12 @@ export function gatePlacement(now = Date.now(), store?: { event(row: Record<stri
 }
 
 /** The fleet's room question over one admission snapshot, for a caller that asks about many hosts at once. */
-export function fleetRoomReader(now = Date.now(), stateRoot = effectiveInstanceRoot(), inputs?: Inputs, store?: { event(row: Record<string, unknown>): void }, explain = false) {
-  const place = gatePlacement(now, store, stateRoot, inputs);
-  return (host: string, inflight: number, body: PlacementBody = 'child-harness', bodies?: readonly RunningBody[]): PlacementRoom => {
+export function fleetRoomReader(now = Date.now(), stateRoot = effectiveInstanceRoot(), inputs?: Inputs, store?: { event(row: Record<string, unknown>): void }, explain = false, jobs?: () => DeskJobs) {
+  const place = gatePlacement(now, store, stateRoot, inputs, jobs);
+  return (host: string, inflight: number, body: PlacementBody = 'child-harness', bodies?: readonly RunningBody[], checksTypes?: boolean, proof?: boolean): PlacementRoom => {
     const rooms: Record<string, PlacementRoom> = {};
     place({ purpose: 'ta-launch', kind: 'fleet-batch',
-      action: body === 'codex-mission' ? 'mission' : 'fleet-goal', body, rooms, explain, candidates: [{ host, inflight, bodies }] });
+      action: body === 'codex-mission' ? 'mission' : 'fleet-goal', body, rooms, explain, candidates: [{ host, inflight, bodies, ...(checksTypes === undefined ? {} : { checksTypes }), ...(proof ? { proof } : {}) }] });
     return rooms[host] ?? { cap: 0, left: 0, slots: 0 };
   };
 }
@@ -364,6 +444,6 @@ export function fleetRoomReader(now = Date.now(), stateRoot = effectiveInstanceR
 /** Fleet uses the same admission snapshot and room as pregate, shards, reviews and hands. */
 export function fleetResourceRoom(host: string, inflight: number, body: PlacementBody = 'child-harness',
   now = Date.now(), stateRoot = effectiveInstanceRoot(), inputs?: Inputs,
-  store?: { event(row: Record<string, unknown>): void }, bodies?: readonly RunningBody[]): PlacementRoom {
-  return fleetRoomReader(now, stateRoot, inputs, store)(host, inflight, body, bodies);
+  store?: { event(row: Record<string, unknown>): void }, bodies?: readonly RunningBody[], checksTypes?: boolean, proof?: boolean): PlacementRoom {
+  return fleetRoomReader(now, stateRoot, inputs, store)(host, inflight, body, bodies, checksTypes, proof);
 }

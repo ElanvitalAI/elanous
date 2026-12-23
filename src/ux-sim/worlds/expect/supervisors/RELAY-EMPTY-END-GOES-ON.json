@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RELAY-EMPTY-END-GOES-ON": {
+      "expect": "green",
+      "greenSince": "2026-12-23 RELAY-EMPTY-END-GOES-ON",
+      "reason": "A relayed body whose turn came back empty after work in the checkout or on an answer-only mission is asked to go on with a nudge, not failed or shipped without a final answer."
+    }
+  }
+}

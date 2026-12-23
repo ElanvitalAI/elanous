@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/OFFICE-JEA-ENDPOINT-ONBOARD-CARD": {
+      "expect": "green",
+      "greenSince": "OFFICE-JEA-ENDPOINT-ONBOARD-CARD",
+      "reason": "Single JEA onboarding card provides signed one-time admin script, marks unregistered PCs, verifies exact 3 functions, and refuses extra commands or HTTP/non-Kerberos endpoints."
+    }
+  }
+}

@@ -3,8 +3,20 @@
   "entries": {
     "enterprise/SUBAGENT-VERB-LADDER-MATRIX-SCENE": {
       "expect": "green",
-      "reason": "Seven defaults and six isolation edges at the fleet batch entry.",
+      "reason": "Full seven-default and six-edge batch accounting.",
       "greenSince": "2026-12-22"
-    }
+    },
+    "enterprise/SUBAGENT-VERB-LADDER-WATCH": { "expect": "green", "reason": "L0 watch default and retry.", "greenSince": "2026-12-23" },
+    "enterprise/SUBAGENT-VERB-LADDER-DECIDE": { "expect": "green", "reason": "L0 decide default.", "greenSince": "2026-12-23" },
+    "enterprise/SUBAGENT-VERB-LADDER-REMEMBER": { "expect": "green", "reason": "L0 remember default.", "greenSince": "2026-12-23" },
+    "enterprise/SUBAGENT-VERB-LADDER-RESEARCH": { "expect": "green", "reason": "L0 research default.", "greenSince": "2026-12-23" },
+    "enterprise/SUBAGENT-VERB-LADDER-VERIFY": { "expect": "green", "reason": "L1 verify default.", "greenSince": "2026-12-23" },
+    "enterprise/SUBAGENT-VERB-LADDER-MAKE": { "expect": "green", "reason": "L2a make default.", "greenSince": "2026-12-23" },
+    "enterprise/SUBAGENT-VERB-LADDER-EXECUTE": { "expect": "green", "reason": "L3 execute refusal.", "greenSince": "2026-12-23" },
+    "enterprise/SUBAGENT-VERB-LADDER-REPO-READ": { "expect": "green", "reason": "Repo-read isolation edge.", "greenSince": "2026-12-23" },
+    "enterprise/SUBAGENT-VERB-LADDER-SOURCE": { "expect": "green", "reason": "Source path isolation edge.", "greenSince": "2026-12-23" },
+    "enterprise/SUBAGENT-VERB-LADDER-SECURITY": { "expect": "green", "reason": "Unknown security risk escalates to L3 refusal.", "greenSince": "2026-12-23" },
+    "enterprise/SUBAGENT-VERB-LADDER-DOC-ONLY": { "expect": "green", "reason": "Documentation-only path stays at minimum isolation.", "greenSince": "2026-12-23" },
+    "enterprise/SUBAGENT-VERB-LADDER-LOW-RISK": { "expect": "green", "reason": "Explicit low-risk L0 edge and retry.", "greenSince": "2026-12-23" }
   }
 }

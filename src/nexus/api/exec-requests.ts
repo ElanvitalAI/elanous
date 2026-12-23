@@ -26,7 +26,9 @@ function resolveAttachment(path: string, roots: string[]): string | null {
   } catch { return null; }
 }
 
-export async function handleExecRequests(req: Request, runner: ExecRequestRunner, uploadDir = defaultAttachmentBaseDir(), fieldDir = join(getElanousConfigDir(), 'field')): Promise<Response> {
+export async function handleExecRequests(req: Request, runner: ExecRequestRunner, uploadDir = defaultAttachmentBaseDir(), fieldDir = join(getElanousConfigDir(), 'field'),
+  /** Asked only when the body says «watch»: is the sender a logged-in iPhone, the one device a watch speaks through? */
+  fromIphone: () => Promise<boolean> = async () => false): Promise<Response> {
   const path = new URL(req.url).pathname;
   if (path === '/v1/exec-requests') {
     if (req.method === 'POST') {
@@ -46,7 +48,8 @@ export async function handleExecRequests(req: Request, runner: ExecRequestRunner
       }));
       if (resolved?.some(entry => !entry.path)) return jsonResponse({ error: 'attachment-outside' }, 400);
       const attachments: ExecAttachment[] | undefined = resolved?.map(entry => ({ name: entry.name, path: entry.path! }));
-      const item = runner.submit(text.trim(), attachments);
+      const from = (body as { from?: unknown }).from === 'watch' && await fromIphone() ? 'watch' : 'phone';
+      const item = runner.submit(text.trim(), attachments, from);
       return jsonResponse({ id: item.id, status: 'planning' }, 202);
     }
     if (req.method === 'GET') return jsonResponse({ items: runner.store.list().map(item => {

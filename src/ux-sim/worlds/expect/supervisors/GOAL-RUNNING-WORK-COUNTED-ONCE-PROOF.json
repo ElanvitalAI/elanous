@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-RUNNING-WORK-COUNTED-ONCE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23 RUNNING-WORK-COUNTED-ONCE",
+      "reason": "Jobs that were running when free memory was read are not charged again. Low memory, a full server and a start the reading has not seen still hold new work."
+    }
+  }
+}

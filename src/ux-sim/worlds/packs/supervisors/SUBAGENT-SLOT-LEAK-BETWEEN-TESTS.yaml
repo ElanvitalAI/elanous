@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: SUBAGENT-SLOT-LEAK-BETWEEN-TESTS, module: src/ux-sim/sim-world/supervisors/SUBAGENT-SLOT-LEAK-BETWEEN-TESTS.ts }

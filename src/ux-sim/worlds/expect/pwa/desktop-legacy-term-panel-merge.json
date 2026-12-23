@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "pwa/DESKTOP-LEGACY-TERM-PANEL-MERGE": {
+      "expect": "green",
+      "reason": "/term mounts the CellShell Workbench in terminal mode with the requested PTY cell, renders no legacy PtyWall or split divider, and no production module imports TerminalPanel, PtyWall or SplitPanes.",
+      "greenSince": "2026-12-11"
+    }
+  }
+}

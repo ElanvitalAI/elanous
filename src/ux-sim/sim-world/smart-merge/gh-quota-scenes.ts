@@ -11,7 +11,8 @@ import { activeCooldown, ghGovernorPolicyPath, governGhRun, observeGhCall, class
 import { currentRateWindow, rateGate } from '../../../kit/gh-governor/rate-window.js';
 import { localGhAnswer, snapshotFileOpenPrs } from '../../../kit/gh-proxy/local-answer.js';
 import { snapshotViewPrs } from '../../../kit/gh-proxy/view-prs.js';
-import { appendLedger } from '../../../kit/gh-governor/index.js';
+import { appendLedger, ledgerPath } from '../../../kit/gh-governor/index.js';
+import { readAuthorSource } from '../../../kit/review-mix/author.js';
 import type { SnapshotRun } from '../../../kit/gh-governor/open-pr-snapshot.js';
 import { gitLocalPatch, readOpenPrs, type SharedOpenPr } from '../../../pr-tool/census.js';
 import type { SimWorldScenario, SimWorldScenarioOutcome } from '../types.js';
@@ -80,7 +81,7 @@ export const ghQuotaScenarios: readonly SimWorldScenario[] = [
         const inventory = readOpenPrs((cmd, args) => { censusCalls.push(`${cmd} ${args.slice(0, 2).join(' ')}`); return { ok: false, out: '', err: 'HTTP 403: API rate limit exceeded' }; },
           { cwd: w.clone, candidateFiles: ['src/feature.ts'], sharedOpenPrs: () => (openPrs(w.clone, 'acme/widget') ?? []) as readonly SharedOpenPr[], localPatch: gitLocalPatch });
         // ② REST read and REST write while the counter says 0 → HOLD, GitHub never asked
-        const restRead = governGhRun(gov, ['api', 'repos/acme/widget/pulls/7/files'], exec(['api', 'files']));
+        const restRead = governGhRun(gov, ['api', 'repos/acme/widget/pulls/7'], exec(['api', 'files']));
         const restWrite = governGhRun(gov, ['api', '-X', 'POST', 'repos/acme/widget/issues/7/labels', '-f', 'labels[]=ready'], exec(['api', 'labels']));
         const gqlRead = governGhRun(gov, ['pr', 'view', '7', '--json', 'state'], exec(['pr', 'view']));
         // ③ after GitHub's reset the same write passes
@@ -110,6 +111,68 @@ export const ghQuotaScenarios: readonly SimWorldScenario[] = [
         if (afterHit.status !== 75 || afterHit.refused !== 'cooldown' || gqlAfterHit.status !== 0 || cooldown !== null) return fail('primary-hit', JSON.stringify([afterHit.status, gqlAfterHit.status, cooldown]));
         if (!paceRead.hold || !paceRead.what.includes('spent 3000/5000 ahead of the hour\'s pace (1833 allowed now') || paceWrite.hold) return fail('pace', JSON.stringify([paceRead, paceWrite]));
         return github.join('|') === 'pr view|api labels|pr view' ? { ok: true } : fail('github-calls', JSON.stringify(github));
+      } finally { d.disposeAll(); }
+    },
+  },
+  {
+    id: 'SM-GH-GRAPHQL-REFUSAL-KEEPS-REST',
+    title: 'GH-GRAPHQL-REFUSAL-KEEPS-REST: GitHub refuses one GraphQL call while its counter has calls left → GraphQL rests, REST goes on and a review still learns its author · refused again rests longer · answered forgets it · a secondary limit holds both',
+    devices: [GH_GOV_DEVICE],
+    run: async (ctx) => {
+      const d = ctx.device<GhGovDevice>(GH_GOV_DEVICE);
+      try {
+        const state = d.tmp(); let now = T0 + ctx.seed * 1000;
+        const policy = parseGhGovernorPolicy(readFileSync(ghGovernorPolicyPath(REPO), 'utf8'));
+        const reset = Math.floor(now / 1000) + 1800;
+        const counter = () => JSON.stringify({ resources: { core: { limit: 5000, remaining: 4219, reset }, graphql: { limit: 5000, remaining: 3759, reset } } });
+        const gov: GovernorDeps = { stateRoot: state, now: () => now, seat: 'OP', policy, rateWindow: () => currentRateWindow(state, now, policy.rateWindow!, counter) };
+        // GitHub's words of 12-23 09:13, with a made-up user.
+        const refusal = 'GraphQL: API rate limit already exceeded for user ID 101.';
+        let graphql = refusal; const github: string[] = [];
+        const gh = (args: string[]) => {
+          const r = governGhRun(gov, args, () => {
+            github.push(args.slice(0, 2).join(' '));
+            if (args[0] === 'pr') return graphql ? { status: 1, stdout: Buffer.alloc(0), stderr: Buffer.from(`${graphql}\n`) } : { status: 0, stdout: Buffer.from('{}'), stderr: Buffer.alloc(0) };
+            return { status: 0, stderr: Buffer.alloc(0), stdout: Buffer.from(args[1]!.includes('/commits') ? JSON.stringify([{ commit: { message: 'change' } }]) : JSON.stringify({ title: 't', body: '', head: { ref: 'OP/x', sha: 'a'.repeat(40) } })) };
+          });
+          return { ok: r.status === 0, stdout: r.stdout, held: r.refused === 'cooldown', words: r.stderr.toString() };
+        };
+        const heldSec = () => { const c = activeCooldown(gov, 'graphql'); return c ? Math.round((c.until - now) / 1000) : 0; };
+        const review = readAuthorSource(7, gh), first = heldSec();
+        const second = readAuthorSource(8, gh);               // GraphQL is resting: not asked, REST answers
+        const all = activeCooldown(gov);
+        now += first * 1000 + 1; gh(['pr', 'view', '7']); const longer = heldSec();   // the probe is refused again
+        now += longer * 1000 + 1; graphql = '';
+        // Two callers at the moment the hold ends: the second asks while the first is still at GitHub, after an older call of the same process was answered.
+        const during: { rival?: boolean } = {};
+        const probe = governGhRun(gov, ['pr', 'view', '7'], () => { observeGhCall(gov, classifyGhCall(['pr', 'view', '6']), { exitCode: 0, output: '{}' }); during.rival = gh(['pr', 'view', '8']).held; github.push('pr view'); return { status: 0, stdout: Buffer.from('{}'), stderr: Buffer.alloc(0) }; });
+        // While another process asks, however long it takes, the answer to an older call lets nobody else through; a process that is gone does.
+        const probeOf = (pid: number) => writeFileSync(join(state, 'gh-governor', 'cooldown-graphql.json'), JSON.stringify({ until: now + 600_000, at: now, durationSec: 15, reason: '', firstHitBy: 'x', label: 'pr view', hits: 1, probe: pid }));
+        probeOf(1); observeGhCall(gov, classifyGhCall(['pr', 'view', '9']), { exitCode: 0, output: '{}' }); now += 60_000;
+        const others = [gh(['pr', 'view', '9']).held]; probeOf(2 ** 30); others.push(gh(['pr', 'view', '9']).held);
+        // A refusal that comes while an older call is still under way: the older call's answer must not forget it.
+        const older = governGhRun(gov, ['pr', 'view', '9'], () => { observeGhCall(gov, classifyGhCall(['pr', 'view', '10']), { exitCode: 1, output: refusal }); return { status: 0, stdout: Buffer.from('{}'), stderr: Buffer.alloc(0) }; });
+        const kept = older.status === 0 && heldSec() === 15; now += 15_001; gh(['pr', 'view', '7']);
+        graphql = refusal; gh(['pr', 'view', '7']); const fresh = heldSec();          // answered in between: short again
+        graphql = 'You have exceeded a secondary rate limit.'; now += fresh * 1000 + 1; gh(['pr', 'view', '7']);
+        const secondary = gh(['api', 'repos/{owner}/{repo}/pulls/7']);
+        // The same refusal written into the shared file by an older build holds GraphQL only. Any other reason holds both, and so does a REST counter that is low or unread.
+        now += 3600_000; graphql = '';
+        const olderBuild = (reason: string, left: number | null = 4219) => {
+          writeFileSync(join(state, 'gh-governor', 'rate-window.json'), JSON.stringify({ at: now, core: left === null ? null : { limit: 5000, remaining: left, reset: Math.floor(now / 1000) + 1800 }, graphql: null }));
+          writeFileSync(join(state, 'gh-governor', 'cooldown.json'), JSON.stringify({ until: now + 480_000, at: now, durationSec: 480, reason, firstHitBy: 'x', label: 'pr view', hits: 4 }));
+          return [gh(['api', 'repos/{owner}/{repo}/pulls/7']).held, gh(['pr', 'view', '7']).held]; };
+        const mixed = [olderBuild(`${refusal} · possible raw-gh bypass gap: 235`), olderBuild('GraphQL: You have exceeded a secondary rate limit.'), olderBuild(''), olderBuild('API rate limit exceeded'),
+          olderBuild(refusal, 499), olderBuild(refusal, null)];
+        // A REST call that was under way when the older build wrote its row comes back with a secondary limit: from then on both wait.
+        const underWay = olderBuild(refusal);
+        observeGhCall(gov, classifyGhCall(['api', 'repos/{owner}/{repo}/pulls/7']), { exitCode: 1, output: 'HTTP 403: You have exceeded a secondary rate limit.' });
+        const after = [underWay, [gh(['api', 'repos/{owner}/{repo}/pulls/7']).held, gh(['pr', 'view', '7']).held], activeCooldown(gov)!.until >= now + 480_000];
+        const rows = readFileSync(ledgerPath(state, now), 'utf8').trim().split('\n').map(l => JSON.parse(l) as { o: string; x?: string });
+        const seen = { branch: [review?.branch, second?.branch], first, longer, fresh, all: all !== null, probe: probe.status === 0, rival: during.rival, others, kept, secondary: secondary.held, mixed, after, asked: github.filter(c => c === 'pr view').length, words: rows.find(r => r.o === 'rate-limited')?.x };
+        ctx.recorder.event('smart-merge:gh-graphql-refusal', seen);
+        const want = { branch: ['OP/x', 'OP/x'], first: 15, longer: 30, fresh: 15, all: false, probe: true, rival: true, others: [true, false], kept: true, secondary: true, mixed: [[false, true], [true, true], [true, true], [true, true], [true, true], [true, true]], after: [[false, true], [true, true], true], asked: 7, words: refusal };
+        return JSON.stringify(seen) === JSON.stringify(want) ? { ok: true } : fail('graphql-refusal', JSON.stringify({ seen, want }));
       } finally { d.disposeAll(); }
     },
   },

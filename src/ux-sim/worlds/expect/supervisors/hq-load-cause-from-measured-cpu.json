@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HQ-LOAD-CAUSE-FROM-MEASURED-CPU": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "HQ-LOAD-CAUSE-FROM-MEASURED-CPU (C1 · E1 · U1): hq-overload ranks measured CPU shares (costPerRun * runsPerHour), never worktrees, returns unknown when unmeasured, reports could not read when unreadable, isolates malformed rows, and records prior worktrees prescriptions as wrong."
+    }
+  }
+}

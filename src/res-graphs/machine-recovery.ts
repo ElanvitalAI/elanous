@@ -12,14 +12,14 @@ import { loadFleet, nodeRetire, retryMachineOnboarding, type SpotDeps } from './
 // An autopsy before live owns the new instance, even when onboarding removed its facts.
 // A fault draining the old host must never reclaim the replacement.
 function outstanding(file: string) {
-  const runs = new Map<string, { old: string; at: string; role?: string; attempted?: boolean }>();
+  const runs = new Map<string, { old: string; at: string; role?: string; tries: number; triedAt?: string }>();
   if (!existsSync(file)) return runs;
   for (const line of readFileSync(file, 'utf8').split('\n')) {
     if (!line) continue;
     const { old, fresh, at, reason, step, outcome, fault } = JSON.parse(line);
     if (step === 'autopsy' && fresh && ['join', 'verify', 'live'].includes(fault))
-      runs.set(fresh, { old, at, role: reason?.role });
-    if (step === 'decide' && outcome === 'salvage' && runs.has(old)) runs.get(old)!.attempted = true;
+      runs.set(fresh, { old, at, role: reason?.role, tries: 0 });
+    if (step === 'retry' && runs.has(fresh)) { const run = runs.get(fresh)!; run.tries += 1; run.triedAt = at; }
     if ((step === 'live' && !fault) || (step === 'cleanup' && outcome === 'ok')) runs.delete(fresh || old);
   }
   return runs;
@@ -50,10 +50,15 @@ export async function recoverMachines(root: string, d: SpotDeps, hosts: () => re
     pending.add(host);
     pending.add(run.old);
     const age = d.now.getTime() - Date.parse(run.at);
-    const expired = age >= opsNumber('machine-lifecycle.yaml#recovery_min', root) * 60_000;
-    const repair = worker.market !== 'spot' && worker.tailnetIp && !run.attempted;
-    const action = repair ? 'salvage' : 'cleanup';
-    if (!repair && !expired && worker.market !== 'spot' && worker.tailnetIp) continue;
+    const minutes = (key: string) => opsNumber('machine-lifecycle.yaml#' + key, root) * 60_000; // not-policy: minutes in ms
+    // ENROLLMENT-TRIED-AGAIN: a fixed machine that joined is bought and reachable, and work may already be sent to it by hand. It is checked
+    // again, at growing intervals, until it serves (12-23: one missed ledger lock left one «onboarding» for hours). Never deleted from here.
+    const joined = worker.market !== 'spot' && !!worker.tailnetIp;
+    // Work is running on it: checking it again now would reset the folders that work uses.
+    if (joined && machineBusy(d, host)) continue;
+    const wait = Math.min(minutes('recovery_wait_max_min'), minutes('recovery_min') * 2 ** Math.max(0, run.tries - 1));
+    if (joined && run.triedAt && d.now.getTime() - Date.parse(run.triedAt) < wait) continue;
+    const action = joined ? 'salvage' : 'cleanup';
     plan.push({ host, reason: 'failed enrollment', failures: 1, action });
     if (dry) continue;
     let release, escalated = false;
@@ -65,7 +70,9 @@ export async function recoverMachines(root: string, d: SpotDeps, hosts: () => re
       release = tryAdvisoryFileLock(join(dir, host + '.json.pending.lock'));
       if (!release) continue;
       const latest = outstanding(file).get(host);
-      if (!latest || latest.at !== run.at || latest.attempted !== run.attempted) continue;
+      if (!latest || latest.at !== run.at || latest.tries !== run.tries) continue;
+      if (joined) appendFileSync(file, JSON.stringify({ at: d.now.toISOString(), actor: 'GUARDIAN', old: run.old, fresh: host,
+        reason: 'failed enrollment', step: 'retry', outcome: 'started', fault: '', error: '' }) + '\n');
       const source = facts.find(f => f.host === run.old);
       const roles = source?.roles ?? HOST_ROLES.filter(r => r === run.role || worker.roles?.includes(r));
       const tags = (source?.tags ?? d.policy.onboard.registerTags).filter(t => !t.startsWith('cloud-name:'));
@@ -76,8 +83,7 @@ export async function recoverMachines(root: string, d: SpotDeps, hosts: () => re
           if (!roles.length) throw Error('Missing enrollment roles');
           retryMachineOnboarding(d, worker);
           if (await doors.verify(host)) return 'ready';
-          if (expired) return 'expired';
-          throw Error('Repair failed, awaiting cleanup');
+          throw Error('Still not ready, checked again later');
         },
         async cleanup() {
           const row = loadFleet(d.root).workers.find(w => w.host === host);
@@ -92,11 +98,16 @@ export async function recoverMachines(root: string, d: SpotDeps, hosts: () => re
         },
         escalate(step) {
           escalated = true;
-          d.askOp?.('machine:' + host, 'Failed enrollment of ' + host + ': ' + step);
+          if (!joined) d.askOp?.('machine:' + host, 'Failed enrollment of ' + host + ': ' + step);
         },
       }, () => action);
     } catch {
       failed.push(host);
+      const tries = run.tries + 1;
+      if (joined && escalated && tries >= opsNumber('machine-lifecycle.yaml#recovery_ask_after', root)) {
+        const why = loadFleet(d.root).workers.find(w => w.host === host)?.why ?? worker.why ?? 'no reason recorded';
+        d.askOp?.('machine:' + host + ':not-ready', `${host} is paid for and still not ready after ${tries} checks: ${why}. It is checked again. Deleting it is a person's decision.`);
+      }
       if (!escalated) d.askOp?.('machine:' + host, 'Check recovery for ' + host + ' in the lifecycle ledger');
     } finally { release?.(); }
   }

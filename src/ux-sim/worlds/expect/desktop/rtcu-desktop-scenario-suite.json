@@ -4,7 +4,7 @@
     "desktop/RTCU-DESKTOP-SCENARIO-SUITE": {
       "expect": "green",
       "greenSince": "2026-12-21",
-      "reason": "A synthetic release candidate replays eight desktop flows on Windows and macOS from recordings: 16 flow receipts and one gate table land in the ledger; a failing or throwing flow leaves the others running, an absent host is missing, login is vault injection only, and menu entries are judged per OS."
+      "reason": "A synthetic release candidate replays ten desktop flows on Windows and macOS from recordings: 20 flow receipts and one gate table land in the ledger; a failing or throwing flow leaves the others running, an absent host is missing, login is vault injection only, and menu entries are judged per OS."
     }
   }
 }

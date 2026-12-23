@@ -38,7 +38,9 @@ for (const [agent, status] of [['codex', 'timeout'], ['claude', 'failed'], ['cla
       } } });
       return child;
     }) as unknown as typeof spawn;
-    await runMissionOutWorker(root, record.missionId, createProcessAgentRunner(root, fakeSpawn, { HOME: root, PATH: '/bin' }),
+    await runMissionOutWorker(root, record.missionId, createProcessAgentRunner(root, fakeSpawn, { HOME: root, PATH: '/bin' }, {
+      home: () => root, accounts: () => [], pace: () => ({}), hasLogin: () => false,
+    }),
       { bodyOrder: first => [first], progress: () => null });
     expect(path).toContain(record.missionId);
     expect(existsSync(path)).toBe(false);

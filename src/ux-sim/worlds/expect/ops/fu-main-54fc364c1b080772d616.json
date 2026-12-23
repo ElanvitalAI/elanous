@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FU-MAIN-54FC364C1B080772D616": {
+      "expect": "red",
+      "reason": "Initial reproduction is incomplete: original failure report and test identity are needed.",
+      "redReason": "original failure report needed"
+    }
+  }
+}

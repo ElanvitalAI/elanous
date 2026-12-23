@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SPOT-IDLE-COUNTS-UNION": {
+      "expect": "green",
+      "reason": "A spot running a union body is counted as working and not retired as idle.",
+      "greenSince": "SPOT-IDLE-COUNTS-UNION"
+    }
+  }
+}

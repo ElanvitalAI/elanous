@@ -168,27 +168,47 @@ async function loadStageCapacity(): Promise<StageCap> {
   }
 }
 
-// ── what a pulled lever does in the world (by the actor's role · never a decision) ───────────────────────────────────────────
+// ── what a pulled lever does in the world (explicitly mapped per policy actor · lever; unsupported levers fail) ─────────────
 interface Act { min: number; actor: string; door: 'rx' | 'self' | 'tc-act'; lever: string; effect: string }
-function effectOf(w: World, actor: string, lever: string): string {
+const RX_LEVERS_BY_ACTOR: Record<string, readonly string[]> = {
+  BRD: ['brd-ready-refill'],
+  DSP: ['dsp-reassign'],
+  'RUN-DOCTOR': ['relaunch', 'hand-tab-restart'],
+  'REVIEW-LOOP': ['judge-evidence-rerequest', 'reviewer-swap'],
+  'GATE-DESK': ['gate-room-request'],
+  'TRAIN-MANAGER': ['land-repair-lane'],
+};
+const SELF_LEVERS_BY_ACTOR: Record<string, readonly string[]> = {
+  'TRAIN-MANAGER': ['land-order-pin', 'land-repair-lane', 'land-stack-rebind'],
+  'JUDGE-BUTLER': ['landed-review-core-request', 'judge-scene-request', 'judge-scene-author', 'judge-evidence-rerequest', 'judge-defect-bundle'],
+  DSP: ['idle-hand-claim-for'],
+  'RUN-DOCTOR': ['assigner-relaunch'],
+  'REVIEW-LOOP': ['review-queued-refire', 'reviewer-swap'],
+};
+
+export function applyWorldLever(w: World, actor: string, lever: string): { ok: boolean; why: string } {
   const a = actor.toUpperCase();
-  if (a === 'BRD' || /supply|refill|pull|cell-move|claimable/u.test(lever)) {
+  if (a === 'BRD' && lever === 'brd-ready-refill') {
     const n = Math.min(w.nextBoard, 40); w.nextBoard -= n; const r = w.offPool; w.offPool = 0;
-    w.claimable += n + r; return `cells +${n + r} (next board ${n} · off-pool repair ${r})`;
+    w.claimable += n + r;
+    return { ok: true, why: `cells +${n + r} (next board ${n} · off-pool repair ${r})` };
   }
-  if (a === 'DSP') {
+  if (a === 'DSP' && (lever === 'dsp-reassign' || lever === 'idle-hand-claim-for')) {
     const n = Math.min(idle(w), w.claimable); w.working += n; w.claimable -= n; for (let i = 0; i < n; i++) w.ev.claim.push(w.min);
-    return n ? `claim-for ${n} idle hands` : 'no idle hand with a ready cell';
+    return { ok: true, why: n ? `claim-for ${n} idle hands` : 'no idle hand with a ready cell' };
   }
-  if (a === 'RUN-DOCTOR') { const n = w.stalled; w.stalled = 0; w.working += n; return n ? `relaunched ${n} stalled hands` : 'nothing stalled'; }
-  if (a === 'REVIEW-LOOP') {
+  if (a === 'RUN-DOCTOR' && (lever === 'relaunch' || lever === 'hand-tab-restart' || lever === 'assigner-relaunch')) {
+    const n = w.stalled; w.stalled = 0; w.working += n;
+    return { ok: true, why: n ? `relaunched ${n} stalled hands` : 'nothing stalled' };
+  }
+  if (a === 'REVIEW-LOOP' && lever === 'reviewer-swap') {
     // the real lever (rx-levers-bodies reviewerSwapPull · TC-RX-MULTI-SUBJECT-AND-SUBJECT-FIELD ④): every dead reviewer of the cause in
     // ONE pull — never the last enabled reviewer
     const dead = w.reviewers.filter(r => r.enabled && !r.alive);
-    if (!dead.length) return 'no dead reviewer to swap';
+    if (!dead.length) return { ok: true, why: 'no dead reviewer to swap' };
     const out: typeof dead = [];
     for (const r of dead) { if (w.reviewers.some(x => x.enabled && x !== r && !out.includes(x))) out.push(r); }
-    if (!out.length) return 'no dead reviewer to swap (last enabled reviewer)';
+    if (!out.length) return { ok: true, why: 'no dead reviewer to swap (last enabled reviewer)' };
     let moved = 0; for (const r of out) { r.enabled = false; moved += r.queue; r.queue = 0; }
     const enabled: string[] = [];
     for (let i = 0; i < out.length; i++) {
@@ -198,21 +218,53 @@ function effectOf(w: World, actor: string, lever: string): string {
     }
     const live = w.reviewers.filter(r => r.enabled && r.alive);
     for (let i = 0; i < moved; i++) live[i % live.length]!.queue += 1;
-    return `excluded ${out.map(r => r.id).join(', ')} (${moved} PRs re-routed)${enabled.length ? ` · enabled ${enabled.join(', ')}` : ' · no alternate left'}`;
+    return { ok: true, why: `excluded ${out.map(r => r.id).join(', ')} (${moved} PRs re-routed)${enabled.length ? ` · enabled ${enabled.join(', ')}` : ' · no alternate left'}` };
   }
-  if (a === 'GATE-DESK' || a === 'GUARDIAN') {
-    if (w.rooms >= 10 || w.pending.some(p => p.what === 'rooms')) return 'room at plan (no request)';
+  if (a === 'REVIEW-LOOP' && (lever === 'review-queued-refire' || lever === 'judge-evidence-rerequest')) {
+    return { ok: true, why: `${lever}: no world change` };
+  }
+  if ((a === 'GATE-DESK' || a === 'GUARDIAN') && lever === 'gate-room-request') {
+    if (w.rooms >= 10 || w.pending.some(p => p.what === 'rooms')) return { ok: true, why: 'room at plan (no request)' };
     w.pending.push({ due: w.min + 15, what: 'rooms', run: x => { x.rooms = 10; } });
-    return 'pregate room request → spot room +5 in 15 min';
+    return { ok: true, why: 'pregate room request → spot room +5 in 15 min' };
   }
-  if (a === 'TRAIN-MANAGER') {
-    if (/repair/u.test(lever) && w.mainRed && !w.pending.some(p => p.what === 'main')) {
+  if (a === 'TRAIN-MANAGER' && lever === 'land-repair-lane') {
+    if (w.mainRed && !w.pending.some(p => p.what === 'main')) {
       w.pending.push({ due: w.min + 15, what: 'main', run: x => { x.mainRed = false; } });
-      return 'repair lane on the red main → green in 15 min';
+      return { ok: true, why: 'repair lane on the red main → green in 15 min' };
     }
-    return `${lever}: no world change (main ${w.mainRed ? 'red' : 'green'})`;
+    return { ok: true, why: `${lever}: no world change (main ${w.mainRed ? 'red' : 'green'})` };
   }
-  return 'no world effect';
+  if (a === 'TRAIN-MANAGER' && (lever === 'land-order-pin' || lever === 'land-stack-rebind')) {
+    return { ok: true, why: `${lever}: no world change (main ${w.mainRed ? 'red' : 'green'})` };
+  }
+  if (a === 'JUDGE-BUTLER' && SELF_LEVERS_BY_ACTOR['JUDGE-BUTLER']!.includes(lever)) {
+    return { ok: true, why: `${lever}: no world change` };
+  }
+  return { ok: false, why: `unsupported lever ${actor}/${lever}` };
+}
+
+export function buildActorLevers(w: World, actor: string, acts: Act[]): { rx: Record<string, Lever>; self: Record<string, SelfLever> } {
+  const a = actor.toUpperCase();
+  const rx: Record<string, Lever> = {};
+  for (const lever of RX_LEVERS_BY_ACTOR[a] ?? []) {
+    rx[lever] = (() => {
+      const res = applyWorldLever(w, actor, lever);
+      acts.push({ min: w.min, actor, door: 'rx', lever, effect: res.why });
+      return res;
+    }) as Lever;
+  }
+  const self: Record<string, SelfLever> = {};
+  for (const lever of SELF_LEVERS_BY_ACTOR[a] ?? []) {
+    self[lever] = {
+      pull: () => {
+        const res = applyWorldLever(w, actor, lever);
+        acts.push({ min: w.min, actor, door: 'self', lever, effect: res.why });
+        return res;
+      },
+    };
+  }
+  return { rx, self };
 }
 
 // ── one universe run ─────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -262,12 +314,8 @@ async function run(ctx: SimWorldScenarioContext, scene: Scene): Promise<RunResul
   };
   const u: Universe = { root, w, mails, acts, tc };
   if (scene.seed) await scene.seed(u);
-  const rxLevers = (actor: string): Record<string, Lever> => new Proxy({}, { get: (_t, lever) => (typeof lever !== 'string' ? undefined : (() => {
-    const effect = effectOf(w, actor, lever); acts.push({ min: w.min, actor, door: 'rx', lever, effect }); return { ok: true, why: effect };
-  }) as Lever) });
-  const selfLevers = (actor: string): Record<string, SelfLever> => new Proxy({}, { get: (_t, lever) => (typeof lever !== 'string' ? undefined : {
-    pull: () => { const effect = effectOf(w, actor, lever); acts.push({ min: w.min, actor, door: 'self', lever, effect }); return { ok: true, why: effect }; },
-  } satisfies SelfLever) });
+  const rxLevers = (actor: string): Record<string, Lever> => buildActorLevers(w, actor, acts).rx;
+  const selfLevers = (actor: string): Record<string, SelfLever> => buildActorLevers(w, actor, acts).self;
   const doctor: RunResult['doctor'] = []; const rolling: RunResult['rolling'] = []; const stageFront: RunResult['stageFront'] = [];
   for (let min = 0; min <= HORIZON_MIN; min += TICK_MIN) {
     w.min = min;
@@ -330,8 +378,11 @@ function misdirected(r: RunResult): string[] {
 
 function outcome(r: RunResult, gaps: string[]): SimWorldScenarioOutcome {
   if (!gaps.length) return { ok: true };
-  return { ok: false, reason: RED, diff: JSON.stringify({ gaps, curve: r.curve, opPages: r.opPages.length, acts: r.acts.length }) };
+  const reason = gaps.some(g => g.startsWith('seed:')) ? 'seed-failed' : RED;
+  return { ok: false, reason, diff: JSON.stringify({ gaps, curve: r.curve, opPages: r.opPages.length, acts: r.acts.length }) };
 }
+
+export { newWorld as createTcFlowWorld };
 
 // ── the scenes ───────────────────────────────────────────────────────────────────────────────────────────────────────────────
 const S1_SUPPLY = (w: World, min: number) => { if (min === 0) { w.supplyPerH = 0; w.claimable = 0; w.working = 31; w.offPool = 15; } };

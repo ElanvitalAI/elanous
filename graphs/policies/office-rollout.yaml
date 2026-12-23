@@ -1,0 +1,13 @@
+# OFFICE-ROLLOUT-RETRY-FROM-STAGE (0.4.24 P0 · bulk office rollout stage order and retry budget).
+# Operating values merge graphs/policies/ops-values.yaml ledger overrides via withOpsValues (no fallback numbers in code).
+version: 1
+stages:
+  - install
+  - doctor
+  - code
+retry_budget_per_pc: 2
+# Administrative rollout bounds; values are clamped when read.
+throttleLimit: 4
+maxTargets: 100
+maxInputBytes: 65536
+timeoutMs: 600000

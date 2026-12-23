@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TRIGGER-SLOT-REFILL": {
+      "expect": "green",
+      "reason": "A slot that empties between two registry passes is given within one poll to the loop that waits longest, for in-process and isolated loops alike, and the ordinary slots are never exceeded.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

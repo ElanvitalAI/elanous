@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FAIL-STRUCT-08270F5211F5981822B0-802-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Runs the existing ops capability-gap regression against the real readiness sweep and HEAL loop."
+    }
+  }
+}

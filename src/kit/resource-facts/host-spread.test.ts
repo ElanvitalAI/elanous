@@ -12,7 +12,7 @@ import {
   pickHostWithSpread,
   readRecentDispatchCounts,
 } from './host-spread.js';
-import { pickHost } from './route.js';
+import { diskFactYoung, hostsFor, pickHost } from './route.js';
 import type { HostFact, ResourceFacts } from './types.js';
 
 const temps: string[] = [];
@@ -88,6 +88,16 @@ describe('PREGATE-HOST-SPREAD', () => {
     expect(pick('pregate', { low: 0, edge: NaN, unknown: null }).host).toBeNull();
   });
 
+  test('HQ-TICKS-FIT-THEIR-TIME: a young disk reading is used without ssh, an old one is measured again', () => {
+    const nowMs = Date.parse('2026-12-23T01:25:00Z'), at = (min: number) => new Date(nowMs - min * 60_000).toISOString(), asked: string[] = [];
+    const facts = makeFacts([hostFact('young', { factsAt: at(3), diskFreeMb: 90_000 }), hostFact('young-full', { factsAt: at(3), diskFreeMb: 9_000 }),
+      hostFact('old', { factsAt: at(16), diskFreeMb: 9_000 }), hostFact('ahead', { factsAt: at(-5), diskFreeMb: 90_000 }), hostFact('undated', { diskFreeMb: 90_000 })]);
+    const probe = (host: string) => { asked.push(host); return { host, reachable: true, load1: 1, ncpu: 8, diskFreeMb: 90_000 }; };
+    expect([hostsFor('pregate', { facts, nowMs, capacity: null, probe }).sort(), asked]).toEqual([['ahead', 'old', 'undated', 'young'], ['old', 'ahead', 'undated']]);
+    // 0 always measures, also a reading taken this very moment
+    expect([diskFactYoung({ factsAt: at(0) }, 0, nowMs), diskFactYoung({ factsAt: at(0) }, 15, nowMs), diskFactYoung({ factsAt: at(15) }, 15, nowMs)]).toEqual([false, true, false]);
+  });
+
   test('shipped graphs/policies/pregate-host-spread.yaml parses cleanly and rejects invalid numbers', () => {
     const text = readFileSync(hostSpreadPolicyPath(), 'utf8');
     const p = parseHostSpreadPolicy(text);
@@ -98,6 +108,7 @@ describe('PREGATE-HOST-SPREAD', () => {
       reviewHandGatePenalty: 0.35,
       dispatchWindowSec: 120,
       coresPerSlot: 4,
+      diskFactMaxAgeMin: 15,
       minDiskFreeMb: 20480, // 출처: #42844 — disk floor used by the host spread policy.
     });
     expect(() => parseHostSpreadPolicy(text.replace('job_cpu_weight: 2.0', 'job_cpu_weight: -1'))).toThrow('invalid spread.job_cpu_weight');

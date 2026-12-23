@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ELAN-TRAIN-MANAGER-CLEAR-49408-D8279E732F6D-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "GOAL-RAIL-NOLABEL-INSTALL-STALL-PROOF.sim.test.ts routes through runSimKit pack discovery and module loading in an isolated test universe, verifies green execution, and catches broken pack modules deterministically across re-placements."
+    }
+  }
+}

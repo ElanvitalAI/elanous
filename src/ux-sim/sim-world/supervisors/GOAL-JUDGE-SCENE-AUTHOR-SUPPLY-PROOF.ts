@@ -103,7 +103,7 @@ async function exercise(ctx: SimWorldScenarioContext) {
   const item = added[0]!;
   const policy = loadFleetConductorPolicy();
   const candidate = pickCandidates('9.9.9', [{ ...item, status: 'yellow' }], new Set(), policy, 1)[0]!;
-  equal(candidate.kind, 'implement');
+  equal(candidate.kind, 'sim-scene'); // fleet-conductor.yaml: scene authoring shares the evidence stage
   const route = routeCandidate(candidate, policy);
   equal(route.route, 'goal', route.why);
   const summary = `CHILD_RESULT ${item.id} pr=44563 head=cdcdcdcdcdcd evidence=eln sim run ${ref} --cell ${item.id}`;

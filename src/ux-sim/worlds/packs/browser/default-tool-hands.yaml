@@ -1,9 +1,0 @@
-schema: 1
-world: browser
-scenarios:
-  - id: BROWSER-DEFAULT-TOOL-HANDS-LIVE
-    module: src/ux-sim/sim-world/browser/default-tool-hands.ts
-  - id: BROWSER-DEFAULT-TOOL-HANDS-LIVE-UNKNOWN-HOST
-    module: src/ux-sim/sim-world/browser/default-tool-hands.ts
-  - id: BROWSER-DEFAULT-TOOL-HANDS-LIVE-SCHEMA-DRIFT
-    module: src/ux-sim/sim-world/browser/default-tool-hands.ts

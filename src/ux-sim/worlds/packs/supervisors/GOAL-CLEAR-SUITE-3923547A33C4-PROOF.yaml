@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-CLEAR-SUITE-3923547A33C4-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-CLEAR-SUITE-3923547A33C4-PROOF.ts

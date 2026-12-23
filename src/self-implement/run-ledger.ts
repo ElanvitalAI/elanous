@@ -204,6 +204,7 @@ export interface RunOriginData extends Record<string, unknown> {
 export type RunLedgerWriter = (entry: RunLedgerEntry) => void;
 export type RunLedgerBatchWriter = (entries: readonly RunLedgerEntry[]) => void;
 export type RunLedgerReader = (path: string, encoding?: 'utf8') => string | Buffer;
+const readLedgerFile = readFileSync as RunLedgerReader;
 
 /** A live PTY lacks its producer correlation id, or that id lacks an observable JSONL ledger. */
 export type RunLedgerGapKind = 'live-pty-run-id-missing' | 'live-pty-ledger-missing' | 'ledger-root-unreadable' | 'pty-manifest-root-unreadable';
@@ -396,7 +397,7 @@ function lookupRunLedgerTargets(options: RunLedgerLookupOptions): RunLedgerLooku
 export function lookupRunLedger(runId: string, options: RunLedgerLookupOptions = {}): RunLedgerLookup {
   const normalizedRunId = normalizeRunId(runId);
   const lookupTargets = lookupRunLedgerTargets(options);
-  const read = options.read ?? readFileSync;
+  const read = options.read ?? readLedgerFile;
   const exactMatches: RunLedgerMatch[] = [];
   for (const { ledgerDirectory, targetName } of lookupTargets) {
     const ledger = loadRunLedgerWithMetadata(normalizedRunId, ledgerDirectory, read);
@@ -442,7 +443,7 @@ export function lookupRunLedger(runId: string, options: RunLedgerLookupOptions =
 /** Enumerate every durable run ledger in the selected current or federated targets, independent of its filename prefix. */
 export function listRunLedgers(options: RunLedgerLookupOptions = {}): RunLedgerLookup {
   const list = options.list ?? readdirSync;
-  const read = options.read ?? readFileSync;
+  const read = options.read ?? readLedgerFile;
   const matches: RunLedgerMatch[] = [];
   for (const { ledgerDirectory, targetName } of lookupRunLedgerTargets(options)) {
     let fileNames: string[];
@@ -1201,7 +1202,7 @@ function isIncompleteJsonPrefix(source: string): boolean {
 }
 
 /** Returns null only when the ledger file does not exist; malformed complete records and unreadable ledgers throw. */
-export function loadRunLedgerWithMetadata(runId: string, dir = runLedgerDir(), read: RunLedgerReader = readFileSync): LoadedRunLedger | null {
+export function loadRunLedgerWithMetadata(runId: string, dir = runLedgerDir(), read: RunLedgerReader = readLedgerFile): LoadedRunLedger | null {
   const path = runLedgerPath(runId, dir);
   let raw: Buffer;
   try {
@@ -1234,7 +1235,7 @@ export function loadRunLedgerWithMetadata(runId: string, dir = runLedgerDir(), r
 }
 
 /** Returns null only when the ledger file does not exist; malformed complete records and unreadable ledgers throw. */
-export function loadRunLedger(runId: string, dir = runLedgerDir(), read: RunLedgerReader = readFileSync): RunLedgerEntry[] | null {
+export function loadRunLedger(runId: string, dir = runLedgerDir(), read: RunLedgerReader = readLedgerFile): RunLedgerEntry[] | null {
   return loadRunLedgerWithMetadata(runId, dir, read)?.entries ?? null;
 }
 
@@ -1683,7 +1684,7 @@ function ledgerMatchesPaths(runId: string, ledgerDirectory: string, paths: reado
   if (ledger === null) return 'unreadable';
   const goalFile = ledgerGoalDocument(ledger);
   if (goalFile === null) return false;
-  const reader = read ?? readFileSync;
+  const reader = read ?? readLedgerFile;
   let document: string | Buffer;
   try {
     document = reader(goalFile, 'utf8');
@@ -2702,7 +2703,7 @@ export function queryUnfinishedRunLedgers(options: UnfinishedRunLedgerQueryOptio
       continue;
     }
     try {
-      const document = (options.read ?? readFileSync)(goalDocument.path, 'utf8');
+      const document = (options.read ?? readLedgerFile)(goalDocument.path, 'utf8');
       const text = typeof document === 'string' ? document : document.toString('utf8');
       const paths = [...new Set(tracedPathReferences(text).map((reference) => reference.path))];
       const declared = declaredPathsFromGoalDocument(text);
@@ -3741,7 +3742,7 @@ function readGoalDocumentForRun(
   options: LookupPrGoalAcceptanceOptions,
 ): { goalLoaded: false } | { goalLoaded: true; goalDocument: string } {
   const ledgerDirectory = resolve(options.dir ?? runLedgerDir());
-  const read = options.read ?? readFileSync;
+  const read = options.read ?? readLedgerFile;
   const ledger = loadRunLedger(runId, ledgerDirectory, read);
   if (ledger === null) return { goalLoaded: false };
   const goalFile = ledgerGoalDocument(ledger);

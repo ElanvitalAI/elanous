@@ -1,0 +1,70 @@
+import { describe, expect, test } from 'bun:test';
+import { createChatScreenEntry } from './chat-screen-entry';
+import { createScreenChatGate, type ScreenChatCard, type ScreenChatEvent } from './chat-screen-gate';
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((r) => { resolve = r; });
+  return { promise, resolve };
+}
+const prep = { ok: true, approvalId: 'approval', planHash: 'hash', app: 'Notes' };
+const input = { text: ':screen Notes: write hello', via: 'text' as const };
+const irreversible = { text: ':screen Notes: delete old note', via: 'text' as const };
+const bounded = <T>(p: Promise<T>) => Promise.race([p, new Promise<'timeout'>((r) => setTimeout(() => r('timeout'), 40))]);
+
+describe('desktop screen stop repair', () => {
+  for (const phase of ['prepare', 'start approval'] as const) test(`Esc twice during ${phase} stops the shipped entry`, async () => {
+    const waitPrepare = deferred<typeof prep>();
+    const waitApproval = deferred<boolean>();
+    const cards: ScreenChatCard[] = [];
+    const actions: string[] = [];
+    let approvalSeen = false;
+    const entry = createChatScreenEntry({
+      isDesktop: true, sessionId: 'test-session', providers: { screen: 'test', voice: 'test' },
+      consent: { granted: () => false, grant: () => {} },
+      acp: { send: async (_method, params) => { actions.push(String(params.action)); if (params.action === 'prepare') return phase === 'prepare' ? waitPrepare.promise : prep; throw new Error('unexpected run'); } },
+      askStart: async () => { approvalSeen = true; return waitApproval.promise; }, confirm: async () => true,
+      onCard: (card) => cards.push(card), onMessage: () => {},
+    });
+    const result = entry.submit(input);
+    if (phase === 'start approval') { await Promise.resolve(); await Promise.resolve(); expect(approvalSeen).toBe(true); }
+    expect(entry.running()).toBe(true);
+    expect(entry.escape()).toBe('armed');
+    expect(entry.escape()).toBe('stopping');
+    const stopped = await bounded(result);
+    expect(stopped).toMatchObject({ state: 'stopped' });
+    expect(cards).toHaveLength(1);
+    expect(cards[0]?.stopped).toBe(true);
+    waitPrepare.resolve(prep); waitApproval.resolve(true);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(actions).toEqual(['prepare']);
+    expect(cards).toHaveLength(1);
+  });
+
+  for (const phase of ['consent', 'confirmation'] as const) test(`Esc twice releases the gate during ${phase} without answering`, async () => {
+    const wait = deferred<boolean>();
+    const events: ScreenChatEvent[] = [];
+    let runs = 0;
+    const gate = createScreenChatGate({
+      providers: { screen: 'test', voice: 'test' },
+      consent: { granted: () => phase !== 'consent', grant: () => {} },
+      ask: () => wait.promise, confirm: () => wait.promise,
+      emit: (event) => events.push(event),
+      run: async () => { runs++; throw new Error('unexpected run'); },
+    });
+    const result = gate.submit(phase === 'consent' ? input : irreversible);
+    expect(gate.escape()).toBe('armed');
+    expect(gate.escape()).toBe('stopping');
+    expect(await bounded(result)).toMatchObject({ state: 'stopped' });
+    expect(gate.running()).toBe(false);
+    expect(events.filter((event) => event.type === 'card')).toHaveLength(1);
+    const next = gate.submit(phase === 'consent' ? input : irreversible);
+    expect(gate.running()).toBe(true);
+    expect(gate.escape()).toBe('armed'); expect(gate.escape()).toBe('stopping');
+    expect(await bounded(next)).toMatchObject({ state: 'stopped' });
+    wait.resolve(true);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(runs).toBe(0);
+    expect(events.filter((event) => event.type === 'card')).toHaveLength(2);
+  });
+});

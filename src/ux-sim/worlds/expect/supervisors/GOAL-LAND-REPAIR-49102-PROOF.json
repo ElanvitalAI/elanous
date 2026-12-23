@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-49102-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22 LAND-REPAIR-49102",
+      "reason": "The GitHub cooldown scene stays green and the landing tick accepts only the repaired head's receipt."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-2D3A8EA0B99754686646-1681-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23 FU-RECOVERY-2D3A8EA0B99754686646-1681",
+      "reason": "The real repair push accepts a pinned base after main advances and refuses a stale head."
+    }
+  }
+}

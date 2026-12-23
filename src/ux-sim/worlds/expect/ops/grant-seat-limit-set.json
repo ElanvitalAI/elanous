@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/GRANT-SEAT-LIMIT-SET": {
+      "expect": "green",
+      "greenSince": "2026-12-21 GRANT-SEAT-LIMIT-SET",
+      "reason": "The CLI changes admission for an existing seat and rejects zero without changing the grant."
+    }
+  }
+}

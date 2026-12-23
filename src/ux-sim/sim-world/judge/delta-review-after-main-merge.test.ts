@@ -107,7 +107,7 @@ afterEach(() => {
       if (command === `rev-list --first-parent ${HEAD_B}`) return { status: 0, stdout: `${HEAD_B}\n${HEAD_NORMAL}\n`, stderr: '' };
       if (command === `rev-list --first-parent --reverse --merges ${HEAD_NORMAL}..${HEAD_B}`) return { status: 0, stdout: `${HEAD_B}\n`, stderr: '' };
       if (command === `rev-list --parents -n 1 ${HEAD_B}`) return { status: 0, stdout: `${HEAD_B} ${HEAD_NORMAL} ${HEAD_D}\n`, stderr: '' };
-      if (command === 'rev-parse --verify FETCH_HEAD^{commit}') return { status: 0, stdout: `${HEAD_D}\n`, stderr: '' };
+      if (command.startsWith('rev-parse --verify refs/elanous/review-base/')) return { status: 0, stdout: `${HEAD_D}\n`, stderr: '' };
       if (args[0] === 'show' && args.includes('--remerge-diff')) return { status: 0, stdout: 'diff --git a/shared.ts b/shared.ts\n+resolved\n', stderr: '' };
       if (args[0] === 'diff' || args[0] === 'show') return { status: 0, stdout: '', stderr: '' };
       if (args[0] === 'rev-parse' || args[0] === 'fetch' || args[0] === 'merge-base') return { status: 0, stdout: '', stderr: '' };

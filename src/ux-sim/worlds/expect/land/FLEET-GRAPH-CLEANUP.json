@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/FLEET-GRAPH-CLEANUP": {
+      "expect": "green",
+      "greenSince": "FLEET-GRAPH-CLEANUP",
+      "reason": "A finished goal retains each of its five resources with an honest reason."
+    }
+  }
+}

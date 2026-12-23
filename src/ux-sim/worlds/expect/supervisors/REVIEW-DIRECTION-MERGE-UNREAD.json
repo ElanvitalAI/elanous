@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVIEW-DIRECTION-MERGE-UNREAD": {
+      "expect": "green",
+      "greenSince": "2026-12-22 REVIEW-DIRECTION-MERGE-UNREAD",
+      "reason": "The real review loop body directs a failed PR whose review saved no merge fact, after local git measures it against the current base. Clean heads get a repair, two a tick; a conflicting head gets a smart merge; a head or base local git does not hold still waits as unread."
+    }
+  }
+}

@@ -6,6 +6,7 @@ import { gte, valid } from 'semver';
 import { redactSecretText } from '../debug/secret-redaction.js';
 import { parse } from 'yaml';
 import type { AdminRunner, OnboardingDeps, OnboardingToolRow } from '../cli/doctor-onboarding.js';
+import { whereHits } from './win-where.js';
 import { ensureWinUserPathDir, normalizeWinPathKey, type WinNodeInstallDeps } from './win-node-install.js';
 
 type RustMessages = Record<'no_uac' | 'menu' | 'notice' | 'usage' | 'user_step' | 'admin_step' | 'verify_step' |
@@ -134,7 +135,7 @@ export function rustRow(deps: OnboardingDeps, policy = rustPolicy(), direct = fa
   }
   const bin = cargoBin(env, deps.home);
   const local = win32.join(bin, 'rustup.exe');
-  const rustup = deps.exists(local) ? local : probe('where', '$PATH:rustup.exe').split(/\r?\n/)[0];
+  const rustup = deps.exists(local) ? local : whereHits(probe('where', '$PATH:rustup.exe'), 'rustup.exe', env, deps.exists)[0];
   const target = `${policy.channel}-${policy.windows_target}`;
   const rustc = win32.join(bin, 'rustc.exe');
   const cargoExe = win32.join(bin, 'cargo.exe');
@@ -147,7 +148,7 @@ export function rustRow(deps: OnboardingDeps, policy = rustPolicy(), direct = fa
   // Present anywhere in the (expanded) user PATH counts — the repair only adds, it never reorders existing entries.
   const registered = ready && probe(rustShell(env, deps.exists, policy), '-NoProfile', '-Command',
     `[Console]::OutputEncoding=[Text.Encoding]::UTF8; ${userPath}`).split(';').some(entry => normalizeWinPathKey(entry) === normalizeWinPathKey(bin));
-  const first = (name: string) => probe('where.exe', name).split(/\r?\n/)[0] ?? '';
+  const first = (name: string) => whereHits(probe('where.exe', name), name, env, deps.exists)[0] ?? '';
   const paths = [[first('cargo'), cargoExe], [first('rustc'), rustc]] as const;
   const conflict = paths.find(([actual, expected]) => actual && actual.toLowerCase() !== expected.toLowerCase());
   const onPath = !conflict && paths.every(([actual]) => !!actual);

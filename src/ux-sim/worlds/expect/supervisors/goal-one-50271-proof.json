@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ONE-50271-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Rehearsal notes read live ledger and brain facts while writing graph runs, brain observations, and output only to rehearsal home."
+    }
+  }
+}

@@ -44,7 +44,7 @@ function terminate(root: string, script: string, nodeDown: boolean): { status: n
 function withoutFix(root: string): string {
   const src = readFileSync(SCRIPT, 'utf8');
   const legacy = `timeout 15 ssh -o BatchMode=yes "$host" 'sudo nohup tailscale logout >/dev/null 2>&1 &' >/dev/null 2>&1 || true`;
-  const out = src.replace(/^( +)tailnet_drop\b.*$/gm, `$1${legacy}`);
+  const out = src.replace(/^([ \t]+(?:\[\[ \$transport == gateway \]\] \|\| )?)tailnet_drop\b.*$/gm, `$1${legacy}`);
   if (out === src) return SCRIPT; // already the old behaviour (repair absent) — the fixed run below is what fails then
   const path = join(root, 'spot-actuator-legacy.sh');
   writeFileSync(path, out, { mode: 0o755 });

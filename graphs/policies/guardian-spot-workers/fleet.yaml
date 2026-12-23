@@ -25,8 +25,8 @@ fleet:
   # load/cpu below this (desk jobs and work processes already lift load to ≥ 1) and no fleet-conductor batch placed on it.
   # A busy zombie is a guard-deny row (observable) · max_life_h still ends it.
   # SPOT-FIRST-WORK (대표 12-22 13:5x: do not buy spots that sit): a spot ready for warn_min without its first work names why
-  # (first-work-late event) · at ttl_min it is returned, even inside join_grace or while demand waits, and launches rest for
-  # failure_backoff_min. An unread work ledger restarts neither clock into a kill: it falls back to unused_ttl_min.
+  # (first-work-late event) · at ttl_min it is returned, even inside join_grace or while demand waits. Launches rest for
+  # failure_backoff_min only when no work waits; while work waits its row is published again at warn_min and a repair is asked for. An unread work ledger restarts neither clock into a kill: it falls back to unused_ttl_min.
   first_work: { warn_min: 20, ttl_min: 30 }
   zombie:
     unused_ttl_min: 120             # failed enrolment or continuously observed zero work, even at the floor (#46258)
@@ -34,6 +34,7 @@ fleet:
     respect_placed_batches: true
 
 scale_up:
+  scale_slots_max: 27               # DESK-ASK-CEILING: gate-desk slots a desk ask may hold in all. Divided by demand.slots_per_worker it is a second ceiling beside max_workers. Money still decides last
   step_max: 7                       # 12-07 demand jump from 5 to 12 in one tick within budget and quota
-  failure_backoff_min: 20           # failed launch, join or verification: that provider only · out of stock: that machine type and zone only
-  provider_stop: { failures: 3, hold_h: 6 }  # this many failures in a row for one reason stop that provider and raise one incident; one try after hold_h
+  failure_backoff_min: 20           # failed launch, join or verification: that kind of machine (cloud and image) only · out of stock: that machine type and zone only
+  provider_stop: { failures: 2, first_tries: 3, hold_h: 6, known_good_h: 24 }  # this many failures in a row for one reason stop that kind and raise one incident; one try when other preparation code is installed, else after hold_h (doubles once); a kind that got a machine ready within known_good_h loses only the pool of one failure; first_tries = machines of an unknown kind at once

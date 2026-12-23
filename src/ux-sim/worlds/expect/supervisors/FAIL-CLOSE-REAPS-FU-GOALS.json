@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FAIL-CLOSE-REAPS-FU-GOALS-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Closure retires all linked goals with the receipt."
+    },
+    "supervisors/FAIL-CLOSE-REAPS-STALE-AND-OPEN": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Sweep retires three stale goals and preserves open or unknown sources."
+    },
+    "supervisors/FAIL-CLOSE-REAPS-LEDGER-BUSY": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Ledger contention defers closure until retry can retire goals."
+    }
+  }
+}

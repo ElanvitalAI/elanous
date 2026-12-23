@@ -7,6 +7,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runCodexExec } from './codex-exec.js';
 import { codexMissionModel } from './mission-model.js';
+import { resetLlmAccountPackCache } from '../kit/resource-facts/llm-accounts.js';
+import { llmAccountsViewYaml } from '../kit/resource-facts/llm-pack.js';
 import { catalogRoute } from '../kit/resource-facts/llm-catalog.js';
 
 type Spawn = NonNullable<Parameters<typeof runCodexExec>[0]['spawn']>;
@@ -116,5 +118,56 @@ describe('CODEX-MISSION-RUNS-ITS-MODEL — the chosen model reaches the CLI, and
   it('nobody named a model: the policy names the one of its own accounts, a person\'s own login keeps the CLI\'s', () => {
     for (const account of ['team', 'third']) expect(codexMissionModel(account)).toBe(catalogRoute(`terra-${account}`).modelId);
     for (const account of [null, undefined, 'default']) expect(codexMissionModel(account)).toBeUndefined();
+  });
+});
+
+describe('CODEX-NEAR-FULL-GETS-SHORT-WORK: a one-shot codex turn at its account\'s line', () => {
+  /** One turn on `account`; its session file says these used percents, one per finished step. */
+  async function turn(account: string | undefined, used: number[], others: string[] = [], resumeSessionId?: string) {
+    const home = mkdtempSync(join(tmpdir(), 'codex-exec-line-')), pack = process.env.LLM_ACCOUNT_POLICY_PACK;
+    try {
+      // the shipped lines: 95 % for team, 85 % for default
+      writeFileSync(join(home, 'pack.yaml'), llmAccountsViewYaml()); process.env.LLM_ACCOUNT_POLICY_PACK = join(home, 'pack.yaml'); resetLlmAccountPackCache();
+      const file = join(home, 'sessions', '2026', 'rollout-t1.jsonl'); mkdirSync(join(file, '..'), { recursive: true });
+      const f = fakeProcess();
+      const homePorts = {
+        accounts: () => ['team', 'default', ...others].map(a => ({ account: a, homes: [join(home, a)], credits: a === 'default' })),
+        pace: () => ({}), hasLogin: () => true, owner: () => true, home: () => home,
+      };
+      const running = runCodexExec({ cwd: home, prompt: 'work', env: { CODEX_HOME: home, ...(account ? { ELANOUS_CODEX_ACCOUNT: account } : {}) }, spawn: f.spawn, homePorts, resumeSessionId });
+      // a resumed turn: this CLI does not name its session again
+      if (!resumeSessionId) f.stdout.write('{"type":"thread.started","thread_id":"t1"}\n');
+      let steps = 0; f.child.on('close', () => { steps = -steps; });
+      for (const used_percent of used) {
+        if (steps < 0) break;
+        steps++;
+        writeFileSync(file, `${JSON.stringify({ type: 'event_msg', payload: { type: 'token_count', rate_limits: { primary: { used_percent }, secondary: null } } })}\n`, { flag: 'a' });
+        f.stdout.write('{"type":"item.completed","item":{"id":"i","type":"agent_message","text":"step"}}\n');
+        await new Promise(done => setImmediate(done));
+      }
+      if (steps > 0) { f.stdout.write('{"type":"turn.completed"}\n'); f.child.emit('close', 0); }
+      const end = await running;
+      return { reason: end.reason, steps: Math.abs(steps), ...(end.atLine ? { next: end.atLine.next, why: end.atLine.why } : {}) };
+    } finally {
+      if (pack === undefined) delete process.env.LLM_ACCOUNT_POLICY_PACK; else process.env.LLM_ACCOUNT_POLICY_PACK = pack;
+      resetLlmAccountPackCache(); rmSync(home, { recursive: true, force: true });
+    }
+  }
+  it('ends there, so the server never bills credits for the rest', async () => {
+    expect(await turn('team', [94, 95, 99], ['third'])).toMatchObject({ reason: 'account-at-line', steps: 2 });
+    expect(await turn('default', [84, 85, 99])).toMatchObject({ reason: 'account-at-line', steps: 2 });
+  });
+  it('ends there in a resumed turn too, although the CLI does not name the session', async () => {
+    expect(await turn('team', [94, 95, 99], ['third'], 't1')).toMatchObject({ reason: 'account-at-line', steps: 2, next: 'third' });
+  });
+  it('says why, and who can go on: never the account that may bill credits', async () => {
+    const taken = await turn('team', [96], ['third']);
+    expect(taken.next).toBe('third');
+    expect(taken.why).toContain('team is at 96% (line 95%)');
+    expect((await turn('team', [96])).next).toBeNull();
+  });
+  it('goes on below the line, and where nobody named an account', async () => {
+    expect(await turn('team', [90, 94])).toEqual({ reason: 'success', steps: 2 });
+    expect(await turn(undefined, [99])).toEqual({ reason: 'success', steps: 1 });
   });
 });

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-48355-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-20 LAND-REPAIR-48355",
+      "reason": "Release replies stay on their route and leave REL coordination evidence untouched across restart."
+    }
+  }
+}

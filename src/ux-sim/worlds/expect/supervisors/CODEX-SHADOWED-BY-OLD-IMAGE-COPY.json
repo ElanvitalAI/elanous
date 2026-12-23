@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CODEX-SHADOWED-BY-OLD-IMAGE-COPY": {
+      "expect": "green",
+      "greenSince": "CODEX-SHADOWED-BY-OLD-IMAGE-COPY",
+      "reason": "Bootstrap preserves a newer Codex and doctor reports a version below the fleet minimum."
+    }
+  }
+}

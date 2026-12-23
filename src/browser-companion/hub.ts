@@ -655,6 +655,14 @@ export class CompanionHub {
   async world(msg: WorldAsk): Promise<unknown> {
     const bridge = this.bridge();
     switch (msg.op) {
+      case 'recipes': return bridge.ledger.savedPageSteps();
+      case 'save-step': {
+        if (!Number.isInteger(msg.tabId)) throw new Error('Choose the shared tab to save.');
+        const tab = await this.targetTab({ tabId: msg.tabId });
+        const row = bridge.ledger.savePageStep(tab);
+        this.log(`[companion] recipe-step-saved id=${row.id}`);
+        return row;
+      }
       case 'verbs': return bridge.verbs();
       case 'page': { const c = await this.pageContext(msg.tabId, false); return { url: c.url, title: c.title }; }
       case 'steps': return bridge.ledger.list({ limit: 50 });

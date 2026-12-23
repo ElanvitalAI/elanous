@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Mic } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useDaemon } from '@/components/providers/DaemonProvider';
+import { useWords } from '@/lib/screen-words';
 import { surfaceForwards } from '@/lib/daemon-config';
 import { resolveSpeechRecognition, startVoiceRecognition } from '@/lib/voice-intake';
 import { startVoiceCapture } from '@/voice/voice-capture';
@@ -20,6 +21,7 @@ interface Recording {
 
 export function KoreanDictation({ disabled, onTranscript }: KoreanDictationProps) {
   const { client, config } = useDaemon();
+  const t = useWords();
   const [active, setActive] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -132,7 +134,7 @@ export function KoreanDictation({ disabled, onTranscript }: KoreanDictationProps
     }
   }
 
-  const label = active ? 'Stop dictation' : 'Dictate in Korean';
+  const label = t(active ? 'Stop dictation' : 'Dictate in Korean');
   return (
     <div className="flex flex-wrap items-center gap-1">
       <Button type="button" size="icon" variant="ghost" aria-label={label} title={label}

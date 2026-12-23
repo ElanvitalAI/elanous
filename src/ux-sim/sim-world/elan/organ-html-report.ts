@@ -200,7 +200,7 @@ export async function organHtmlReport(universeRoot = tmpdir()): Promise<Outcome>
     writeFileSync(page.path, html.replace('<b data-fact="items">3</b>', '<b data-fact="items">4</b>'));
     const edited = await runAggregate({ spec, parts: { tally: upstream, 'page-writer': green.artifacts }, root: join(dir, 'agg'), runId: 'edited' });
     observed.edited = { outcome: edited.outcome, checks: edited.checks, reassign: edited.reassign };
-    if (edited.outcome !== 'reassign' || edited.reassign?.role !== 'page-writer' || !edited.checks[0]?.detail.includes('items 4 ≠ 3'))
+    if (edited.outcome !== 'reassign' || edited.reassign?.role !== 'page-writer' || !edited.checks[0]?.detail.includes('items 4 eq 3'))
       return { ok: false, reason: 'an edited page number was not caught', observed };
 
     // RED ② — the sheet's envelope claims 4 items, its cells hold 3: the page shows the claim, the check reads the cells
@@ -208,7 +208,7 @@ export async function organHtmlReport(universeRoot = tmpdir()): Promise<Outcome>
     const second = await writePage(root, project, lying, 2);
     const claimed = await runAggregate({ spec, parts: { tally: lying, 'page-writer': second.artifacts }, root: join(dir, 'agg'), runId: 'claimed' });
     observed.claimed = { outcome: claimed.outcome, checks: claimed.checks };
-    if (claimed.outcome !== 'reassign' || !claimed.checks[0]?.detail.includes('items 4 ≠ 3'))
+    if (claimed.outcome !== 'reassign' || !claimed.checks[0]?.detail.includes('items 4 eq 3'))
       return { ok: false, reason: 'a page built on a claim that differs from the sheet cells passed', observed };
     return { ok: true, observed };
   } finally { rmSync(dir, { recursive: true, force: true }); }

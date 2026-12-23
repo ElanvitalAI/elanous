@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FU-RECOVERY-72CCB5D948B45894957A-876": {
+      "expect": "green",
+      "greenSince": "2026-12-22 FU-RECOVERY-72CCB5D948B45894957A-876",
+      "reason": "A reauthored recovery capsule receives the inbox diagnostic and its open PR is harvested."
+    }
+  }
+}

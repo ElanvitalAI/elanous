@@ -27,7 +27,8 @@ const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'user
 export async function runCli() {
   const start = realChildHarnessHost.start;
   realChildHarnessHost.start = (argv, cwd, env) => {
-    assert(!Object.keys({ ...process.env, ...env }).some(k => /^(GH_|GITHUB_)/.test(k)));
+    // GH_CONFIG_DIR is the empty login folder every test runs with (test/github-block.ts); a key or a token is not.
+    assert(!Object.keys({ ...process.env, ...env }).some(k => /^(GH_|GITHUB_)/.test(k) && k !== 'GH_CONFIG_DIR'));
     assert.equal(env.ELANOUS_LLM_MODEL, process.env.EXPECTED_MODEL);
     if (!process.env.ELANOUS_CAPSULE_SHIP) {
       assert(argv.includes('--open-pr'));
@@ -47,7 +48,7 @@ echo '{"stage":"worktree-completed","ok":true}'`], cwd, env);
     assert(env.ELANOUS_BRAIN_RELAY_FALLBACK_MODEL);
     return start(['sh', '-ec', `echo fixed >> repair.txt
 grep -q fixed repair.txt
-echo '{"stage":"worktree-completed","ok":true}'`], cwd, env);
+echo '{"stage":"${process.env.SIM_STAGE}","ok":${process.env.SIM_STAGE === 'worktree-completed'}}'`], cwd, env);
   };
   const program = new Command();
   // Use the same measured world as placement, independent of load on the machine running SimKit.
@@ -104,7 +105,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const wire = () => JSON.parse(readFileSync(join(root, 'wire'), 'utf8'))[0];
       const normal = await runSpotShipScene(mkdtempSync(join(root, 'draft-')));
       assert(normal.harvest.originHead && normal.harvest.pr && normal.harvest.pregate === 'queued');
-      for (const move of ['stable', 'advance', 'reset']) {
+      // red: the repair's own tests failed (the policy still pushes that stage) · parked: a stage the policy never pushes
+      for (const move of ['stable', 'red', 'parked', 'advance', 'reset']) {
         let output = '';
         if (move === 'reset') {
           // receive-pack runs after ls-remote, before push sees the advertised ref. A plain push would restore the old history.
@@ -140,7 +142,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
             assert(capacity);
             const child = spawn('sh', ['-c', script], { env: { NODE_ENV: 'test' as const, HOME: root,
               ...(fact.preemptible ? { GH_TOKEN: 'trap', GITHUB_TOKEN: 'trap' } : {}),
-              SIM_BATCH_HOST: JSON.stringify(capacity), EXPECTED_MODEL: fact.preemptible ? relay : direct.brainEnv.ELANOUS_LLM_MODEL,
+              SIM_BATCH_HOST: JSON.stringify(capacity), SIM_STAGE: move === 'red' ? 'gate-failed' : move === 'parked' ? 'parked' : 'worktree-completed', EXPECTED_MODEL: fact.preemptible ? relay : direct.brainEnv.ELANOUS_LLM_MODEL,
               ELANOUS_BRAIN_RELAY_TOKEN: 'synthetic', PATH: root + ':' + process.env.PATH }, stdio: 'pipe' });
             if (script.includes('--goals-file')) {
               output = '';
@@ -181,6 +183,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         assert(output, batch.envelopes[0]?.summary);
         assert(!wire().brainEnv && !wire().brainReceipt);
         const envelope = JSON.parse(output).envelopes[0];
+        if (move === 'parked') {
+          assert.equal(envelope.state, 'failed', envelope.summary);
+          assert.match(envelope.summary, /CAPSULE_KEPT/);
+          assert.equal(repairAttemptOf('batch-sim', JSON.stringify(batch)).kind, 'failed');
+          assert.equal(tip(), original);
+          continue;
+        }
         assert.equal(envelope.state, 'done', envelope.summary);
         assert.equal(envelope.id, goals[0]!.id);
         assert(envelope.workerId && !envelope.left.length);
@@ -188,8 +197,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         assert(ship && ship[1] === envelope.id && ship[4] === original, envelope.summary);
         const attempt = repairAttemptOf('batch-sim', JSON.stringify(batch));
         ctx.recorder.event('spot.repair', { move, kind: attempt.kind });
-        assert.equal(attempt.kind, move === 'stable' ? 'done' : 'stranded', batch.envelopes[0]?.summary);
-        if (move !== 'stable') {
+        const pushed = move === 'stable' || move === 'red';
+        assert.equal(attempt.kind, pushed ? 'done' : 'stranded', batch.envelopes[0]?.summary);
+        if (!pushed) {
           if (move === 'reset') moved = git(origin, 'rev-parse', 'main');
           assert.match(attempt.detail, move === 'reset' ? /push:/ : /head-moved/);
           assert.equal(attempt.stranded?.branch, ship[2]);
@@ -205,8 +215,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         } else {
           assert.equal(tip(), ship[3]);
           assert.equal(git(origin, 'rev-parse', 'topic~2'), original);
-          assert.equal(git(origin, 'show', 'topic:repair.txt'), 'fixed');
+          assert.match(git(origin, 'show', 'topic:repair.txt'), /fixed$/);
           assert(tip().startsWith(attempt.newHead!));
+          // A red repair reaches the PR, and both the result and the pushed commit say the tests are red.
+          assert.match(batch.envelopes[0]!.summary, move === 'red' ? /tests=red via HQ/ : /tests=gate via HQ/);
+          assert.equal(/\(tests red\)/.test(git(origin, 'log', '-1', '--format=%s', 'topic')), move === 'red');
         }
       }
       assert(!existsSync(ghTrap), 'worker attempted a GitHub call');

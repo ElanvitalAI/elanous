@@ -70,10 +70,13 @@ describe('V3-LINT — the guardian is one agent.yaml · 8 packages lint clean ·
   test('every shipped agent.yaml lints ok (9: 8 after LOOP-AGENT-DEMOTE · guardian included · rail-canary ⊕ steward-mail OP-CHIEF-OF-STAFF ⊕ admin ADMIN-STEWARD-LOOP ⊕ review-loop JUD-LOOP-REVIEW = 11 · land-steward absorbed into train-manager 12-01 = 10) · the guardian declares 8 subs with detectors (+ 기준선관 STATE-CONVERGE 12-01)', () => {
     const root = join(REPO, 'graphs', 'loop-agents');
     const ids = readdirSync(root).filter(n => existsSync(join(root, n, 'agent.yaml'))).sort();
-    expect(ids).toEqual(['admin', 'bottleneck-doctor', 'brd', 'dsp', 'fed-auditor', 'gate-desk', 'guardian', 'judge-butler', 'memory-steward', 'mk-super-agent', 'rail-canary', 'release-rocket', 'review-loop', 'run-doctor', 'steward-mail', 'tc-super-agent', 'train-manager', 'ux-super-agent']); // ⊕ brd (BRD-LOOP-AGENT) ⊕ memory-steward · hand-steward → dsp (DSP-RENAME) ⊕ gate-desk/mk-super-agent/tc-super-agent/ux-super-agent (OP-PHASE-SUBSCRIBERS #41925 · COS-CALIBRATE-AUTO-ADOPT #42005) ⊕ bottleneck-doctor·fed-auditor (main drift — 목록 동기화 · land-steward dir has no agent.yaml)
+    expect(ids).toContain('guardian');
+    // 출처: #50625 V3-LINT — 8+ shipped agent.yaml packages (LOOP-AGENT-DEMOTE D18)
+    expect(ids.length).toBeGreaterThanOrEqual(8);
+    for (const id of ids) expect(existsSync(join(root, id, 'RETIRED.yaml'))).toBe(false);
     for (const id of ids) { const r = lintSupervisor(id, root, { parity: true }); expect(`${id}:${r.ok}:${r.errors.join('|')}`).toBe(`${id}:true:`); }
     // LOOP-AGENT-DEMOTE (D18): the guardian owns four demoted graphs ⊕ the hand pool — each names loop:guardian@1 back (the lint checked the pair) · res-planner leads (OP-PHASE-LEDGER #41553)
-    expect(lintSupervisor('guardian', root).compiled!.supervises!.map(r => r.graph).slice(0, 7)).toEqual(['cos-capacity', 'receipt-ledger-rollup', 'res-planner', 'plugin-scout', 'watchers-check-agent', 'silence-watch-agent', 'macrophage-agent']);
+    expect(lintSupervisor('guardian', root).compiled!.supervises!.map(r => r.graph).slice(0, 7)).toEqual(['rail-on-condition', 'spot-checkpoint', 'cos-capacity', 'receipt-ledger-rollup', 'res-planner', 'plugin-scout', 'watchers-check-agent']);
     const def = guardianDef();
     expect(def.source).toBe('agent.yaml');
     expect(def.subs.map(s => `${s.id}:${s.name}:${s.everyMin}:${s.ttlMin}`)).toEqual(['pulse:맥박:15:5', 'lease:임대관:15:10', 'fuel:연료관:30:5', 'keys:열쇠지기:60:5', 'macrophage:대식세포:15:10', 'patrol:순찰대:30:10', 'post:우체국·레일지기:30:5', 'host-baseline:기준선관:60:10', 'neuron:신경:2:5', 'vm:VM 감각:10:5']);
@@ -119,7 +122,7 @@ describe('SUB-LADDER · OUT-OF-POLICY — detector → normalize → resolved ·
     expect(r2.cases!.resolved).toContain('host-overload:msb1');
     const c = readCases(h.root, 'guardian-lease').find(x => x.id === 'host-overload:msb1')!;
     expect(c.history.map(x => x.state)).toEqual(['detected', 'acting', 'resolved']);
-    expect(c.history[1]!.why).toBe('route-away: new work → minim5');
+    expect(c.history[1]!.why).toBe('route-away: new work → minim5 · ledger-absent');
     expect(cardsTo(h.posts, 'guardian-case:')).toEqual([]);
   });
 

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/RED-ON-NEW-HEAD-STARTS-LIGHT": {
+      "expect": "green",
+      "greenSince": "2026-12-24 RED-ON-NEW-HEAD-STARTS-LIGHT",
+      "reason": "A red check of a new head starts on a light body in the next round. A mark from the old head, a missing reason or a handed-over branch does not hold it back."
+    }
+  }
+}

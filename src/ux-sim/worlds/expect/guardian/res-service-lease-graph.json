@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/RES-SERVICE-LEASE-GRAPH": {
+      "expect": "green",
+      "reason": "Service stop clears resources and exhausted failure reaches guardian.",
+      "greenSince": "2026-12-10"
+    }
+  }
+}

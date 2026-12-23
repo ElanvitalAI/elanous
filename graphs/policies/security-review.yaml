@@ -56,3 +56,22 @@ post_land_review:
   # The most reviews (and follow-ups) one window may open · the rest wait for the next window. Moved by `eln ops-value set`.
   max_per_window: 8
   fu_owner: TC
+  # POST-LAND-SECURITY-SCORE-BY-CHANGE: order reviews within the same class score by what changed, not path class alone.
+  # change_kind_rank: product code first, then policy, then test, and rename-only last.
+  change_kind_rank:
+    code: 3
+    policy: 2
+    test: 1
+    rename-only: 0
+  policy_paths: ["graphs/policies/", ".rules/"]
+  test_paths: ["test/", "src/ux-sim/"]
+
+# POST-LAND-FAIL-OPENS-REPAIR (DIRECTOR 12-23 «불합격이 나오면 사람을 거치지 않고 5분 안에 수리 골이 생기고, 주인이 없으면 함대가 집는다»):
+# every review that ends, and every review-loop tick, looks at the lands of the last `lookback_h` hours whose review is FAIL. `per_pass` =
+# the most cells one pass opens · `min_gap_sec` = the shortest time between passes.
+post_land_repair:
+  lookback_h: 24
+  per_pass: 5
+  min_gap_sec: 60
+  # LATE-WEAK-PROOF-REMEASURES-CELL: a signed cell whose review came later and doubts its proof is measured again. This reads every board.
+  remeasure_gap_sec: 600

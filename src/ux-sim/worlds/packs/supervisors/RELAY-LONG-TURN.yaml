@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: RELAY-LONG-TURN, module: src/ux-sim/sim-world/supervisors/RELAY-LONG-TURN.ts }

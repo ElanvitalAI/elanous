@@ -510,6 +510,10 @@ describe('release-loop cloud elastic recipe node', () => {
       expect(state.status).toBe('awaiting-approval');
       decideGraphApproval(state.graphId, state.runId, 'approved', 'OP', root);
       state = await runGraph(graphPath, { resumeRunId: state.runId, deps: firstDeps, pinChildUniverse: true });
+      // WIN-AUTO-UPDATE-CHAIN-1218 (#46899): the release graph ends with an owner approval for the signed Windows upload.
+      expect(state.pending?.nodeId).toBe('approve-win-signed-upload');
+      decideGraphApproval(state.graphId, state.runId, 'approved', 'OP', root);
+      state = await runGraph(graphPath, { resumeRunId: state.runId, deps: firstDeps, pinChildUniverse: true });
       expect(state.status).toBe('done');
       expect(state.path).toContain('cloud-leave-ok');
       const calls = readFileSync(callsFile, 'utf8').trim().split('\n');

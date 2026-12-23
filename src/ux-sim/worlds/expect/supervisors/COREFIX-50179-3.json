@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-50179-3": {
+      "expect": "green",
+      "reason": "Real win-rollout-fanout.ps1 executes end-to-end with external remoting boundaries replaced.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

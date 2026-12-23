@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: PR-CREATE-READS-SHARED-LIST, module: src/ux-sim/sim-world/supervisors/PR-CREATE-READS-SHARED-LIST.ts }

@@ -1,14 +1,17 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { butlerHome, fileMemory } from '../../../judge-butler/memory.js';
+import { writeContractFile, type ElanContractFile } from '../../../kit/elan-resident/contract.js';
 import { liveDeskPhase } from '../../../kit/gate-desk/live.js';
 import { situationDir, writeSituation } from '../../../kit/liaison/live.js';
 import { readRx, run } from '../../../kit/elan-ledger/index.js';
 import { openPrescription, prescriptionFile } from '../../../kit/mail-door/cos-prescriptions.js';
 import { decideSet } from '../../../kit/op-phase/index.js';
 import { appendRow, liveCaps, livePhasePolicy, phaseTickBegin, standingTargets } from '../../../kit/op-phase/live.js';
+import { budget } from '../../../kit/tick-clock/index.js';
 import { loadCard } from '../../../loop-agent/card.js';
-import { judgeButlerTickWith, liveJudgeButlerIo } from '../../../loop-agent/v3/kind-runners.js';
+import { KIND_RUNNERS, judgeButlerTickWith, liveJudgeButlerIo } from '../../../loop-agent/v3/kind-runners.js';
+import { runListedTick } from '../../../loop-agent/v3/listed-tick.js';
 import { listedRow } from '../../../loop-agent/v3/listed.js';
 import { phaseCard } from '../../../loop-agent/v3/supervisor.js';
 import { coordinatorTickRecord } from '../../../loop-agent/v3/tick-kpi.js';
@@ -28,21 +31,55 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     for (let i = 0; i < 12; i++) memory.appendCase({ at: now.toISOString(), kind: 'sign', subject: `cell-${i}`,
       why: 'Synthetic green', decidedBy: compiled.address, supervisedBy: io.l0() });
     const tick = async () => {
-      await judgeButlerTickWith({
-        ...io, nowMs: () => now.getTime(), processStartMs: () => now.getTime(),
-        phaseBegin: (base, stateRoot) => phaseTickBegin(compiled.address, base, { stateRoot, now }),
-        liveContext: () => ({
-          view: { now, version: '0.4.23', cells: [], prFacts: new Map(), holds: [], blocks: [], hands: [], signDeadlineMs: null },
-          ports: { memory, merged: new Set(), clockMs: () => now.getTime(), expireHolds: () => [], post: () => null },
-          stateRoot: root, inbox: null, store: null, close() {},
-        }) as never,
-        voiceLlm: () => null, recovery: () => null, smart: async () => null,
-        inboxPass: async () => null, beat() {}, liveWaitCells: async () => null, journalRollup: async () => {},
-      })({ stateRoot: root });
-      return JSON.parse(readFileSync(join(butlerHome(root), 'last-tick.json'), 'utf8'));
+      let contract: ElanContractFile | null = null;
+      const listed = await runListedTick({
+        agentId: compiled.id,
+        stateRoot: root,
+        home: butlerHome(root),
+        compiled,
+        level: 'live',
+        wall: budget('none', {}),
+        startedMs: now.getTime(),
+        now: () => now,
+        nowMs: now.getTime(),
+        supervisor: io.l0(),
+        runners: {
+          ...KIND_RUNNERS,
+          'judge-butler.tick': judgeButlerTickWith({
+            ...io, nowMs: () => now.getTime(), processStartMs: () => now.getTime(),
+            phaseBegin: (base, stateRoot) => phaseTickBegin(compiled.address, base, { stateRoot, now }),
+            liveContext: () => ({
+              view: { now, version: '0.4.23', cells: [], prFacts: new Map(), holds: [], blocks: [], hands: [], signDeadlineMs: null },
+              ports: { memory, merged: new Set(), clockMs: () => now.getTime(), expireHolds: () => [], post: () => null },
+              stateRoot: root, inbox: null, store: null, close() {},
+            }) as never,
+            voiceLlm: () => null, recovery: () => null, smart: async () => null,
+            inboxPass: async () => null, beat() {}, liveWaitCells: async () => null, journalRollup: async () => {},
+          }),
+          'loop-scale-out.ready': async () => ({ summary: null, text: '', outcome: 'wait' }),
+          'risk-report.respond': async () => ({ summary: null, text: '' }),
+        },
+        deps: async () => ({
+          agentId: compiled.id,
+          existence: compiled.soul.purpose,
+          build: () => null,
+          brain: () => null,
+          contract: {
+            write: f => { contract = f; writeContractFile(root, f); },
+            missing: () => undefined,
+          },
+        }),
+      });
+      return {
+        tick: JSON.parse(readFileSync(join(butlerHome(root), 'last-tick.json'), 'utf8')),
+        elan: listed.elanPass as { kpi: number | null; facts: readonly string[] } | null,
+        contract: contract as ElanContractFile | null,
+      };
     };
     const base = await tick();
-    if (!base.kpiLine.startsWith(`greens_per_hour 12 /h (target ≥ ${standingTargets().greensPerHour})`)) return fail('Standing target missing', base.kpiLine);
+    if (!base.tick.kpiLine.startsWith(`greens_per_hour 12 /h (target ≥ ${standingTargets().greensPerHour})`)) return fail('Standing target missing', base.tick.kpiLine);
+    if (base.elan?.kpi !== 12 || base.contract?.records.some(r => r.kpi === 'greens_per_hour'))
+      return fail('Standing resident pass must see 12 greens meeting the standing target', base);
     const policy = livePhasePolicy();
     const set = decideSet({ phase: 'ACCEL', green: 15, budgets: {}, by: 'OP', why: 'Raise green throughput' },
       policy, standingTargets(), liveCaps(policy), now);
@@ -54,11 +91,16 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const slots = liveDeskPhase(root, now.getTime()).scaleSlotsMax;
     const judge = await tick();
     const reading = listedRow(compiled, root, 'OP', now.getTime()).kpis[0];
-    const observed = { cap, slots, line: judge.kpiLine, ok: judge.kpiOk, reading };
+    const observed = { cap, slots, line: judge.tick.kpiLine, ok: judge.tick.kpiOk, reading, elan: judge.elan, contract: judge.contract?.records };
     ctx.recorder.event('phase.targets', observed);
     if (cap !== 10 || slots !== 27) return fail('ACCEL must reach DSP and GATE-DESK', observed);
-    if (!judge.kpiLine.startsWith('greens_per_hour 12 /h (target ≥ 15)') || judge.kpiOk !== false || reading?.ok !== false)
+    if (!judge.tick.kpiLine.startsWith('greens_per_hour 12 /h (target ≥ 15)') || judge.tick.kpiOk !== false || reading?.ok !== false)
       return fail('Twelve signed greens miss the active target of fifteen', observed);
+    if (judge.elan?.kpi !== 12
+      || !judge.elan.facts.some(f => f.includes('엘란 자기 점검') && f.includes('KPI 12'))
+      || !judge.elan.facts.some(f => f.includes('위반 1(greens_per_hour'))
+      || !judge.contract?.records.some(r => r.kpi === 'greens_per_hour'))
+      return fail('Resident pass through runListedTick must flag greens_per_hour 12 against target 15', observed);
 
     // Keep the former ops scene's independent check of the liaison board projection.
     writeSituation(root, { now: now.toISOString(), targets: { landsPerH: 50, greensPerH: 10 },

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/WATCH-MAIL-FAILURE-IS-NOT-A-DEAD-WATCH": {
+      "expect": "green",
+      "reason": "A watch that looked and healed finishes its tick even when mail delivery fails, counting undelivered and mute_min until mute_min (60m).",
+      "greenSince": "2026-12-23 WATCH-MAIL-FAILURE-IS-NOT-A-DEAD-WATCH"
+    }
+  }
+}

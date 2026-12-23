@@ -10,15 +10,18 @@
 //
 // The single exit to OS input is NativeInputBackend.apply. The Windows (SendInput ⊕ UIA) and macOS
 // (CGEvent ⊕ AX) backends receive one reviewed snapshot. Only synthetic receivers handle dry-run commands.
+import { verifyScreenStep, unavailableScreenStep, type ScreenStepVerification } from '../../rtcu/screen-step-verification.js';
+import { windowsJobReadiness, type SubCaptainPowerPort } from '../../rtcu/windows-job-readiness.js';
 import { debug } from '../../debug/log.js';
 import { mkdirSync } from 'node:fs';
+import { setTimeout as delay } from 'node:timers/promises';
 import { join } from 'node:path';
 import { getElanousConfigDir } from '../../elanous-config-dir.js';
 import { acquireLockAsync } from '../../storage/file-lock.js';
 import { desktopOnly } from '../../platform/desktop-only.js';
 import type { ScreenFrame, ScreenLedgerWriter as DesktopLedger } from '../../../apps/desktop/src/computer-use-ledger.js';
 import { screenLedgerPolicy } from '../../rtcu/screen-ledger-policy.js';
-import type { NativeHandDeps } from '../../../apps/desktop/src/computer-use-engine.js';
+import type { GateInputBackend, NativeHandDeps } from '../../../apps/desktop/src/computer-use-engine.js';
 import { redactSecretText } from '../../debug/secret-redaction.js';
 import type { ComputerUseHost } from './computer-use.js';
 import { afterApply, afterAttempt, cancelled, mustStop, type ActionOutcome } from './computer-use-action-outcome.js';
@@ -45,11 +48,15 @@ export interface NativeInputCommand {
 
 /** What the input layer reports. `started: false` = it refused before delivering any input (the only failure the
  *  host treats as «nothing applied»); omitted = delivery may have started. */
-export interface NativeInputResult { applied: boolean; started?: boolean; reason?: string }
+export interface NativeInputResult { card?: import('../../../apps/desktop/src/computer-use-engine.js').SecurityModuleCard; applied: boolean; started?: boolean; reason?: string }
+
+/** The app's hand engine. A command-line install has no app source and gets one plain sentence instead. */
+export type { HelperApplyCommand, NativeHandHelper, SecurityModuleCard, StopVia, TargetBinding, WindowsInputOp, WindowsSessionSnapshot } from '../../../apps/desktop/src/computer-use-engine.js';
+export const desktopHand = () => desktopOnly(() => import('../../../apps/desktop/src/computer-use-engine.js'));
 
 /** The only path from Elanous to OS input. Must honor the signal: release held keys and apply nothing after abort. */
 export interface NativeInputBackend {
-  readonly platform: 'win32' | 'darwin' | 'synthetic';
+  readonly platform: GateInputBackend['platform'];
   release?(): Promise<string[]>;
   apply(cmd: NativeInputCommand, signal: AbortSignal): Promise<NativeInputResult>;
 }
@@ -87,8 +94,10 @@ export interface NativeHostOptions {
   policy: ComputerUseHost['policy'];
   brain: (request: Fields, signal: AbortSignal) => Promise<NativeBrainSession>;
   backend?: NativeInputBackend;
+  /** Trusted sub-captain adapter; W83 owns the target-bound WoL/session transport. */
+  power?: SubCaptainPowerPort;
   /** Raw Windows input always goes through the desktop permission and execution gates. */
-  windows?: Pick<NativeHandDeps, 'spawnWin' | 'winPermissions' | 'winBroker' | 'executionParts' | 'record'>;
+  windows?: Pick<NativeHandDeps, 'spawnWin' | 'winPermissions' | 'winBroker' | 'executionParts' | 'record' | 'securityHandoff'>;
   ledger?: ScreenLedgerWriter;
   /** Trusted desktop capture and stop control. The planner cannot supply either. */
   screen?: { ledger: DesktopLedger; capture(signal: AbortSignal): Promise<ScreenFrame> };
@@ -158,7 +167,9 @@ export function createNativeComputerUseHost(options: NativeHostOptions): Compute
 }
 
 function createUnleasedHost(options: NativeHostOptions): ComputerUseHost {
-  const { backend: raw, screen, gateway } = options;
+  const { screen, gateway } = options;
+  // Linux is a capability probe only. Never advertise it as an execution engine.
+  const raw = options.backend?.platform === 'linux' ? undefined : options.backend;
   const now = options.now ?? Date.now;
   return {
     gateway,
@@ -178,21 +189,28 @@ function createUnleasedHost(options: NativeHostOptions): ComputerUseHost {
       const ackVerbs = new Set(policy.confirm_verbs);
       const mode = execution ?? (record(request.data) && typeof request.data.mode === 'string' ? request.data.mode : '');
       const live = mode === 'drive' || mode === 'background';
+      if (execution && screen) signal = AbortSignal.any([signal, screen.ledger.signal]);
+      const powerStop = new AbortController();
+      const readiness = raw.platform === 'win32' && live && options.power
+        ? windowsJobReadiness(options.power, AbortSignal.any([signal, powerStop.signal])) : undefined;
+      await readiness?.ready();
       // Before the brain binds: without the human stop there is no session.
       const { registerNativeHandStop } = await desktopOnly(() => import('../../../apps/desktop/src/computer-use-kill-switch.js'));
       const { execute: _brainExecute, ...brain } = await options.brain(request, signal);
       let backend = raw;
       // Preserve the one-use supervisor admission across coordinate mapping. Never trust a wire flag.
       const reviewedInputs = new WeakSet<object>();
+      let securityPreflight: import('../../../apps/desktop/src/computer-use-engine.js').GateInputBackend['securityPreflight'];
       let disposeHand: (() => Promise<void>) | undefined;
       if (raw.platform === 'win32') {
         try {
-          const { launchNativeHand } = await desktopOnly(() => import('../../../apps/desktop/src/computer-use-engine.js'));
+          const { launchNativeHand } = await desktopHand();
           const hand = await launchNativeHand('win32', null, undefined, {
             executionParts: () => ({ ledger: screen?.ledger, supervisor: options.supervisor, inputEngine: raw }),
             record: options.record, ...options.windows, winBackend: raw, consumeReview: command => reviewedInputs.delete(command),
           });
           backend = hand.backend;
+          securityPreflight = hand.backend.securityPreflight;
           disposeHand = () => hand.helper.dispose();
         } catch (error) {
           await brain.close();
@@ -212,12 +230,17 @@ function createUnleasedHost(options: NativeHostOptions): ComputerUseHost {
       // An outcome the ledger did not record stops the session: every later command is refused without input.
       let stopped = false;
       let vaultAttempted = false;
+      // A click on a chosen tab changes nothing and is fine; the same step again with no change means the screen is not listening.
+      let unchangedInARow = 0;
+      let lastUnchanged: string | null = null;
+      // Set by a confirm step: the next action is one that cannot be taken back.
+      let confirmedNext = false;
       const pending = new Set<Promise<unknown>>();
       let frame: ScreenFrame | undefined;
-      const write = async (phase: ScreenLedgerPhase, cmdId: string, line: string, reason?: string) => {
+      const write = async (phase: ScreenLedgerPhase, cmdId: string, line: string, reason?: string, verification?: ScreenStepVerification) => {
         if (execution && screen) {
           if (!frame) throw new Error('missing screen frame');
-          const row = screen.ledger.append({ frame, line, reason: reason ?? phase,
+          const row = screen.ledger.append({ frame, line, reason: reason ?? phase, verification,
             result: phase === 'begin' ? 'pending' : phase === 'applied' || phase === 'acknowledged' ? 'done' : 'failed' });
           if (row.result === 'blocked') throw new Error('blocked screen');
           return;
@@ -242,6 +265,24 @@ function createUnleasedHost(options: NativeHostOptions): ComputerUseHost {
         run.throwIfAborted();
         if (stopped) return reply(cmdId, { status: 'failed', applied: false, recorded: false, retry: false,
           reason: 'screen ledger failed earlier in this session' });
+        // Never resume a previously reviewed input after a power/session change: require a fresh plan.
+        try { await readiness?.ready(run, false); }
+        catch { stopped = true; return refuse('needs-human:windows-state-changed'); }
+        run.throwIfAborted();
+        if (live && securityPreflight) {
+          const card = await securityPreflight(brain.targetApp, run);
+          if (card) {
+            const reason = 'needs-human:security-module';
+            const outcome = await afterApply(false, async () => {
+              if (execution && screen) {
+                if (!screen.ledger.handoff) throw Error('Capture-less receipt unavailable');
+                screen.ledger.handoff(reason);
+              } else await write('refused', cmdId, '[protected input]', reason);
+            }, reason);
+            debug.log('rtcu.security-module', 'handoff', { recorded: outcome.recorded });
+            return { ...reply(cmdId, { ...outcome, retry: false }), card };
+          }
+        }
         if (execution && screen) {
           if (!screen.ledger.canWrite()) throw new Error('screen ledger stopped');
           frame = await screen.capture(run);
@@ -261,13 +302,16 @@ function createUnleasedHost(options: NativeHostOptions): ComputerUseHost {
         // A confirm step approves the next action; it is recorded, never sent as input.
         if (ackVerbs.has(verb)) {
           const ack = await afterApply(false, () => write('acknowledged', cmdId, line));
+          confirmedNext = true;
           return reply(cmdId, { ...ack, retry: false }, ack.recorded);
         }
+        const cannotTakeBack = confirmedNext;
+        confirmedNext = false;
         // Second fence behind the supervisor: a verb off the policy allowlist never reaches the input layer.
         if (!inputVerbs.has(verb)) return refuse('verb not on the policy allowlist');
         if (execution && screen && frame) {
           const captured = frame;
-          const { helperCommand } = await desktopOnly(() => import('../../../apps/desktop/src/computer-use-engine.js'));
+          const { helperCommand } = await desktopHand();
           const parsed = helperCommand({ cmdId, line: raw, verb, mode, targetApp: brain.targetApp,
             ...(record(cmd.target) && { target: cmd.target as NativeInputCommand['target'] }),
             ...(record(cmd.element) && { element: cmd.element as NativeInputCommand['element'] }) });
@@ -363,6 +407,9 @@ function createUnleasedHost(options: NativeHostOptions): ComputerUseHost {
         // Geometry comes from the trusted capture, never from planner-supplied command fields.
         const mapped = nativeFrameCommand(input, frame);
         if (typeof mapped === 'string') return refuse(mapped);
+        // Freeze the pre-action evidence: capture backends may reuse their pixel buffer.
+        const before = execution && screen && frame && screenLedgerPolicy.verifyVerbs.includes(verb)
+          ? structuredClone(screen.ledger.redact(frame)) : undefined;
         let result: NativeInputResult | undefined;
         let threw = false;
         try {
@@ -376,7 +423,37 @@ function createUnleasedHost(options: NativeHostOptions): ComputerUseHost {
         if (result?.applied === true) {
           // The input is on the screen now. A ledger fault after this point stays «applied» (applied-unrecorded ·
           // retry false) so the caller never repeats it, and the session stops.
-          return reply(cmdId, await afterAttempt({ started, ok: true }, () => write('applied', cmdId, line)));
+          // A drag that was stopped on the way is not a success, whatever the screen shows.
+          if (before && screen) {
+            let verification = unavailableScreenStep();
+            try {
+              for (let attempt = 0; attempt <= screenLedgerPolicy.verifyRetryCount; attempt++) {
+                // A slow app draws a little later than the key: look again after a short pause.
+                if (attempt) await delay(screenLedgerPolicy.verifyRetryIntervalMs, undefined, { signal: run });
+                const after = await screen.capture(run);
+                run.throwIfAborted();
+                verification = verifyScreenStep(before, screen.ledger.redact(after));
+                frame = after;
+                if (verification.status !== 'unchanged') break;
+              }
+            } catch { verification = unavailableScreenStep(); /* Delivered input remains non-retryable. */ }
+            unchangedInARow = verification.status === 'unchanged' ? unchangedInARow + 1 : 0;
+            const changed = verification.status === 'changed';
+            // Two different clicks can both leave the screen as it is (an open tab, a focused field). The same step
+            // twice, or three silent steps of any kind, means nobody is answering.
+            const again = lastUnchanged === raw; // `raw` stays in memory; the ledger keeps only the verb
+            lastUnchanged = verification.status === 'unchanged' ? raw : null;
+            const verified = changed || (verification.status === 'unchanged' && !again && unchangedInARow < 3 && !cannotTakeBack);
+            const reason = changed ? 'Screen response verified' : verified ? 'The screen did not change; the same step again with no change stops the run'
+              : 'Screen response unverified; inspect the screen before continuing';
+            const outcome = await afterApply(true,
+              () => write(verified ? 'applied' : 'unknown', cmdId, line, reason, verification), reason);
+            debug.log('rtcu.screen-step', 'verification', { cmdId, ...verification });
+            if (!verified) { stopped = true; screen.ledger.stop(reason); }
+            return { ...reply(cmdId, outcome, verified && outcome.recorded && !(verb === 'drag' && run.aborted)), verification };
+          }
+          const outcome = await afterAttempt({ started, ok: true }, () => write('applied', cmdId, line));
+          return reply(cmdId, outcome, outcome.status === 'applied' && !(verb === 'drag' && run.aborted));
         }
         if (run.aborted) {
           // Nothing delivered → cancelled. Delivery started → part of it may be on the screen: applied-unknown.
@@ -388,11 +465,20 @@ function createUnleasedHost(options: NativeHostOptions): ComputerUseHost {
         }
         const failureReason = threw ? 'backend error' : result?.reason ?? 'not applied';
         // A failure after delivery started is applied-unknown (never retried · session stops); before it, not-applied.
-        return reply(cmdId, await afterAttempt({ started, ok: threw ? 'unknown' : false },
-          () => write(started ? 'unknown' : 'failed', cmdId, line, failureReason), failureReason));
+        return { ...reply(cmdId, await afterAttempt({ started, ok: threw ? 'unknown' : false },
+          () => write(started ? 'unknown' : 'failed', cmdId, line, failureReason), failureReason)),
+          ...(result?.card && { card: result.card }) };
       };
       return {
         ...brain,
+        async commands(taskId) {
+          if (closed || stopped) throw new Error('session stopped');
+          try { await readiness?.ready(signal); }
+          catch (error) { stopped = true; throw error; }
+          signal.throwIfAborted();
+          if (closed || stopped || (execution && !screen?.ledger.canWrite())) throw new Error('session stopped');
+          return brain.commands(taskId);
+        },
         async execute(cmd, run) {
           if (!record(cmd)) throw new Error('invalid command');
           const reviewed = live ? consumeDelivery(cmd, brain.targetApp, mode, run) : cmd;
@@ -409,6 +495,7 @@ function createUnleasedHost(options: NativeHostOptions): ComputerUseHost {
         },
         async close() {
           closed = true;
+          powerStop.abort(new Error('Session closed'));
           unregisterStop();
           await Promise.allSettled([...pending]);
           try { await backend.release?.(); } finally {

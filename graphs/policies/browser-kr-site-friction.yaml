@@ -1,0 +1,6 @@
+# Explicit reports only; no inference from page contents or credential capture.
+version: 1
+forms:
+  certificate: Complete certificate authentication in your own browser, then retry the original task.
+  secure-keypad: Enter the requested secret yourself using the site's secure keypad, then retry the original task.
+  security-module: Review the site's software requirement in your own browser. Continue only if you trust it, then retry the original task.

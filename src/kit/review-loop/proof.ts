@@ -44,6 +44,16 @@ export function readReviewProof(row: Record<string, unknown>): ReviewProof {
   };
 }
 
+/** REVIEW-BLOCKS-ONLY-REAL-HARM: a non-blocking finding that says the new work is not done (acceptance unmet · not wired). It lands, but the
+ *  cell it belongs to is not signed while such a finding is open. */
+export const UNFINISHED_MARK = '새 기능 미완:';
+/** REVIEW-WEAK-PROOF-HOLDS-CELL (DIRECTOR 12-23 14:3x): the proof of a claim proves nothing (it goes around the real path or writes its own
+ *  expected value). That stops no landing, but a cell signed on it would be a false green. */
+export const WEAK_PROOF_MARK = '증명 부족:';
+export const cellHoldMark = (text: string): string | undefined => [UNFINISHED_MARK, WEAK_PROOF_MARK].find(mark => text.trimStart().startsWith(mark));
+/** Lands, but holds the signature of its cell: either mark. */
+export const isUnfinished = (f: Pick<ReviewFinding, 'text' | 'fixed'>): boolean => f.fixed !== true && cellHoldMark(f.text) !== undefined;
+
 export const openCore = (proof: ReviewProof): readonly ReviewFinding[] =>
   (proof.findings ?? []).filter(f => f.class === 'core' && f.fixed !== true);
 
@@ -51,7 +61,7 @@ export type ScenePass = (scene: string) => boolean;
 
 /** `sourceAt` = JUDGE-RULE-NO-INJECTED-RESULT: the scene source at the reviewed head (default: the HQ repo blob). */
 export function reviewScenePass(pr: number, head: string, summaries?: ReturnType<typeof readSimSummaries>, index?: ReadonlyMap<string, string>,
-  sourceAt?: SceneSourceAt): ScenePass {
+  sourceAt?: SceneSourceAt, requireWorld = false): ScenePass {
   return ref => {
     const slash = ref.indexOf('/');
     const scene = ref.slice(slash + 1);
@@ -63,7 +73,9 @@ export function reviewScenePass(pr: number, head: string, summaries?: ReturnType
     const registered = index ??= simSceneIndex();
     const world = registered.get(scene) ?? observed?.summary.scenarios.find(r => r.scenario === scene)?.world;
     if (!world || (slash >= 0 && ref.slice(0, slash) !== world)) return false;
-    const result = assessSimEvidence({ cellId: '', criterion: '', e4Line: null, prs: [{ pr, head, scenes: [scene] }], ...(slash >= 0 ? { requiredScenes: [ref] } : {}) },
+    const requiredScenes = slash >= 0 ? [ref] : requireWorld ? [`${world}/${scene}`] : undefined;
+    const result = assessSimEvidence({ cellId: '', criterion: '', e4Line: null, prs: [{ pr, head, scenes: [scene] }],
+      ...(requiredScenes ? { requiredScenes } : {}) },
       { summaries: summaries.filter(s => !s.summary.sourceHead || s.summary.sourceHead === head), index: new Map([[scene, world]]),
         // deferred: the HQ repo path lives with the release loop (a static import would load the land graph here)
         sourceAt: sourceAt ??= gitSceneSourceAt((require('../../release-loop/green-triage.js') as typeof import('../../release-loop/green-triage.js')).HQ_REPO_DIR) });
@@ -123,4 +135,46 @@ export function legacyReviewSecurity(j: Record<string, unknown>): string[] {
 export function legacyReviewSecurityCount(j: Record<string, unknown>): number | undefined {
   if (j.securityFindings !== undefined && !Array.isArray(j.securityFindings)) return undefined;
   return legacyReviewSecurity(j).length;
+}
+
+export interface SceneCover {
+  readonly pr: number;
+  readonly head: string;
+  readonly target: number;
+  readonly marker: string;
+  readonly scene: string;
+}
+
+/** A bare declaration is unambiguous only with one measured scene in the supplier's diff. */
+export function sceneCovers(pr: number, head: string, body: string, own: readonly string[]): SceneCover[] {
+  const result: SceneCover[] = [];
+  for (const line of body.split(/\r?\n/)) {
+    const match = line.trim().match(/^(?:- )?covers #([1-9]\d*) (r[1-9]\d* core (?:[①-⑳]|[1-9]\d*))(?: scene=([\w.-]+))?$/u);
+    if (!match) continue;
+    const target = Number(match[1]);
+    const scene = match[3] ?? (own.length === 1 ? own[0] : undefined);
+    if (target !== pr && scene && own.includes(scene)) result.push({ pr, head, target, marker: match[2]!, scene });
+  }
+  return result;
+}
+
+export interface CoverEvidence {
+  readonly supplies: readonly SceneCover[];
+  readonly passes: (cover: SceneCover) => boolean;
+  readonly deltaClear: (cover: SceneCover, finding: ReviewFinding) => boolean;
+}
+
+export function coveredCore(entry: ReviewProof & { pr: number; head: string }, finding: ReviewFinding, evidence?: CoverEvidence): boolean {
+  if (!evidence) return false;
+  const markerOf = (f: ReviewFinding) => f.text.match(/\br\d+ core (?:[①-⑳]|\d+)(?![\p{L}\p{N}_-])/u)?.[0];
+  const marker = markerOf(finding);
+  if (!marker || entry.findings?.filter(f => f.class === 'core' && markerOf(f) === marker).length !== 1) return false;
+  return evidence.supplies.some(c => {
+    if (c.target !== entry.pr || c.pr === entry.pr || c.head === entry.head || !/^[a-f0-9]{40}$/.test(c.head)
+      || c.marker !== marker || !c.scene) return false;
+    try {
+      const bound = finding.scene && finding.scene !== '(none)' ? finding.scene === c.scene : evidence.deltaClear(c, finding) === true;
+      return bound && evidence.passes(c) === true;
+    } catch { return false; }
+  });
 }

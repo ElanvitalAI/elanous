@@ -418,10 +418,11 @@ function readIsolatedCrontab(path: string): string {
   }
 }
 
-/** 현재 crontab 원문 반환(없으면 ''). */
-export function readCrontab(): string {
-  const isolated = isolatedCrontabPath();
-  if (isolated) return readIsolatedCrontab(isolated);
+/** 운영 crontab 원문을 항상 `crontab -l` 실행으로 읽는다(없으면 ''). 격리 우주 state 스탬프와 무관하게
+ *  운영 원문만 본다 — 감사(hq fence-audit)의 원천은 설치된 운영 crontab이지 격리 예약 파일이 아니다
+ *  (FU-MAIN-7BA8B0EF95CC8D4AA570-2605: ELANOUS_STATE_DIR/--test 스탬프 아래서 감사가 격리 파일 단락으로
+ *  운영 crontab을 못 읽고 unfenced 0 을 거짓 보고하던 축 충돌). */
+export function readOperationalCrontab(): string {
   // ⛔ stderr 를 물려받지 않는다 — 크론이 없는 기계에서 「no crontab for <user>」가 TUI 화면 한가운데 찍혔다
   //   (2026-09-26 베어 Ubuntu 26.04 실측 · UX 17). 크론 없음은 정상이라 빈 문자열이다.
   // env 명시 — bun 은 env 없이 부르면 «기동 시» PATH 로 찾는다(시험이 PATH 앞에 둔 가짜 crontab 을 지나쳐 실물을 연다).
@@ -431,6 +432,13 @@ export function readCrontab(): string {
     if (/^\s*(?:crontab:\s*)?no crontab for\b/i.test(stderr)) return '';
     throw error;
   }
+}
+
+/** 현재 crontab 원문 반환(없으면 ''). 격리 우주는 자기 예약 파일(<stateRoot>/crontab)을, 운영 우주는 실행 읽기를 쓴다. */
+export function readCrontab(): string {
+  const isolated = isolatedCrontabPath();
+  if (isolated) return readIsolatedCrontab(isolated);
+  return readOperationalCrontab();
 }
 
 /** crontab → 레지스트리 upsert. 사용자 설정(note·domain override·managed_by)은

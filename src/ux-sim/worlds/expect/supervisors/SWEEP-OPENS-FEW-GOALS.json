@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SWEEP-OPENS-FEW-GOALS": {
+      "expect": "green",
+      "greenSince": "2026-12-24 SWEEP-OPENS-FEW-GOALS",
+      "reason": "A sweep over a large backlog opens at most sweep_goals_max goals for old records and sweep_goals_per_hour in an hour, none for a closed PR, and every new failure gets its goal."
+    }
+  }
+}

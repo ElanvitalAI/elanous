@@ -17,6 +17,7 @@ import { SPACE_HOME_PATH } from '../../../../src/nexus/members/space-home-contra
 import { reportAuthRequired } from './auth-required';
 import { buildAcpWsUrl, buildVoiceWsUrl, surfaceForwards, type DaemonConfig } from './daemon-config';
 import { debugLog } from './debug';
+import { progressFramesPath } from './progress-frames-path';
 import type { AttachmentMeta } from './upload-attachment';
 import {
   isFeedbackEnvelopeWire,
@@ -1591,7 +1592,7 @@ export class DaemonClient {
 
   /** Fetch the progress frames emitted by a headless self-implement PTY. */
   async listProgressFrames(limit: number = 200): Promise<DaemonLogsResponse> {
-    return this.listLogs({ event: 'headless.progress-frame', limit: String(limit) });
+    return this.fetchJson<DaemonLogsResponse>(progressFramesPath(limit));
   }
 
   /** 통합 로그 패브릭 SSE tail (LF4) — /v1/logs/stream 에 서버측 필터를
@@ -1961,6 +1962,12 @@ class AcpConnectionImpl implements AcpConnection {
     // WT-S-1.5 — public sends wait for handshake. Internal handshake
     // sends use sendRaw to avoid recursion.
     await this.readyPromise.catch(() => undefined);
+    // CHAT-STOP-REALLY-STOPS — ACP defines cancel as a notification: no id, no reply. As a request the server refused it.
+    if (method === 'session/cancel') {
+      if (this.isTerminal || this.ws.readyState !== WebSocket.OPEN) throw this.stateError ?? new Error(`socket is ${this.stateValue}`);
+      this.ws.send(`${JSON.stringify({ jsonrpc: '2.0', method, params })}\n`);
+      return undefined;
+    }
     return this.sendRaw(method, params);
   }
 
@@ -2105,11 +2112,14 @@ class AcpConnectionImpl implements AcpConnection {
     if (!frame.kind && frame.method) {
       if (frame.method === 'session/update') frame.kind = 'sessionUpdate';
     }
-    debugLog('webterm.acp.frame.in', {
-      method: frame.method ?? '(notif)',
-      kind: frame.kind,
-      id: frame.id,
-    });
+    // Stream updates (terminal output, chat tokens) leave no line per frame — each line is posted back to the daemon.
+    if (frame.kind !== 'sessionUpdate') {
+      debugLog('webterm.acp.frame.in', {
+        method: frame.method ?? '(notif)',
+        kind: frame.kind,
+        id: frame.id,
+      });
+    }
     // Resolve pending RPC
     if (frame.id !== undefined && this.pending.has(frame.id)) {
       const p = this.pending.get(frame.id)!;

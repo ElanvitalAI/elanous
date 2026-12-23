@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PR-FIX-MAIL-REACHES-REPAIR-1": {
+      "expect": "green",
+      "greenSince": "PR-FIX-MAIL-REACHES-REPAIR",
+      "reason": "One mail per pull request and day to the owner of repairs."
+    },
+    "supervisors/PR-FIX-MAIL-REACHES-REPAIR-2": {
+      "expect": "green",
+      "greenSince": "PR-FIX-MAIL-REACHES-REPAIR",
+      "reason": "The hourly audit counts told pull requests without a repair, and says «not measured» when it cannot."
+    }
+  }
+}

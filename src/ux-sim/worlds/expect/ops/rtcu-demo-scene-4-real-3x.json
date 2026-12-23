@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/RTCU-DEMO-SCENE-4-REAL-3X": {
+      "expect": "green",
+      "greenSince": "2026-12-22 RTCU-DEMO-SCENE-4-REAL-3X",
+      "reason": "Three consecutive live-runner runs produce three distinct receipts and stop on failure or UAC; unreachable host failover, unexpected-screen dry-run planning, and remote-support consent gating pass against fake devices."
+    }
+  }
+}

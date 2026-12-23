@@ -11,6 +11,7 @@
 // judge = consent mode per verb (none · once · each · card) + the daemon's own tool refusals · repair/hand-off = needs-input /
 // needs-consent / a pending step card the person answers anywhere; an unavailable daemon says how to start it.
 
+import { reportKrSiteFriction } from './kr-site-friction.js';
 import type { CursorStatus, CursorTarget } from '../browser-shared/browser-agent-cursor.js';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -141,6 +142,7 @@ export class WorldBridge {
   async run(req: WorldRequest): Promise<WorldOutcome> {
     const verb = this.verb(req.verb);
     if (!verb) return this.refuse(req, `there is no Elanous action «${req.verb}»`, 'unknown-verb');
+    if (verb.via === 'kr-site-handoff') return reportKrSiteFriction(this.ledger, this.o.surface, req.ctx);
     const host = hostOf(req.ctx.url);
     const values = contextValues(req.ctx, this.o.policy, this.now(), this.o.home);
     if (verb.via === 'member-publish') {

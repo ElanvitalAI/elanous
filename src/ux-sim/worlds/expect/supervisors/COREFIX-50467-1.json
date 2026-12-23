@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-50467-1": {
+      "expect": "green",
+      "greenSince": "2026-12-23 COREFIX-50467",
+      "reason": "spot_relays requires a trailing letter on derp<number><letter>.tailscale.com."
+    }
+  }
+}

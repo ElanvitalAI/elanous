@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SESSION-LOCK-OUTLIVES-RESTART": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A replaced process resumes its session and a live process retains its lock. The post-install msb1 lock count requires live measurement."
+    }
+  }
+}

@@ -9,6 +9,9 @@ import { convergeSnapshotPath, runHandConvergeTick } from '../../../kit/hand-spa
 import { spawnLive, stopHand, type PaneRow, type SpawnDeps } from '../../../kit/hand-spawn/live.js';
 import { handCandidates } from '../../../kit/hand-spawn/placement.js';
 import { batchHostFromFact, hostBatchRoom, liveDeps } from '../../../kit/fleet-conductor/graph-nodes.js';
+import { fleetResourceRoom, typecheckKeepGb } from '../../../kit/gate-desk/placement.js';
+import { loadReadinessContract } from '../../../kit/host-readiness/contract.js';
+import { healMeasurements } from '../../../kit/host-readiness/capability.js';
 import { spotAskPath } from '../../../res-graphs/kpi-capacity.js';
 import { spotWorld } from '../fleet/guardian-spot-workers.js';
 
@@ -29,7 +32,7 @@ test(scene + ' · full local → relay hand and second batch → confirmed recla
       [next]: { note: GUARDIAN_SPOT_NOTE, preemptible: true, spotProfile: { ramGiB: 30, tailnetIp: '100.70.0.3' } },
     } }, actors: [local, first, next].map(host => ({
       host, id: 'host:' + host, kind: 'host', state: 'ready', declaredState: 'on', reason: null,
-      meta: { roles: ['hand'], health: 'healthy', registryHealth: 'ready', ncpu: 8, memAvailGb: 21,
+      meta: { roles: ['hand'], tags: host === local ? [] : ['role:els'], health: 'healthy', registryHealth: 'ready', ncpu: 8, memAvailGb: 21,
         load1: host === local ? 80 : 0, factsAt: at, readiness: { at, verdict: 'ready', failed: [],
           passed: host === local ? [...passed, 'gh', 'codex'] : passed } },
     })) });
@@ -41,8 +44,21 @@ test(scene + ' · full local → relay hand and second batch → confirmed recla
     expect(peers.map(p => p.name)).toEqual([first, next]);
     expect(deriveHostsFromWorldLedger({ stateRoot: root, facts: { ...facts, hosts: [] } }).hosts).toEqual([]);
     const fleet = liveDeps({ input: { vars: { stateRoot: root, seatState: root } } });
+    // Exercise live admission with measured relay capacity and a recorded running body.
+    const readiness = { ...spot.readiness!, passed: [...passed, 'base', 'impl_role', 'worker_identity', 'relay_status', 'data_disk'] };
+    const bodyGb = loadReadinessContract().placement!.actions['fleet-goal']!.body_gib!['child-harness']!;
+    // a0d163a11a (#50901): placement requires measured diskFreeMb above the disk floor.
+    const relay = { ...spot, readiness, capability: healMeasurements(readiness, null), loadAt: at,
+      memAvailGb: typecheckKeepGb(spot) + 2 * bodyGb, diskFreeMb: 200 * 1024 };
+    const inputs = { facts: [relay], evidence: [relay], slots: null };
+    const admitted = hostBatchRoom({ ...fleet, ports: { ...fleet.ports, missionAvailable: undefined,
+      resourceRoom: (h, n, body, bodies) => fleetResourceRoom(h, n, body, +now, root, inputs, { event() {} }, bodies) } },
+      { batches: { active: { id: 'active', host: first, at, state: 'placed', goals: [scene], account: null, resourceBody: 'child-harness' } } }, first);
+    expect([admitted.cap, admitted.placed, admitted.left]).toEqual([2, 1, 1]);
+
+    // Keep both CPU and spot RAM checks for the injected batch-facts path.
     const room = (preemptible: boolean) => hostBatchRoom({ ...fleet, ports: { ...fleet.ports,
-      preemptible: () => preemptible, batchHost: () => batchHostFromFact(spot) } },
+      resourceRoom: undefined, preemptible: () => preemptible, batchHost: () => batchHostFromFact(spot) } },
       { batches: { active: { id: 'active', host: first, at, state: 'placed', goals: [scene], account: null } } }, first);
     // 출처: #45352 batch room extended by graphs/policies/resource-readiness.yaml placement.actions.fleet-goal.spot_gib_per_batch · 30 GiB / 15 GiB leaves one batch after the active batch.
     expect(room(true)).toEqual({ cap: 2, placed: 1, left: 1 });

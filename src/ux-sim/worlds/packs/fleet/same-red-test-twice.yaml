@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: SAME-RED-TEST-TWICE
+    module: src/ux-sim/sim-world/fleet/same-red-test-twice.ts

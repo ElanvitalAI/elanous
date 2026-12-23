@@ -11,13 +11,24 @@ import { simWorldScenarios as doorScenarios } from './union-worker-door.js';
 test('one union runs several kinds of body', async () => {
   const parent = mkdtempSync(join(tmpdir(), 'union-mixed-'));
   try {
-    for (const scene of [...simWorldScenarios, ...doorScenarios]) {
+    for (const scene of simWorldScenarios) {
       const result = await runSimKit({ ref: `supervisors/${scene.id}`, seeds: [1], engine: 'graph', isolate: 'inline', parent,
         publish: () => null, sourceHead: null, isolationDeps: { lockParent: parent, portFree: async () => true } });
       expect(result.receipt.verdict, result.receipt.runs.map(r => readFileSync(r.summaryPath, 'utf8')).join('\n')).toBe('green');
     }
   } finally { rmSync(parent, { recursive: true, force: true }); }
 }, 180_000);
+
+for (const scene of doorScenarios) {
+  test(`worker door: ${scene.id}`, async () => {
+    const parent = mkdtempSync(join(tmpdir(), 'union-door-'));
+    try {
+      const result = await runSimKit({ ref: `supervisors/${scene.id}`, seeds: [1], engine: 'graph', isolate: 'inline', parent,
+        publish: () => null, sourceHead: null, isolationDeps: { lockParent: parent, portFree: async () => true } });
+      expect(result.receipt.verdict, result.receipt.runs.map(r => readFileSync(r.summaryPath, 'utf8')).join('\n')).toBe('green');
+    } finally { rmSync(parent, { recursive: true, force: true }); }
+  }, 180_000);
+}
 
 test('a body joins or is refused by policy alone', () => {
   const contract = loadHeteroBodyContract();

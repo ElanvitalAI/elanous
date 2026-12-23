@@ -9,7 +9,10 @@ import { tmpdir } from 'node:os';
 import { parse } from 'yaml';
 import * as facts from '../kit/resource-facts/index.js';
 import { winPolicy } from './win-real-machine.js';
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
 import { deployBody, runScenario, sshPsArgv, validateScenario, parseStep, scenarioConfig, deploySettings, selfKillName } from './win-scenario-runner.js';
+import { sshTransport, type SshExecBoundary } from './win-scenario-ssh.js';
 import { leaseSshPath, writeLeaseSshAlias } from '../kit/win-ps/lease-ssh.js';
 import { replay } from '../ux-sim/sim-world/desktop/rtcu-real-machine-spike.js';
 
@@ -385,6 +388,127 @@ test('does not return stale lastFrame on collectTimeline fetch failure and accep
       });
       expect(result).toMatchObject({ result: 'fail', reason: 'timeout', recording: reason });
       expect(result.lastFrame).toBeUndefined();
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  }
+});
+
+const SSH_CONFIG = { python: 'C:/Python/python.exe', poll_ms: 10, evidence_labels: [], cli: 'elanous' };
+test('transport.run disconnect releases lock only when stop confirms remote termination', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'disconnect-stop-'));
+  try {
+    const base = replay(root, 20, good);
+    let stopConfirmed = true;
+    const makeInput = (pr: number) => ({
+      ...base,
+      pr,
+      transport(alias: string, dir: string) {
+        const inner = base.transport(alias, dir);
+        return {
+          ...inner,
+          async *run() {
+            if (pr === 20 || pr === 22) throw Object.assign(Error('ssh timeout'), { code: 'ETIMEDOUT' });
+            yield* inner.run();
+          },
+          async stop() {
+            if (!stopConfirmed) throw Error('ssh still down');
+            return true;
+          },
+        };
+      },
+    });
+    const first = await runScenario(makeInput(20));
+    expect(first).toMatchObject({ result: 'fail', reason: 'timeout' });
+    const second = await runScenario(makeInput(21));
+    expect(second).toMatchObject({ result: 'pass' });
+
+    stopConfirmed = false;
+    await expect(runScenario(makeInput(22))).rejects.toThrow('remote task termination uncertain');
+    expect(base.store.show(22)).toEqual([]);
+    await expect(runScenario(makeInput(23))).rejects.toThrow('already held');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('sshTransport early exit kills ssh child and requires stop confirmation before releasing lock', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ssh-early-exit-'));
+  try {
+    const base = replay(root, 30, good);
+    let killedSignal: string | undefined;
+    let stopStatus = 1;
+    const exec: SshExecBoundary = {
+      spawn() {
+        const child = new EventEmitter() as ReturnType<NonNullable<SshExecBoundary['spawn']>>;
+        const stdout = new PassThrough();
+        Object.assign(child, {
+          stdout,
+          exitCode: null as number | null,
+          signalCode: null as string | null,
+          kill(sig?: string) {
+            killedSignal = sig ?? 'SIGTERM';
+            (child as { signalCode: string }).signalCode = killedSignal;
+            stdout.end();
+            child.emit('close', null);
+            return true;
+          },
+        });
+        queueMicrotask(() => {
+          stdout.write(JSON.stringify({ id: 'install', result: 'needs-human', reason: 'uac', ms: 5 }) + '\n');
+        });
+        return child;
+      },
+      spawnSync(_cmd, args) {
+        const last = args.at(-1) ?? '';
+        const body = Buffer.from(last, 'base64').toString('utf16le');
+        if (body.includes('Get-ScheduledTask')) {
+          return { status: stopStatus } as ReturnType<NonNullable<SshExecBoundary['spawnSync']>>;
+        }
+        return { status: 0 } as ReturnType<NonNullable<SshExecBoundary['spawnSync']>>;
+      },
+    };
+    await expect(runScenario({
+      ...base,
+      pr: 30,
+      transport: (alias, dir) => sshTransport(alias, dir, SSH_CONFIG, exec),
+    })).rejects.toThrow('remote task termination uncertain');
+    expect(killedSignal).toBeDefined();
+    await expect(runScenario({
+      ...base,
+      pr: 31,
+      transport: (alias, dir) => sshTransport(alias, dir, SSH_CONFIG, exec),
+    })).rejects.toThrow('already held');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('an ssh that will not end keeps the host locked, however often it is asked', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ssh-stuck-'));
+  try {
+    const exec: SshExecBoundary = {
+      spawn() {
+        const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), exitCode: null, signalCode: null, kill: () => true });
+        queueMicrotask(() => { child.stdout.write(JSON.stringify({ id: 'install', result: 'needs-human', reason: 'uac', ms: 5 }) + '\n'); });
+        return child as unknown as ReturnType<NonNullable<SshExecBoundary['spawn']>>;
+      },
+      // The host itself would say «stopped»: only the local ssh is stuck.
+      spawnSync: () => ({ status: 0 }) as ReturnType<NonNullable<SshExecBoundary['spawnSync']>>,
+    };
+    const made: Array<ReturnType<typeof sshTransport>> = [];
+    await expect(runScenario({ ...replay(root, 40, good), transport: (alias, dir) => (made[0] = sshTransport(alias, dir, SSH_CONFIG, exec)) }))
+      .rejects.toThrow('remote task termination uncertain');
+    expect(await made[0]!.stop()).toBe(false);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}, 20_000);
+
+test('when no host could take the scenario, the run ends with a failure row and receipt, and starts nothing', async () => {
+  for (const [code, reason] of [['ECONNREFUSED', 'deploy'], ['ETIMEDOUT', 'timeout']]) {
+    const root = mkdtempSync(join(tmpdir(), 'no-host-'));
+    try {
+      const args = replay(root, 41, good);
+      let started = 0;
+      const result = await runScenario({ ...args, transport: (host, dir) => ({ ...args.transport!(host, dir),
+        async deploy() { throw Object.assign(Error('not reached'), { code }); },
+        async *run() { started++; },
+      }) });
+      expect([result.result, result.reason, started]).toEqual(['fail', reason!, 0]);
+      expect(result.receipt).toBeDefined();
     } finally { rmSync(root, { recursive: true, force: true }); }
   }
 });

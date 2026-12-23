@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ELAN-TRAIN-MANAGER-CLEAR-48063-E09BB690C181-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A real guest script failure returns 'guest script' and restores the suspended base snapshot. The repaired #48063 head still boards the train once."
+    }
+  }
+}

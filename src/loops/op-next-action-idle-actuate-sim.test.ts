@@ -23,7 +23,9 @@ class World {
   cells: NaCell[] = []; hands: NaHand[] = []; splits: NaSplitRequest[] = []; mails: string[] = []; hints = new Map<string, string>();
   state(now: number): NextActionState {
     return { now: iso(now), version: '0.3.38', released: '0.3.37', cells: this.cells.map(c => ({ ...c })), hands: this.hands.map(h => ({ ...h })), directives: [], handRaises: [],
-      land: { readyToLand: 0, landedLastHour: 2, mode: 'live' }, releases: [], bulletin: { ageMin: 5 }, splitRequests: [...this.splits] };
+      land: { readyToLand: 0, landedLastHour: 2, mode: 'live' }, releases: [], bulletin: { ageMin: 5 }, splitRequests: [...this.splits],
+      // #40613: splitting requires measured capacity; this world has one piece per idle non-judge hand.
+      splitPieces: this.hands.filter(h => h.state === 'idle' && !h.judge).length };
   }
   act(now: number) {
     return {

@@ -14,3 +14,24 @@ rules:
     scenes:
       - src/ux-sim/sim-world/fleet/capsule-e2e-chain.sim.test.ts
       - src/ux-sim/sim-world/fleet/capsule-e2e-repair.sim.test.ts
+  # DOCTOR-LIGHT-ENTRY: these files load on every light CLI route. One heavy import here slows `doctor --help` again.
+  - id: light-cli-entry
+    paths:
+      - src/light-cli.ts
+      - src/cli/doctor-entry.ts
+      - src/cli/test-live-llm.ts
+      - src/cli/universe-flags.ts
+      - src/worker/fleet-capsule-brain.ts
+    scenes:
+      - src/ux-sim/sim-world/ops/doctor-light-entry.sim.test.ts
+  # DESKTOP-BOOT-GATE: the desktop main bundle loads ~440 files from ~75 src folders at start, so one file read or throw at the top
+  # of any of them stops the app from starting (#50525 → every 0.4.25 desktop build failed). The whole of src/ is named because a
+  # folder list goes stale. Cost: one bundle build + one Node load, about 3 s on the HQ Mac, 5-10 s on a check server (12-23).
+  - id: desktop-main-boot
+    paths:
+      - src/
+      - apps/desktop/
+      - graphs/policies/
+      - bun.lock
+    scenes:
+      - apps/desktop/scripts/boot-smoke.test.ts

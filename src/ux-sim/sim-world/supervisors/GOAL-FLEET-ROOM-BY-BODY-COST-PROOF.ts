@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
+import { join } from 'node:path';
+import { appendAct } from '../../../kit/res-organs/world-rows-live.js';
 import { healMeasurements } from '../../../kit/host-readiness/capability.js';
-import { fleetRoomReader, type RunningBody } from '../../../kit/gate-desk/placement.js';
+import { deskJobsKept, fleetRoomReader, type RunningBody } from '../../../kit/gate-desk/placement.js';
 import { fleetStageRoom } from '../../../kit/stage-slots/live.js';
 import type { HostFact } from '../../../kit/resource-facts/types.js';
 import type { SimWorldScenario } from '../types.js';
 
-export type Edge = 'missions-running' | 'just-placed' | 'root-disk' | 'root-disk-low' | 'little-ram' | 'msb1-17-46' | 'closed-host' | 'many-settled' | 'root-disk-unknown';
+export type Edge = 'missions-running' | 'just-placed' | 'root-disk' | 'root-disk-low' | 'little-ram' | 'msb1-17-46' | 'closed-host' | 'many-settled' | 'root-disk-unknown' | 'read-once';
 /** 12-22: a worker with eight missions had RAM and cores left and no seat, and no fixed server without a data disk could take a light body. */
 export function bodyCostScene(root: string, edge: Edge) {
   const now = Date.now(), at = new Date(now).toISOString(), hourAgo = new Date(now - 3_600_000).toISOString();   // not-policy: unit conversion
@@ -46,12 +48,35 @@ export function bodyCostScene(root: string, edge: Edge) {
     assert.ok(alone > 0);
     assert.equal(fleetStageRoom([f, closed], now, new Map([[closed.host, eight]]), eight.length) - eight.length, alone);
     const twoGoals = [{ body: 'child-harness' as const, at: hourAgo }];
-    assert.equal(fleetStageRoom([f], now, new Map([[f.host, twoGoals]]), 4) - 4, ask('codex-mission', twoGoals).left, 'one batch of four goals takes one place, not four');   // not-policy: scene count
+    assert.equal(fleetStageRoom([f], now, new Map([[f.host, twoGoals]]), 4) - 4, fleetStageRoom([f], now, new Map([[f.host, twoGoals]]), 1) - 1, 'one batch of four goals takes one place, not four');   // not-policy: scene count
   }
   if (edge === 'little-ram') {   // 17:43: an idle 18-core server with 21 GiB free read «batch cap» although nothing ran on it
     const none = ask('codex-mission', []);
     assert.equal(none.left, 0);
     assert.match(none.detail ?? '', /21 GiB free .* kept for a type check/, `the refusal names the short resource: ${JSON.stringify(none)}`);
+  }
+  if (edge === 'read-once') {   // 12-23 21:44: each question read the whole act ledger again, and each new reader the desk's whole job list
+    const failed = join(root, 'acts'), before = process.env.ELANOUS_STATE_DIR; process.env.ELANOUS_STATE_DIR = failed;
+    try {
+      const reader = () => fleetRoomReader(now, root, { facts: [f], evidence: [f], slots: null }, { event() {} });
+      const pass = reader(), first = pass(f.host, 0, 'subagent', []);
+      appendAct(failed, { action: 'spot-onboard', target: f.host, at, ok: false, line: 'the install stopped' } as Parameters<typeof appendAct>[1]);
+      assert.ok(first.left > 0);
+      assert.deepEqual(pass(f.host, 0, 'subagent', []), first, 'one reader decides over one reading');
+      assert.equal(reader()(f.host, 0, 'subagent', []).left, 0, 'the next reader sees the failed install');
+    } finally { if (before === undefined) delete process.env.ELANOUS_STATE_DIR; else process.env.ELANOUS_STATE_DIR = before; }
+    // ROOM-FACTS-ONCE: one reading for a whole pass. The bodies placed since are charged by the question, and a check another program started
+    // is seen when the desk's list is a newer one.
+    type Jobs = ReturnType<ReturnType<typeof deskJobsKept>>;
+    let list: Jobs = []; const pass = fleetRoomReader(now, root, { facts: [f], evidence: [f], slots: null }, { event() {} }, false, () => list);
+    const leftAfter = (n: number) => pass(f.host, n, 'child-harness', Array.from({ length: n }, () => ({ body: 'child-harness' as const, at }))).left, free = leftAfter(0);
+    assert.ok(free > 1);
+    assert.deepEqual(Array.from({ length: free + 1 }, (_, n) => leftAfter(n)), Array.from({ length: free + 1 }, (_, n) => free - n), 'each body placed in the pass takes its own place, down to none');
+    list = Array.from({ length: f.ncpu! }, () => ({ status: 'running', host: f.host, startedAt: at })) as unknown as Jobs;
+    assert.equal(leftAfter(0), 0, 'the same reading sees the checks a newer list holds');
+    let clock = 0, reads = 0; const jobs = deskJobsKept(root, 10, () => clock, () => { reads++; return []; });
+    jobs(); clock = 9; jobs(); assert.equal(reads, 1);
+    clock = 10; jobs(); assert.equal(reads, 2, 'an old list is read again');
   }
   if (disk) {
     const light = ask('subagent', []), child = ask('child-harness', []);
@@ -65,7 +90,7 @@ export function bodyCostScene(root: string, edge: Edge) {
     }
   }
 }
-export const simWorldScenarios: readonly SimWorldScenario[] = (['missions-running', 'just-placed', 'root-disk', 'root-disk-low', 'little-ram', 'msb1-17-46', 'closed-host', 'many-settled', 'root-disk-unknown'] as const).map(edge => ({
+export const simWorldScenarios: readonly SimWorldScenario[] = (['missions-running', 'just-placed', 'root-disk', 'root-disk-low', 'little-ram', 'msb1-17-46', 'closed-host', 'many-settled', 'root-disk-unknown', 'read-once'] as const).map(edge => ({
   id: edge === 'missions-running' ? 'GOAL-FLEET-ROOM-BY-BODY-COST-PROOF' : `FLEET-ROOM-BY-BODY-COST-${edge.toUpperCase()}`,
   title: `Fleet room by the cost of the body: ${edge}`,
   async run(ctx) { bodyCostScene(ctx.universeRoot, edge); return { ok: true }; },

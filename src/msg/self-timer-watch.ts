@@ -53,6 +53,8 @@ export const SELF_TIMER_EVENTS = {
   cancelled: 'self-timer.cancelled',
   /** MSG-WAIT-CONTRACT — a mail-reply wait reached its horizon: one reminder went to the counterpart, the horizon moved +5m. */
   retried: 'self-timer.retried',
+  /** Outcome watch re-armed before expiry so a watch waiting for a result does not expire right before it arrives. */
+  rearmed: 'self-timer.rearmed',
 } as const;
 /** MSG-WAIT-CONTRACT — default horizon of a `mail-reply:` waker (other conditions keep the max horizon). */
 export const SELF_TIMER_MAIL_REPLY_DEFAULT_MS = MSG_WAIT_DEFAULT_WITHIN_MS;
@@ -196,6 +198,8 @@ export interface WakerRecord {
   watcherPid?: number;
   /** MSG-WAIT-CONTRACT — when the one reminder for a mail-reply wait was sent (the horizon then moved +5m). */
   retriedAt?: string;
+  /** When an outcome watch was last re-armed before expiry. */
+  rearmedAt?: string;
   /** COND-WATCH — a stated outcome watch: when the condition holds the commitment closes itself (done ⊕ evidence line). */
   autoClose?: true;
   /** COND-WATCH — the evidence line the probe returned when the condition held. */
@@ -600,7 +604,10 @@ export async function evaluateWaker(seat: string, id: string, deps: SelfTimerDep
     cancelCommitmentWakers(s, current.commitmentId, `commitment ${commitment.status}`, shared(deps, r));
     return { outcome: 'closed', waker: readWakers(r.root, s).find(w => w.id === id) ?? current };
   }
-  if (met && current.autoClose) {
+  // File existence does not establish when the file arrived. A first observation at or
+  // after the deadline cannot retroactively satisfy this watch (time watches differ).
+  const lateFile = parseWaitCondition(current.condition).kind === 'file' && now.getTime() >= Date.parse(current.deadlineAt);
+  if (met && !lateFile && current.autoClose) {
     // COND-WATCH — mark fired FIRST (a crash after this never wakes twice), then close the commitment, then wake once.
     updateWaker(r, s, id, { ...checked, status: 'fired', closedAt: now.toISOString(), evidence });
     let closed = false;
@@ -619,15 +626,15 @@ export async function evaluateWaker(seat: string, id: string, deps: SelfTimerDep
     r.emit(COMMITMENT_WATCH_CATEGORY, COMMITMENT_WATCH_EVENTS.satisfied, { kind: parseWaitCondition(current.condition).kind, seat: s, wakerId: id, commitmentId: current.commitmentId, closed, evidence: evidence.slice(0, 200) });
     return { outcome: 'fired', waker };
   }
-  if (met) {
+  if (met && !lateFile) {
     const messageId = await r.postNotice(s, formatFiredNotice(current, commitment));
     const waker = updateWaker(r, s, id, { ...checked, status: 'fired', closedAt: now.toISOString(), ...(messageId === null ? {} : { noticeMessageId: messageId }) });
     r.emit(SELF_TIMER_LOG_CATEGORY, SELF_TIMER_EVENTS.fired, { seat: s, wakerId: id, commitmentId: current.commitmentId, condition: current.condition, noticeMessageId: messageId });
     return { outcome: 'fired', waker };
   }
+  const cond = parseWaitCondition(current.condition);
   if (now.getTime() >= Date.parse(current.deadlineAt)) {
     // MSG-WAIT-CONTRACT — a reply wait never just expires: one reminder to the counterpart (+5m), then a cancel with a result.
-    const cond = parseWaitCondition(current.condition);
     if (cond.kind === 'mail-reply' && r.waitContract) {
       const waitedMs = now.getTime() - Date.parse(current.armedAt);
       try {
@@ -654,7 +661,7 @@ export async function evaluateWaker(seat: string, id: string, deps: SelfTimerDep
     // OP-CLOSE-ON-OUTCOME — the check-at wake carries the predicate result from facts (and the assignee's pane when known).
     const predicateCond = commitment?.doneWhen ?? (cond.kind === 'time' || cond.kind === 'mail-reply' ? undefined : current.condition);
     const predicate = predicateCond === undefined ? undefined
-      : predicateCond === current.condition ? formatPredicateLine(predicateCond, evidence ? { kind: 'not-met', evidence, ...(reason ? { reason } : {}) } : probeFailed ? { kind: 'missing', reason: probeFailed } : { kind: 'not-met', evidence: `${predicateCond} does not hold` })
+      : predicateCond === current.condition ? formatPredicateLine(predicateCond, met && lateFile ? { kind: 'missing', reason: `deadline passed before observation; current check: ${evidence} (checkedAt=${now.toISOString()})` } : evidence ? { kind: 'not-met', evidence, ...(reason ? { reason } : {}) } : probeFailed ? { kind: 'missing', reason: probeFailed } : { kind: 'not-met', evidence: `${predicateCond} does not hold` })
         : formatPredicateLine(predicateCond, await measurePredicate(predicateCond, { seat: s, sinceIso: current.armedAt }, shared(deps, r)));
     let pane: string | undefined;
     if (commitment?.assignee && r.probes.seatPane) {
@@ -665,6 +672,18 @@ export async function evaluateWaker(seat: string, id: string, deps: SelfTimerDep
     r.emit(SELF_TIMER_LOG_CATEGORY, SELF_TIMER_EVENTS.expired, { seat: s, wakerId: id, commitmentId: current.commitmentId, condition: current.condition, noticeMessageId: messageId });
     if (current.autoClose) r.emit(COMMITMENT_WATCH_CATEGORY, COMMITMENT_WATCH_EVENTS.expired, { kind: parseWaitCondition(current.condition).kind, seat: s, wakerId: id, commitmentId: current.commitmentId });
     return { outcome: 'expired', waker };
+  }
+  if (current.autoClose && WATCH_KINDS.has(cond.kind)) {
+    const nowMs = now.getTime(), armedMs = Date.parse(current.armedAt), deadlineMs = Date.parse(current.deadlineAt);
+    const spanMs = Math.max(0, deadlineMs - armedMs);
+    const rearmBeforeMs = Math.min(MSG_WAIT_RETRY_GRACE_MS, Math.floor(spanMs / 2));
+    if (deadlineMs - nowMs <= rearmBeforeMs && deadlineMs < armedMs + SELF_TIMER_MAX_HORIZON_MS) {
+      const extendMs = Math.min(spanMs || SELF_TIMER_POLL_MAX_MS, armedMs + SELF_TIMER_MAX_HORIZON_MS - deadlineMs);
+      const nextDeadline = new Date(deadlineMs + extendMs).toISOString();
+      const waker = updateWaker(r, s, id, { ...checked, rearmedAt: now.toISOString(), deadlineAt: nextDeadline, evidence: reason && evidence ? evidence : undefined });
+      r.emit(SELF_TIMER_LOG_CATEGORY, SELF_TIMER_EVENTS.rearmed, { seat: s, wakerId: id, commitmentId: current.commitmentId, condition: current.condition, deadlineAt: nextDeadline });
+      return { outcome: 'pending', waker };
+    }
   }
   return { outcome: 'pending', waker: updateWaker(r, s, id, { ...checked, evidence: reason && evidence ? evidence : undefined }) };
 }
@@ -855,8 +874,8 @@ function defaultFsTrigger(paths: readonly string[]): WatchTrigger | null {
 
 // ── 기본 탐침·notice ─────────────────────────────────────────────────────────────────
 
-function spawnJson(cmd: string[]): unknown {
-  const proc = Bun.spawnSync(cmd, { stdout: 'pipe', stderr: 'pipe' });
+function spawnJson(cmd: string[], cwd?: string): unknown {
+  const proc = Bun.spawnSync(cmd, { ...(cwd ? { cwd } : {}), stdout: 'pipe', stderr: 'pipe' });
   if (proc.exitCode !== 0) throw new Error(`${cmd[0]} ${cmd[1]} exited ${proc.exitCode}`);
   return JSON.parse(proc.stdout.toString());
 }
@@ -903,7 +922,10 @@ export function defaultWaitProbes(stateRoot?: string): WaitProbes {
       const { taskAgentStatePath } = await import('../task-agent/task-card-state.js');
       const { parseReviewResultOutput } = await import('../task-agent/review-result-capture.js');
       if (reviewResultFileArrived(join(dirname(taskAgentStatePath()), 'review-results'), pr, sinceIso, parseReviewResultOutput)) return true;
-      const v = spawnJson(['gh', 'pr', 'view', String(pr), '--json', 'reviews']) as { reviews?: { submittedAt?: string }[] };
+      const { resolveDevRepoRoot } = await import('../loops/throughput-controller-live.js');
+      const cwd = resolveDevRepoRoot();
+      if (!cwd) throw new Error('Development repository unavailable for review watch');
+      const v = spawnJson(['gh', 'pr', 'view', String(pr), '--json', 'reviews'], cwd) as { reviews?: { submittedAt?: string }[] };
       const since = Date.parse(sinceIso);
       return (v.reviews ?? []).some(x => typeof x.submittedAt === 'string' && Date.parse(x.submittedAt) >= since);
     },

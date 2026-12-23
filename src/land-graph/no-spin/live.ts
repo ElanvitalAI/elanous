@@ -24,13 +24,18 @@ export interface LiveNoSpin {
 
 const lives = new Map<string, LiveNoSpin>();
 
-/** Post one land mail (the same door as the land graph's cards · `request` kind · one incident thread per subject). */
+/** Loop and review-cap alerts report decisions already recorded in the train ledger. */
 export function postLandMail(to: string, body: string, correlationId: string): void {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const { openMsgStore } = require('../../msg/msg-store.js') as typeof import('../../msg/msg-store.js');
   const store = openMsgStore();
   try {
-    store.post({ from: 'land-graph', to, kind: 'request', intent: 'request', needsAck: true, body, correlationId } as Parameters<typeof store.post>[0]);
+    const informational = correlationId.startsWith('land-no-spin:car:') || correlationId.startsWith('land-no-spin:round-cap:');
+    store.post({ from: 'land-graph', to, body, correlationId,
+      kind: informational ? 'event' : 'request',
+      intent: informational ? 'info' : 'request',
+      needsAck: !informational,
+    });
   } finally { try { (store as { close?: () => void }).close?.(); } catch { /* ignore */ } }
 }
 

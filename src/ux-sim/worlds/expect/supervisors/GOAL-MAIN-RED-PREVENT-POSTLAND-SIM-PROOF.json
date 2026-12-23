@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-RED-PREVENT-POSTLAND-SIM-PROOF": {
+      "expect": "green",
+      "reason": "The merged worker refuses the interaction and unreadable coverage.",
+      "greenSince": "2026-12-20"
+    }
+  }
+}

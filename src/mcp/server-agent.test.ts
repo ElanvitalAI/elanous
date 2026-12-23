@@ -73,7 +73,7 @@ describe('MCP Agent spawn and retrieval', () => {
       expect(((dispatched?.data as { tools?: string[] } | undefined)?.tools ?? []).sort())
         .toEqual(expectedNames);
       expect(modelToolNames).toEqual([
-        'Agent', 'Bash', 'DirectiveSearch', 'DocsSearch', 'Edit', 'Glob', 'Grep', 'ListDir', 'Read',
+        'Agent', 'Bash', 'DirectiveSearch', 'DocsSearch', 'Edit', 'Glob', 'Grep', 'ListDir', 'Read', 'SubagentContext',
       ]);
       expect(modelToolNames.length).toBeGreaterThan(0);
     } finally {

@@ -1,0 +1,9 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-LAND-REPAIR-STALE-OWNERS-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-LAND-REPAIR-STALE-OWNERS-PROOF.ts
+fixtures:
+  version: '9.9.9'
+  pr: 91
+  stepMs: 1

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-OVERLAP-ASKS-ONCE": {
+      "expect": "green",
+      "reason": "All overlap worlds exercise the train and overlap entry points; the post-installation hour requires live measurement.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

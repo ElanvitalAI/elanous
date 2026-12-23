@@ -7,3 +7,5 @@ scenarios:
     module: src/ux-sim/sim-world/fleet/GOAL-CAPSULE-HARVEST-OUTCOME-ROW-PROOF.ts
   - id: CAPSULE-PLACEMENT-VERIFIED-RACE
     module: src/ux-sim/sim-world/fleet/GOAL-CAPSULE-HARVEST-OUTCOME-ROW-PROOF.ts
+  - id: CAPSULE-HARVEST-OUTCOME-ROW-REPAIR
+    module: src/ux-sim/sim-world/fleet/CAPSULE-HARVEST-OUTCOME-ROW-REPAIR.ts

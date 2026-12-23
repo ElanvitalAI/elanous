@@ -12,7 +12,6 @@ host:
   - { id: hq-heartbeat, tokens: ['hq heartbeat'], reason: 'lease renewal / standby view — must run on every host' }
   - { id: guardian-deadman, tokens: ['guardian deadman'], reason: 'outside deadman — watches this host, lease-agnostic' }
   - { id: worktree-hygiene, tokens: ['wt-hygiene'], reason: 'host-local disk upkeep' }
-  - { id: image-bake, tokens: ['bake_edge_dir'], reason: 'host-local image build' }
   - { id: host-ready, tokens: ['host-ready.py'], reason: 'host readiness probe (each host reports itself)' }
 # Retire candidates (OP reviews; nothing is removed by the dry-run). Exact duplicate lines are always retire candidates.
 retire:

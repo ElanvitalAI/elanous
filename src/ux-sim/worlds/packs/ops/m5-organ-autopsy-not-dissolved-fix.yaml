@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: M5-ORGAN-AUTOPSY-NOT-DISSOLVED-FIX
+    module: src/ux-sim/sim-world/ops/m5-organ-autopsy-not-dissolved-fix.ts

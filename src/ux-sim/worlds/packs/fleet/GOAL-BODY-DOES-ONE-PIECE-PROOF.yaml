@@ -1,0 +1,27 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: GOAL-BODY-DOES-ONE-PIECE-PROOF
+    module: src/ux-sim/sim-world/fleet/GOAL-BODY-DOES-ONE-PIECE-PROOF.ts
+  - id: GOAL-BODY-DOES-ONE-PIECE-PROOF-SPLIT-GOES-TO-A-SPLITTER
+    module: src/ux-sim/sim-world/fleet/GOAL-BODY-DOES-ONE-PIECE-PROOF.ts
+  - id: GOAL-BODY-DOES-ONE-PIECE-PROOF-OLD-CARD-GETS-ITS-SPLIT
+    module: src/ux-sim/sim-world/fleet/GOAL-BODY-DOES-ONE-PIECE-PROOF.ts
+  - id: GOAL-BODY-DOES-ONE-PIECE-PROOF-REST-ON-THE-BOARD
+    module: src/ux-sim/sim-world/fleet/GOAL-BODY-DOES-ONE-PIECE-PROOF.ts
+  - id: GOAL-BODY-DOES-ONE-PIECE-PROOF-REST-WITHOUT-A-DOOR
+    module: src/ux-sim/sim-world/fleet/GOAL-BODY-DOES-ONE-PIECE-PROOF.ts
+  - id: GOAL-BODY-DOES-ONE-PIECE-PROOF-DECISION-NAMES-THE-QUESTION
+    module: src/ux-sim/sim-world/fleet/GOAL-BODY-DOES-ONE-PIECE-PROOF.ts
+  - id: GOAL-BODY-DOES-ONE-PIECE-PROOF-BRANCH-NONE
+    module: src/ux-sim/sim-world/fleet/GOAL-BODY-DOES-ONE-PIECE-PROOF.ts
+  - id: GOAL-BODY-DOES-ONE-PIECE-PROOF-ONE-LINE-REPLY
+    module: src/ux-sim/sim-world/fleet/GOAL-BODY-DOES-ONE-PIECE-PROOF.ts
+  - id: GOAL-BODY-DOES-ONE-PIECE-PROOF-REST-BY-RELAY
+    module: src/ux-sim/sim-world/fleet/GOAL-BODY-DOES-ONE-PIECE-PROOF.ts
+  - id: GOAL-BODY-DOES-ONE-PIECE-PROOF-REST-LETTER-LOST
+    module: src/ux-sim/sim-world/fleet/GOAL-BODY-DOES-ONE-PIECE-PROOF.ts
+  - id: GOAL-BODY-DOES-ONE-PIECE-PROOF-REST-OF-A-REST
+    module: src/ux-sim/sim-world/fleet/GOAL-BODY-DOES-ONE-PIECE-PROOF.ts
+  - id: GOAL-BODY-DOES-ONE-PIECE-PROOF-OLD-TEXT-GETS-THE-STEP
+    module: src/ux-sim/sim-world/fleet/GOAL-BODY-DOES-ONE-PIECE-PROOF.ts

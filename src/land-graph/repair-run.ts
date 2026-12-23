@@ -188,7 +188,8 @@ export async function repairRun(d: RepairRunDeps): Promise<RepairRunResult> {
   // ③ a · c never take a repair slot: a vanished head → its row (off the land line · close recommended) · a semantic head → the
   // rework row straight away (the writer's case below) — the ladder already said so on this head and the policy settles nothing more.
   for (const t of sel.vanished) record({ at: d.now.toISOString(), pr: t.pr, head: t.head, result: 'vanished', why: `${t.why} · ${t.clsWhy ?? ''}`.slice(0, 2000), ...tag });
-  for (const t of sel.semantic) record({ preRebase: preRebase.pending.get(t.pr), at: d.now.toISOString(), pr: t.pr, head: t.head, result: 'rework', why: `pre-sort: ${t.clsWhy ?? 'semantic'} · ${t.why}`.slice(0, 2000), ...tag });
+  // A rework case is a mail and a repair goal, so one run opens no more of them than it repairs. The rest come in the next runs.
+  for (const t of sel.semantic.slice(0, d.policy.perTickMax)) record({ preRebase: preRebase.pending.get(t.pr), at: d.now.toISOString(), pr: t.pr, head: t.head, result: 'rework', why: `pre-sort: ${t.clsWhy ?? 'semantic'} · ${t.why}`.slice(0, 2000), ...tag });
   const targets = bundleReady(queue, preRebase.groups, sel.targets);
   // ② up to policy.parallel repairs at once (each its own worktree · its focused tests on a remote host)
   const outcomes = await inParallel(targets, d.policy.parallel, async (t, i) => {

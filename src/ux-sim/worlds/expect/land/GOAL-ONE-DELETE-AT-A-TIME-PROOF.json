@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"land/GOAL-ONE-DELETE-AT-A-TIME-PROOF":{"expect":"green","greenSince":"2026-12-23","reason":"Finished checks hand their folders to one deleter per server, which waits while another check unpacks"}}}

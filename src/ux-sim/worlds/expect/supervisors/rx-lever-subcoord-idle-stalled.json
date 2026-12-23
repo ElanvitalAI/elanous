@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RX-LEVER-SUBCOORD-IDLE-STALLED": {
+      "expect": "green",
+      "greenSince": "2026-12-23 RX-LEVER-SUBCOORD-IDLE-STALLED",
+      "reason": "Shipped TC Rx hook queues DSP reassignment and RUN-DOCTOR wake in the real trigger registry, does not duplicate repeated ticks, and does not report an unknown loop as done."
+    }
+  }
+}

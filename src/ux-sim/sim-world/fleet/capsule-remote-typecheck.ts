@@ -1,4 +1,5 @@
 // Done-when: on a host that has no room for a type check a capsule only commits, HQ makes the push, and the pregate checks types elsewhere.
+import { nodeShipRound } from '../../../kit/fleet-conductor/ship-round.js';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -53,7 +54,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const d = { dir, runId: 'typecheck', now: at, ports: ports as unknown as ConductorPorts, policy: { ...p, yield: { ...p.yield, subagentShare: 0 } } } as ConductorDeps;
       nodePlace(d);
       if (slot === false || github === false) {
-        nodeHarvest({ ...d, now: new Date(+at + 60_000) });
+        const later = { ...d, now: new Date(+at + 60_000) }; nodeHarvest(later); await nodeShipRound(later);
         const l = readLedger(d); queued[host] = `${l.goals[host]!.status}/${Object.values(l.pregates).map(r => r.pr).join()}`;
       }
     }

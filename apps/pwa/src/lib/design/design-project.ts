@@ -16,6 +16,10 @@ export function pageProjectId(): string | null {
 
 /** `path` with `project=<id>` added (as-is when there is no project). */
 export function withProject(path: string, project: string | null = pageProjectId()): string {
-  if (!project) return path;
-  return `${path}${path.includes('?') ? '&' : '?'}project=${encodeURIComponent(project)}`;
+  let result = project ? `${path}${path.includes('?') ? '&' : '?'}project=${encodeURIComponent(project)}` : path;
+  try {
+    const space = globalThis.localStorage?.getItem('elanous.active-space');
+    if (space) result += `${result.includes('?') ? '&' : '?'}space=${encodeURIComponent(space)}`;
+  } catch { /* storage is optional */ }
+  return result;
 }

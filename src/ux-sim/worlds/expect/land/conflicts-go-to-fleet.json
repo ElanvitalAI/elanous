@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/CONFLICTS-GO-TO-FLEET": {
+      "expect": "green",
+      "greenSince": "CONFLICTS-GO-TO-FLEET",
+      "reason": "A conflict with more left than the merge step may read becomes a rework case naming its files, a run opens no more of them than it repairs, and conflicts at the bound, line additions and deletions keep their repair slot."
+    }
+  }
+}

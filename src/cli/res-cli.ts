@@ -291,7 +291,11 @@ export function registerResCommands(program: Command): void {
     const d = cap.planCapacity(r, req, now);
     if (!(d.outcome === 'picked' && d.picks.every(p => p.tier === 1))) {
       if (req.count !== 1 || req.cpu || opts.apply === false) throw Error('Cloud supply requires one RAM-sized lifecycle request with apply enabled');
-      if (opts.dryRun) { console.log(JSON.stringify({ outcome: 'plan', order: 'local > spot > approved fixed', regular: !!opts.regular })); return; }
+      const { readFileSync } = await import('node:fs'), supply = await import('../kit/capacity-door/spot-supply.js'), { jobKindsPath } = await import('../kit/gate-desk/live.js');
+      // How long a made machine takes, before anything is made. No fleet file = no measurement, and the request still goes.
+      const ready = (() => { try { return supply.readyTimes(supply.readSupplyInput(r, +now, supply.parseSupplyPolicy(readFileSync(jobKindsPath(), 'utf8')))); } catch { return null; } })();
+      if (opts.dryRun) { console.log(JSON.stringify({ outcome: 'plan', order: 'local > spot > approved fixed', regular: !!opts.regular, ready })); return; }
+      console.error(`있는 기계로는 안 됨(${d.rejected.map(x => `${x.host}: ${x.why}`).join(' · ') || '맞는 기계 없음'}) → 새로 만든다 · ${ready ? supply.startLine(ready, ready.closed) : '준비 시간 모름'}`);
       const sw = await import('../res-graphs/spot-workers.js');
       const vm = (await import('../res-graphs/vm-lease.js')).loadVmPolicy();
       const deps = sw.liveDeps(opts.root ? { input: { vars: { stateRoot: r, seatState: join(r, 'seat') } } } : {});
@@ -322,17 +326,8 @@ export function registerResCommands(program: Command): void {
   // GUARDIAN-SERVICE-HOST (OP 12-10 16:0x): the door's service shape — request → reconcile (ensure steps) → active · stop → 잔재 0.
   const serviceDeps = async (log: (l: string) => void) => {
     const sh = await import('../res-graphs/service-host.js');
-    const { gcpServiceCloud } = await import('../res-graphs/service-host-gcp.js');
-    const { resourceLedgerPath } = await import('../resource-ledger/resource-ledger.js');
-    const policy = sh.loadServicePolicy();
-    const cloud = process.env.ELANOUS_SERVICE_CLOUD_FAKE ? (await import('../res-graphs/service-host-fake.js')).fakeServiceCloudFromEnv() : gcpServiceCloud();
-    const tailnetKey = () => {
-      const id = policy.gcp.tailnetAuthkeySecret; if (!id) return null;
-      if (process.env.ELANOUS_SERVICE_CLOUD_FAKE) return 'fake-tailnet-key-not-real'; // the fake cloud never sees a real key
-      const { getSecret } = require('../nexus/config/secrets/index.js') as typeof import('../nexus/config/secrets/index.js');
-      return getSecret(id) ?? null;
-    };
-    return { sh, deps: { cloud, policy, tailnetKey, log, ledgerPath: resourceLedgerPath() } };
+    const { serviceReconcileDeps } = await import('../res-graphs/service-host-gcp.js');
+    return { sh, deps: { ...serviceReconcileDeps(), log } };
   };
   const serviceTick = async (root: string, json?: boolean) => {
     const { sh, deps } = await serviceDeps((l) => { if (!json) console.log(`  · ${l}`); });

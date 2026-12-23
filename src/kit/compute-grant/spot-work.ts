@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { gatewayHost, gitText, hqGateway, type JobInput } from './spot-hq.js';
+import { gatewayHost, gitText, hqGateway, officeGateway, type JobInput } from './spot-hq.js';
 import { pullPolicy } from './spot-jobs.js';
 import { loadGrantPolicy } from './policy.js';
 
@@ -46,4 +46,36 @@ export function queueWork(work: Work, resolve = gatewayHost, connect = hqGateway
       return outcome(result);
     },
   };
+}
+
+export class OfficeRefused extends Error {}
+export type OfficeTransport = (op: 'enqueue' | 'result' | 'event', input: object, signal: AbortSignal) => Promise<unknown>;
+// Same jobs and receipts as browser work; async relay I/O lets the caller enforce its deadline.
+export async function queueOfficeWork(host: string, step: object, budget: number, poll: number,
+  signal: AbortSignal, transport?: OfficeTransport) {
+  const send = transport ?? officeGateway;
+  const id = crypto.randomUUID(), head = createHash('sha256').update(JSON.stringify(step)).digest('hex').slice(0, 40);
+  signal.throwIfAborted();
+  const accepted = await send('enqueue', { id, host, target: host, kind: 'office-check', steps: [step],
+    budget, deadline: Date.now() + budget, head, ref: head, requirements: ['os:windows'] }, signal) as { id?: string };
+  if (accepted?.id !== id) throw Error('Office enqueue mismatch');
+  for (;;) {
+    signal.throwIfAborted();
+    const row = await send('result', { id }, signal) as import('./spot-hq.js').SpotResult;
+    if (row.job?.id !== id || row.job.target !== host || row.job.host !== host || row.job.kind !== 'office-check' || row.job.head !== head)
+      throw new OfficeRefused('Office receipt mismatch');
+    if (row.result) {
+      const r = row.result.receipt as { id: string; head: string; steps: { rc: number; stdout: string }[] };
+      if (row.result.seat !== host || r?.id !== id || r.head !== head || r.steps?.length !== 1 || r.steps[0]?.rc !== 0)
+        throw new OfficeRefused('Office member refused');
+      return JSON.parse(r.steps[0].stdout) as unknown;
+    }
+    if (row.expired) throw Error('Office lease expired');
+    await new Promise<void>(resolve => {
+      const done = () => { clearTimeout(timer); signal.removeEventListener('abort', done); resolve(); };
+      const timer = setTimeout(done, poll);
+      signal.addEventListener('abort', done, { once: true });
+      if (signal.aborted) done();
+    });
+  }
 }

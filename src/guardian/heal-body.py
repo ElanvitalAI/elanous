@@ -6,16 +6,34 @@ import re
 import signal
 import subprocess
 import sys
+import time
 
 policy = json.loads(sys.argv[1])
 root = os.environ.get("ELANOUS_STATE_DIR") or os.path.expanduser("~/.elanous")
 registry = os.path.join(root, "res/reaper/registry.jsonl")
-owners = []
 try:
     with open(registry) as stream:
         owners = [json.loads(line) for line in stream if line.strip()]
-except FileNotFoundError:
-    pass
+except (OSError, ValueError, KeyError) as error:
+    sys.exit("Owner registry unknown: " + str(error))
+
+def cpu_times():
+    with open("/proc/stat") as stream:
+        fields = stream.readline().split()
+    if fields[0] != "cpu" or len(fields) < 5:
+        raise ValueError("Missing CPU counters")
+    values = [int(value) for value in fields[1:9]]
+    return sum(values), values[3] + (values[4] if len(values) > 4 else 0)
+
+try:
+    total1, free1 = cpu_times()
+    time.sleep(0.2)
+    total2, free2 = cpu_times()
+    if total2 <= total1 or not 0 <= free2 - free1 <= total2 - total1:
+        raise ValueError("Invalid CPU counters")
+    free_cores = os.cpu_count() * (free2 - free1) / (total2 - total1)
+except (OSError, ValueError, TypeError) as error:
+    sys.exit("CPU usage unknown: " + str(error))
 rows = subprocess.check_output(["ps", "-axww", "-o", "uid=,pid=,ppid=,pgid=,pcpu=,lstart=,command="],
                                env=dict(os.environ, LC_ALL="C"), text=True, errors="replace")
 samples = []
@@ -58,4 +76,4 @@ for line in rows.splitlines():
         os.kill(pid, signal.SIGTERM)
         sent = True
     samples.append(dict(key=key, cpu=cpu, sent=sent, owner=matches[-1]["by"] if matches else None))
-print(json.dumps(dict(cores=os.cpu_count(), idle=idle, samples=samples)))
+print(json.dumps(dict(cores=os.cpu_count(), idle=idle, freeCores=free_cores, samples=samples)))

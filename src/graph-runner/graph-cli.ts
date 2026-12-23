@@ -621,7 +621,8 @@ export function registerGraphCommands(program: Command, runsDeps: {
           ...(budgetUsd === undefined ? {} : { budgetUsd }), ...(opts.launchKey === undefined ? {} : { launchKey: opts.launchKey }), ...(opts.from && !pendingResume ? { fromNodeId: opts.from } : {}), ...(pendingResume ? { fromVisitId: pendingResume.executionId } : opts.fromVisit ? { fromVisitId: opts.fromVisit } : {}), useCurrentGraph: opts.useCurrentGraph, ...(input === undefined ? {} : { input }),
           ...(verifiedOwnerId ? { verifiedOwnerId } : {}),
           ...(approvalSignal ? { signal: approvalSignal } : {}),
-          deps: { ...(runsDeps.root ? { root: runsDeps.root } : {}), capabilityProviders: approvalRegistry,
+          // A typed command, or a program that types one: counted as a person until that program starts its graph through the runner.
+          deps: { ...(runsDeps.root ? { root: runsDeps.root } : {}), startedBy: 'person', capabilityProviders: approvalRegistry,
             ...(memoryIdentity ? { memoryIdentity } : {}),
             callLLM: runsDeps.callLLM ?? (async (prompt: string) => {
               const { buildCliWorkflowDeps } = await import('../cli/workflow.js');
@@ -671,7 +672,7 @@ export function registerGraphCommands(program: Command, runsDeps: {
         }
         await (await import('../domains/standalone-log-sink.js')).registerStandaloneLogSink('graph');
         emitGraphDesignEvent('revision-proposed', { file, dryRun: Boolean(opts.dryRun) });
-        const state = await runGraph(file, { dryRun: opts.dryRun, variant: { goal: 'g_graph_variant', plan: plan as GraphVariantPlan }, deps: { root: runsDeps.root } });
+        const state = await runGraph(file, { dryRun: opts.dryRun, variant: { goal: 'g_graph_variant', plan: plan as GraphVariantPlan }, deps: { root: runsDeps.root, startedBy: 'person' } });
         emitGraphDesignEvent('revision-applied', { graphId: state.graphId, runId: state.runId, status: state.status });
         if (opts.json) await writeStdoutJson(JSON.stringify(state) + '\n');
         else console.log(`${state.graphId} ${state.runId}: ${state.status} (${state.path.join(' → ')}, executed: ${state.executed})`);
@@ -1033,6 +1034,23 @@ export function registerGraphCommands(program: Command, runsDeps: {
         process.exitCode = 1;
       }
     });
+  runs.command('hands')
+    .description('Per axis of the operating north star: how many runs ended well with no person (north-star-axes.yaml)')
+    .option('--hours <N>', 'Runs started in the last N hours', '24')
+    .option('--json', 'Print the rows as JSON')
+    .action(async (opts: { hours: string; json?: boolean }) => {
+      try {
+        if (!/^[1-9]\d*$/.test(opts.hours)) throw new Error('--hours must be a positive integer');
+        const { axisLine, axisRows, loadAxes, runsOf } = await import('./hand-mark.js'), axes = loadAxes(), since = Date.now() - Number(opts.hours) * 3_600_000;
+        const { runs: all, unreadable } = runsOf(runsDeps.root ?? effectiveInstanceRoot(), axes, since), rows = axisRows(all, axes, since);
+        if (opts.json) await writeStdoutJson(JSON.stringify(rows) + '\n');
+        else for (const r of rows) { console.log(axisLine(r)); for (const c of r.causes.slice(0, 3)) console.log(`    ${c.n} × ${c.why}`); }
+        warning(unreadable);
+      } catch (error) {
+        console.error(`graph runs hands: ${error instanceof Error ? error.message : String(error)}`);
+        process.exitCode = 1;
+      }
+    });
   runs.command('list')
     .option('--graph <id>', 'Filter by graph id')
     .option('--state <status>', 'Filter by run status')
@@ -1074,7 +1092,7 @@ export function registerGraphCommands(program: Command, runsDeps: {
             && (!first || first === 'traffic-prep' || first === 'cut-branch' || first === 'version-release');
           if (saved.status === 'running' && releaseRoot)
             throw new Error(`release run ${action} refused: stopping bypasses traffic-failed-restore; use the coordinated release recovery path`);
-          const state = manageGraphRun(saved.graphId, saved.runId, action, runsDeps.root, runsDeps.processStartMs);
+          const state = manageGraphRun(saved.graphId, saved.runId, action, runsDeps.root, runsDeps.processStartMs, undefined, undefined, 'person');
           if (action === 'stop' && saved.graphId === 'release-loop' && saved.input && typeof saved.input === 'object') {
             const version = (saved.input as Record<string, unknown>).version;
             if (typeof version === 'string') {
@@ -1144,7 +1162,7 @@ export function registerGraphCommands(program: Command, runsDeps: {
           return runFile(saved.graphPath, { ...opts, resume: saved.runId, from });
         const state = await runGraph(file, { resumeRunId: saved.runId, resumeGraphId: saved.graphId, fromNodeId: from,
           ...(opts.fromVisit ? { fromVisitId: opts.fromVisit } : {}),
-          useCurrentGraph: opts.useCurrentGraph, deps: { root: runsDeps.root } });
+          useCurrentGraph: opts.useCurrentGraph, deps: { root: runsDeps.root, startedBy: 'person' } });
         if (opts.json) await writeStdoutJson(JSON.stringify(state) + '\n');
         else console.log(`${state.graphId} ${state.runId}: ${state.status} (${state.path.join(' → ')}, executed: ${state.executed})`);
         if (!opts.json && state.status === 'failed') {

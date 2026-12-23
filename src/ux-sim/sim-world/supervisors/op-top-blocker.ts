@@ -167,9 +167,19 @@ const staleTopBlockerScenario: SimWorldScenario = {
       blocks: false, clock: false, tp: { verdict: 'ready-drought', actor: 'op', sent: 0, inflight: 0 }, policyText,
     });
     const stale = savedTopBlockerLines({ now, dir, policyText });
-    if (old.top?.kind !== 'ready-drought' || !stale[0]?.includes('stale snapshot') || stale.join(' ').includes('FIRST action')) {
+    if (old.top?.kind !== 'ready-drought' || !stale[0]?.includes('stale snapshot') || !stale[0].includes('it read ready-drought') || stale.join(' ').includes('FIRST action')) {
       return fail('stale-blocker', stale.join(' '));
     }
+    // a fresh stage table answers in its place, with its own time; an old one does not
+    const table = (minutesOld: number) => {
+      mkdirSync(join(fedRoot, 'stage-capacity'), { recursive: true });
+      writeFileSync(join(fedRoot, 'stage-capacity', 'latest.json'), JSON.stringify({ at: new Date(now.getTime() - minutesOld * 60_000).toISOString(),
+        stages: [{ id: 'judge', lever: 'judge-submit' }], verdict: { state: 'front', front: 'judge', unmeasured: [], line: 'Judge 2 < 20 cells/h' } }));
+      return savedTopBlockerLines({ now, dir, policyText });
+    };
+    const fromTable = table(4), oldTable = table(600);
+    if (fromTable[0] !== '🎯 Top blocker (stage table 4m old): Judge 2 < 20 cells/h' || fromTable[1] !== stale[0] || oldTable.join() !== stale.join())
+      return fail('blocker-from-table', JSON.stringify({ fromTable, oldTable }));
     const modes: boolean[] = [];
     const refreshed: Promise<Run>[] = [];
     readFedAnomalyDigest({

@@ -1,0 +1,7 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: KILLED-CHECK-IS-UNMEASURED
+    module: src/ux-sim/sim-world/supervisors/KILLED-CHECK-IS-UNMEASURED.ts
+fixture:
+  hosts: [host-oom, host-healthy, host-small]

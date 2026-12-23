@@ -38,15 +38,16 @@ const body = (actions: readonly string[], kpi: () => number | null): AgentBody =
 const stage = (v: number) => () => ({ rows: [{ kpi: { name: 'conductor_feature_queue', dir: 'at_least' as const, target: 15, reading: valueReading(v) }, breached: v < 15 }],
   breaches: v < 15 ? [`contract-breach: 계약 위반 — supply 단계 conductor_feature_queue ${v} (계약 ≥15 · 주인 DSP)`] : [], line: `supply ${v}/15` });
 
-async function tick(root: string, ladder: boolean, kpi: () => number | null, stageV: number | null, state: { acted: Record<string, string>; marks: Record<string, string> }, now: Date, contracts: ElanContractFile[]) {
+async function tick(root: string, ladder: boolean, kpi: () => number | null, stageV: number | null, state: { acted: Record<string, string>; marks: Record<string, string> }, now: Date, contracts: ElanContractFile[], mapped = false) {
   const { spec, actions } = dsp();
+  const residentSpec = mapped ? { ...spec, contract: { ...spec.contract!, organs: { ...spec.contract!.organs, conductor_feature_queue: ['assign'] } } } : spec;
   const deps: ElanOrganDeps = {
     agentId: 'dsp', existence: 'DSP 엘란', build: () => null, brain: () => ({ async complete() { return { model: 'sim', text: '{"picks":[],"missing":[]}' }; } }),
     contract: { write: f => { contracts.push(f); }, missing: () => undefined, measureOwner: () => null, ...(ladder ? { ladder: liveLadder(root) } : {}) },
     receipt: () => undefined, repair: () => 1, owners: () => ['OP', 'DSP', 'GUARDIAN', 'FED-AUDITOR'],
     ...(stageV === null ? {} : { stageContract: stage(stageV) }),
   };
-  return withElanOrgans(body(actions, kpi), spec, deps).observe({ now, card: loadCard('dsp'), state, recall: null, level: 'live' } as unknown as Parameters<AgentBody['observe']>[0]);
+  return withElanOrgans(body(actions, kpi), residentSpec, deps).observe({ now, card: loadCard('dsp'), state, recall: null, level: 'live' } as unknown as Parameters<AgentBody['observe']>[0]);
 }
 const rows = (root: string) => readRx(rxPath(root, 'organ', { organ: LADDER_ORGAN }, loadElanLedgerPolicy()));
 const fail = (what: string, got: unknown): SimWorldScenarioOutcome => simWorldFailure(`${what} — got ${JSON.stringify(got).slice(0, 400)}`, 'elan-bodyless');
@@ -63,6 +64,11 @@ async function scene(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutc
   const recs = cc.flatMap(c => c.records as ReadonlyArray<Record<string, unknown>>);
   if (recs.some(r => r.kind === 'missing-organ' && String(r.organ).startsWith('conductor_feature_queue'))) return fail('no missing conductor_feature_queue', recs);
   if (!recs.some(r => r.kind === 'action' && r.organ === 'rx-ladder')) return fail('contract act via rx-ladder', recs);
+  // A stage with an executable mapped organ must not be prescribed as bodyless.
+  const owned = join(ctx.universeRoot, 'owned'); mkdirSync(owned, { recursive: true });
+  await tick(owned, true, () => 0, 11, { acted: {}, marks: {} }, at(0), [], true);
+  const ownedRows = rows(owned).filter(r => r.kpi === 'conductor_feature_queue');
+  if (ownedRows.length) return fail('executable organ has no bodyless prescription', ownedRows);
   // edge: the primary KPI blind 3 ticks → one observation-defect row (ownerless → FED-AUDITOR) · climbs on tick 3 · verified on a value
   const edge = join(ctx.universeRoot, 'edge'); mkdirSync(edge, { recursive: true });
   const s2 = { acted: {}, marks: {} }; let v: number | null = null; const ce: ElanContractFile[] = [];
@@ -73,6 +79,34 @@ async function scene(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutc
   if (b.length !== 1 || b[0]!.actor !== 'GUARDIAN' || b[0]!.status !== 'handoff') return fail('blind row FED-AUDITOR climbed to GUARDIAN on tick 3', b);
   v = 0; await tick(edge, true, () => v, null, s2, at(3), ce);
   if (rows(edge).filter(r => r.kpi === kpi)[0]?.status !== 'verified') return fail('a value closes the blind row', rows(edge));
+  // A resident without either a contract or a facet must still record and close a blind primary KPI.
+  const bare = join(ctx.universeRoot, 'bare'); mkdirSync(bare, { recursive: true });
+  let bareValue: number | null = null;
+  let sameNameStage = false;
+  const bareBody: AgentBody = {
+    observe: () => ({ kpi: bareValue, subjects: [], facts: [] }) as never,
+    plan: () => [], actions: {},
+  };
+  const bareSpec = { ...dsp().spec, contract: undefined };
+  const bareDeps: ElanOrganDeps = {
+    agentId: 'dsp', existence: 'DSP', brain: () => null,
+    contract: { write: () => undefined, missing: () => undefined, measureOwner: () => null, ladder: liveLadder(bare) },
+    stageContract: () => sameNameStage ? { rows: [{ kpi: { name: kpi, dir: 'at_least', target: 1, reading: valueReading(9) }, breached: false }], breaches: [], line: 'stage' } : null,
+  };
+  const bareResident = withElanOrgans(bareBody, bareSpec, bareDeps);
+  const bareState = { acted: {}, marks: {} };
+  const bareTick = (now: Date) => bareResident.observe({ now, card: loadCard('dsp'), state: bareState, recall: null, level: 'live' } as unknown as Parameters<AgentBody['observe']>[0]);
+  await bareTick(at(0));
+  const opened = rows(bare).filter(r => r.kpi === kpi);
+  if (opened.length !== 1 || opened[0]!.status !== 'open') return fail('bare resident opens a blind row', opened);
+  sameNameStage = true;
+  await bareTick(at(1));
+  const blind = rows(bare).filter(r => r.kpi === kpi);
+  if (blind.length !== 1 || blind[0]!.status !== 'open') return fail('stage value cannot close the blind primary row', blind);
+  bareValue = 0;
+  await bareTick(at(2));
+  const recovered = rows(bare).filter(r => r.kpi === kpi);
+  if (recovered.length !== 1 || recovered[0]!.status !== 'verified') return fail('bare resident closes the blind row', recovered);
   // repair off: no ladder port → the old honest `:unassigned` row comes back (RED without the runtime repair)
   const off = join(ctx.universeRoot, 'off'); mkdirSync(off, { recursive: true });
   const co: ElanContractFile[] = [];
@@ -80,6 +114,20 @@ async function scene(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutc
   const offRecs = co.flatMap(c => c.records as ReadonlyArray<Record<string, unknown>>);
   ctx.recorder.event('repair-off', { unassigned: offRecs.filter(r => r.organ === 'conductor_feature_queue:unassigned').length });
   if (!offRecs.some(r => r.kind === 'missing-organ' && r.organ === 'conductor_feature_queue:unassigned') || rows(off).length) return fail('repair off → :unassigned · no row', offRecs);
+  // With no ladder, a bodyless organ remains visible to the brain and its missing report survives.
+  const { spec: offSpec, actions: offActions } = dsp();
+  const ghostSpec = { ...offSpec, contract: { ...offSpec.contract!, organs: { ...offSpec.contract!.organs, ghost_metric: ['ghost-organ'] } } };
+  const prompts: string[] = []; const missingContracts: ElanContractFile[] = [];
+  const offBody = withElanOrgans(body(offActions, () => 0), ghostSpec, {
+    agentId: 'dsp', existence: 'DSP', stageContract: stage(11),
+    brain: () => ({ async complete(_system, user) { prompts.push(user); return { model: 'sim', text: '{"picks":[],"missing":[{"organ":"ghost-organ","why":"not built"}]}' }; } }),
+    contract: { write: f => { missingContracts.push(f); }, missing: () => undefined, measureOwner: () => null },
+    receipt: () => undefined, repair: () => 1, owners: () => ['DSP', 'OP'],
+  });
+  await offBody.observe({ now: at(0), card: loadCard('dsp'), state: { acted: {}, marks: {} }, recall: null, level: 'live' } as unknown as Parameters<AgentBody['observe']>[0]);
+  if (!prompts.some(p => p.includes('ghost-organ'))) return fail('no ladder keeps the idle organ in the brain input', prompts);
+  const missingRows = missingContracts.flatMap(c => c.records as ReadonlyArray<Record<string, unknown>>);
+  if (!missingRows.some(r => r.kind === 'missing-organ' && r.organ === 'ghost-organ')) return fail('no ladder keeps the brain missing report', missingRows);
   return { ok: true };
 }
 

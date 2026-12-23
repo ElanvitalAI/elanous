@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: STAGE-TABLE-REAL-CAUSE
+    module: src/ux-sim/sim-world/supervisors/STAGE-TABLE-REAL-CAUSE.ts

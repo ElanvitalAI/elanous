@@ -1,0 +1,65 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/SYSTEM-LANDING-BACK-ITS-OWN-RED": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "SYSTEM-LANDING-TAKES-ITSELF-BACK: two servers prove it: a repair goal at once, one revert PR after 20 minutes."
+    },
+    "land/SYSTEM-LANDING-BACK-OLD-RED": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "SYSTEM-LANDING-TAKES-ITSELF-BACK: red before the PR: nothing happens."
+    },
+    "land/SYSTEM-LANDING-BACK-THE-SERVERS-FAULT": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "SYSTEM-LANDING-TAKES-ITSELF-BACK: one server only, or no answer: nothing happens."
+    },
+    "land/SYSTEM-LANDING-BACK-CONFLICT": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "SYSTEM-LANDING-TAKES-ITSELF-BACK: the revert conflicts: the repair goal stays, the operator hears it once."
+    },
+    "land/SYSTEM-LANDING-BACK-REPAIRED-FIRST": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "SYSTEM-LANDING-TAKES-ITSELF-BACK: a repair green within 20 minutes prevents the revert."
+    },
+    "land/SYSTEM-LANDING-BACK-PROTECTED-PATH": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "SYSTEM-LANDING-TAKES-ITSELF-BACK: a path a person decides about is not reverted."
+    },
+    "land/SYSTEM-LANDING-BACK-LANDED-BY-HAND": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "SYSTEM-LANDING-TAKES-ITSELF-BACK: what a person landed is not touched."
+    },
+    "land/SYSTEM-LANDING-BACK-THREE-IN-TWENTY": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "SYSTEM-LANDING-TAKES-ITSELF-BACK: the third revert in twenty stops the share once."
+    },
+    "land/SYSTEM-LANDING-BACK-GREEN-AGAIN": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "SYSTEM-LANDING-TAKES-ITSELF-BACK: main is green again by another PR: nothing is taken back."
+    },
+    "land/SYSTEM-LANDING-BACK-PUSH-AGAIN": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "SYSTEM-LANDING-TAKES-ITSELF-BACK: a push that fails for another reason than a conflict is tried again."
+    },
+    "land/SYSTEM-LANDING-BACK-RESUME-AFTER-WINDOW": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "SYSTEM-LANDING-TAKES-ITSELF-BACK: once reverted landings leave the window, the prior system_share_pct is safely restored."
+    },
+    "land/SYSTEM-LANDING-BACK-DOOR-ONLY-ITS-OWN-STOP": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "SYSTEM-LANDING-TAKES-ITSELF-BACK: the train manager writes 0, or the value and end time its own stop replaced, and nothing else."
+    }
+  }
+}

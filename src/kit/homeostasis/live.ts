@@ -13,7 +13,7 @@ import { appendJsonl, cardDue, emitDutyFacts, heartbeatPath, homeoRoot, readFact
 import { foldPlan, judgeDuty, type DutyRow, type LadderState } from './judge.js';
 import type { InnerPorts, InnerState } from './inner.js';
 import type { OuterPorts } from './outer.js';
-import { runPlaybook, repoText, type KitPorts, type KitState } from './playbook.js';
+import { holdClass, runPlaybook, repoText, type KitPorts, type KitState } from './playbook.js';
 import { acquireLease, leaseDir, leaseHolder, releaseLease, renewLease } from './lease.js';
 import { learnRung } from './learn.js';
 import { loadAgentHomeostasis, observePath, type HomeostasisSpec, type KitPolicy } from './spec.js';
@@ -242,8 +242,9 @@ export function kitPorts(stateRoot = liveStateRoot(), digestTo = 'COS', cardRepe
   const me = hostname().split('.')[0]!;
   const rl = require('../../resource-ledger/resource-ledger.js') as typeof import('../../resource-ledger/resource-ledger.js');
   const { foldWorld } = require('../../resource-ledger/world-registry.js') as typeof import('../../resource-ledger/world-registry.js');
+  const { readWorldView } = require('../../resource-ledger/room-view.js') as typeof import('../../resource-ledger/room-view.js');
   const ledgerPath = rl.resourceLedgerPath(stateRoot);
-  const world = () => foldWorld(rl.readResourceLedgerShared(ledgerPath), new Date());
+  const world = () => readWorldView(ledgerPath, new Date());
   const isLocal = (h: string) => h === '-' || h === me;
   const sh = (host: string, cmd: string): { ok: boolean; out: string } => {
     if (isLocal(host)) { const r = spawnSync('sh', ['-c', cmd], { encoding: 'utf8', timeout: 120_000 }); return { ok: r.status === 0, out: `${r.stdout ?? ''}${r.stderr ?? ''}` }; }
@@ -274,15 +275,15 @@ export function kitPorts(stateRoot = liveStateRoot(), digestTo = 'COS', cardRepe
           const id = actor?.id ?? `host:${host}`;
           const maintenance = actor?.meta.maintenance as { by?: unknown; note?: unknown } | null | undefined;
           if (maintenance && maintenance.by !== 'homeostasis') return [];
-          // Match the hold observed by the successful probe under the write lock.
-          if (confirmedReachHold !== undefined && maintenance?.note !== confirmedReachHold) return [];
+          // Match the hold observed by the successful probe under the write lock (null requires no active hold).
+          if (confirmedReachHold !== undefined && (confirmedReachHold === null ? Boolean(maintenance) : maintenance?.note !== confirmedReachHold)) return [];
           const healthNote = note.slice(0, 160);
           const meta = health === 'unhealthy'
             ? { health: 'reserved', healthNote, maintenance: { phase: 'maintenance', by: 'homeostasis', note: healthNote } }
             : { health: 'healthy', healthNote, maintenance: null, unreachableSince: null };
           const update = { event: 'world-actor' as const, at, by,
             actor: { id, kind: (actor?.kind ?? 'host') as 'host' | 'vm', mode: 'owner' as const, registered: true, host, meta } };
-          if (confirmedReachHold === undefined) return [update];
+          if (health !== 'healthy' || typeof confirmedReachHold !== 'string' || holdClass(confirmedReachHold) !== 'reach') return [update];
           // The probe proves only this host's heartbeat. Keep the health transition and beat in the same append.
           return [update, { event: 'world-sweep', at, by, scope: by, ok: true,
             appeared: [], gone: [], beats: { [id]: at }, counts: {} }];
@@ -363,6 +364,7 @@ export function kitPorts(stateRoot = liveStateRoot(), digestTo = 'COS', cardRepe
       const pick = (s: string) => rows.filter(r => r.state === s).map(r => r.id);
       return `late:${pick('late').join(',') || '-'} · unmeasured:${pick('unmeasured').join(',') || '-'} · ok:${pick('ok').length}`;
     },
+    note: line => digestRow(stateRoot, digestTo, line, new Date()),
     card: (key, line) => { sendCard(stateRoot, key, line, cardRepeatMin, new Date(), digestTo); },
     row: r => {
       appendJsonl(join(homeoRoot(stateRoot), 'emergency.jsonl'), r);

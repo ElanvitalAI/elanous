@@ -1,3 +1,4 @@
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { buildScheduleWakeupHostTool, createFileWakeupPersistence, createWakeupScheduler, type WakeupSchedulerDeps } from '../../../skills/tools/schedule-wakeup.js';
 import type { SimWorldScenario } from '../types.js';
@@ -33,10 +34,31 @@ const scenario: SimWorldScenario = {
       const restarted = createWakeupScheduler({ ...deps, persist: createFileWakeupPersistence(firstFile) });
       const afterRestart = restarted.list().length;
       restarted.dispose();
-      const evidence = { cancelled: result.cancelled?.length, saved: result.saved, remaining, otherRemaining, opened, afterRestart };
-      ctx.recorder.event('self-wake-cancel-door', evidence);
-      if (result.cancelled?.length !== 15 || result.saved !== true || remaining !== 0 || otherRemaining !== 1 || opened !== 0 || afterRestart !== 0)
-        return { ok: false, reason: 'cancel all lost atomic durable session scope', diff: JSON.stringify(evidence) };
+      // E1: a 12h backlog with many expired entries mixed into model-scheduled w24xx wakeups restores only live ones and bulk-cancels them.
+      const backlogFile = join(ctx.universeRoot, 'backlog.json');
+      const seeded = [
+        ...Array.from({ length: 40 }, (_, i) => ({
+          id: `w${2000 + i}`, reason: `expired repeat ${i}`, dueAt: now + 60_000, repeatMs: 60_000,
+          createdAt: now - 8 * 86_400_000, expiresAt: now - 1000, fireCount: 1, retried: false,
+        })),
+        ...Array.from({ length: 10 }, (_, i) => ({
+          id: `w${2401 + i}`, reason: `model wake ${i}`, dueAt: now + 12 * 3_600_000,
+          createdAt: now, fireCount: 0, retried: false,
+        })),
+      ];
+      writeFileSync(backlogFile, JSON.stringify(seeded));
+      const mixed = createWakeupScheduler({ ...deps, persist: createFileWakeupPersistence(backlogFile) });
+      const mixedTool = (args: object) => buildScheduleWakeupHostTool(mixed).handler(args as never, {} as never) as Promise<any>;
+      try {
+        const listed = mixed.list().map(e => e.id);
+        const mixedCancel = await mixedTool({ action: 'cancel-all' });
+        const mixedRemaining = (await mixedTool({ action: 'list' })).wakeups.length;
+        const evidence = { cancelled: result.cancelled?.length, saved: result.saved, remaining, otherRemaining, opened, afterRestart, listed: listed.length, mixedCancelled: mixedCancel.cancelled?.length, mixedRemaining };
+        ctx.recorder.event('self-wake-cancel-door', evidence);
+        if (result.cancelled?.length !== 15 || result.saved !== true || remaining !== 0 || otherRemaining !== 1 || opened !== 0 || afterRestart !== 0
+          || listed.length !== 10 || mixedCancel.cancelled?.length !== 10 || mixedRemaining !== 0)
+          return { ok: false, reason: 'cancel all lost atomic durable session scope or expired backlog pruning', diff: JSON.stringify(evidence) };
+      } finally { mixed.dispose(); }
       return { ok: true };
     } finally { first.dispose(); other.dispose(); }
   },

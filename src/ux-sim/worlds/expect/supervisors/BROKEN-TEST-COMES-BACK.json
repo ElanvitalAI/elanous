@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/BROKEN-TEST-COMES-BACK": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The hourly council does not send an order again for a day after it did nothing, and its minutes say why."
+    }
+  }
+}

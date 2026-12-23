@@ -55,6 +55,31 @@
       "expect": "green",
       "greenSince": "2026-12-22",
       "reason": "A PR another repair holds is asked again, not counted twice."
+    },
+    "land/GOAL-TO-MAIN-UNLAUNCHED": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A goal nobody launches ends with the reason the fleet gave."
+    },
+    "land/GOAL-TO-MAIN-WALKS-START": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "12-22 to 12-23: 84 PRs landed by hand in six hours while the graph's ledger got no row, because each walk had to be typed. Now each open fleet PR head gets one run, within runs_at_once; a run that died is started once more."
+    },
+    "land/GOAL-TO-MAIN-FLEET-PR-RUNS": {
+      "expect": "green",
+      "reason": "12-23: 88 open PRs of fleet bodies waited for a person to take them on. They are taken to main without a command, within the ledger value.",
+      "greenSince": "2026-12-23 FLEET-PR-WALKS-ON"
+    },
+    "land/GOAL-TO-MAIN-TYPES-UNMEASURED": {
+      "expect": "green",
+      "reason": "12-23: a type check that no server can run held the walk for 90 minutes. It is tried once more and then left to the check of main.",
+      "greenSince": "2026-12-23 FLEET-PR-WALKS-ON"
+    },
+    "land/GOAL-TO-MAIN-ONE-RUN-PER-PR": {
+      "expect": "green",
+      "reason": "Review of #51396: ticks that overlap, a typed run and a PR with the same head could start a second run of one PR or block another.",
+      "greenSince": "2026-12-23 FLEET-PR-WALKS-ON"
     }
   }
 }

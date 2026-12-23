@@ -25,19 +25,21 @@ test('one seat that names every security file installs', async () => {
 }, 60000);
 
 for (const [name, seat, note] of [['a file is missing', 'TC', `read ${A}`], ['not a council seat', 'HAND-7', `read ${A} and ${B}`]] as const)
-  test('an approval is not counted and the deadline default still applies · ' + name, async () => {
+  test('an approval of a security range is not counted, and silence after it installs nothing · ' + name, async () => {
     const { s, card, target } = await asked();
     s.ledger.decide(card, 'a', as(seat), note);
     await s.tick(due + 1);
     expect(s.decisions()).toEqual([]);
     expect(s.calls).toEqual([]);
     await s.tick(deadline);
-    expect(s.decisions().filter(Boolean)).toEqual(['council-timeout-default']);
+    expect(s.decisions().filter(Boolean)).toEqual([]);
+    expect(s.calls).toEqual([]);
+    const next = s.ledger.list({ status: 'open' })[0]!; // the question is asked again, and an answer that counts installs
+    expect(next.id).not.toBe(card);
+    s.ledger.decide(next.id, 'a', as('TC'), `read ${A} and ${B}`);
+    await s.tick(deadline + 1);
+    expect(s.decisions().filter(Boolean)).toEqual(['council-approve']);
     expect(s.calls.map(c => c.sha)).toEqual([target]);
-    s.info.commit = target; s.land(deadline + 1, A);
-    await s.tick(deadline + 2 + due);
-    const next = s.ledger.list({ status: 'open' })[0]!;
-    expect(s.ledger.show(next.id).scqa.c).toContain('1 of the last 1 questions in 30 days were installed by default with nobody reading');
   }, 60000);
 
 test('a veto stops an open question and an approved one that has not written to a host', async () => {

@@ -1,9 +1,10 @@
 import { expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { parse, stringify } from 'yaml';
 import { parseTscRadiusPolicy } from './index.js';
-import { loadTscRadiusPolicy, TSC_RADIUS_POLICY_PATH } from './live.js';
+import { fileSlotPorts, loadTscRadiusPolicy, TSC_RADIUS_POLICY_PATH, withTscSlot } from './live.js';
 
 const source = readFileSync(TSC_RADIUS_POLICY_PATH, 'utf8');
 const slotsPath = join(dirname(TSC_RADIUS_POLICY_PATH), 'tsc-radius-slots.yaml');
@@ -40,4 +41,17 @@ test('slots reject invalid fractions, waits, and unknown keys', () => {
   expect(custom.slots.memReserveFrac).toBe(0.5);
   expect(custom.slots.optionalWaitSec).toBe(17);
   expect(parseSlots({ mem_reserve_frac: 1, optional_wait_sec: 0 }).slots.optionalWaitSec).toBe(0);
+});
+
+test('SERVER-BUN-PIN: a check of the whole gate program finds room for `bun check` where tsgo is refused, and each keeps its own sizes', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'slot-bun-')), base = loadTscRadiusPolicy(), policy = { ...base, slots: { ...base.slots, dir } };
+  try {
+    // 12-23: a server with missions on it, 9 GB above the reserve
+    const ports = { ...fileSlotPorts(policy.slots, () => {}, true), memory: () => ({ totalGb: 61, availableGb: 24 }) };
+    const ask = (compiler: 'bun' | 'tsgo', grewGb = 0) => { let asked = 0; return withTscSlot('gate-full', 'push', () => ports.read().map(e => e.gb), () => {}, compiler, 0, { policy, ports, largestChildGb: () => asked++ ? grewGb : 0 }); };
+    expect(ask('tsgo')).toMatchObject({ refused: expect.stringContaining('mem available') });
+    expect(ask('bun', 5.2)).toEqual([4]);
+    expect(ask('bun')).toEqual([6]);   // what the last run really took
+    expect(ask('tsgo')).toMatchObject({ refused: expect.stringContaining('gate-full 16 GB') });
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

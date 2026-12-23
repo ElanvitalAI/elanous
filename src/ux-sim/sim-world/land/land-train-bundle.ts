@@ -121,12 +121,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
   },
   {
     id: 'LAND-TRAIN-UNMEASURED-SOLO',
-    title: 'a solo car whose combined check is unmeasured goes back to the queue, never a culprit',
+    title: 'a solo car whose combined check is unmeasured twice lands, never a culprit',
     async run(ctx) {
       const { res, lands } = await run(ctx, [car(501, ['src/u/a.ts'], { priorRefusals: 6 })], new Set(), { unmeasured: new Set([501]) });
       ctx.recorder.event('unmeasured-solo', { culprits: res.culprits, sentBack: res.sentBack, lands });
-      if (res.status !== 'done' || res.culprits.length !== 0 || res.sentBack.map((s) => s.pr).join(',') !== '501' || lands.length !== 0)
-        return { ok: false, reason: 'unmeasured solo car blamed', diff: `expected 501 sent back, no culprit; observed ${JSON.stringify({ culprits: res.culprits, sentBack: res.sentBack })}` };
+      if (res.status !== 'done' || res.culprits.length !== 0 || res.sentBack.length || lands.join(',') !== '501')
+        return { ok: false, reason: 'unmeasured solo car blamed', diff: `expected 501 landed, no culprit; observed ${JSON.stringify({ culprits: res.culprits, sentBack: res.sentBack, lands })}` };
       return { ok: true };
     },
   },
@@ -145,14 +145,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
   },
   {
     id: 'LAND-TRAIN-UNMEASURED',
-    title: 'an unmeasured combined check sends the cars back — never a culprit, never a land',
+    title: 'a combined check unmeasured on two hosts holds nobody — never a culprit',
     async run(ctx) {
       const queue = [501, 502, 503].map((n) => car(n, [`src/u-${n}/a.ts`]));
-      // Initial check + 1 independent-host retry (#49108) both unmeasured → sends all 3 back.
+      // Initial check + 1 independent-host retry (#49108) both unmeasured → all 3 land (UNMEASURED-DOES-NOT-HOLD).
       const { res, lands, checks } = await run(ctx, queue, new Set(), { unmeasuredChecks: 2 });
       ctx.recorder.event('unmeasured', { status: res.status, lands, checks, sentBack: res.sentBack, culprits: res.culprits });
-      if (res.status !== 'done' || lands.length || res.culprits.length || checks.length !== 2 || res.sentBack.map((s) => s.pr).join(',') !== '501,502,503')
-        return { ok: false, reason: 'unmeasured treated as a verdict', diff: `expected 2 checks, 0 lands, 0 culprits, 501..503 sent back; observed ${JSON.stringify({ lands, culprits: res.culprits, sentBack: res.sentBack, checks })}` };
+      if (res.status !== 'done' || lands.join(',') !== '501,502,503' || res.culprits.length || checks.length !== 2 || res.sentBack.length)
+        return { ok: false, reason: 'unmeasured treated as a verdict', diff: `expected 2 checks, 501..503 landed, 0 culprits; observed ${JSON.stringify({ lands, culprits: res.culprits, sentBack: res.sentBack, checks })}` };
       return { ok: true };
     },
   },

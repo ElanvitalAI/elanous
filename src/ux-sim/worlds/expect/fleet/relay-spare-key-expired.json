@@ -6,6 +6,21 @@
       "greenSince": "2026-12-22",
       "reason": "A relayed turn is not stopped by the ended lease of a brain it does not use."
     },
+    "fleet/PROVIDER-LIST-KEY-EXPIRED": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "An ended key lease must not stop the list of providers."
+    },
+    "fleet/OPEN-CIRCUIT-KEY-EXPIRED": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "An ended key lease of a spare must not stop a turn that leaves an open circuit."
+    },
+    "fleet/PAID-SPARE-KEY-EXPIRED": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A turn on a subscription is not stopped by the ended key lease of the paid spare brain."
+    },
     "fleet/RELAY-SPARE-KEY-ALIVE": {
       "expect": "green",
       "greenSince": "2026-12-22",
@@ -30,6 +45,21 @@
       "expect": "green",
       "greenSince": "2026-12-22",
       "reason": "A child with no tool call and no end of its own is filed as a brain that never started, with its own words first."
+    },
+    "fleet/RELAY-BODY-STARTS-KEY-EXPIRED": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "An ended key lease of the host's configured provider does not stop a body whose brain is HQ's relay."
+    },
+    "fleet/RELAY-BODY-STARTS-GLM-KEY-EXPIRED": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A relayed body starts although GLM, its host's configured provider, has an ended key lease."
+    },
+    "fleet/PAID-TURN-KEY-EXPIRED": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "An ended key lease of the brain a turn began on must not stop the list of its spares."
     }
   }
 }

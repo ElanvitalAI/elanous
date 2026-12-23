@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: CUT-TURN-REFS-EXPIRE
+    module: src/ux-sim/sim-world/supervisors/cut-turn-refs-expire.ts

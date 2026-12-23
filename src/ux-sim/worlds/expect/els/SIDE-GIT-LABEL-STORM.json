@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "els/SIDE-GIT-LABEL-STORM": {
+      "expect": "green",
+      "greenSince": "2026-12-23 SIDE-GIT-LABEL-STORM",
+      "reason": "A checkout written to for every listing runs git once per gap, others stay quiet, and the last change is shown."
+    }
+  }
+}

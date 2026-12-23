@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "enterprise/SUBAGENT-KPI-SHARE-PROMOTION": {
+      "expect": "green",
+      "reason": "fed kpi prints subagent share (warn below 70%), per-level promotion rate, and over-isolation rate (n/a without L3).",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

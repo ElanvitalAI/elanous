@@ -1,4 +1,4 @@
-import { readRecipe } from '../browser-shared/recipe.js';
+import { OLD_RECIPE_GUIDE, isOldRecipe, readRecipe } from '../browser-shared/recipe.js';
 import { lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -35,6 +35,7 @@ function load(name: string): Step[] {
   const doc = parseDocument(readFileSync(file, 'utf8'), { logLevel: 'silent' });
   check(!doc.errors.length && !doc.warnings.length);
   const recipe: unknown = doc.toJS({ maxAliasCount: 0 });
+  if (isOldRecipe(recipe)) throw new Error(OLD_RECIPE_GUIDE);
   fields(recipe, 'kind', 'schema', 'steps');
   readRecipe(recipe, 'credential');
   check(Array.isArray(recipe.steps));
@@ -74,15 +75,17 @@ export async function runCredentialRecipe(input: Record<string, unknown>) {
   let step = 0;
   let code = 'invalid-recipe';
   const captured: string[] = [];
+  let auditFailed = false;
   try {
-    const { name, instance: selected, spaceMember, cursorMember, callId } = input;
+    const { name, instance: selected, spaceMember, tabId, cursorMember, callId } = input;
     check(typeof name === 'string' && (selected === undefined || typeof selected === 'string'));
     const steps = load(name);
     code = 'desktop-unavailable';
     const send = bindRecipeBridge(selected);
     const call = async (tool: Parameters<typeof send>[0], args: Reply = {}) => {
-      const reply = await send(tool, { spaceMember, cursorMember, callId, ...args });
+      const reply = await send(tool, { spaceMember, ...(tabId !== undefined && { tabId }), cursorMember, callId, ...args });
       check(reply.ok === true);
+      if (reply.auditFailed === true) auditFailed = true;
       return reply;
     };
     const state = await call('desktop_browser_state', { credentialRecipe: true });
@@ -126,9 +129,10 @@ export async function runCredentialRecipe(input: Record<string, unknown>) {
       const resumed = await call('desktop_browser_takeover');
       check(mode(resumed) === 'agent' && typeof resumed.url === 'string' && new URL(resumed.url).origin === origin);
     }
-    return { ok: true, captured };
-  } catch {
+    return { ok: true, captured, ...(auditFailed ? { auditFailed } : {}) };
+  } catch (error) {
+    if (error instanceof Error && error.message === OLD_RECIPE_GUIDE) return { ok: false, code: 'old-recipe-format', message: OLD_RECIPE_GUIDE, step, captured };
     // Parser diagnostics and desktop errors can contain source lines, page text or values.
-    return { ok: false, code, step, captured };
+    return { ok: false, code, step, captured, ...(auditFailed ? { auditFailed } : {}) };
   }
 }

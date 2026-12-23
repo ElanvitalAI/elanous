@@ -1,0 +1,5 @@
+schema: 1
+world: guardian
+scenarios:
+  - id: TRAIN-INDIVIDUAL-HOST-SLOT-RESERVE
+    module: src/ux-sim/sim-world/guardian/train-individual-host-slot-reserve.ts

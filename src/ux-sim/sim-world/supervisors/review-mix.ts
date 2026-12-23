@@ -121,6 +121,8 @@ const sample = (account: string, used: number, resetIn: number, extra: Partial<F
   account, at: T0 - 5 * MIN, status: 'allowed', overage: false,
   windows: { seven_day: { used, resetsAt: T0 + resetIn, status: 'allowed' } }, ...extra,
 });
+/** One distinct login per home — the probe is claimed only for an account whose identity is known (CLAUDE-ACCOUNT-SWITCH-LEDGER-SYNC). */
+const simIdentity = (home: string): { email: string; orgId: string } => ({ email: `${home.replace(/\W+/gu, '-')}@example.invalid`, orgId: 'sim-org' });
 const acct = (account: string, loggedIn: boolean, s: FuelSample | null, resetHint: ClaudeAccountState['resetHint'] = null): ClaudeAccountState => ({ account, home: `/h/.claude-${account}`, loggedIn, sample: s, resetHint });
 
 async function pool(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome> {
@@ -156,7 +158,7 @@ async function pool(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutco
   const probeRoot = mkdtempSync(join(tmpdir(), 'review-mix-probe-'));
   const live = liveReviewDecision(prs[1]!, {
     stateRoot: probeRoot, now: T0, policy, hands,
-    loggedIn: (home, isDefault) => isDefault, codexLevel: () => 'L0', grokUsable: () => true, geminiBlocked: () => null,
+    loggedIn: (home, isDefault) => isDefault, identity: simIdentity, codexLevel: () => 'L0', grokUsable: () => true, geminiBlocked: () => null,
     probe: (account, home, _isDefault, model) => { probes.push(`${account}@${home.split('/').pop()} ${model}`); return sample(account, 0.01, 3 * DAY); },
   });
   rmSync(probeRoot, { recursive: true, force: true });
@@ -189,7 +191,7 @@ async function gemini(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOut
     if (liveGeminiBlocked(root, at + 61 * MIN, yes) !== null) return fail('G7-reopens', liveGeminiBlocked(root, at + 61 * MIN, yes));
     // The live decision reads the block: every PR goes to claude-acp while it holds.
     recordReviewerFailure({ stateRoot: root, reviewer: 'gemini-acp', message: 'RESOURCE_EXHAUSTED: quota exceeded for GEMINI', now: at, policy });
-    const ds = prsFrom(ctx).map((pr) => liveReviewDecision(pr, { stateRoot: root, now: at + MIN, policy, hands, loggedIn: () => true,
+    const ds = prsFrom(ctx).map((pr) => liveReviewDecision(pr, { stateRoot: root, now: at + MIN, policy, hands, loggedIn: () => true, identity: simIdentity,
       probe: (account) => sample(account, 0.01, 3 * DAY), codexLevel: () => 'L0', grokUsable: () => true,
       geminiBlocked: () => liveGeminiBlocked(root, at + MIN, yes) }));
     if (tally(ds) !== 'terra 0 · claude-acp 10 · gemini-acp 0 · grok 0 · none 0') return fail('G8-live-moves', tally(ds));

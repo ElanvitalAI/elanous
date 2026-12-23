@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseLivenessPolicy } from '../pin-liveness/index.js';
 import { buildOverlapMap, loadOverlapPolicy, parseOverlapPolicy, type FeatureNode, type OverlapMap } from './index.js';
-import { fileHeat, hotSplitCellId, hotSplitEvent, hotSplitTick, loadSplitReceiptPolicy, parseSplitReceiptPolicy, readHotSplitRows, splitStructureReceipt, type HotSplitCell, type HotSplitIo, type HotSplitRow } from './hot-split.js';
+import { fileHeat, heatRows, hotSplitCandidates, hotSplitCellId, hotSplitEvent, hotSplitTick, loadSplitReceiptPolicy, parseSplitReceiptPolicy, readHotSplitRows, splitStructureReceipt, type HotSplitCell, type HotSplitIo, type HotSplitRow } from './hot-split.js';
 import { readSimWorldExpectTable } from '../../ux-sim/sim-world/expect-load.js';
 import { liveHotSplitIo } from './live.js';
 
@@ -294,5 +294,27 @@ describe('HOT-FILE-SPLIT structure receipt', () => {
     // every test file leans on the shared fixture · nothing points back at a test file
     for (const p of paths.slice(0, 3)) expect(r.edges).toContainEqual([p, paths[3]]);
     expect(r.edges.some(([, to]) => to.endsWith('.test.ts'))).toBe(false);
+  });
+});
+
+describe('hot-split — a long ledger', () => {
+  // HOT-SPLIT-READS-ONCE (12-23): 140,000 rows took 51 s, because every file walked every row, and one row carried 13,425 pairs.
+  test('the rows are read once per call, however many files they name', () => {
+    let reads = 0;
+    const rows: HotSplitRow[] = [];
+    for (let f = 0; f < 50; f++) for (let d = 0; d < 3; d++) {
+      const row = { kind: 'heat' as const, at: new Date(T0 + d * DAY).toISOString(), weight: 1, pairs: ['#1 × #2', '#3 × #4'], get file() { reads++; return `src/f${f}.ts`; } };
+      rows.push(row);
+    }
+    const found = hotSplitCandidates(rows, HS, T0 + 3 * DAY);
+    expect(found.map(c => [c.file, c.heat.weight, c.heat.days])).toEqual([['src/f0.ts', 3, 3], ['src/f1.ts', 3, 3]]);
+    expect(reads).toBe(300); // 150 rows: once to sort them by file, once inside their own file. Before the fix: 50 files x 150 rows
+  });
+  test('a heat row keeps a bounded number of pairs, and the bounded row still counts as already written', () => {
+    const map = mapOf([...set(1, 'medium', [HOT], T0), ...set(3, 'medium', [HOT], T0)], T0); // 4 PRs on one file = 6 pairs
+    const policy = { ...HS, maxPairs: 2 };
+    const first = heatRows([], map, policy, new Date(T0));
+    expect(first.map(r => (r.kind === 'heat' ? r.pairs : []))).toEqual([['#1 × #2', '#1 × #3']]);
+    expect(heatRows(first, map, policy, new Date(T0 + HOUR))).toEqual([]);
   });
 });

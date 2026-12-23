@@ -483,3 +483,48 @@ describe('review r4 excerpt (12-16) — a NO before expiry whose first tick runs
     expect(w.lines.join('\n')).toContain('hold file present');
   });
 });
+
+describe('DR-REQUEST-EVIDENCE-KEPT — malformed and empty request evidence', () => {
+  test('two malformed request files in the same second retain separate quarantined evidence', async () => {
+    const w = world({ renewAgo: 3600, alive: false });
+    const drDir = join(w.home, '.elanous-hq', 'dr');
+    const reqPath = join(drDir, dp.files.request);
+
+    writeFileSync(reqPath, '{bad-json-1');
+    expect(await run(w, ['tick'])).toBe(1);
+    writeFileSync(reqPath, '{bad-json-2');
+    expect(await run(w, ['tick'])).toBe(1);
+
+    const quarantined = readdirSync(drDir).filter((f) => f.startsWith('failover-request.unreadable-')).sort();
+    expect(quarantined.length).toBe(2);
+    expect(quarantined.map((f) => readFileSync(join(drDir, f), 'utf8')).sort()).toEqual(['{bad-json-1', '{bad-json-2']);
+    expect(existsSync(reqPath)).toBe(false);
+    expect(starts(w)).toEqual([]);
+    expect(w.sent.length).toBe(2);
+    const ledger = readFileSync(join(drDir, dp.files.doorLedger), 'utf8').trim().split('\n').map((l) => JSON.parse(l) as { action?: string });
+    expect(ledger.filter((r) => r.action === 'request-unreadable').length).toBe(2);
+  });
+
+  test('empty requests {} and [] are quarantined, logged, and alerted with exit code 1 and no failover', async () => {
+    for (const payload of ['{}', '[]']) {
+      const w = world({ renewAgo: 3600, alive: false });
+      const drDir = join(w.home, '.elanous-hq', 'dr');
+      const reqPath = join(drDir, dp.files.request);
+
+      writeFileSync(reqPath, payload);
+      expect(await run(w, ['tick'])).toBe(1);
+
+      const quarantined = readdirSync(drDir).filter((f) => f.startsWith('failover-request.unreadable-'));
+      expect(quarantined.length).toBe(1);
+      expect(readFileSync(join(drDir, quarantined[0]!), 'utf8')).toBe(payload);
+      expect(existsSync(reqPath)).toBe(false);
+      expect(starts(w)).toEqual([]);
+      expect(decisions(w)).toEqual([]);
+      expect(w.sent.length).toBe(1);
+      expect(w.sent[0]).toContain('unreadable');
+      const ledger = readFileSync(join(drDir, dp.files.doorLedger), 'utf8').trim().split('\n').map((l) => JSON.parse(l) as { action?: string; setAside?: string });
+      expect(ledger.filter((r) => r.action === 'request-unreadable').length).toBe(1);
+      expect(ledger[0]?.setAside).toBe(quarantined[0]);
+    }
+  });
+});

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FLEET-REFUSAL-NAMES-CAUSE": {
+      "expect": "green",
+      "greenSince": "FLEET-REFUSAL-NAMES-CAUSE",
+      "reason": "Failure causes are redacted and bounded; remote CODE refusals name all missing prerequisites without changing the gates."
+    }
+  }
+}

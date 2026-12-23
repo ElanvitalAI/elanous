@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MISSION-HARVEST-OPEN-PR-DEDUP": {
+      "expect": "green",
+      "greenSince": "MISSION-HARVEST-OPEN-PR-DEDUP",
+      "reason": "An unclaimed ended mission whose head rides an open PR naming its cell is linked to it; an unreadable PR or snapshot holds the harvest instead of shipping a duplicate."
+    }
+  }
+}

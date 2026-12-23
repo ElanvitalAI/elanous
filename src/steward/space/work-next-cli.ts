@@ -32,6 +32,7 @@ import { liveWorkNext, liveWorkNextContext, type WorkNextContext } from '../../k
 import { workNextJsonLine, workPullPrFactsNote } from '../../kit/work-pull/pr-facts-note.js';
 import { authorOfBranch } from './model.js';
 import { liveBusyOf } from '../../kit/cell-busy/live.js';
+import { claimRecheck } from '../../kit/work-pull/claim-recheck-live.js';
 import { pullLedgerPath } from './sources.js';
 import { appendJsonl, type BoardCell, type WorkNextDeps } from './work-next.js';
 import { onHandWorkEnded, pullRowEvents, workEventFact } from '../../fed-state/work-event.js';
@@ -257,10 +258,20 @@ export function liveWorkNextDeps(seatRaw: string, opts: { version?: string; now?
     } catch { localLandedCtxMemo = null; }
     return localLandedCtxMemo;
   };
-  const prMerged = (pr: number): boolean => {
+  /** `read` answers for a PR the merge history cannot tell (a short or unreadable history). */
+  const mergedOf = (pr: number, read: (pr: number) => boolean | null): boolean => {
     if (mergedPrCache.has(pr)) return mergedPrCache.get(pr)!;
     if (landedPrSet().has(pr)) { mergedPrCache.set(pr, true); return true; }
     if (openPrNumsMemo !== null && openPrNums().has(pr)) { mergedPrCache.set(pr, false); return false; }
+    const known = ctx.mergedPrs?.();
+    if (known && (known.complete || known.prs.has(pr))) { const landed = known.prs.has(pr); mergedPrCache.set(pr, landed); return landed; }
+    const merged = read(pr);
+    if (merged === null) return false; // not known here: nothing to remember
+    mergedPrCache.set(pr, merged);
+    return merged;
+  };
+  // Asks the latest checkout, then GitHub (bounded per pull · MERGED is cached for good).
+  const prMerged = (pr: number): boolean => mergedOf(pr, () => {
     let merged = false;
     try {
       const c = localLandedCtx();
@@ -269,12 +280,71 @@ export function liveWorkNextDeps(seatRaw: string, opts: { version?: string; now?
         merged = res.ok && res.landed;
       }
     } catch { merged = false; }
-    mergedPrCache.set(pr, merged);
-    return merged;
+    return merged || prClosed.merged(pr);
+  });
+  // `fileOnly` = the open PRs from the shared snapshot FILE, however old: a look never refreshes it.
+  const overlapDoor = (fileOnly: boolean): NonNullable<WorkNextDeps['overlapAtClaim']> => {
+    let cached: {
+      map: import('../../kit/feature-overlap/index.js').OverlapMap;
+      policy: import('../../kit/feature-overlap/index.js').OverlapPolicy;
+      ops: import('../../kit/feature-overlap/claim-ops.js').OverlapOpsPolicy;
+      featureContextOf: (pr: number) => import('../../kit/feature-map/index.js').FeatureContext | null;
+    } | null | undefined;
+    return (claimSeat: string, cell: BoardCell) => {
+      try {
+        if (cached === undefined) {
+          const fo = require('../../kit/feature-overlap/index.js') as typeof import('../../kit/feature-overlap/index.js');
+          const live = require('../../kit/feature-overlap/live.js') as typeof import('../../kit/feature-overlap/live.js');
+          const co = require('../../kit/feature-overlap/claim-ops.js') as typeof import('../../kit/feature-overlap/claim-ops.js');
+          const fm = require('../../kit/feature-map/index.js') as typeof import('../../kit/feature-map/index.js');
+          const policy = fo.loadOverlapPolicy();
+          const ops = co.loadOverlapOpsPolicy();
+          // WORK-NEXT-GIT-SINGLE-FLIGHT — the claim-time map is git-free (snapshot files · ledgers · cached commit times):
+          // per-PR diff / rev-parse / worktree reads ran on mshq for every remote hand's poll (12-02 load 150) · shared
+          // per process for share_ttl_ms (FED-SNAPSHOT-SINGLE-FLIGHT · every walked board and every peeked seat).
+          const root = effectiveInstanceRoot();
+          const { snapshotTargetOf } = require('../../kit/work-pull/autopark-live.js') as typeof import('../../kit/work-pull/autopark-live.js');
+          const { resolveGhTarget, liveGhTargetDeps } = require('./sources.js') as typeof import('./sources.js');
+          const rows = fileOnly ? (require('../../kit/gh-governor/open-pr-snapshot.js') as typeof import('../../kit/gh-governor/open-pr-snapshot.js'))
+            .readOpenPrSnapshotFile(root, snapshotTargetOf(resolveGhTarget(undefined, liveGhTargetDeps())))?.prs ?? [] : undefined;
+          const { map } = live.sharedLiveOverlapMap(fileOnly ? `${root}#file` : root, now, policy.shareTtlMs ?? 0, () => live.liveOverlapMap({ stateRoot: root, nowMs: now, policy, fetch: false, gitFree: true, ...(rows ? { openPrs: rows } : {}) }));
+          const fmDeps = fm.liveFeatureDeps(rows ? { openPrs: () => rows } : {});
+          const ctxCache = new Map<number, import('../../kit/feature-map/index.js').FeatureContext | null>();
+          cached = {
+            map,
+            policy,
+            ops,
+            featureContextOf: (pr) => {
+              if (!ctxCache.has(pr)) {
+                try { ctxCache.set(pr, fm.featureContext(pr, fmDeps, fo.overlapPeersOf(map, pr))); } catch { ctxCache.set(pr, null); }
+              }
+              return ctxCache.get(pr) ?? null;
+            },
+          };
+        }
+        if (!cached) return undefined;
+        const co = require('../../kit/feature-overlap/claim-ops.js') as typeof import('../../kit/feature-overlap/claim-ops.js');
+        return co.assessClaimOverlap({
+          cell: { id: cell.id, title: cell.title, doneCriterion: cell.doneCriterion ?? null, body: cell.body ?? null, ...(cell.refs ? { refs: cell.refs } : {}) },
+          seat: claimSeat,
+          map: cached.map,
+          policy: cached.policy,
+          ops: cached.ops,
+          featureContextOf: cached.featureContextOf,
+        });
+      } catch {
+        cached = null;
+        return undefined;
+      }
+    };
+  };
+  const localReads: NonNullable<WorkNextDeps['localReads']> = (onUnknown) => {
+    const stateOf = (pr: number) => { const s = prClosed.known(pr); if (s === 'unknown') onUnknown(pr); return s; };
+    return { prMerged: (pr) => mergedOf(pr, () => { const s = stateOf(pr); return s === 'unknown' ? null : s === 'merged'; }), prClosed: (pr) => stateOf(pr) === 'closed', overlapAtClaim: overlapDoor(true) };
   };
   // LAND-REPAIR-CLOSED-PR-CLAIMABLE — CLOSED (unmerged) is read positively (gh, bounded per pull, terminal answers cached on
   // disk); a PR the open snapshot lists is never closed, and an unreadable answer is «not closed» (the pre-fix behaviour).
-  const { prClosed, successorPrOf, closeObsoleteRepair } = closedRepairDeps({
+  const { prClosed, successorPrOf, closedConfirmed, closeObsoleteRepair } = closedRepairDeps({
     pullKey: ctx, version, seat, now,
     cachePath: join(effectiveInstanceRoot(), 'work-pull', 'closed-prs.json'),
     openPrs: () => ctx.openPrs(),
@@ -295,7 +365,9 @@ export function liveWorkNextDeps(seatRaw: string, opts: { version?: string; now?
     prMerged,
     prClosed,
     successorPrOf,
+    closedConfirmed,
     closeObsoleteRepair,
+    localReads,
     openPrNumbers: openPrNums,
     ...(ctx.hostDisk ? { hostDisk: ctx.hostDisk } : {}),
     restrictionOf: (hand, cell) => tabHeld ? { version: 'GUARDIAN', ids: ['hand-tab'] } : restrictionRequest.ok
@@ -326,27 +398,14 @@ export function liveWorkNextDeps(seatRaw: string, opts: { version?: string; now?
     })(),
     prUpdatedMs,
     busyOf: liveBusyOf(seat, version, now, ctx, opts.stateRoot),
-    // WORK-CLAIM-FREEZE-UNTIL-PR-CLEAN — the freeze switch (work-pull.yaml new_claim_freeze ⊕ the ops-value ledger · read once per pull).
-    claimFreeze: (() => {
-      let memo: { on: boolean; repairLanes: readonly string[]; adoptDraftPrs: boolean; line: string } | undefined;
-      return () => (memo ??= (() => {
-        const p = (require('../../kit/work-pull/claim-freeze-live.js') as typeof import('../../kit/work-pull/claim-freeze-live.js')).liveClaimFreezePolicy();
-        return { on: p.enabled, repairLanes: p.repairLanes, adoptDraftPrs: p.adoptDraftPrs, line: 'release: eln work freeze off' };
-      })());
-    })(),
-    // WORK-CLAIM-FREEZE — an open PR naming the cell whose author's hold ran out (no recent declaration · no live writer checked by
-    // work next) = an ownerless PR a frozen hand may adopt · a draft too when policy adopt_draft_prs (open_pr_hold covers drafts).
-    orphanPrOf: (cell) => {
-      const drafts = out.claimFreeze?.()?.adoptDraftPrs !== false;
-      const prs = (ctx.waitFacts()?.prs ?? []).filter((pr) => (drafts || !pr.draft) && prNamesCell(pr, cell.id)).map((pr) => pr.number);
-      if (!prs.length) return undefined;
-      try {
-        const open = ctx.openPrs();
-        if (recentDeclaredPr(cell.id, open, now, pull.policy)) return undefined;
-        if (openPrHolder(cell.id, seat, open.map((pr) => ({ ...pr, author: authorOfBranch(pr.branch, ctx.knownSeats()) })), now, pull.policy) !== undefined) return undefined;
-      } catch { return undefined; }
-      return prs[0];
-    },
+    claimRecheck: claimRecheck({
+      seat, version, now, ctx, policy: pull.policy, ...(opts.stateRoot ? { stateRoot: opts.stateRoot } : {}),
+      newest: ctx.newestPrs ?? ((limit) => {
+        const { resolveGhTarget, liveGhTargetDeps, ghJson, parsePrs } = require('./sources.js') as typeof import('./sources.js');
+        return parsePrs(ghJson(['pr', 'list', '--state', 'open', '--limit', String(limit), '--json', 'number,title,headRefName,headRefOid,body,isDraft,updatedAt'],
+          resolveGhTarget(undefined, liveGhTargetDeps()), WORK_NEXT_CHILD_TIMEOUT_MS));
+      }),
+    }),
     prProtected: (cell) => {
       try {
         const prs = ctx.openPrs();
@@ -393,56 +452,7 @@ export function liveWorkNextDeps(seatRaw: string, opts: { version?: string; now?
     })(),
     // FEATURE-OVERLAP-AT-CLAIM ①② — read live overlap map + featureContext once lazily (fail-open if unreadable):
     // bundle same-seat overlaps, gate cross-seat overlaps as predecessors, demote over-WIP hot areas.
-    overlapAtClaim: (() => {
-      let cached: {
-        map: import('../../kit/feature-overlap/index.js').OverlapMap;
-        policy: import('../../kit/feature-overlap/index.js').OverlapPolicy;
-        ops: import('../../kit/feature-overlap/claim-ops.js').OverlapOpsPolicy;
-        featureContextOf: (pr: number) => import('../../kit/feature-map/index.js').FeatureContext | null;
-      } | null | undefined;
-      return (claimSeat: string, cell: BoardCell) => {
-        try {
-          if (cached === undefined) {
-            const fo = require('../../kit/feature-overlap/index.js') as typeof import('../../kit/feature-overlap/index.js');
-            const live = require('../../kit/feature-overlap/live.js') as typeof import('../../kit/feature-overlap/live.js');
-            const co = require('../../kit/feature-overlap/claim-ops.js') as typeof import('../../kit/feature-overlap/claim-ops.js');
-            const fm = require('../../kit/feature-map/index.js') as typeof import('../../kit/feature-map/index.js');
-            const policy = fo.loadOverlapPolicy();
-            const ops = co.loadOverlapOpsPolicy();
-            // WORK-NEXT-GIT-SINGLE-FLIGHT — the claim-time map is git-free (snapshot files · ledgers · cached commit times):
-            // per-PR diff / rev-parse / worktree reads ran on mshq for every remote hand's poll (12-02 load 150) · shared
-            // per process for share_ttl_ms (FED-SNAPSHOT-SINGLE-FLIGHT · every walked board and every peeked seat).
-            const { map } = live.sharedLiveOverlapMap(effectiveInstanceRoot(), now, policy.shareTtlMs ?? 0, () => live.liveOverlapMap({ stateRoot: effectiveInstanceRoot(), nowMs: now, policy, fetch: false, gitFree: true }));
-            const fmDeps = fm.liveFeatureDeps();
-            const ctxCache = new Map<number, import('../../kit/feature-map/index.js').FeatureContext | null>();
-            cached = {
-              map,
-              policy,
-              ops,
-              featureContextOf: (pr) => {
-                if (!ctxCache.has(pr)) {
-                  try { ctxCache.set(pr, fm.featureContext(pr, fmDeps, fo.overlapPeersOf(map, pr))); } catch { ctxCache.set(pr, null); }
-                }
-                return ctxCache.get(pr) ?? null;
-              },
-            };
-          }
-          if (!cached) return undefined;
-          const co = require('../../kit/feature-overlap/claim-ops.js') as typeof import('../../kit/feature-overlap/claim-ops.js');
-          return co.assessClaimOverlap({
-            cell: { id: cell.id, title: cell.title, doneCriterion: cell.doneCriterion ?? null, body: cell.body ?? null, ...(cell.refs ? { refs: cell.refs } : {}) },
-            seat: claimSeat,
-            map: cached.map,
-            policy: cached.policy,
-            ops: cached.ops,
-            featureContextOf: cached.featureContextOf,
-          });
-        } catch {
-          cached = null;
-          return undefined;
-        }
-      };
-    })(),
+    overlapAtClaim: overlapDoor(false),
     stimulusCompletions: (s, area) => fileLearningStore(effectiveInstanceRoot()).count(s, area),
     isJudge: (s) => isJudgeRole(s, { parentOf: (x) => ladder.parentOf(x), roleOf: (x) => roles[x.toUpperCase()] }),
     priorityOrder: () => prependEmergencyIncidentCells(ctx.priority().order, opts.stateRoot ?? effectiveInstanceRoot()),
@@ -555,7 +565,6 @@ export async function runWorkNextCli(opts: { scope?: string; seat?: string; vers
   const prFactsNote = workPullPrFactsNote(walkCtx, seat, result.code);
   if (opts.json) out(workNextJsonLine(hotLine ? { ...result, overlap: hotLine } : result, prFactsNote, walkCtx));
   else {
-    if (result.code === 0 && result.freeze) out(result.freeze);
     out(result.line);
     if (pointerLine) out(pointerLine);
     if (result.versionLine) out(`(${result.versionLine})`);

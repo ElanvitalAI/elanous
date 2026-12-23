@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: BURST-DOORS-PREGATE-LAND-WIRE
+    module: src/ux-sim/sim-world/supervisors/burst-doors-pregate-land-wire.ts

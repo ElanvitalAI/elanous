@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/AMEND-ROWS-ONE-DOOR": {
+      "expect": "green",
+      "reason": "The rows of a cell change only through one door that asks for a checker of another company, and the old rows come back exactly.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

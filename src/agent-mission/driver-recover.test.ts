@@ -1,5 +1,5 @@
-import { expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { afterAll, beforeAll, expect, test } from 'bun:test';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runAgentMission, codexBackend, setAgentMissionTimingForTest, type EvidenceMode } from './driver.js';
@@ -7,6 +7,30 @@ import { emitPtyDecision, type PtyDecision } from './pty-decision.js';
 import { runPtyControlLoop } from '../autopilot/pty-control-loop.js';
 import type { PtyHandle } from '../pty-shell/registry.js';
 import { debug } from '../debug/log.js';
+import { resetLlmAccountPackCache } from '../kit/resource-facts/llm-accounts.js';
+import { llmAccountsViewYaml } from '../kit/resource-facts/llm-pack.js';
+
+// A codex launch needs an account policy and a verified login (#49927); the preload hides the operator's pack,
+// so this file runs on its own copy of the shipped pack with the subscription account `team` signed in.
+const ACCOUNT_ENV = ['LLM_ACCOUNT_POLICY_PACK', 'ELANOUS_CODEX_ACCOUNT', 'ELANOUS_CODEX_ACCOUNT_HOME'] as const;
+const savedAccountEnv = ACCOUNT_ENV.map((key) => [key, process.env[key]] as const);
+let accountDir = '';
+beforeAll(() => {
+  accountDir = mkdtempSync(join(tmpdir(), 'mission-recover-account-'));
+  const login = join(accountDir, 'codex-team');
+  mkdirSync(login, { recursive: true });
+  writeFileSync(join(login, 'auth.json'), '{}');
+  writeFileSync(join(accountDir, 'llm-accounts.yaml'), llmAccountsViewYaml());
+  process.env.LLM_ACCOUNT_POLICY_PACK = join(accountDir, 'llm-accounts.yaml');
+  process.env.ELANOUS_CODEX_ACCOUNT = 'team';
+  process.env.ELANOUS_CODEX_ACCOUNT_HOME = login;
+  resetLlmAccountPackCache();
+});
+afterAll(() => {
+  for (const [key, value] of savedAccountEnv) if (value === undefined) delete process.env[key]; else process.env[key] = value;
+  resetLlmAccountPackCache();
+  rmSync(accountDir, { recursive: true, force: true });
+});
 
 type Fixture = { result: Awaited<ReturnType<typeof runAgentMission>>; writes: string[]; events: PtyDecision[]; calls: number; kills: number; terminatedPids: number[]; clockReads: number; readyCapturedAt: number | undefined };
 
@@ -38,8 +62,11 @@ async function fakeMission(mode: 'unlock' | 'stuck' | 'prompt-after-interrupt' |
       evidence, memory: false, resources: 'off', commit: chain ? true : false, enhance, chain,
       recoverAfterMs: 40_000, screensDir: join(dir, 'screens'), maxRounds: 12,
     }, {
+      codexHomePorts: { accounts: () => [], pace: () => ({}), hasLogin: () => false, home: () => dir },
       createWorktree: (() => ({ path: dir, branch: 'fixture', base: 'HEAD' })) as never,
       recordWorktreeProvenance: () => {},
+      // checkEvidence is faked below, so a real `bunx tsc` baseline of the empty fixture dir would only be host noise
+      initialTsc: { ran: true, diagnostics: [] },
       terminateProcessTree: async (pid) => { terminatedPids.push(pid); return [pid]; },
       emitPtyDecision: (input) => emitPtyDecision(input, (_category, _event, row) => { events.push(row as PtyDecision); }),
       startPty: ((opts) => ({

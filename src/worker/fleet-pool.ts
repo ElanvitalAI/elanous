@@ -413,10 +413,12 @@ export function newWorkHoldReason(hold: BodyFact['newWorkHold']): string | undef
 export function placeTask(input: {
   readonly now?: number;
   readonly memoryEvent?: (body: BodyFact, evidence: MemoryAdmission) => void;
+  readonly memoryBaseline?: ReadonlyMap<string, number>;
   readonly env: PoolEnvelope;
   readonly bodies: readonly BodyFact[];
   readonly loads: ReadonlyMap<string, HostLoad>;
   readonly avoid: ReadonlySet<string>;
+  readonly avoidBodies?: ReadonlySet<string>;
   readonly payerLive: number;
   readonly gate: AccountGate | null;
   readonly account?: (payer: string) => { readonly gate: AccountGate; readonly live: number };
@@ -451,6 +453,7 @@ export function placeTask(input: {
       for (const body of input.bodies) {
         if (body.kind !== kind) continue;
         const room = bodyRoom(body, input.loads.get(body.host) ?? empty, policy);
+        const memory = env.isolationLevel !== undefined ? subagentMemory(body, env, input.loads.get(body.host)?.ramMb ?? 0, policy, input.now ?? Date.now(), input.memoryBaseline?.get(body.host)) : undefined;
         const hold = hostHold(body);
         const reason = body.universe !== env.universe ? 'different universe'
           : capsulePlacementRefusal(env.capsule, body.capsule) ?? body.cliProbe?.reason ?? input.cliHold?.(body)
@@ -460,8 +463,9 @@ export function placeTask(input: {
           : !body.cli || !body.payer ? 'missing CLI or payer'
           : env.payer && env.payer !== body.payer ? `requires payer ${env.payer}`
           : accountWait(body.payer, account(body.payer).live, account(body.payer).gate)
-          ?? (room <= 0 ? 'no host room' : undefined));
+          ?? (memory && !memory.admitted ? 'subagent memory headroom' : room <= 0 ? 'no host room' : undefined));
         if (reason) {
+          if (reason === 'subagent memory headroom') input.memoryEvent?.(body, memory!);
           input.skip?.(body, reason);
           if (body.universe === env.universe && (!env.payer || body.payer === env.payer)
               && (!waitReason || reason.startsWith('account'))) waitReason = reason;
@@ -488,24 +492,31 @@ export function placeTask(input: {
     const cands = input.bodies.flatMap((b) => {
       if (b.kind !== kind) return [];
       const room = bodyRoom(b, input.loads.get(b.host) ?? empty, policy);
-      const memory = b.kind === 'in-process' ? subagentMemory(b, env, input.loads.get(b.host)?.ramMb ?? 0, policy, input.now ?? Date.now()) : undefined;
+      const memory = b.kind === 'in-process' || env.isolationLevel !== undefined ? subagentMemory(b, env, input.loads.get(b.host)?.ramMb ?? 0, policy, input.now ?? Date.now(), input.memoryBaseline?.get(b.host)) : undefined;
       const hold = hostHold(b);
+      const acct = b.payer ? account(b.payer) : null;
+      const payerReason = b.payer && env.payer && env.payer !== b.payer ? `requires payer ${env.payer}`
+        : b.payer && acct ? accountWait(b.payer, acct.live, acct.gate) : undefined;
       const unavailable = !b.online ? 'offline' : b.goingAway ? 'host going away'
         : hold ? hold
         : b.universe !== env.universe ? 'different universe' : undefined;
       if (!unavailable) sawUniverse = true;
-      const reason = unavailable ?? capsulePlacementRefusal(env.capsule, b.capsule) ?? (input.avoid.has(b.host) || env.avoidHosts?.includes(b.host) ? 'host avoided'
-        : memory && !memory.admitted ? 'subagent memory headroom' : room <= 0 ? 'no host room' : undefined);
+      const reason = unavailable ?? capsulePlacementRefusal(env.capsule, b.capsule) ?? (b.kind === 'in-process' ? input.cliHold?.(b) : undefined)
+        ?? (input.avoid.has(b.host) || env.avoidHosts?.includes(b.host) || input.avoidBodies?.has(b.id) ? 'host avoided'
+        : payerReason ?? (memory && !memory.admitted ? 'subagent memory headroom' : room <= 0 ? 'no host room' : undefined));
       if (reason) {
         if (reason === 'subagent memory headroom') {
           waitReason = reason;
           input.memoryEvent?.(b, memory!);
+        } else if (payerReason && (!waitReason || payerReason.startsWith('account'))) {
+          waitReason = payerReason;
         }
         input.skip?.(b, reason);
         return [];
       }
-      return [{ b, room }];
-    }).sort((x, y) => (y.room - x.room) || x.b.id.localeCompare(y.b.id));
+      const pace = acct ? acct.gate.factor : 1;
+      return [{ b, room, pace }];
+    }).sort((x, y) => (y.pace - x.pace) || (y.room - x.room) || x.b.id.localeCompare(y.b.id));
     if (cands[0]) return { kind: 'run', body: cands[0].b };
   }
   if (pinnedWait || waitReason) return { kind: 'wait', reason: pinnedWait || waitReason! };
@@ -530,6 +541,7 @@ interface Attempt {
   preemptAt: number | null;
   memoryEvict?: boolean;
   reservedRssMb?: number;
+  readonly baselineFreeMb?: number;
 }
 
 interface Row {
@@ -537,6 +549,7 @@ interface Row {
   readonly origins: Set<string>;
   readonly notified: Set<string>;
   readonly lostOn: Set<string>;
+  readonly avoidBodies: Set<string>;
   attempts: number;
   losses: number;
   checkpoint: Checkpoint | null;
@@ -632,7 +645,7 @@ class PoolImpl implements FleetPool {
       if (known.delivered) this.notify(known, origin);
       return { accepted: true, taskId: env.taskId, placement: { kind: 'wait', reason: 'joined the running task of the same id' } };
     }
-    const row: Row = { env, origins: new Set([origin]), notified: new Set(), lostOn: new Set(), attempts: 0, losses: 0, checkpoint: null, live: null, delivered: null, queuedAt: this.ports.now() };
+    const row: Row = { env, origins: new Set([origin]), notified: new Set(), lostOn: new Set(), avoidBodies: new Set(), attempts: 0, losses: 0, checkpoint: null, live: null, delivered: null, queuedAt: this.ports.now() };
     this.rows.set(env.taskId, row);
     this.launched++;
     const p = this.placementFor(row);
@@ -645,9 +658,9 @@ class PoolImpl implements FleetPool {
     const out = new Map<string, { ramMb: number; cpu: number; byBody: Record<string, number> }>();
     for (const a of this.attempts.values()) {
       const l = out.get(a.body.host) ?? { ramMb: 0, cpu: 0, byBody: {} };
-      if (a.body.kind === 'in-process' || a.body.kind === 'hetero-cli' || a.body.freeSlots === undefined) {
+      if (a.body.kind === 'in-process' || a.row.env.isolationLevel !== undefined || a.body.kind === 'hetero-cli' || a.body.freeSlots === undefined) {
         const fact = bodies.find(b => b.id === a.body.id) ?? a.body;
-        const rss = a.body.kind === 'in-process' ? subagentMemory(fact, a.row.env, 0, this.policy, this.ports.now()).reservedRssMb : this.policy.bodies[a.body.kind].rssMb;
+        const rss = a.body.kind === 'in-process' || a.row.env.isolationLevel !== undefined ? subagentMemory(fact, a.row.env, 0, this.policy, this.ports.now()).reservedRssMb : this.policy.bodies[a.body.kind].rssMb;
         // A sample expiring must not release memory still held by a running attempt.
         a.reservedRssMb = Math.max(a.reservedRssMb ?? 0, rss);
         l.ramMb += a.reservedRssMb;
@@ -662,7 +675,7 @@ class PoolImpl implements FleetPool {
   private payerLive(payer: string | null): number {
     if (payer === null) return 0;
     let n = 0;
-    for (const a of this.attempts.values()) if ((a.body.kind === 'hetero-cli' ? a.body.payer : a.row.env.payer) === payer) n++;
+    for (const a of this.attempts.values()) if ((a.body.payer ?? a.row.env.payer) === payer) n++;
     return n;
   }
 
@@ -671,8 +684,9 @@ class PoolImpl implements FleetPool {
     const gate = row.env.payer === null ? null : this.ports.account(row.env.payer);
     const taskId = row.env.taskId;
     const placement = {
-      env: row.env, bodies, loads: this.loads(bodies), avoid,
+      env: row.env, bodies, loads: this.loads(bodies), avoid, avoidBodies: row.avoidBodies,
       now: this.ports.now(),
+      memoryBaseline: new Map([...this.attempts.values()].filter(a => a.baselineFreeMb !== undefined).map(a => [a.body.host, a.baselineFreeMb!])),
       memoryEvent: (body: BodyFact, memory: MemoryAdmission) => {
         if (!memory.admitted) this.ports.event?.({ kind: 'refused', taskId, bodyId: body.id, reason: 'subagent memory headroom', memory });
       }, payerLive: this.payerLive(row.env.payer), gate, policy: this.policy,
@@ -681,7 +695,7 @@ class PoolImpl implements FleetPool {
         const failure = this.cliFailures.get(body.id);
         if (!failure) return undefined;
         if (failure.until > this.ports.now()) return `benched: ${failure.reason}`;
-        if ((body.cliProbe?.at ?? -Infinity) <= failure.at) return `awaiting a green probe: ${failure.reason}`;
+        if (body.kind === 'hetero-cli' && (body.cliProbe?.at ?? -Infinity) <= failure.at) return `awaiting a green probe: ${failure.reason}`;
         return undefined;
       },
       skip: (body: BodyFact, reason: string) => this.ports.event?.({ kind: 'skip', taskId, bodyId: body.id, reason }),
@@ -698,8 +712,9 @@ class PoolImpl implements FleetPool {
       const b = order.includes('in-process') ? bodies.find((x) =>
         x.kind === 'in-process' && x.online && !x.goingAway && !newWorkHoldReason(x.newWorkHold) && x.universe === row.env.universe
         && !capsulePlacementRefusal(row.env.capsule, x.capsule)
+        && !placement.cliHold(x) && (!x.payer || !accountWait(x.payer, this.payerLive(x.payer), this.ports.account(x.payer)))
         && subagentMemory(x, row.env, 0, this.policy, this.ports.now()).admitted
-        && !row.env.avoidHosts?.includes(x.host) && (retryAllowed || !avoid.has(x.host))) : undefined;
+        && !row.env.avoidHosts?.includes(x.host) && (retryAllowed || (!avoid.has(x.host) && !row.avoidBodies.has(x.id)))) : undefined;
       if (b) p = { kind: 'run', body: b };
     }
     if (p.kind === 'wait') this.ports.event?.({ kind: 'wait', taskId, reason: p.reason });
@@ -710,8 +725,9 @@ class PoolImpl implements FleetPool {
     const id = ++attemptSeq;
     const now = this.ports.now();
     const ac = new AbortController();
-    const memory = body.kind === 'in-process' ? subagentMemory(body, row.env, this.loads().get(body.host)?.ramMb ?? 0, this.policy, now) : undefined;
-    const a: Attempt = { id, row, body, ac, startedAt: now, leaseUntil: now + this.policy.leaseTtlS * 1000, preemptAt: null, reservedRssMb: memory?.reservedRssMb };
+    const baselineFreeMb = [...this.attempts.values()].find(a => a.body.host === body.host && a.baselineFreeMb !== undefined)?.baselineFreeMb ?? body.ramFreeMb;
+    const memory = body.kind === 'in-process' || row.env.isolationLevel !== undefined ? subagentMemory(body, row.env, this.loads().get(body.host)?.ramMb ?? 0, this.policy, now, baselineFreeMb) : undefined;
+    const a: Attempt = { id, row, body, ac, startedAt: now, leaseUntil: now + this.policy.leaseTtlS * 1000, preemptAt: null, reservedRssMb: memory?.reservedRssMb, baselineFreeMb };
     row.live = a;
     row.attempts++;
     if (row.checkpoint) { row.env = { ...row.env, resume: row.checkpoint }; this.resumed++; }
@@ -768,13 +784,14 @@ class PoolImpl implements FleetPool {
     const row = a.row;
     if (a.memoryEvict || (result === null && (err instanceof BodyLostError || a.preemptAt !== null))) { this.lose(a, err instanceof BodyLostError ? 'offline' : 'preempted'); this.pump(); return; }
     this.endAttempt(a);
-    if (a.body.kind === 'hetero-cli' && err instanceof CliStartError) {
+    if ((a.body.kind === 'hetero-cli' || a.body.kind === 'in-process') && err instanceof CliStartError) {
       const at = this.ports.now();
       const previous = this.cliFailures.get(a.body.id);
       const count = (previous && previous.until === 0 ? previous.count : 0) + 1;
       const benched = count >= this.policy.cliStartFailures;
       const until = benched ? at + this.policy.cliCoolOffS * 1000 : previous && previous.until > at ? previous.until : 0;
       this.cliFailures.set(a.body.id, { count, at, until, reason: err.message });
+      if (a.body.kind === 'in-process') row.avoidBodies.add(a.body.id);
       this.ports.event?.({ kind: 'start-failed', taskId: row.env.taskId, bodyId: a.body.id, reason: err.message });
       if (benched) this.ports.event?.({ kind: 'benched', taskId: row.env.taskId, bodyId: a.body.id, reason: `${err.message}; cool-off ${this.policy.cliCoolOffS}s` });
       row.losses++;
@@ -785,7 +802,7 @@ class PoolImpl implements FleetPool {
         this.pump();
         return;
       }
-    } else if (a.body.kind === 'hetero-cli' && result !== null) {
+    } else if ((a.body.kind === 'hetero-cli' || a.body.kind === 'in-process') && result !== null) {
       const failure = this.cliFailures.get(a.body.id);
       if (!failure || failure.at < a.startedAt) this.cliFailures.delete(a.body.id);
     }
@@ -883,7 +900,7 @@ class PoolImpl implements FleetPool {
     // An abort signal alone is not evidence that the memory was released.
     const loads = this.loads(bodies);
     const shedding = new Map<string, number>();
-    const candidates = [...this.attempts.values()].filter(a => a.body.kind === 'in-process')
+    const candidates = [...this.attempts.values()].filter(a => a.body.kind === 'in-process' || a.row.env.isolationLevel !== undefined)
       .sort((a, b) => MEMORY_LEVELS.indexOf(memoryLevel(a.row.env)) - MEMORY_LEVELS.indexOf(memoryLevel(b.row.env)) || a.id - b.id);
     for (const a of candidates) if (a.memoryEvict) {
       const fact = byId.get(a.body.id) ?? a.body;
@@ -893,7 +910,7 @@ class PoolImpl implements FleetPool {
       if (a.memoryEvict) continue;
       const fact = byId.get(a.body.id) ?? a.body;
       const held = (loads.get(fact.host)?.ramMb ?? 0) - (shedding.get(fact.host) ?? 0);
-      const memory = subagentMemory(fact, a.row.env, held, this.policy, now);
+      const memory = subagentMemory(fact, a.row.env, held, this.policy, now, a.baselineFreeMb);
       if (held <= memory.budgetMb) continue;
       a.memoryEvict = true;
       shedding.set(fact.host, (shedding.get(fact.host) ?? 0) + a.reservedRssMb!);

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/LEDGER-KIND-READER": {
+      "expect": "green",
+      "greenSince": "2026-12-23 LEDGER-KIND-READER",
+      "reason": "The policy rows equal the full reader's while the heap kept stays a small share of the ledger."
+    }
+  }
+}

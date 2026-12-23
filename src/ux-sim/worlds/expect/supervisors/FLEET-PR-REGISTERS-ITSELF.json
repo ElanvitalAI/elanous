@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FLEET-PR-REGISTERS-ITSELF": {
+      "expect": "green",
+      "greenSince": "2026-12-23 FLEET-PR-REGISTERS-ITSELF",
+      "reason": "A new pull request of a fleet body that no goal of the conductor made leaves draft, gets one review request and one check in the tick that first sees it. A held one, one left by a stopped body, an old one and one of another seat stay as they are; a fleet body's work on a seat's branch is known by the line in its body; what failed is asked again next tick."
+    }
+  }
+}

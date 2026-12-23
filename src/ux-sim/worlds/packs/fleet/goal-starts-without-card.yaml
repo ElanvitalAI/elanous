@@ -1,0 +1,4 @@
+schema: 1
+world: fleet
+scenarios:
+  - { id: GOAL-STARTS-WITHOUT-CARD, module: src/ux-sim/sim-world/fleet/goal-starts-without-card.ts }

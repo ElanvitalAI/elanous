@@ -98,8 +98,9 @@ async function tokenless(root: string, mutation: boolean) {
   const afterNone = { reads: w.reads.map((r) => basename(r)), runs: w.runs.length, sent: w.sent.length, stateDir: existsSync(dr(w)), refused: w.lines.some((l) => l.includes('apply refused: DR_FAILOVER_CONFIRM=TRANSFER is required')) };
   w.ports.env = { DR_FAILOVER_CONFIRM: 'transfer' };
   const wrong = await door(w, 'start', '--apply');
+  const afterWrong = { reads: w.reads.map((r) => basename(r)), runs: w.runs.length, sent: w.sent.length, stateDir: existsSync(dr(w)), refused: w.lines.some((l) => l.includes('apply refused: DR_FAILOVER_CONFIRM=TRANSFER is required')) };
   const dry = await door(w, 'start');
-  return { none, afterNone, wrong, afterWrong: [w.runs.filter((r) => r.argv[0] === 'gcloud' && r.argv[3] === 'start').length, existsSync(dr(w, 'decisions'))],
+  return { none, afterNone, wrong, afterWrong,
     dry: [dry, w.lines.some((l) => l.includes('PLAN write decision')), starts(w).length, decisionFiles(w).length, actions(w), w.sent[0]?.includes('no VM start requested')] };
 }
 
@@ -239,7 +240,24 @@ async function cardFlow(root: string, mutation: boolean) {
   // the card door fails: no silent pending request
   const bad = world(root, { renewAgo: 3600, cardOk: false }, mutation);
   const failed = [await door(bad, 'request', '--reason', 'x'), existsSync(dr(bad, 'failover-request.json')), actions(bad)];
-  return { closed, requested, silent, yes, twice, no, quiet, lateYes, moved, cancelled, failed };
+  // COREFIX-51918: two unreadable requests in one second whose random parts are the same · and one that a new request finds in its way.
+  const k = world(root, { renewAgo: 3600 }, mutation), path = dr(k, 'failover-request.json');
+  let drawn = 0;
+  k.ports.suffix = () => ['aaaaaa', 'aaaaaa', 'bbbbbb', 'aaaaaa', 'cccccc'][drawn++] ?? 'dddddd';
+  mkdirSync(dr(k), { recursive: true });
+  const first = '{"id":"FOV-OLD","expiresAt":99999999999}', kept = () => readdirSync(dr(k)).filter((f) => f.includes('.unreadable-')).map((f) => readFileSync(dr(k, f), 'utf8')).sort();
+  writeFileSync(path, '{torn-1'); const one = await door(k, 'tick');
+  writeFileSync(path, '{torn-2'); const two = await door(k, 'tick');
+  writeFileSync(path, first); const asked = await door(k, 'request', '--reason', 'x');
+  const evidence = { ticks: [one, two], asked, kept: kept(), names: drawn, fresh: request(k).id !== 'FOV-OLD', ledger: actions(k) };
+  // no free name at all: the old file stays where it is, and no card goes out
+  const full = world(root, { renewAgo: 3600 }, mutation);
+  full.ports.suffix = () => 'aaaaaa';
+  mkdirSync(dr(full), { recursive: true });
+  writeFileSync(dr(full, 'failover-request.json'), '{torn-3'); await door(full, 'tick');
+  writeFileSync(dr(full, 'failover-request.json'), first);
+  const noName = [await door(full, 'request', '--reason', 'x'), cards(full).length, readFileSync(dr(full, 'failover-request.json'), 'utf8') === first];
+  return { closed, requested, silent, yes, twice, no, quiet, lateYes, moved, cancelled, failed, evidence, noName };
 }
 
 export async function doorProof(root: string, mutation = false) {
@@ -248,7 +266,7 @@ export async function doorProof(root: string, mutation = false) {
   const expected = {
     tokenless: {
       none: 3, afterNone: { reads: [], runs: 0, sent: 0, stateDir: false, refused: true },
-      wrong: 3, afterWrong: [0, false], dry: [0, true, 0, 0, ['dry-run'], true],
+      wrong: 3, afterWrong: { reads: [], runs: 0, sent: 0, stateDir: false, refused: true }, dry: [0, true, 0, 0, ['dry-run'], true],
     },
     matrix: {
       dead: [0, 1, 1, []], unreadable: [3, 0, 1, ['decision-readable']], renewing: [3, 0, 0, ['hq-down']], nexus200: [3, 0, 0, ['hq-down']], ping: [3, 0, 0, ['hq-down']], lostPacket: [3, 0, 0, ['hq-down']],
@@ -278,6 +296,9 @@ export async function doorProof(root: string, mutation = false) {
       moved: [3, 0, 0, true, 'refused', 'card-matches', true],
       cancelled: { cancel: [0, 0, 1], none: ['NONE', 'no', true, null], closed: [true, false], ledger: 'cancelled', told: true, noReason: 2, tick: [0, 0] },
       failed: [1, false, ['card-failed']],
+      evidence: { ticks: [1, 1], asked: 0, kept: ['{"id":"FOV-OLD","expiresAt":99999999999}', '{torn-1', '{torn-2'], names: 5, fresh: true,
+        ledger: ['request-unreadable', 'request-unreadable', 'request-unreadable', 'card-sent'] },
+      noName: [3, 0, true],
     },
   };
   return { seen, expected };

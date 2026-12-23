@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SCENE-AUTHOR-62F2B625FE5EBBC4905D7BC1": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Synthetic credential recipe events exercise the registered desktop runtime."
+    }
+  }
+}

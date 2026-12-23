@@ -10,7 +10,7 @@ import motion from '../../graphs/policies/onboarding-motion.yaml';
 import delivery from '../../graphs/policies/release-showcase.yaml';
 
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync, lstatSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { parse } from 'yaml';
@@ -344,4 +344,37 @@ export function exportGenericOnboarding(out: string, source = new URL('../../doc
   // bytes checked above, even if a source file changes during export.
   mkdirSync(out, { mode: 0o700 });
   for (const [file, bytes] of masters) writeFileSync(join(out, file), bytes, { mode: 0o600, flag: 'wx' });
+}
+
+/** Read a completed recipe-shoot's masked frames, never its raw screen data. */
+export function readMotionCapture(dir: string): { ok: true; steps: MotionStep[] } | { ok: false; reason: string } {
+  try {
+    const timeline: unknown = JSON.parse(readFileSync(join(dir, 'timeline.json'), 'utf8'));
+    if (!timeline || typeof timeline !== 'object') throw Error('Invalid timeline');
+    const record = timeline as { complete?: unknown; steps?: unknown };
+    if (record.complete !== true || !Array.isArray(record.steps) || !record.steps.length)
+      throw Error('Incomplete timeline');
+    let end = 0;
+    const steps: MotionStep[] = [];
+    for (const value of record.steps) {
+      const s = value as MotionStep;
+      if (!s || !Number.isSafeInteger(s.start_ms) || s.start_ms !== end ||
+          !Number.isSafeInteger(s.end_ms) || s.end_ms <= s.start_ms ||
+          !Number.isSafeInteger(s.width) || s.width <= 0 || !Number.isSafeInteger(s.height) || s.height <= 0 ||
+          !Number.isSafeInteger(s.sourceSeq) || s.sourceSeq <= 0 || typeof s.reason !== 'string' || !s.reason.trim() ||
+          typeof s.frame !== 'string' || !/^frames\/\d{6}\.rgba$/.test(s.frame) ||
+          typeof s.frameSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(s.frameSha256)) throw Error('Invalid capture step');
+      const path = join(dir, s.frame);
+      if (!lstatSync(join(dir, 'frames')).isDirectory() || !lstatSync(path).isFile()) throw Error('Invalid masked frame');
+      const bytes = readFileSync(path);
+      if (bytes.length !== s.width * s.height * 4 || createHash('sha256').update(bytes).digest('hex') !== s.frameSha256)
+        throw Error('Masked frame verification failed');
+      steps.push({ start_ms: s.start_ms, end_ms: s.end_ms, frame: s.frame, width: s.width, height: s.height,
+        sourceSeq: s.sourceSeq, reason: s.reason, frameSha256: s.frameSha256 });
+      end = s.end_ms;
+    }
+    return { ok: true, steps };
+  } catch {
+    return { ok: false, reason: 'Capture timeline or masked frame is missing or invalid.' };
+  }
 }

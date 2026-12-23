@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-52394-1": {
+      "expect": "green",
+      "greenSince": "2026-12-23 COREFIX-52394",
+      "reason": "on_main_closes_max scopes by close kind (lines-in-main vs twin), never blocks legacy cleanup/green-cell closes, and expires after every_hours."
+    }
+  }
+}

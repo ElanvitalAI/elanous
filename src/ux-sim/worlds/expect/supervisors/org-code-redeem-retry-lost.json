@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ORG-CODE-REDEEM-RETRY-LOST": {
+      "expect": "green",
+      "reason": "A live organization seat can be recovered only by its original device and retry key.",
+      "greenSince": "0.4.25"
+    }
+  }
+}

@@ -1,6 +1,0 @@
-{
-  "schema": 1,
-  "entries": {
-    "desktop/ATELIER-EDGES-DOOR-CANVAS": { "expect": "green", "reason": "IPv6 loopback runs saved side panels from a photo through external 3D and rejects aliased YAML with 400 weaveBad.", "greenSince": "2026-12-15" }
-  }
-}

@@ -4,14 +4,16 @@
 // Q: when the same front red repeats for the policy number of meetings, does the chair write one line (owner · action ·
 //    due) — or, when no owner can be named, one «cannot decide» reason and one OP card — and does the next meeting open
 //    with whether the previous line closed?
-// REAL path: runCouncilNode (the graph's cmd node) over synthetic source readings in ctx.universeRoot. The mutation is
-//    the same code with same_red_decide pushed past the streak, which must NOT decide. Literal expectations.
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { chairDecision, evalSignal, foldTable, type CouncilPolicy, type Readings } from '../../../kit/pipeline-council/index.js';
+// REAL path: runGraph over graphs/triggers/pipeline-council.yaml with synthetic readings and mocked external I/O in
+//    ctx.universeRoot. Verifies minutes.jsonl and state.json (Rx state) across consecutive meetings.
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { runGraph } from '../../../graph-runner/runner.js';
+import { chairDecision, evalSignal, foldTable, type CouncilPolicy, type CouncilState, type Readings } from '../../../kit/pipeline-council/index.js';
 import { councilHome, loadCouncil, runCouncilNode, type Io } from '../../../kit/pipeline-council/node.js';
 import { simWorldFailure, type SimWorldScenario, type SimWorldScenarioContext, type SimWorldScenarioOutcome } from '../types.js';
 
+const GRAPH = resolve(import.meta.dir, '../../../../graphs/triggers/pipeline-council.yaml');
 const T0 = Date.parse('2026-12-19T06:08:00.000Z');
 const HOUR = 3_600_000;
 const DUE = '2026-12-19T08:08:00.000Z';
@@ -35,26 +37,37 @@ function readings(now: number, claims: number): Readings {
 
 interface Minute { readonly red: string; readonly prescribed: string; readonly decision: string; readonly decision_kind: string; readonly line: string; readonly prior: string }
 
-async function meetings(root: string, policy: CouncilPolicy, owners: Record<string, string>, claims: number, hours: number): Promise<{ rows: Minute[]; cards: string[] }> {
+async function meetings(root: string, policy: CouncilPolicy, owners: Record<string, string>, claimsByHour: readonly number[]): Promise<{ rows: Minute[]; state: CouncilState; cards: string[] }> {
   const cards: string[] = [];
-  let clock = T0;
-  const io: Io = {
-    readSources: async () => readings(clock, claims),
-    post: (_root, key, to, body, intent) => { if (intent === 'decision') cards.push(`${to}|${key}|${body}`); },
-    capacity: () => [],
-    now: () => clock,
-  };
-  for (let h = 0; h < hours; h++) {
-    clock = T0 + h * HOUR;
-    const outputs: Record<string, Record<string, unknown>> = {};
-    for (const operation of ['gather', 'minutes']) {
-      outputs[operation] = await runCouncilNode(
-        { nodeInput: { operation }, input: { vars: { stateRoot: root } }, outputs }, io, { policy, owners },
-      ) as Record<string, unknown>;
-    }
+  mkdirSync(root, { recursive: true });
+  const file = join(root, 'readings.json');
+  for (let h = 0; h < claimsByHour.length; h++) {
+    const clock = T0 + h * HOUR;
+    const r = readings(clock, claimsByHour[h]!);
+    writeFileSync(file, JSON.stringify(r));
+    const io: Io = {
+      readSources: async () => r,
+      post: (_root, key, to, body, intent) => { if (intent === 'decision') cards.push(`${to}|${key}|${body}`); },
+      capacity: () => [],
+      now: () => clock,
+    };
+    const res = await runGraph(GRAPH, {
+      input: { vars: { stateRoot: root, readingsFile: file } },
+      deps: {
+        root,
+        runBash: async (_cmd, opts) => {
+          const ctxNode = JSON.parse(readFileSync(opts.env!.ELANOUS_GRAPH_CONTEXT!, 'utf8'));
+          return { exitCode: 0, stdout: JSON.stringify(await runCouncilNode(ctxNode, io, { policy, owners })), stderr: '' };
+        },
+      },
+      pinChildUniverse: true,
+      quiet: true,
+    });
+    if (res.status !== 'done') throw new Error(`graph ended with ${res.status}`);
   }
   const rows = readFileSync(join(councilHome(root), 'minutes.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l) as Minute);
-  return { rows, cards };
+  const state = JSON.parse(readFileSync(join(councilHome(root), 'state.json'), 'utf8')) as CouncilState;
+  return { rows, state, cards };
 }
 
 function fail(reason: string, diff: unknown): SimWorldScenarioOutcome {
@@ -66,29 +79,36 @@ async function scene(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutc
   // seed 1 = the reported claim red (4 claims) · seed 2 = the same red, measured deeper (0 claims) — one line either way
   for (const seed of [1, 2]) {
     const claims = seed === 1 ? 4 : 0;
-    const { rows, cards } = await meetings(join(ctx.universeRoot, `seed-${seed}`), policy, owners, claims, 2);
-    if (rows.length !== 2) return fail(`seed ${seed}: two meetings`, rows.length);
-    const [first, second] = rows as [Minute, Minute];
-    // meeting 1 is the observation: the red is named and nothing is prescribed yet (one sighting is not two)
-    if (first.red !== 'claim:assign_starvation' || first.prescribed !== '' || first.decision !== '' || first.prior !== '')
-      return fail(`seed ${seed}: the first sighting prescribes nothing`, { red: first.red, prescribed: first.prescribed, decision: first.decision, prior: first.prior });
-    // meeting 2 is the fix: the same red forces one chair line — owner, action, due — and opens on the previous result
-    if (second.red !== 'claim:assign_starvation' || second.prescribed !== 'chair:claim:assign_starvation'
+    const { rows, state, cards } = await meetings(join(ctx.universeRoot, `seed-${seed}`), policy, owners, [claims, claims, 30]);
+    if (rows.length !== 3) return fail(`seed ${seed}: three meetings`, rows.length);
+    const [first, second, third] = rows as [Minute, Minute, Minute];
+    // meeting 1 runs prescribe and opens a real Rx; no chair decision yet (one sighting is not two)
+    if (first.red !== 'claim:assign_starvation' || !first.prescribed || first.prescribed.startsWith('chair:') || first.decision !== '' || first.prior !== 'prior: none') {
+      return fail(`seed ${seed}: meeting 1 must open a real Rx with prior: none and no chair decision`, first);
+    }
+    const rx = state.rx.find(r => r.id === first.prescribed);
+    if (!rx || rx.stage !== 'claim' || rx.signal !== 'assign_starvation' || rx.status !== 'verified') {
+      return fail(`seed ${seed}: Rx state must record the first prescription and verify it by meeting 3`, { prescribed: first.prescribed, rx });
+    }
+    // meeting 2 is the fix: the same red forces one chair line — owner, action, due — and tracks the real Rx ID
+    if (second.red !== 'claim:assign_starvation' || second.prescribed !== first.prescribed
       || second.decision_kind !== 'decided' || second.decision !== CHAIR_LINE || !second.line.includes(CHAIR_LINE))
       return fail(`seed ${seed}: the second same red is one chair line`, { prescribed: second.prescribed, kind: second.decision_kind, decision: second.decision });
-    if (second.prior !== 'prior: none')
-      return fail(`seed ${seed}: the meeting opens with the previous prescription's result`, second.prior);
+    if (second.prior !== `prior: open ${first.prescribed}`)
+      return fail(`seed ${seed}: meeting 2 opens with the previous prescription still open`, second.prior);
+    if (third.prior !== `prior: closed ${first.prescribed}`)
+      return fail(`seed ${seed}: meeting 3 opens with the verified prescription closed`, third.prior);
     if (cards.length !== 0) return fail(`seed ${seed}: a named owner raises no OP card`, cards);
     // the mutation: the same two meetings with the rule pushed past the streak must NOT decide (a silent chair is red)
     const mutated = { ...policy, meeting: { ...policy.meeting, same_red_decide: 3 } };
-    const mute = (await meetings(join(ctx.universeRoot, `mut-${seed}`), mutated, owners, claims, 2)).rows[1]!;
-    if (mute.prescribed !== '' || mute.decision !== '' || mute.decision_kind !== '')
+    const mute = (await meetings(join(ctx.universeRoot, `mut-${seed}`), mutated, owners, [claims, claims])).rows[1]!;
+    if (mute.decision !== '' || mute.decision_kind !== '')
       return fail(`seed ${seed}: a chair that waits past two repeats is the defect`, { prescribed: mute.prescribed, decision: mute.decision });
     ctx.recorder.event('council-must-decide', { seed, red: second.red, prescribed: second.prescribed, owner: 'DSP' });
   }
   // the boundary the backlog names: the same red, but no owner can be named → one «cannot decide» line and one OP card
   const ownerless = { ...policy, signals: policy.signals.map(s => s.id === 'assign_starvation' ? { ...s, domain: 'no-such-domain' } : s) };
-  const none = await meetings(join(ctx.universeRoot, 'no-owner'), ownerless, owners, 4, 2);
+  const none = await meetings(join(ctx.universeRoot, 'no-owner'), ownerless, owners, [4, 4]);
   const blocked = none.rows[1]!;
   if (blocked.decision_kind !== 'blocked' || blocked.decision !== BLOCKED_LINE || blocked.prescribed !== '')
     return fail('a red with no owner is one cannot-decide line, not a fake owner', { kind: blocked.decision_kind, decision: blocked.decision, prescribed: blocked.prescribed });

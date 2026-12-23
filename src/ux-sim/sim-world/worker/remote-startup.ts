@@ -88,12 +88,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         const receipt = world.logs.at(-1);
         const lines = receipt?.lines as string[];
         ctx.recorder.event(event, { receipt, result });
-        require(result.includes(marker) && receipt?.ok === false && receipt.exit === 1 && lines.includes(marker)
+        require(result.includes(marker) && receipt?.ok === false && receipt.exit === policy.exit.credentialMirrorFailed && lines.some(line => line.startsWith(marker))
           && !lines.some(line => line.startsWith('run ')), `Missing unsuccessful execution record for ${event}`);
       };
       const home = world.homes[second]!;
       writeFileSync(join(home, '.elanous', 'config.json'), '{');
-      await refuse('config-failure', 'config-sync-failed');
+      await refuse('config-failure', 'credential-mirror failed');
       writeFileSync(join(home, '.elanous', 'config.json'), '{}');
       const blockedState = join(home, 'blocked-state');
       writeFileSync(blockedState, 'not a directory');

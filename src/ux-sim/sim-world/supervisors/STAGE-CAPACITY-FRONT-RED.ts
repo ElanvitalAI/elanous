@@ -74,7 +74,7 @@ function universe(ctx: SimWorldScenarioContext, name: string, s: Shape): string 
   jsonl(join(root, 'land-graph', 'train.jsonl'), train);
   const snaps = join(root, 'fed-state', 'snapshots'); mkdirSync(snaps, { recursive: true });
   writeFileSync(join(snaps, 'situation.json'), JSON.stringify({ at: iso(-2), ...(s.claimable === null ? {} : { readyCells: s.claimable }) }));
-  writeFileSync(join(snaps, 'latest.json'), JSON.stringify({ at: iso(-3), totals: { hands: { working: s.working, idle: s.idle, holding: 0 } } }));
+  writeFileSync(join(snaps, 'latest.json'), JSON.stringify({ at: iso(-3), totals: { hands: { working: s.working, idle: s.idle, holding: 0, noPane: 0 } } }));
   return root;
 }
 
@@ -90,7 +90,7 @@ function doctorPick(table: StageTable | undefined) {
 function stages(ctx: SimWorldScenarioContext): SimWorldScenarioOutcome | null {
   const today = stageCapacityTick(universe(ctx, 'today', TODAY), T0, 30, BASE);
   const line = today.stages.map(s => `${s.id}:${s.value}/${s.target}${s.red ? '!' : ''}`).join(' ');
-  if (today.verdict.front !== 'supply' || line !== `supply:0/24! hands:3/14 impl:0/77.7 pregate:2/55.5 review:5/55.5 judge:null/${today.stages.find(s => s.id === 'judge')!.target} train:11/32 land:7/30 rail-install:null/1`)
+  if (today.verdict.front !== 'supply' || line !== `supply:0/24! hands:3/14 impl:0/35.3 pregate:2/52 review:5/52 judge:null/${today.stages.find(s => s.id === 'judge')!.target} train:11/32 land:7/30 rail-install:null/1`)
     return fail('TODAY: supply front (claimable 0 · 9 idle hands waiting) · later stages below target but not piled (starved)', { line, verdict: today.verdict, rates: today.rates });
   if (today.owner !== liaisonOwner('TC 기술 파이프라인 조율') || today.stages[0]!.owner !== liaisonOwner('공급')) return fail('TODAY: owner TC · stage owners from liaison-map', today);
   const breached = today.organs.filter(o => o.breached).map(o => `${o.actor}.${o.kpi}`);

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/RTCU-REMOTE-SUPPORT-TAILNET": {
+      "expect": "green",
+      "greenSince": "2026-12-22 RTCU-REMOTE-SUPPORT-TAILNET",
+      "reason": "Authorized support client establishes 1 remote support connection over tailnet; missing consent, unknown peers, unreachable viewers, redirects, and invalid aliases fail closed."
+    }
+  }
+}

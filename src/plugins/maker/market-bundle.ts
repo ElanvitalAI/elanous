@@ -1,7 +1,7 @@
 import { createHash, createPublicKey } from 'node:crypto';
 import { signIndex, validateMarketplaceIndex, verifyIndex, type MarketplaceIndex } from '../../market/signed-index.js';
 import { spawnSync } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
 import { userConfigPath } from '../../user-config.js';
 import { scanKnowledgePackDlp } from '../../mss/logging/redaction.js';
@@ -84,7 +84,9 @@ export function bundleInstalledWizardPlugin(installedPath: string, outputDir: st
   try {
     const artifactKey = `${manifest.id}-${manifest.version}.tgz`;
     const artifact = join(target, artifactKey);
-    const tar = spawnSync('tar', ['-czf', artifact, '-C', source, '--', ...files], { encoding: 'utf8', env: { ...process.env, COPYFILE_DISABLE: '1' } });
+    // Windows tar.exe reads a path argument in the ANSI code page: a Korean account folder goes in as the working folder, never as an argument.
+    const out = openSync(artifact, 'wx');
+    const tar = (() => { try { return spawnSync('tar', ['-czf', '-', '--', ...files], { cwd: source, stdio: ['ignore', out, 'pipe'], encoding: 'utf8', env: { ...process.env, COPYFILE_DISABLE: '1' } }); } finally { closeSync(out); } })();
     if (tar.status !== 0 || tar.error) throw new Error(`market archive failed: ${tar.error?.message ?? tar.stderr}`);
     const bytes = readFileSync(artifact);
     const index: MarketplaceIndex = { name: 'elanous', interface: { displayName: 'Elanous' }, sequence: 1, plugins: [{

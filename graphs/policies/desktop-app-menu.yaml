@@ -43,6 +43,7 @@ menus:
     label: File
     items:
       - { action: project.open-folder, cap: open-project-folder, label: "Open Folder as Project…", accelerator: CmdOrCtrl+O }
+      - { action: design.project-link, label: "Link Folder to Design…" }
       - { separator: true }
       # DESKTOP-ZERO-SETUP-DAEMON — add a subscription or sign in again later, in the same pane-based sign-in.
       - { action: first-run.connect-subscription, label: "Connect AI Subscription…" }
@@ -82,3 +83,57 @@ menus:
       # DESKTOP-SIDE-HIDE — each mode (Chat · Terminal) hides / shows its own left list and right side; nothing closes.
       - { action: sides.toggle-left, label: Show or Hide the Left Side }
       - { action: sides.toggle-right, label: Show or Hide the Right Side }
+
+# DESKTOP-CHAT-MENU-KOREAN — the menu on a Korean computer: English label → Korean. Also used for what features put in a
+# slot (screens of desktop-menu-tree.yaml, utilities) and for browser-keymap.ts. A `label_ko` on an item wins; a label
+# without a row here stays in English.
+ko:
+  File: 파일
+  Edit: 편집
+  Browser: 브라우저
+  View: 보기
+  Overview: 한눈에 보기
+  Chat: 대화
+  Space: 스페이스
+  Terminal: 터미널
+  Agents: 에이전트
+  Project: 프로젝트
+  Copilot: 코파일럿
+  Utilities: 유틸리티
+  No utilities: 유틸리티 없음
+  Absorb: 흡수
+  Notes: 메모
+  Stock indicators: 주식 지표
+  Installed Apps: 설치한 앱
+  No installed apps yet: 아직 설치한 앱이 없습니다
+  "Settings › Connections & codes…": 설정 › 연결과 코드…
+  "What's New…": 새로운 기능…
+  Show Advanced Features: 고급 기능 보이기
+  Automatic updates: 자동 업데이트
+  Quit Elanous: 엘라누스 종료
+  "Open Folder as Project…": 폴더를 프로젝트로 열기…
+  "Link Folder to Design…": 폴더를 디자인에 연결…
+  "Connect AI Subscription…": AI 구독 연결…
+  "Sign in to Elanous…": 엘라누스 로그인…
+  Vault: 보관함
+  Windows office connection: Windows 사무 연결
+  "Linux side (WSL)…": 리눅스 환경 (WSL)…
+  Undo: 실행 취소
+  Redo: 다시 실행
+  Cut: 잘라내기
+  Copy: 복사
+  Paste: 붙여넣기
+  Paste and Match Style: 붙여넣고 스타일 맞추기
+  Delete: 삭제
+  Select All: 모두 선택
+  Show or Hide Browser: 브라우저 보이기 또는 숨기기
+  "Open Location…": 주소 열기…
+  Pop Out or Dock Browser: 브라우저 따로 열기 또는 붙이기
+  Keyboard Shortcuts: 키보드 단축키
+  Show or Hide Files: 파일 보이기 또는 숨기기
+  Show or Hide Work: 작업 보이기 또는 숨기기
+  Split or Tab the Right Panel: 오른쪽 패널 나누기 또는 탭으로 보기
+  Close the Right Panel: 오른쪽 패널 닫기
+  Switch Chat or Terminal mode: 대화와 터미널 바꾸기
+  Show or Hide the Left Side: 왼쪽 보이기 또는 숨기기
+  Show or Hide the Right Side: 오른쪽 보이기 또는 숨기기

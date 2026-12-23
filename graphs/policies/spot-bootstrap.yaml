@@ -4,7 +4,7 @@ ready_minutes: 20
 lease_seconds: 3600
 nexus_port: 31415
 # The signed installer receives these pins; Codex uses hand-spawn.yaml's canonical pin.
-bun_version: '1.4.2'
+bun_version: '1.5.0'
 eln_version: '0.4.23'
 bun_archive: 'https://github.com/oven-sh/bun/releases/download/bun-v{version}/bun-linux-{arch}.zip'
 codex_package: '@openai/codex'

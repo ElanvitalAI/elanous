@@ -40,7 +40,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     // ① no phase row: the YAML base is the target
     const before = coordinatorKpi('train-manager', 'TRAIN-MANAGER', root, now);
     ctx.recorder.event('organ-target.before', before);
-    if (!before || before.target !== standing) return fail(`no phase row → the standing target ${standing}`, before);
+    if (!before || before.target !== standing || before.ok !== false) return fail(`no phase row → the standing target ${standing} and kpiOk false`, before);
+    const brdBefore = organTargetInForce('BRD', 'ready_to_claim_per_hour_min', { ready_to_claim_per_hour_min: standing }, root, now.getTime());
+    if (brdBefore !== standing) return fail(`BRD must read the same target ${standing} via organTargetInForce`, { brdBefore });
     // ② the decider sets ACCEL --land 30 (the shipped phase policy · one desired row)
     const policy = livePhasePolicy();
     const set = decideSet({ phase: 'ACCEL', land: 30, budgets: {}, by: 'OP', why: '대표: 착지 30/h' }, policy, standingTargets(), liveCaps(policy), new Date(now.getTime() - 60_000));

@@ -63,14 +63,24 @@ export function runWorktreeRefDeleteGuard(home: string) {
   const ended: PinVerdict = { kind: 'branch', id: 'op/topic', state: 'ended', weight: 0, idleMin: null, basis: 'landed' };
   const facts = { ref: 'op/topic', full: 'refs/heads/op/topic', oid: sha, kind: 'branch', ownCommits: 0, lastCommitMs: null, landed: true, openPrUpdatedMs: null, prClosed: true } as const;
   const plan = port.plan(facts, ended);
-  // (3) Git hygiene runs against the same fixture with a local base and no remote.
+  // (3) Git hygiene runs against the same fixture with a local forge remote confirming `main` (GIT-REF-HYGIENE-NARROW: no forge remote = nothing is confirmed).
   git(repo, 'branch', 'hygiene-merged', sha);
   const policy = loadGitHygienePolicy();
-  const [hygiene] = convergeGitHost({
+  const origin = join(home, 'origin.git');
+  git(home, 'init', '-q', '--bare', '--initial-branch', 'main', origin);
+  const url = `https://${policy.fetch.forge_host}/sample/project.git`;
+  git(repo, 'remote', 'add', 'origin', url);
+  git(repo, 'config', `url.${origin}.insteadOf`, url);
+  git(repo, 'push', '-q', 'origin', 'main');
+  const hygienePolicy = {
     ...policy,
     fetch: { ...policy.fetch, base_refs: ['refs/heads/main'] },
     repos: { fixture: { paths: [repo], open_prs: false, allow_no_remote: true, ref_budget: 20 } },
-  }, 0, home);
+  };
+  const now = Date.now();
+  // First observation pass starts the retention clock for packed refs like `refs/heads/op/topic`.
+  convergeGitHost(hygienePolicy, now, home);
+  const [hygiene] = convergeGitHost(hygienePolicy, now + 8 * 86_400_000, home); // past deletion.min_age_days
   const afterHygiene = refs();
   const headAfterHygiene = git(linked, 'rev-parse', '--verify', 'HEAD') === sha;
   return { before, afterMaint, maintRc: ran.status, headResolves, plan, hygiene, afterHygiene, headAfterHygiene };

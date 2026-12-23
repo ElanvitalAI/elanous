@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: CODEX-UNNAMED-NEVER-DEFAULT, module: src/ux-sim/sim-world/supervisors/CODEX-UNNAMED-NEVER-DEFAULT.ts }

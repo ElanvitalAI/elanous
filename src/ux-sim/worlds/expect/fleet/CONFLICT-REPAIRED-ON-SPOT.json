@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/CONFLICT-REPAIRED-ON-SPOT": {
+      "expect": "green",
+      "greenSince": "2026-12-24 CONFLICT-REPAIRED-ON-SPOT",
+      "reason": "A pull request that conflicts with main is resolved by a light body on a host without a login, and HQ pushes it only with no marker left and no test line of either side lost."
+    }
+  }
+}

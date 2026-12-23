@@ -20,6 +20,12 @@ held_every_min: 15
 # lever's inputs are the same (flow target in force ⊕ the lever's inputKey) — changed inputs = pulled again. Source: OP backlog 12-16 row.
 unfit_after_failures: 3
 actors:
+  BRD:
+    kpi: ready_to_claim_per_hour
+    levers:
+      - { lever: brd-roster-pull, authority: brd-roster-pull, settle_min: 20 }
+      - { lever: brd-ready-refill, authority: brd-ready-refill, settle_min: 20 }
+    escalate: [TC]
   TRAIN-MANAGER:
     # 12-18 TC 흐름 시뮬(S5·S7): the end KPI (lands/h) breached on every upstream red → ~40 pulls in 6 h that could not move it. The flow KPI
     # is the train stage's own throughput from the stage-capacity table (suppressed while an earlier stage is the front red) · lands/h = aux
@@ -67,4 +73,9 @@ actors:
     levers:
       - { lever: review-queued-refire, authority: reviewer-swap, settle_min: 20 }
       - { lever: reviewer-swap, authority: reviewer-swap, settle_min: 30 }
+    escalate: [TC]   # ORG-SUPPLY-UNDER-TC: a flow breach ends at TC (the ledger's V9 tail OP · DIRECTOR stays the last resort)
+  GATE-DESK:
+    kpi: pregate_waiting
+    levers:
+      - { lever: gate-room-request, authority: gate-room-request, settle_min: 20 }
     escalate: [TC]   # ORG-SUPPLY-UNDER-TC: a flow breach ends at TC (the ledger's V9 tail OP · DIRECTOR stays the last resort)

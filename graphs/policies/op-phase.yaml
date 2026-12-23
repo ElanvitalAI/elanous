@@ -10,6 +10,9 @@ schema: op-phase@1          # the ledger row contract ({stateRoot}/op-phase/ledg
 calibrator: COS             # R (기안) — 대표 12-01 21:2x 확정 · the address that writes calibration «recommended» rows
 decider: OP                 # A (결정) — `--apply` writes the new desired row under this address
 expiry_warning_min: 30
+# ORGAN-GOAL-BRIEF (대표 12-22 11:17): the one goal row every organ's brain reads (`eln phase goal set|show`). Only these addresses write
+# it. A goal always ends (a release lives about a day, two at most) — past `until` the organs read «목표 모름», never last week's goal.
+goal_brief: { writers: [CEO, DIRECTOR], max_until_h: 48, max_items: 6, max_chars: 300 }
 default_phase: NORMAL       # no open desired row (none yet · until passed) → this phase
 
 # The phase table. targets: null = graphs/policies/throughput-targets.yaml (the standing numbers). fast: true = the THROUGHPUT-FAST

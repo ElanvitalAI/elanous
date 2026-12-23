@@ -29,6 +29,18 @@ meeting:
   same_red_decide: 2           # COUNCIL-MUST-DECIDE: the same front red this many meetings in a row forces one chair line
   chair: TC                    # the chair who must name owner · action · due (liaison-map: TC chairs the stage meeting)
   undecided_to: OP             # no owner to name → one «cannot decide» line and one card here
+  # SAME-ORDER-ONCE-A-DAY: on 12-22 the hourly meeting ordered land-repair-lane every time, and 66 of 67 answers said «nothing to repair».
+  # An order that failed, that nobody ran, or that changed nothing is not sent again for bar_h hours; the minutes say so instead.
+  same_order: { bar_h: 24, better_ratio: 0.1 }
+
+# COUNCIL-ACTS-NOT-WORDS: on 12-22 thirteen meetings ordered the same three levers, each answered «the jam is not mine», and nobody read it.
+# The chair acts on the stages that hold landings back, in this order: the owner's lever · one step of an ops value · a repair cell that
+# carries what was tried. An act that did nothing is not taken again for meeting.same_order.bar_h hours.
+acts:
+  stages_max: 3                # stages one meeting acts on
+  check_min: 20                # the result is read this long after the act, on its own tick (pipeline-council-check)
+  run_by_min: 45               # a lever nobody ran, or a cell nobody took, by then is «not-run»
+  org_after: 3                 # a stage not better in this many meetings is a question of owner, role or target: OP
 
 # The ladder: who holds an Rx on each step. owner = the stage's rnr A (filled at run time) · the next two are fixed seats by the
 # 대표 order «주인 → COS → OP». A step change = one mail to the new holder; the OP step is one first-class card (human node).

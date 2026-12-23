@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import type { Command } from 'commander';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
 import { unionImplPolicy } from '../kit/elan-organ/union-impl.js';
@@ -52,6 +52,27 @@ export function registerFleetUnion(fleet: Command, ports: {
       const { spec: _, ...row } = made;
       appendReceiptRow(join(ports.root(), 'union-compositions.jsonl'), { kind: 'union-compose', name: opts.name, at: new Date().toISOString(), ...row });
       ports.print(row);
+    });
+  union.command('captain').description('Work off the chunk of independent work that HQ lent to this server, and gather it on one branch (docs/conductor/UNION-SPEC.md §6a)')
+    .requiredOption('--dir <folder>', 'Folder with chunk.json and lease.json; receipts.jsonl and end.json are written there')
+    .option('--repo <folder>', 'Repository the bodies branch from (default: current directory)')
+    .action(async (opts: { dir: string; repo?: string }) => {
+      const { captainHere } = await import('../kit/grid/captain-live.js');
+      const end = await captainHere(opts.dir, opts.repo ?? process.cwd());
+      ports.print(end);
+      if (end.stopped) process.exitCode = 1;
+    });
+  union.command('carry').description('HQ only: lend a captain seats on other residences and carry its jobs and their answers, a round a minute until it ends')
+    .requiredOption('--chunk <file>', 'The chunk HQ gave the captain (chunk.json with want)')
+    .requiredOption('--at <server>', 'Server of the captain')
+    .requiredOption('--dir <folder>', 'Folder of the chunk there, under ~/')
+    .option('--minutes <n>', 'End of the chunk from now', '120')
+    .action(async (opts: { chunk: string; at: string; dir: string; minutes: string }) => {
+      const { readChunk } = await import('../kit/grid/captain-live.js'), { carryChunk } = await import('../kit/grid/carry-live.js');
+      const c = readChunk(dirname(opts.chunk), basename(opts.chunk)), minutes = Number(opts.minutes);
+      if (!(c.want && c.want > 0) || !(minutes > 0)) throw new Error('the chunk wants no seats, or the minutes are no number');
+      ports.print(await carryChunk(ports.root(), { at: opts.at, dir: opts.dir, batch: c.batch, captain: c.captain, want: c.want, until: Date.now() + minutes * 60_000,
+        chunk: c }, row => console.log(JSON.stringify(row))));
     });
   union.command('receipts').description('Show union receipts including member ladderLevel and gbHours')
     .action(() => ports.print(readUnionReceipts(ports.root())));

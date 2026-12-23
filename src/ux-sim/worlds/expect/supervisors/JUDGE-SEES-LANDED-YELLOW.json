@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/JUDGE-SEES-LANDED-YELLOW": {
+      "expect": "green",
+      "greenSince": "2026-12-23 JUDGE-SEES-LANDED-YELLOW",
+      "reason": "The judge reads the board that holds the cells after a cut. Waiting cells ask for bodies even when every fact is cached."
+    }
+  }
+}

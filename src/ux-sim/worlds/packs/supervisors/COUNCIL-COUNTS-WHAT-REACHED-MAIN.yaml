@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: COUNCIL-COUNTS-WHAT-REACHED-MAIN
+    module: src/ux-sim/sim-world/supervisors/COUNCIL-COUNTS-WHAT-REACHED-MAIN.ts

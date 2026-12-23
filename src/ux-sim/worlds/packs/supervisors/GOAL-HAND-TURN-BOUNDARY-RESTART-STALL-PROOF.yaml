@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-HAND-TURN-BOUNDARY-RESTART-STALL-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-HAND-TURN-BOUNDARY-RESTART-STALL-PROOF.ts }

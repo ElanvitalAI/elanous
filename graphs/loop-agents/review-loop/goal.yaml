@@ -61,6 +61,8 @@ policies:
   tick_inbox_min_gap_min: 15
   review_waiting_max: 0
   train_request_max_age_min: 720
+  open_unreviewed_after_min: 30
+  open_unreviewed_max: 20
   identity_memo_ttl_min: 180
   identity_memo_miss_ttl_min: 10
   priority_p0_first: 1

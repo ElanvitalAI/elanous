@@ -1,10 +1,22 @@
 import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { parse } from 'yaml';
+import { isNonExecutablePath } from '../judge-butler/done-when.js';
+import type { MainFileStat } from './post-land-main.js';
 import { SECURITY_REVIEW_POLICY_FILE } from './security-review-policy.js';
+
+export type ChangeKind = 'code' | 'policy' | 'test' | 'rename-only';
+export interface ChangeAssessment {
+  readonly kind: ChangeKind;
+  readonly lines: number | null;
+  readonly unmeasured: boolean;
+  readonly renameOnly: boolean;
+  readonly hitFiles: number;
+}
 
 const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/u;
 const DEFAULT_WEIGHTS = { auth: 1, secret: 1, 'remote-exec': 0.8, destroy: 0.8, unknown: 0.5 };
+const DEFAULT_CHANGE_KIND_RANK: Record<ChangeKind, number> = { code: 3, policy: 2, test: 1, 'rename-only': 0 };
 export const DEFAULT_SECURITY_FU_POLICY = {
   threshold: 0.6,
   weights: DEFAULT_WEIGHTS,
@@ -16,6 +28,9 @@ export const DEFAULT_SECURITY_FU_POLICY = {
   mainLookbackH: 72,
   mainLostRecordH: 720,
   scenePaths: [] as readonly string[],
+  changeKindRank: DEFAULT_CHANGE_KIND_RANK,
+  policyPaths: ['graphs/policies/', '.rules/'] as readonly string[],
+  testPaths: ['test/', 'src/ux-sim/'] as readonly string[],
 };
 
 export interface SecurityFuRow {
@@ -33,19 +48,36 @@ export interface SecurityFuRow {
   source?: 'check' | 'review';
   /** SECURITY-PRE-LAND-GATE-REMOVE: the security-4 classes the score was built from (auth · secret · remote-exec · destroy). */
   classes?: string[];
+  /** POST-LAND-SECURITY-SCORE-BY-CHANGE: change kind, total changed lines (or '미측정'), and hit file count. */
+  changeKind?: ChangeKind;
+  changedLines?: number | '미측정';
+  hitFiles?: number;
 }
 
 const unit = (value: unknown): value is number =>
   typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1;
 
+const strList = (v: unknown, fallback: readonly string[]): readonly string[] =>
+  Array.isArray(v) && v.every(p => typeof p === 'string' && p.length > 0) ? v as string[] : fallback;
+
 /** Read the FU settings alongside the existing post-land policy reader. */
 export function loadSecurityFuPolicy(path = SECURITY_REVIEW_POLICY_FILE) {
-  let raw: { score_threshold?: unknown; score_weights?: Record<string, unknown>; fu_ledger?: unknown; windows_kst?: unknown; window_min?: unknown; fu_owner?: unknown; main_lookback_h?: unknown; main_lost_record_h?: unknown; scene_paths?: unknown } = {};
+  let raw: {
+    score_threshold?: unknown; score_weights?: Record<string, unknown>; fu_ledger?: unknown;
+    windows_kst?: unknown; window_min?: unknown; fu_owner?: unknown; main_lookback_h?: unknown;
+    main_lost_record_h?: unknown; scene_paths?: unknown; change_kind_rank?: Record<string, unknown>;
+    policy_paths?: unknown; test_paths?: unknown;
+  } = {};
   try { raw = parse(readFileSync(path, 'utf8'))?.post_land_review ?? {}; } catch { /* use defaults */ }
   const weights = { ...DEFAULT_WEIGHTS };
   for (const cls of Object.keys(weights) as Array<keyof typeof weights>) {
     const value = raw.score_weights?.[cls];
     if (unit(value)) weights[cls] = value;
+  }
+  const changeKindRank = { ...DEFAULT_CHANGE_KIND_RANK };
+  for (const kind of Object.keys(changeKindRank) as ChangeKind[]) {
+    const value = raw.change_kind_rank?.[kind];
+    if (typeof value === 'number' && Number.isFinite(value) && value >= 0) changeKindRank[kind] = value;
   }
   return {
     threshold: unit(raw.score_threshold) ? raw.score_threshold : DEFAULT_SECURITY_FU_POLICY.threshold,
@@ -58,7 +90,10 @@ export function loadSecurityFuPolicy(path = SECURITY_REVIEW_POLICY_FILE) {
     fuOwner: typeof raw.fu_owner === 'string' && /^[A-Z][A-Z0-9-]{0,31}$/u.test(raw.fu_owner) ? raw.fu_owner : DEFAULT_SECURITY_FU_POLICY.fuOwner,
     mainLookbackH: typeof raw.main_lookback_h === 'number' && raw.main_lookback_h >= 12 && raw.main_lookback_h <= 720 ? raw.main_lookback_h : DEFAULT_SECURITY_FU_POLICY.mainLookbackH,
     mainLostRecordH: typeof raw.main_lost_record_h === 'number' && raw.main_lost_record_h >= 72 && raw.main_lost_record_h <= 2160 ? raw.main_lost_record_h : DEFAULT_SECURITY_FU_POLICY.mainLostRecordH,
-    scenePaths: Array.isArray(raw.scene_paths) && raw.scene_paths.every(p => typeof p === 'string' && p.length > 0) ? raw.scene_paths as string[] : DEFAULT_SECURITY_FU_POLICY.scenePaths,
+    scenePaths: strList(raw.scene_paths, DEFAULT_SECURITY_FU_POLICY.scenePaths),
+    changeKindRank,
+    policyPaths: strList(raw.policy_paths, DEFAULT_SECURITY_FU_POLICY.policyPaths),
+    testPaths: strList(raw.test_paths, DEFAULT_SECURITY_FU_POLICY.testPaths),
   };
 }
 
@@ -112,6 +147,59 @@ export function scorePostLandReview(review: { securityFindings: readonly string[
   return 1 - remaining;
 }
 
+const hitFilePath = (hit: string): string => {
+  const idx = hit.indexOf(':');
+  return idx >= 0 ? hit.slice(idx + 1).trim() : hit.trim();
+};
+
+function classifyChangePaths(paths: readonly string[], policy: { policyPaths: readonly string[]; testPaths: readonly string[] }): Exclude<ChangeKind, 'rename-only'> {
+  let sawPolicy = false;
+  for (const p of paths) {
+    if (isNonExecutablePath(p) || policy.testPaths.some(prefix => p.startsWith(prefix))) continue;
+    if (policy.policyPaths.some(prefix => p.startsWith(prefix))) { sawPolicy = true; continue; }
+    return 'code';
+  }
+  return sawPolicy ? 'policy' : 'test';
+}
+
+/** POST-LAND-SECURITY-SCORE-BY-CHANGE: summarize changed lines, change kind, and hit file count (never turns unreadable into 0). */
+export function assessChange(
+  hits: readonly string[],
+  fileStats: readonly MainFileStat[] | undefined,
+  policy: { policyPaths: readonly string[]; testPaths: readonly string[] },
+): ChangeAssessment {
+  const hitFiles = new Set(hits.map(hitFilePath).filter(Boolean)).size;
+  const renameOnly = Boolean(fileStats?.length && fileStats.every(f => f.renamed && f.added === 0 && f.deleted === 0));
+  if (renameOnly) return { kind: 'rename-only', lines: 0, unmeasured: false, renameOnly: true, hitFiles };
+  const paths = fileStats?.length ? fileStats.map(f => f.path) : hits.map(hitFilePath).filter(Boolean);
+  const kind = classifyChangePaths(paths, policy);
+  const numeric = fileStats?.filter(f => f.added !== null && f.deleted !== null) ?? [];
+  if (!numeric.length) return { kind, lines: null, unmeasured: true, renameOnly: false, hitFiles };
+  const lines = numeric.reduce((sum, f) => sum + (f.added ?? 0) + (f.deleted ?? 0), 0);
+  return { kind, lines, unmeasured: false, renameOnly: false, hitFiles };
+}
+
+export interface PostLandCandidate {
+  readonly pr: number;
+  readonly score: number;
+  readonly carried?: boolean;
+  readonly change: ChangeAssessment;
+}
+
+/** Order post-land security candidates: carried → non-rename → class score → unmeasured lines first → change kind → lines → hit files. */
+export function comparePostLandCandidates(a: PostLandCandidate, b: PostLandCandidate, kindRank: Readonly<Record<ChangeKind, number>>): number {
+  return (
+    Number(b.carried ?? false) - Number(a.carried ?? false)
+    || Number(a.change.renameOnly) - Number(b.change.renameOnly)
+    || b.score - a.score
+    || Number(b.change.unmeasured) - Number(a.change.unmeasured)
+    || (kindRank[b.change.kind] ?? 0) - (kindRank[a.change.kind] ?? 0)
+    || (b.change.lines ?? 0) - (a.change.lines ?? 0)
+    || b.change.hitFiles - a.change.hitFiles
+    || a.pr - b.pr
+  );
+}
+
 function readLatestRows(path: string): Map<string, SecurityFuRow> {
   const latest = new Map<string, SecurityFuRow>();
   let text: string;
@@ -138,8 +226,23 @@ export function appendSecurityFu(stateRoot: string, row: SecurityFuRow, ledger =
   appendFileSync(path, JSON.stringify(row) + '\n');
 }
 
-export function readSecurityFuQueue(stateRoot: string, ledger = loadSecurityFuPolicy().ledger): SecurityFuRow[] {
-  return [...readLatestRows(join(stateRoot, ledger)).values()]
+export function readSecurityFuQueue(stateRoot: string, policy = loadSecurityFuPolicy()): SecurityFuRow[] {
+  const cfg = typeof policy === 'string' ? { ledger: policy, changeKindRank: DEFAULT_CHANGE_KIND_RANK } : policy;
+  return [...readLatestRows(join(stateRoot, cfg.ledger)).values()]
     .filter(row => row.state === 'open')
-    .sort((a, b) => b.score - a.score);
+    .sort((a, b) => {
+      if (!a.changeKind && !b.changeKind) return b.score - a.score;
+      const toCandidate = (r: SecurityFuRow): PostLandCandidate => ({
+        pr: r.pr,
+        score: r.score,
+        change: {
+          kind: r.changeKind ?? 'code',
+          lines: typeof r.changedLines === 'number' ? r.changedLines : null,
+          unmeasured: r.changedLines === '미측정',
+          renameOnly: r.changeKind === 'rename-only',
+          hitFiles: r.hitFiles ?? 0,
+        },
+      });
+      return comparePostLandCandidates(toCandidate(a), toCandidate(b), cfg.changeKindRank);
+    });
 }

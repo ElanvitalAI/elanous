@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HAND-SPOT-NO-GATE-RESERVE": {
+      "expect": "green",
+      "greenSince": "2026-12-23 HAND-SPOT-NO-GATE-RESERVE",
+      "reason": "An 8-core implement spot keeps no cores for gates and receives fleet work via gatePlacement, while local gate hosts, overloaded spots, and gate-only spots are refused."
+    }
+  }
+}

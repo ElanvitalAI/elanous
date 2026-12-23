@@ -152,7 +152,10 @@ esac`, { mode: 0o755 });
     expect(measure()).toBe('');
     expect(onboard().stderr).toContain('gate mirror push verification failed');
     const broken = fact(host, 'billing:spot', 0, passed.filter(x => x !== 'gate_mirror'));
-    for (const purpose of ['pregate', 'tsc', 'test-run'] as const)
+    for (const purpose of ['pregate', 'tsc', 'test-run'] as const) {
       expect(place([broken], root)({ purpose, kind: purpose, candidates: [{ host }] })).toEqual([]);
+      const noCanaries = gatePlacement(now, { event() {} }, root, { slots: null, facts: [broken], evidence: [] });
+      expect(noCanaries({ purpose, kind: purpose, candidates: [{ host }] })).toEqual([]);
+    }
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 30000);

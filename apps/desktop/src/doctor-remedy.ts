@@ -9,7 +9,7 @@
 //    the log (nothing is sent anywhere). The first run (first-run-win-native.ts) and the doctor read parts only through here.
 //    Policy: graphs/policies/doctor-remedy.yaml.
 import { createHash, createPublicKey, verify } from 'node:crypto';
-import { closeSync, createReadStream, createWriteStream, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, copyFileSync, createReadStream, createWriteStream, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -271,11 +271,26 @@ export function sha256File(path: string): Promise<string> {
 
 const partPath = (store: string, p: Pick<RepairPart, 'sha256' | 'name'>) => join(store, p.sha256, p.name);
 
+const EARLIER = /^manifest-(\d+)\.json$/;
+
 function saveManifest(store: string, m: RepairManifest) {
   mkdirSync(store, { recursive: true });
+  const current = join(store, 'manifest.json');
+  // The list being replaced stays beside the new one: it says which parts the release before needs to be rolled back to.
+  try {
+    const { sequence } = JSON.parse(readFileSync(current, 'utf8')) as { sequence: number };
+    if (Number.isSafeInteger(sequence) && sequence < m.sequence) copyFileSync(current, join(store, `manifest-${sequence}.json`));
+  } catch { /* no list yet, or one that cannot be read: storeKeepSet then keeps every part */ }
   const tmp = join(store, 'manifest.json.tmp');
   writeFileSync(tmp, JSON.stringify(m));
-  renameSync(tmp, join(store, 'manifest.json'));
+  renameSync(tmp, current);
+}
+
+/** The part names of each earlier signed list this PC accepted, the newest first. A list that does not verify is not counted. */
+function earlierLists(store: string, before: number, policy: RepairPolicy): string[][] {
+  return readdirSync(store).map((n) => EARLIER.exec(n)).filter((m): m is RegExpExecArray => m !== null && Number(m[1]) < before)
+    .sort((a, b) => Number(b[1]) - Number(a[1]))
+    .flatMap((f) => { try { return [verifyManifest(readFileSync(join(store, f[0]), 'utf8'), policy.trustedKeys).parts.map((p) => p.sha256)]; } catch { return []; } });
 }
 
 /** A part already in the store whose bytes still hash right (the store's manifest was verified when saved — verified again). */
@@ -303,6 +318,30 @@ export function pruneStore(store: string, keep: readonly string[]): string[] {
     removed.push(name);
   }
   return removed;
+}
+
+/** What the PC keeps: every part the store's current signed list names (all kinds, so a Bun part never evicts the dependency
+ *  cache), `found` itself, and every part of the `keepGenerations - 1` releases before it, read from the signed lists those releases
+ *  came with. A release whose parts are all kept already (only its list changed) is not counted as one. While fewer releases than
+ *  that are known, every part stays: the time a folder was written does not say which release it belongs to. */
+export function storeKeepSet(store: string, found: string, keepGenerations: number, policy = repairPolicy()): string[] {
+  const keep = new Set([found]), all = () => [...new Set([...keep, ...readdirSync(store).filter((n) => SHA.test(n))])];
+  let sequence: number;
+  try {
+    const m = verifyManifest(readFileSync(join(store, 'manifest.json'), 'utf8'), policy.trustedKeys);
+    for (const p of m.parts) keep.add(p.sha256);
+    sequence = m.sequence;
+  } catch { // Without an authenticated list we cannot know which other kinds remain live: retain all parts.
+    return all();
+  }
+  let missing = keepGenerations - 1;
+  for (const parts of earlierLists(store, sequence, policy)) {
+    if (missing <= 0) break;
+    if (parts.every((sha) => keep.has(sha))) continue;
+    for (const sha of parts) keep.add(sha);
+    missing--;
+  }
+  return missing > 0 ? all() : [...keep];
 }
 
 // ── mirrors ─────────────────────────────────────────────────────────────────────

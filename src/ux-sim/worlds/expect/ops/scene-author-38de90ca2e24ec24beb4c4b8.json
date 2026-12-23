@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SCENE-AUTHOR-38DE90CA2E24EC24BEB4C4B8": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Synthetic recovery is replaced and an open PR is harvested; train capacity recovery is measured and the proof is registered."
+    }
+  }
+}

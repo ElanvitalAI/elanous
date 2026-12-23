@@ -1,5 +1,0 @@
-schema: 1
-world: desktop
-scenarios:
-  - id: DESKTOP-TERMINAL-MODE-BROWSER-SIDE
-    module: src/ux-sim/sim-world/desktop/desktop-terminal-mode-browser-side.ts

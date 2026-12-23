@@ -10,7 +10,8 @@ import {
   latestSlotCapacityPolicy, readResourceLedger, recordSlotCapacityPolicy, recordWorldEvents, releaseSlotLease, requestSlotLease,
   slotLeaseRecords, type ResourceLedgerEvent, type SlotLeaseRequest,
 } from './resource-ledger.js';
-import { lastRoomViewRead, readRoomLedgerView, resetRoomViewMemory, roomViewMemoPath } from './room-view.js';
+import { lastRoomViewRead, readRoomLedgerView, readWorldView, resetRoomViewMemory, roomViewMemoPath } from './room-view.js';
+import { liveWorkNextDisk } from '../kit/work-pull/host-disk.js';
 import type { WorldLedgerEvent } from './world-ledger-events.js';
 import { finishWorld, foldWorld } from './world-registry.js';
 
@@ -127,4 +128,26 @@ test('no ledger → an empty view (no memo written)', () => {
   const v = readRoomLedgerView(path);
   expect(finishWorld(v.worldFold, NOW).actors).toEqual([]);
   expect(v.slotEvents).toEqual([]);
+});
+
+// WORLD-READERS-USE-VIEW: a short-lived program that needs the world only (here the work puller's disk check) starts from the memo.
+test('a new process that needs the world only does not read the whole ledger', () => {
+  const root = mkdtempSync(join(tmpdir(), 'world-view-')); dirs.push(root);
+  const path = join(root, 'resource-ledger', 'events.jsonl');
+  grow(path, 0, 20);
+  recordWorldEvents([{ event: 'world-actor', at: iso(20), by: 'loop:guardian/macrophage', actor: { id: 'host:msb1', kind: 'host', mode: 'owner', meta: { diskGc: { freeMbNow: 1234 } } } }], path);
+  readWorldView(path, NOW);
+  grow(path, 21, 23);
+  resetRoomViewMemory(); // a new process
+  const saved = { state: process.env.ELANOUS_STATE_DIR, remote: process.env.ELANOUS_REMOTE_HOST };
+  process.env.ELANOUS_STATE_DIR = root; process.env.ELANOUS_REMOTE_HOST = 'msb1';
+  try { expect(liveWorkNextDisk(NOW.getTime())).toMatchObject({ host: 'msb1', freeMb: 1234 }); }
+  finally {
+    for (const [key, value] of [['ELANOUS_STATE_DIR', saved.state], ['ELANOUS_REMOTE_HOST', saved.remote]] as const) if (value === undefined) delete process.env[key]; else process.env[key] = value;
+  }
+  const read = lastRoomViewRead()!;
+  expect(read.path).toBe(path);
+  expect(read.source).toBe('memo');
+  expect(read.tailBytes).toBeLessThan(statSync(path).size / 2);
+  expect(JSON.stringify(readWorldView(path, NOW))).toBe(JSON.stringify(foldWorld(readResourceLedger(path), NOW)));
 });

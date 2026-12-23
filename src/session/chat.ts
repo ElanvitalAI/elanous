@@ -53,7 +53,7 @@ import {
 // ⭐ substrate 통합(PLAN-unified-autonomous-agent-substrate-2026-07-20) — goal-loop 아밍 시
 // chat 툴루프를 canonical 엔진(runGoalLoop→runCoreTurn→streamLLMWithTools)으로 라우팅.
 // ACP bridge(core-turn-bridge.ts)·dashboard(runGoalLoopHook)와 동일 엔진 재사용(재발명 제거).
-import { runCoreTurn } from '../core-turn/run-core-turn.js';
+import { coreTurnOriginOf, runCoreTurn } from '../core-turn/run-core-turn.js';
 import { drainPendingInterjections } from './pending-input.js';
 import { runGoalLoop } from '../core-turn/run-goal-loop.js';
 import { coreAdvisorForGoalLoop } from '../core-turn/core-advisor-wiring.js';
@@ -991,6 +991,7 @@ export async function runTurn(opts: RunTurnOpts): Promise<RunTurnResult> {
         // ⭐ 이 턴의 «사람 문장» 운반자. 없으면 표면 판정이 늘 기본값으로 떨어진다
         //   (골 루프가 라운드 사이에 기계 문장을 밀어 넣기 때문 — run-goal-loop.ts 진입 주석).
         userText: opts.userText,
+        ...(coreTurnOriginOf(opts.from?.kind) ? { turnOrigin: coreTurnOriginOf(opts.from?.kind)! } : {}),
         messages: kept,
         tools: turnTools,
         ...(opts.stableToolSet === true ? { stableToolSet: true } : {}),

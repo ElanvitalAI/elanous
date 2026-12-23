@@ -9,9 +9,10 @@
 // is missing. The first-boot wizard (P.3) reuses runPwaBuild to chain a
 // build into the Tailscale share decision.
 
+import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs';
-import { join as joinPath, dirname, resolve as resolvePath } from 'node:path';
+import { join as joinPath, dirname, posix, relative, resolve as resolvePath } from 'node:path';
 import { debug } from '../debug/log.js';
 
 export interface PwaBuildOpts {
@@ -182,6 +183,60 @@ export function checkPrebuiltPwa(pwaCwd: string): PrebuiltPwaVerdict {
   if (!marker) return { kind: 'fallback', reason: 'marker-missing' };
   if (marker !== packed) return { kind: 'fallback', reason: `marker-mismatch out=${marker.slice(0, 12)} package=${packed.slice(0, 12)}` };
   return { kind: 'prebuilt', commit: packed };
+}
+
+export type PwaFileHashes = Readonly<Record<string, string>>;
+
+/** Collect sorted relative-path -> sha256 hex digests for every regular file under `outDir`. */
+export function collectPwaFileHashes(outDir: string): Record<string, string> {
+  const root = resolvePath(outDir);
+  const files: Record<string, string> = {};
+  const walk = (dir: string): void => {
+    const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of entries) {
+      const full = joinPath(dir, entry.name);
+      if (entry.isDirectory()) { walk(full); continue; }
+      if (!entry.isFile()) continue;
+      const rel = relative(root, full).split('\\').join(posix.sep);
+      files[rel] = createHash('sha256').update(readFileSync(full)).digest('hex');
+    }
+  };
+  walk(root);
+  return files;
+}
+
+/** Verify a built/distributed PWA output directory against an expected commit and file-hash manifest. */
+export function verifyPwaFileHashes(
+  outDir: string,
+  expectedCommit: string,
+  expectedFiles: PwaFileHashes,
+): { readonly ok: true } | { readonly ok: false; readonly reason: string } {
+  const normalizedCommit = expectedCommit.trim().toLowerCase();
+  const actualCommit = readPwaBuildMarkerCommit(outDir).toLowerCase();
+  if (!actualCommit || actualCommit !== normalizedCommit) {
+    return { ok: false, reason: `commit mismatch: got ${actualCommit ? actualCommit.slice(0, 12) : 'missing'}, expected ${normalizedCommit.slice(0, 12)}` };
+  }
+  const expectedEntries = Object.entries(expectedFiles);
+  if (expectedEntries.length === 0) {
+    return { ok: false, reason: 'empty web screen hash manifest' };
+  }
+  const actualFiles = collectPwaFileHashes(outDir);
+  for (const [relPath, expectedHash] of expectedEntries) {
+    if (!relPath || relPath.startsWith('/') || relPath.includes('..')) {
+      return { ok: false, reason: `unsafe manifest path: ${relPath}` };
+    }
+    const actualHash = actualFiles[relPath];
+    if (!actualHash) return { ok: false, reason: `missing file: ${relPath}` };
+    if (actualHash !== expectedHash.trim().toLowerCase()) {
+      return { ok: false, reason: `hash mismatch: ${relPath}` };
+    }
+  }
+  const actualKeys = Object.keys(actualFiles);
+  if (actualKeys.length !== expectedEntries.length) {
+    const extra = actualKeys.find((k) => !(k in expectedFiles)) ?? 'unknown';
+    return { ok: false, reason: `unexpected file: ${extra}` };
+  }
+  return { ok: true };
 }
 
 export async function runPwaBuild(opts: PwaBuildOpts = {}): Promise<PwaBuildResult> {

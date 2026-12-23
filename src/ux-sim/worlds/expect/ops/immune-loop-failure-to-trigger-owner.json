@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/IMMUNE-LOOP-FAILURE-TO-TRIGGER-OWNER": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Synthetic loop failures route to their registered trigger owners, merge repeat signatures without parallel cells, deliver one owner request, and close with proof."
+    }
+  }
+}

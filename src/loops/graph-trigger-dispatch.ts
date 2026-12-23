@@ -241,7 +241,7 @@ export async function dispatchGraphTriggerRun(input: DispatchGraphTriggerRunInpu
       ...options.graphRunOptions,
       ...(mode === 'resume' ? { resumeRunId: registration.runId } : { runId: registration.runId, input: input.payload }),
       signal: controller.signal, ...(options.eventNow ? { eventNow: options.eventNow } : {}),
-      deps: { ...options.graphRunOptions?.deps, root: stateRoot,
+      deps: { startedBy: 'trigger', ...options.graphRunOptions?.deps, root: stateRoot,
         withPersistFence: (_state, persist) => withGraphTriggerDispatchLeaseFence(lease.lease, persist,
           options.now ? { now: options.now } : {}) },
     });

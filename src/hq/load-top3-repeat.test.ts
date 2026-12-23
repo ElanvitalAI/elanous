@@ -61,7 +61,7 @@ test('repeated scene runs preserve the universe ledger and exclude failed append
     const ledger = join(root, path);
     const first = readFileSync(ledger, 'utf8');
     const rows = first.trim().split('\n').map(line => JSON.parse(line));
-    expect(rows.map(row => row.pass)).toEqual([true, false, false]);
+    expect(rows.map(row => row.pass)).toEqual([true, false, false, true, false, false]);
 
     expect((await run()).ok).toBe(true);
     expect(readFileSync(ledger, 'utf8')).toBe(first + first);

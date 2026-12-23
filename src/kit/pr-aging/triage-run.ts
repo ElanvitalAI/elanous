@@ -42,6 +42,10 @@ export async function runTriageShards(o: {
       ({ bucket, shard, row: { pr: p.pr, head: p.head, cls, why, ...extra } });
     const keep = (why: string) => result('keep', 'keep', why);
     const back = (why: string, incident: string) => result('hand-back', 'incident', why, { incident });
+    // A same-head GREEN receipt is not authority to mutate a sensitive PR.
+    if (security4Hits(p.files ?? []).length || p.labels.some(l => /security|sec-?4/i.test(l)) ||
+        p.landRefusals.includes('security-finding') || p.redSteps.some(step => /security/i.test(step)))
+      return keep('Sensitive PR requires director review');
     const plan = o.cleanup?.get(p.pr);
     if (plan?.action === 'close') return result('dup-close', 'close', plan.why);
     if (plan?.action === 'recover') return result('recovery', 'wait', plan.why);
@@ -64,8 +68,8 @@ export async function runTriageShards(o: {
             !p.headAt || now.getTime() - p.headAt.at < o.doors.policy.protectRecentMin * 60_000)
           return keep('Protected close');
         if (git.cls === 'in-main') return result('absorbed-close', 'close', git.why);
-        if (git.cls === 'dup-patch' && (fileOverlap(p.files, byPr.get(git.dupOf!)?.files) ?? 0) > 0)
-          return result('dup-close', 'close', git.why, { dupOf: git.dupOf });
+        if (git.cls === 'dup-patch' && p.cell?.status === 'green' && (fileOverlap(p.files, byPr.get(git.dupOf!)?.files) ?? 0) > 0)
+          return result('dup-close', 'close', `${git.why} · cell ${p.cell.id} green`, { dupOf: git.dupOf });
         return keep('Awaiting same-head absorption or duplicate evidence');
       }
       if (p.held || f.crossRepo || f.leasedBy || f.stackParent || f.ridingTrain || f.landRepairOpen ||
@@ -93,6 +97,8 @@ export async function runTriageShards(o: {
     if (p.landRefusals.some(c => c === 'security-finding' || c === 'review-fail' || c === 'review-required') ||
         p.labels.some(l => /security|sec-?4/i.test(l)) || p.redSteps.some(s => /security/i.test(s))) return keep('Security or review hold');
     if (!f.green && (f.crossRepo || f.leasedBy)) return keep(f.crossRepo ? 'Fork branch' : 'Active writer lease');
+    if (git.cls === 'dup-patch' && git.sameHead && !f.green && !f.stackParent && p.base === policy.readyBase && !p.reviewFail)
+      return git.protectedBy.length ? keep(git.protectedBy.join(', ')) : result('dup-close', 'close', git.why, { dupOf: git.dupOf });
     if (o.doors && !f.green && !f.stackParent && !f.landRepairOpen && p.base === policy.readyBase &&
         !security4Hits(p.files ?? []).length && !p.labels.some(l => policy.keepLabels.includes(l))) {
       const { policy: pol, repairs } = o.doors;
@@ -128,8 +134,9 @@ export async function runTriageShards(o: {
     if (git.cls === 'in-main' || git.cls === 'dup-patch') {
       if (git.protectedBy.length) return keep(git.protectedBy.join(', '));
       if (git.cls === 'in-main') return result('absorbed-close', 'close', git.why);
+      if (p.cell?.status !== 'green') return keep('Duplicate patch without green cell or landed evidence');
       if (fileOverlap(p.files, byPr.get(git.dupOf!)?.files) === 0) return keep('Disjoint changes');
-      return result('dup-close', 'close', git.why, { dupOf: git.dupOf });
+      return result('dup-close', 'close', `${git.why} · cell ${p.cell.id} green`, { dupOf: git.dupOf });
     }
     if (row.dupOf !== undefined) {
       const other = byPr.get(row.dupOf)!;
@@ -141,7 +148,10 @@ export async function runTriageShards(o: {
       }).catch(() => null);
       return decision?.ok && decision.outcome === 'hand-back' ? back(row.why, 'review-required') : keep('Unconfirmed duplicate');
     }
-    if (row.cls === 'close') return result('stale-close', 'close', row.why);
+    if (row.cls === 'close') {
+      if (p.cell?.status !== 'green') return keep('No green cell or landed evidence for closure');
+      return result('stale-close', 'close', `${row.why} · cell ${p.cell.id} green`);
+    }
     if (row.cls === 'pregate' && o.doors?.gated(p.pr, p.head)) return keep('Post-merge gate already submitted');
     if (row.cls === 'pregate') return result('pregate', 'pregate', row.why);
     if (p.redSteps.length) return back(row.why, 'review-required');

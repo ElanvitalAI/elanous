@@ -65,6 +65,10 @@ export function openOfficeRun(owner: string, targets: readonly OfficeTarget[]) {
 
   async function stop() {
     if (closed) return;
+    await stopTargets();
+  }
+
+  async function stopTargets() {
     if (!epoch.signal.aborted) {
       for (const handle of pcs.keys()) pending.add(handle);
       epoch.abort();
@@ -118,6 +122,7 @@ export function openOfficeRun(owner: string, targets: readonly OfficeTarget[]) {
     close() {
       if (closed) return;
       closed = true;
+      void stopTargets();
       telegramStops.delete(telegram);
       // A cancelled runner may exit before an unreachable PC comes back.
       // Keep reconnect listeners until the last acknowledgement.

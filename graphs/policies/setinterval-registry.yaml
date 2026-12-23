@@ -3,6 +3,30 @@
 # New resident setInterval timers without a registry row fail pregate RED. Burn down via `bun run scripts/ratchets/setinterval-hidden-sched.ts --update`.
 version: 1
 entries:
+  - file: src/nexus/loop-stall.ts
+    count: 1
+    status: registered
+    reason: NEXUS-STALL-NAMES-ITS-JOB — one unref pulse every 250 ms in the daemon; a pulse more than 1 s late is one `nexus.loop stalled` line. It measures the event loop itself, so no trigger can carry it.
+  - file: src/nexus/memory-fact.ts
+    count: 1
+    status: registered
+    reason: NEXUS-RSS-GROWTH — publish local Nexus memory once per minute; unref and clear on shutdown.
+  - file: src/rtcu/multi-os/side-by-side.ts
+    count: 1
+    status: registered
+    reason: MULTIOS-GUESTS-SIDE-BY-SIDE — one stop check per active guest job every 20 ms; aborts its work signal when stopped and is cleared when work finishes or throws.
+  - file: src/cli/stage-cli.ts
+    count: 1
+    status: registered
+    reason: LECTURE-STAGE-RUNNER — refresh the presenter clock once a second while the interactive talk runs; cleared on quit.
+  - file: src/rtcu/hand-stop.ts
+    count: 1
+    status: registered
+    reason: SKYDIVE-REAL-INPUT — looks for a stop request (tray or CLI) every 50 ms while one hand run controls the screen; cleared when a stop is seen or the run ends.
+  - file: src/els/slow-line.ts
+    count: 1
+    status: registered
+    reason: ELS-SLOW-LINE-LATEST-FRAME — one unref timer per attached els screen writes its line measurements for `els line` every els-slow-line.yaml publish_ms; cleared and its file removed when the screen closes.
   - file: src/worker/residence-live.ts
     count: 1
     status: registered
@@ -27,6 +51,10 @@ entries:
     count: 1
     status: registered
     reason: SUBAGENT-WATCHDOG-SUPERVISOR — per-attempt idle/heap sampling at subagent-watchdog.yaml poll_ms; cleared on completion, abort, restart and escalation.
+  - file: src/worker/fleet-research-l0.ts
+    count: 1
+    status: registered
+    reason: L0 research renews its existing pool lease at half fleet-pool.yaml leases.ttl_s; one timer per active brain, unref and clear on completion or cancellation.
   - file: src/land-graph/train/main-refresh.ts
     count: 2
     status: registered
@@ -717,3 +745,7 @@ entries:
     status: frozen-legacy
     reason: existing resident setInterval inventory (lines 68) — migrate to trigger
       registry or register
+  - file: src/res-graphs/spot-workers.ts
+    count: 1
+    status: registered
+    reason: SPOT-LAUNCH-APART — while a new worker waits for a preparation slot its row says so every third of join_timeout_min, so the wait never counts as stuck; cleared when the slot is had or the wait ends.

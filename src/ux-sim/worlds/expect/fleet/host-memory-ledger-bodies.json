@@ -1,0 +1,55 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/HOST-MEMORY-LEDGER-BODIES": {
+      "expect": "green",
+      "reason": "12-23: two batches read the same free memory and started four bodies where two fit. RED before: four at once.",
+      "greenSince": "2026-12-23 HOST-MEMORY-LEDGER-BODIES"
+    },
+    "fleet/HOST-MEMORY-LEDGER-BODIES-CHECK-INSIDE": {
+      "expect": "green",
+      "reason": "Bodies leave room for one type check of its measured size (14 GB, or what one body leaves on a small server), so a body that checks its work never waits for bodies.",
+      "greenSince": "2026-12-23 HOST-MEMORY-LEDGER-BODIES"
+    },
+    "fleet/HOST-MEMORY-LEDGER-BODIES-DEAD-OWNER": {
+      "expect": "green",
+      "reason": "L2: the seat of a killed batch goes at the next claim.",
+      "greenSince": "2026-12-23 HOST-MEMORY-LEDGER-BODIES"
+    },
+    "fleet/HOST-MEMORY-LEDGER-BODIES-TIME-OVER": {
+      "expect": "green",
+      "reason": "L2: the wait ends after slot_wait.max_min; the goal goes elsewhere, or one body starts so that no server stays empty.",
+      "greenSince": "2026-12-23 HOST-MEMORY-LEDGER-BODIES"
+    },
+    "fleet/HOST-MEMORY-LEDGER-BODIES-NO-LEDGER": {
+      "expect": "green",
+      "reason": "L2: a broken ledger changes nothing about how bodies start.",
+      "greenSince": "2026-12-23 HOST-MEMORY-LEDGER-BODIES"
+    },
+    "fleet/HOST-MEMORY-LEDGER-BODIES-LARGE-GOAL": {
+      "expect": "green",
+      "reason": "expectedRamMb is the size of the seat; larger than the server = it runs alone.",
+      "greenSince": "2026-12-23 HOST-MEMORY-LEDGER-BODIES"
+    },
+    "fleet/HOST-MEMORY-LEDGER-BODIES-KNOB": {
+      "expect": "green",
+      "reason": "memory_seats is per host. RED before: a batch started by hand on that host did not use the ledger.",
+      "greenSince": "2026-12-23 HOST-MEMORY-LEDGER-BODIES"
+    },
+    "fleet/HOST-MEMORY-LEDGER-BODIES-STOP-REFUSED": {
+      "expect": "green",
+      "reason": "RED before: a refused stop gave the seat back while the body still held the memory, so it was lent twice.",
+      "greenSince": "2026-12-23 HOST-MEMORY-LEDGER-BODIES"
+    },
+    "fleet/HOST-MEMORY-LEDGER-BODIES-NEXT-SERVER": {
+      "expect": "green",
+      "reason": "RED before: slot-timeout of the first server was the final answer.",
+      "greenSince": "2026-12-23 HOST-MEMORY-LEDGER-BODIES"
+    },
+    "fleet/HOST-MEMORY-LEDGER-BODIES-MEASURED": {
+      "expect": "green",
+      "reason": "RED before: batchGoalFromRow dropped expectedRamMb, so every goal took the default seat. A check inside a body has its own seat and is not counted twice.",
+      "greenSince": "2026-12-23 HOST-MEMORY-LEDGER-BODIES"
+    }
+  }
+}

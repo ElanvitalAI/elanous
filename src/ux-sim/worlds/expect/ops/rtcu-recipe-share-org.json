@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/RTCU-RECIPE-SHARE-ORG": {
+      "expect": "green",
+      "reason": "Organization member shares a recipe via members API and enterprise bucket; a different member imports with their own local signing key and replays it, while revoked/tampered imports are refused.",
+      "greenSince": "2026-12-22 RTCU-RECIPE-SHARE-ORG"
+    }
+  }
+}

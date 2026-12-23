@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GATE-BODY-END-TO-VERDICT
+    module: src/ux-sim/sim-world/supervisors/gate-body-end-to-verdict.ts

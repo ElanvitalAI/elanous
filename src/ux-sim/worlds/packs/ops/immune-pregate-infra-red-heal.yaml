@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: IMMUNE-PREGATE-INFRA-RED-HEAL
+    module: src/ux-sim/sim-world/ops/immune-pregate-infra-red-heal.ts

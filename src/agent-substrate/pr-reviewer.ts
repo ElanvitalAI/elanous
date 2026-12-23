@@ -13,11 +13,12 @@ import { changedFunctions, partialSourceNotice, splitSourceSpan } from './review
 import { debug } from '../debug/log.js';
 import { safeLogText } from './review-log-text.js';
 import {
-  budgetContextWithDiffFiles, budgetedDiff, buildReviewPrompt, capReviewImages, contextMatchesDiffPath,
+  budgetContextWithDiffFiles, budgetedDiff, buildReviewPrompt, capReviewImages, contextMatchesDiffPath, deltaContextMaxChars, diffPaths,
   fullyDeliveredDiffPaths, fullyDeliveredSourcePaths, planReviewChunks, readTruncatedDiffContext,
-  reviewDiffCharLimit, reviewerContextDiffPath, reviewMaxPasses, splitDiffByFile,
+  reviewDiffCharLimit, reviewMaxPasses, splitDiffByFile,
   type DiffBudgetResult, type ReviewImage, type ReviewInput, type ReviewerContextItem,
 } from './pr-review-prompt.js';
+import { wholePaths } from './review-new-tests.js';
 import {
   foldReviewResults, observeReauthorClassification, reviewedResultFromRaw, type ReviewResult,
 } from './pr-review-result.js';
@@ -90,6 +91,26 @@ function bisectReviewDiff(diff: string): string[] {
   return cut > 0 ? [diff.slice(0, cut), diff.slice(cut)] : [diff];
 }
 
+function fitReviewContext(
+  items: readonly ReviewerContextItem[], input: ReviewInput, diff: DiffBudgetResult, referenced: string,
+  initial: ReturnType<typeof budgetContextWithDiffFiles>,
+): ReturnType<typeof budgetContextWithDiffFiles> {
+  const cap = input.inputCapBytes;
+  if (cap === undefined || input.deltaReview || Buffer.byteLength(buildReviewPrompt(input, diff, referenced, initial.budget)) <= cap) return initial;
+  const protectedPaths = new Set(input.wholeFiles ?? []);
+  let low = 0, high = initial.budget.totalChars;
+  let fitted = budgetContextWithDiffFiles(items, protectedPaths, 0);
+  while (low <= high) {
+    const middle = Math.floor((low + high) / 2);
+    const candidate = budgetContextWithDiffFiles(items, protectedPaths, middle);
+    if (Buffer.byteLength(buildReviewPrompt(input, diff, referenced, candidate.budget)) <= cap) {
+      fitted = candidate;
+      low = middle + 1;
+    } else high = middle - 1;
+  }
+  return fitted;
+}
+
 /** ★ 자율 PR 리뷰 — PR diff 를 critic(llmReview 주입 seam)에 실어 verdict 산출. llmReview 미주입/예외 시
  *  fail-soft: verdict='pass'·reviewed=false(리뷰 실패가 미션/호출측을 막지 않음). */
 export async function reviewPullRequest(
@@ -97,7 +118,16 @@ export async function reviewPullRequest(
   /** ⭐ `P4b` — 두 번째 인자로 이미지를 «같이» 받는다. 안 받는 리뷰어(API 백엔드)는 그냥 무시한다. */
   llmReview?: (prompt: string, images?: readonly ReviewImage[]) => Promise<string>,
 ): Promise<ReviewResult> {
-  const result = await reviewWithPlan(input, llmReview);
+  let result = await reviewWithPlan(input, llmReview);
+  const truncationOnly = (review: ReviewResult): boolean => {
+    const findings = [...review.mustFix, ...review.shouldFix];
+    return review.reviewed === true && findings.length > 0 && findings.every(finding =>
+      /^(?:(?:the|this) )?(?:(?:review|supplied|provided) )?(?:input|prompt|diff) (?:was |is )?(?:truncated|cut off|incomplete)(?:[;,.] (?:i|we) (?:cannot|can't|could not|couldn't) (?:review|assess)(?: it| this| the (?:diff|change))?)?[.!]?$/i.test(finding.trim()));
+  };
+  if (truncationOnly(result)) {
+    result = await reviewWithPlan(input, llmReview);
+    if (truncationOnly(result)) result = { ...result, reviewed: false, failureReason: 'review-input-truncated' };
+  }
   // Source lines belong in the saved split audit, not in public review JSON.
   if (result.verdictSources) Object.defineProperty(result, 'verdictSources', { enumerable: false });
   return result;
@@ -116,13 +146,20 @@ async function reviewWithPlan(input: ReviewInput, llmReview: Parameters<typeof r
     const diffBudget = budgetedDiff(input.prDiff, input.inputCapBytes === undefined ? undefined : input.prDiff.length);
     // Existing caller: self-review-cli.ts runSelfReviewCliCommand → deps.reviewPullRequest(reviewInput, llmReview).
     const plan = planReviewChunks(input.prDiff);
-    // Delta and resolution evidence must never silently lose an oversized hunk.
-    if (input.deltaReview && (!plan.coversAll || plan.coveredChars !== input.prDiff.length) && !splitPasses) {
+    // Capped reviews and delta evidence must never silently lose an oversized hunk.
+    const emptyPromptBytes = input.inputCapBytes === undefined ? 0
+      : Buffer.byteLength(buildReviewPrompt({ ...input, prDiff: '', reviewerContext: [] }, budgetedDiff('', 0)));
+    const targetBytes = input.inputCapBytes === undefined ? reviewDiffCharLimit() : input.inputCapBytes - emptyPromptBytes - 1024;
+    const needsByteSplit = input.inputCapBytes !== undefined && Buffer.byteLength(input.prDiff) > targetBytes;
+    if ((input.deltaReview || input.inputCapBytes !== undefined)
+      && (!plan.coversAll || plan.coveredChars !== input.prDiff.length || needsByteSplit) && !splitPasses) {
+      if (targetBytes <= 0) throw new Error('review-input-cap-too-small');
       const pending = [input.prDiff];
       const lossless: string[] = [];
       while (pending.length) {
+        if (pending.length + lossless.length > reviewMaxPasses()) throw new Error('review-diff-split-exceeds-pass-limit');
         const part = pending.shift()!;
-        if (part.length <= reviewDiffCharLimit()) { lossless.push(part); continue; }
+        if (Buffer.byteLength(part) <= targetBytes) { lossless.push(part); continue; }
         const pieces = bisectReviewDiff(part);
         if (pieces.length < 2) throw new Error('review-diff-unsplittable');
         pending.unshift(...pieces);
@@ -169,24 +206,30 @@ async function reviewWithPlan(input: ReviewInput, llmReview: Parameters<typeof r
       return { reviewed: false, verdict: 'fail', mustFix: [], shouldFix: [], inputBytes, droppedParts: [],
         inputTooLarge: true, failureReason: `input too large · ${inputBytes} bytes > ${input.inputCapBytes}` };
     };
-    const singlePaths = new Set(splitDiffByFile(input.prDiff).flatMap(chunk => (['a', 'b'] as const).flatMap(side => {
-      const path = reviewerContextDiffPath(chunk, side);
-      return path ? [path] : [];
-    })));
-    const passPaths = chunked ? plan.passes.map((pass) => new Set(
-      splitDiffByFile(pass).flatMap((chunk) => (['a', 'b'] as const).flatMap(side => {
-        // self-review-cli.ts runSelfReviewCliCommand → deps.reviewPullRequest(reviewInput, llmReview) → this pass.
-        const path = reviewerContextDiffPath(chunk, side);
-        return path === undefined ? [] : [path];
-      })),
-    )) : [];
-    const matchedLabels = new Set(passPaths.flatMap((paths) => [...paths]));
+    const singlePaths = wholePaths(input);
+    const otherChars = input.deltaReview ? deltaContextMaxChars(contextItems, singlePaths, input.prDiff, input.inputCapBytes) : undefined;
+    // self-review-cli.ts runSelfReviewCliCommand → deps.reviewPullRequest(reviewInput, llmReview) → this pass. Each has its own files and,
+    // where its own room allows, the tests the PR brings: they are how the reviewer of a source part sees what is tested.
+    const passPaths = chunked ? plan.passes.map(pass => wholePaths({ ...input, wholeFiles: [] }, pass)) : [];
+    const matchedLabels = new Set(diffPaths(input.prDiff)), uncut = [...matchedLabels, ...(input.wholeFiles ?? [])];
+    const inputForPass = (passDiff: string, index: number, items: ReviewerContextItem[]): ReviewInput => ({
+      ...input, prDiff: passDiff, reviewerContext: items,
+      evidenceNote: [input.evidenceNote,
+        `이 리뷰는 PR diff 를 ${plan.passes.length}조각으로 나눈 것 중 ${index + 1}번째 조각입니다.`
+        + ' 다른 조각의 파일은 이 프롬프트에 없을 뿐 PR 에는 있습니다 —'
+        + ' 「여기 안 보인다」를 결함으로 판정하지 마십시오.',
+      ].filter(Boolean).join('\n'),
+    });
     const passContext = chunked && contextItems.length ? passPaths.map((paths, passIndex) => {
       const indices = contextItems.flatMap((item, index) => {
         return item.image ? (passIndex === 0 ? [index] : [])
           : !contextMatchesDiffPath(item.label, matchedLabels) || contextMatchesDiffPath(item.label, paths) ? [index] : [];
       });
-      const { budget, partsByItem } = budgetContextWithDiffFiles(indices.map((index) => contextItems[index]!), singlePaths);
+      const items = indices.map((index) => contextItems[index]!);
+      const passDiff = plan.passes[passIndex]!;
+      const passBudget = budgetedDiff(passDiff, passDiff.length);
+      const initial = budgetContextWithDiffFiles(items, new Set([...uncut, ...paths]), otherChars);
+      const { budget, partsByItem } = fitReviewContext(items, inputForPass(passDiff, passIndex, items), passBudget, '', initial);
       return { indices, budget, partsByItem };
     }) : [];
     const chunkContextBudget = passContext.length ? (() => {
@@ -218,7 +261,10 @@ async function reviewWithPlan(input: ReviewInput, llmReview: Parameters<typeof r
         fullyIncludedItems, truncatedItems, omittedItems,
       };
     })() : undefined;
-    const singleContextBudget = !chunked && contextItems.length ? budgetContextWithDiffFiles(contextItems, singlePaths).budget : undefined;
+    const referencedContext = readTruncatedDiffContext(input, diffBudget);
+    const singleContextBudget = !chunked && contextItems.length
+      ? fitReviewContext(contextItems, input, diffBudget, referencedContext.text,
+        budgetContextWithDiffFiles(contextItems, singlePaths, otherChars)).budget : undefined;
     const reviewerContextBudget = chunkContextBudget ?? singleContextBudget;
     if (reviewerContextBudget) {
       try {
@@ -238,7 +284,6 @@ async function reviewWithPlan(input: ReviewInput, llmReview: Parameters<typeof r
         // Observation must not prevent the review.
       }
     }
-    const referencedContext = readTruncatedDiffContext(input, diffBudget);
     // ⭐ 이미지가 실린 컨텍스트 항목을 «따로» 모아 두 번째 인자로 넘긴다.
     //   ⛔ 프롬프트 문자열에 base64 를 섞지 않는다 — 예산을 먹고, 그러고도 모델은 이미지로 못 본다.
     const capped = capReviewImages((input.reviewerContext ?? [])
@@ -281,19 +326,7 @@ async function reviewWithPlan(input: ReviewInput, llmReview: Parameters<typeof r
           totalChars: passDiff.length,
           omittedFiles: 0,
         };
-        const passInput: ReviewInput = {
-          ...input,
-          prDiff: passDiff,
-          reviewerContext: passContext[index]?.indices.map((itemIndex) => contextItems[itemIndex]!),
-          // ⭐ 리뷰어에게 «자기가 몇 분의 몇을 보는지» 알린다 — 이것 없이는 조각 리뷰어가
-          //   "다른 파일이 안 보인다"를 SCOPE/미배선 결함으로 오판한다(규칙 (7) 오작동).
-          evidenceNote: [
-            input.evidenceNote,
-            `이 리뷰는 PR diff 를 ${plan.passes.length}조각으로 나눈 것 중 ${index + 1}번째 조각입니다.`
-            + ' 다른 조각의 파일은 이 프롬프트에 없을 뿐 PR 에는 있습니다 —'
-            + ' 「여기 안 보인다」를 결함으로 판정하지 마십시오.',
-          ].filter(Boolean).join('\n'),
-        };
+        const passInput = inputForPass(passDiff, index, passContext[index]?.indices.map((itemIndex) => contextItems[itemIndex]!) ?? []);
         const passPrompt = buildReviewPrompt(passInput, passBudget, '', passContext[index]?.budget);
         const original = { passPrompt, passDiff, passInput };
         const cap = input.inputCapBytes;
@@ -314,7 +347,7 @@ async function reviewWithPlan(input: ReviewInput, llmReview: Parameters<typeof r
             const note = `input too large · split review · ${source.label} source ${part + 1}/${slices.length}; ${partialSourceNotice}`;
             const piece = { ...passInput, reviewerContext: context, evidenceNote: [note, passInput.evidenceNote].join('\n') };
             return { passDiff, passInput: piece,
-              passPrompt: buildReviewPrompt(piece, passBudget, '', budgetContextWithDiffFiles(context, singlePaths).budget) };
+              passPrompt: buildReviewPrompt(piece, passBudget, '', budgetContextWithDiffFiles(context, singlePaths, otherChars).budget) };
           });
           const next = slices.flatMap((span, part) => {
             if (Buffer.byteLength(parts[part]!.passPrompt) <= cap) return [span];

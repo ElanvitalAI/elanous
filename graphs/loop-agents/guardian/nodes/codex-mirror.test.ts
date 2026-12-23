@@ -1,10 +1,11 @@
 // HOSTS-FROM-REGISTRY-TAGS — the codex mirror graph's nodes resolve targets from the registry (test universe · fake push).
 import { afterEach, beforeEach, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadHostTagSchema } from '../../../../src/kit/resource-facts/host-tags.js';
 import { resolveFacts } from '../../../../src/kit/resource-facts/facts.js';
+import { dropEndedLeaseHosts, endedHosts } from '../../../../src/secret/lease-allow-list.js';
 import { ledgerPath, mirrorTargets, relayRows, runNode, type NodeDeps } from './codex-mirror.js';
 
 const schema = loadHostTagSchema();
@@ -103,4 +104,33 @@ test('a lease that could not be renewed, or a renewal that gave no answer, fails
   expect(bad.last).toMatchObject({ cls: 'relay-lease-not-renewed' });
   expect(walk({ ...deps(ready), renewRelay: () => relayRows('starting up\n', 'rc=1') }).path.at(-1)).toBe('failed');
   expect(relayRows('[warn] x\n[{"ok":false,"reason":"not-tailnet","target":"a"}]', '')).toEqual([{ host: 'a', ok: false, why: 'not-tailnet', gone: true }]);
+});
+
+// LEASE-LIST-DROPS-ENDED-SPOT — ten ended spots stayed in the lease allow list (12-23).
+test('a machine that ended leaves every list of the lease policy before the renewal; one that runs, or is not in the fleet, stays', () => {
+  const path = join(root, 'secret-lease-policy.json');
+  const write = () => writeFileSync(path, JSON.stringify({ allowedConfigRoots: ['/x'], items: {
+    key: { allowedHosts: ['m1', 'spot-old', 'spot-live', 'reused'], note: 'kept' }, relay: { allowedHosts: ['Spot-Old', 'spot-live'] }, odd: {} } }), { mode: 0o600 });
+  write();
+  const fleet = [{ host: 'spot-old', endedAt: '2026-12-22T00:00:00Z' }, { host: 'spot-live' }, { host: 'reused', endedAt: '2026-12-20T00:00:00Z' }, { host: 'reused' }];
+  let listAtRenewal = '';
+  const d = { ...deps({}), dropEnded: () => dropEndedLeaseHosts(path, endedHosts(fleet)), renewRelay: () => { listAtRenewal = readFileSync(path, 'utf8'); return []; } };
+  expect(runNode('relay-renew', d)).toMatchObject({ outcome: 'ok', dropped: ['Spot-Old', 'spot-old'] });
+  expect(JSON.parse(listAtRenewal)).toEqual({ allowedConfigRoots: ['/x'], items: { key: { allowedHosts: ['m1', 'spot-live', 'reused'], note: 'kept' }, relay: { allowedHosts: ['spot-live'] }, odd: {} } });
+  expect(statSync(path).mode & 0o777).toBe(0o600);
+  expect(readdirSync(root).filter(f => f.endsWith('.tmp'))).toEqual([]);
+  const before = statSync(path).mtimeMs;
+  expect(runNode('relay-renew', d)).not.toHaveProperty('dropped');   // nothing left to do: the file is not written again
+  expect(statSync(path).mtimeMs).toBe(before);
+});
+test('a fleet ledger or a list that cannot be read drops nothing, and the renewal still runs', () => {
+  const path = join(root, 'secret-lease-policy.json');
+  writeFileSync(path, '{ cut');
+  let renewed = 0;
+  const run = (dropEnded: () => string[]) => runNode('relay-renew', { ...deps({}), dropEnded, renewRelay: () => { renewed++; return []; } });
+  expect(run(() => { throw new Error('fleet.json unreadable'); })).toMatchObject({ outcome: 'ok', dropError: 'fleet.json unreadable' });
+  expect(run(() => dropEndedLeaseHosts(path, new Set(['a'])))).toHaveProperty('dropError');
+  expect(readFileSync(path, 'utf8')).toBe('{ cut');
+  expect(dropEndedLeaseHosts(join(root, 'none.json'), new Set(['a']))).toEqual([]);
+  expect(renewed).toBe(2);
 });

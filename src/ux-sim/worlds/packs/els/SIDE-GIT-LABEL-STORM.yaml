@@ -1,0 +1,5 @@
+schema: 1
+world: els
+scenarios:
+  - id: SIDE-GIT-LABEL-STORM
+    module: src/ux-sim/sim-world/els/git-label-storm.ts

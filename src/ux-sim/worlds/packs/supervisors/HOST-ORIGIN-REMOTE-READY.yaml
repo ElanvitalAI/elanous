@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: HOST-ORIGIN-REMOTE-READY, module: src/ux-sim/sim-world/supervisors/HOST-ORIGIN-REMOTE-READY.ts }

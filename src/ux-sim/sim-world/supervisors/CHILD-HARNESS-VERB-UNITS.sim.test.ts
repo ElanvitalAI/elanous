@@ -5,6 +5,11 @@ import { join } from 'node:path';
 import { runSimKit } from '../../simkit/run.js';
 import { childHarnessVerbUnits } from './CHILD-HARNESS-VERB-UNITS.js';
 
+test('the research part rejects a failed remote process after a done receipt', async () => {
+  const r = await childHarnessVerbUnits(true);
+  expect(r.ok, `${r.reason} ${JSON.stringify(r.observed)}`).toBe(true);
+}, 120_000);
+
 test('a child-harness body walks one non-code verb unit to done and hands over its result', async () => {
   const r = await childHarnessVerbUnits();
   expect(r.ok, `${r.reason} ${JSON.stringify(r.observed)}`).toBe(true);

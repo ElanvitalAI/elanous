@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { compilerSetup, verifyWorker, workerProbe, workerSetup } from '../../../../scripts/dr/golden-worker.js';
+import { loadHandSpawnPolicy } from '../../../kit/hand-spawn/policy.js';
 import { workerFixture } from '../../../../scripts/dr/hq-golden-bake.test-fixture.js';
 import { DEFAULT_HQ_REPO_SEGMENTS, DEFAULT_SEAT_STATE_SEGMENTS } from '../../../kit/resource-facts/defaults.js';
 
@@ -24,7 +25,7 @@ test('GOLDEN-IMAGE-GATE-READY: fresh worker clears four lanes, removing the offi
     // Synthetic tool and hardware events. Git, installation paths and the probe itself are real.
     for (const [name, body] of Object.entries({
       bun: 'if [ "$1" = --version ]; then echo 1; else mkdir -p node_modules/.bin; touch node_modules/.bin/tsc; chmod +x node_modules/.bin/tsc; fi',
-      node: 'echo v26.0', gh: 'true', codex: 'true', tailscale: 'true', eln: 'echo 0.4.23',
+      node: 'echo v26.0', gh: 'true', codex: `echo codex-cli ${loadHandSpawnPolicy().codex.pinVersion}`, tailscale: 'true', eln: 'echo 0.4.23',
       df: 'printf "header\\nroot 1 1 80000000 1%% /\\n"',
     })) writeFileSync(join(bin, name), '#!/bin/sh\n' + body + '\n', { mode: 0o755 });
     const setup = shell(`set -e

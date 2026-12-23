@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/CONFIG-TO-DEFAULTS-LOG-RETENTION": {
+      "expect": "green",
+      "reason": "Legacy log retention overrides retire and the log store prunes by default.",
+      "greenSince": "2026-12-06 CONFIG-TO-DEFAULTS-LOG-RETENTION"
+    }
+  }
+}

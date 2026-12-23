@@ -26,7 +26,7 @@ function fixture(): { source: string; destination: string; original: Buffer; lin
   const destination = mkdtempSync(join(tmpdir(), 'pod-ledger-host-'));
   const dir = runLedgerDir(source);
   for (let index = 0; index < 3; index++) {
-    appendRunLedgerEntry({ runId, event: index === 0 ? 'start' : 'progress', data: { origin, payload: Array.from({ length: 2000 }, (_, i) => `${i}-${index}`).join(':') } }, dir);
+    appendRunLedgerEntry({ runId, event: index === 0 ? 'start' : 'progress', data: { origin, payload: Array.from({ length: 4000 }, (_, i) => `${i}-${index}`).join(':') } }, dir);
   }
   const original = readFileSync(runLedgerPath(runId, dir));
   const chunks = transfer(runId, original.toString('utf8'));

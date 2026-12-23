@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FAIL-STRUCT-D3264A20DFDDA62EE7CB-1861-PROOF": {
+      "expect": "green",
+      "reason": "Remeasuring msb1/B-PREGATE refreshes one open HEAL incident and does not raise a structural cell.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { submitFailure, failures, sweepFailures, closeFailure } from '../../../kit/failure-inbox/index.js';
+import { join } from 'node:path';
+import { submitFailure, failures, sweepFailures, closeFailure, promoteRepeatFailures } from '../../../kit/failure-inbox/index.js';
 import { readLedger } from '../../../kit/fleet-conductor/graph-nodes.js';
 import { loadPipelineCheckPolicy } from '../../../kit/pipeline-check/index.js';
 import type { SimWorldScenario } from '../types.js';
@@ -29,12 +30,25 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const registered: string[] = [];
     const helpers = { brain: async () => 'P1 medium STRUCTURAL',
       register: (_: string, cell: { id: string }) => { registered.push(cell.id); } };
-    await sweepFailures(root, now + 3, helpers);
-    await sweepFailures(root, now + 4, helpers);
+    const promoted = (at: string) => {
+      const { owner, routed, verdict, priority, decision } = failures(at)[0]!;
+      assert.equal(owner, 'RECOVERY'); assert.ok(routed, 'the promoted row is routed');
+      assert.deepEqual([verdict, priority], ['STRUCTURAL', 'P0']); assert.match(decision!, /^STRUCTURAL P0 repeat x\d+ FAIL-STRUCT-/u);
+    };
+    await sweepFailures(root, now + 3, helpers); promoted(root);
+    await sweepFailures(root, now + 4, helpers); promoted(root);
+    // The same promotion met by a direct retry, which has no sweep snapshot.
+    const direct = join(root, 'direct');
+    for (const i of [0, 1, 2]) await submitFailure('Typecheck failed', { kind: 'pr', ref: '19', head }, direct, now + i);
+    assert.equal(promoteRepeatFailures(direct, now + 3, () => {}).length, 1);
+    await submitFailure('Typecheck failed', { kind: 'pr', ref: '19', head }, direct, now + 4, true); promoted(direct);
     const dir = loadPipelineCheckPolicy().sources.paths.conductor_dir!.replace('{stateRoot}', root);
     const goals = Object.values(readLedger({ dir }).goals);
     assert.equal(goals.length, 1, 'one repair ledger entry');
-    assert.equal(registered.length, 1, 'repeat sweep must not dispatch twice');
+    // Three reports of one incident also raise its structural cell (failure-inbox.yaml#repeat_structural_min), once.
+    const structural = 'FAIL-STRUCT-' + ids[0];
+    assert.equal(registered.filter(id => id !== structural).length, 1, 'repeat sweep must not dispatch twice');
+    assert.equal(registered.filter(id => id === structural).length, 1, 'repeat sweep must not raise the structural cell twice');
     assert.equal(failures(root)[0]!.goalId, goals[0]!.id);
     assert.equal(failures(root)[0]!.owner, 'RECOVERY');
 

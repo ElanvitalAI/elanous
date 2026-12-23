@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: OPS-VALUE-DIVERGENT-COPIES
+    module: src/ux-sim/sim-world/supervisors/OPS-VALUE-DIVERGENT-COPIES.ts

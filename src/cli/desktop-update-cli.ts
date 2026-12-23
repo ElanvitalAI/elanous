@@ -61,14 +61,17 @@ const WORDS = {
 
 const reason = (error: unknown): string => (error instanceof Error ? error.message : String(error)).split('\n')[0]!;
 
-/** The per-user install writes HKCU …\Uninstall with DisplayName «Elanous <version>». */
+/** The per-user install writes HKCU …\Uninstall with DisplayName «Elanous» (electron-builder `uninstallDisplayName`: the product
+ *  name alone). A name with the version behind it is read too. Other products («Elanous Atelier») never match. */
+export const INSTALLED_DISPLAY_NAME = '^Elanous( \\d.*)?$';
+
 async function installedVersion(): Promise<string | null> {
   const { spawnWindowsPowerShell } = await import('../platform/win-powershell-child.cjs');
   const { stdout } = await spawnWindowsPowerShell((exe: string, args: string[], env: NodeJS.ProcessEnv) =>
     promisify(execFile)(exe, args, { windowsHide: true, env, timeout: feedPolicy.client_check_timeout_ms }), ['-NoProfile', '-NonInteractive', '-Command', `
       $ErrorActionPreference = 'Stop'
       $rows = Get-ChildItem 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall' | Get-ItemProperty -ErrorAction SilentlyContinue
-      $rows | Where-Object { $_.DisplayName -match '^Elanous \\d' } | Select-Object -First 1 -ExpandProperty DisplayVersion
+      $rows | Where-Object { $_.DisplayName -match '${INSTALLED_DISPLAY_NAME}' } | Select-Object -First 1 -ExpandProperty DisplayVersion
     `], process.env);
   const text = String(stdout).trim();
   if (text && !valid(text)) throw new Error(`unreadable version: ${text}`);

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-GUARDIAN-BOARD-DR-REMOTE-READ-PROOF": {
+      "expect": "green",
+      "greenSince": "GOAL-GUARDIAN-BOARD-DR-REMOTE-READ-PROOF",
+      "reason": "The board measures backup age, liveness and standby contention from synthetic remote evidence."
+    }
+  }
+}

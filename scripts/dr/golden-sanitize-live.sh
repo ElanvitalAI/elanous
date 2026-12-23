@@ -6,7 +6,7 @@
 set -u; HQD=${GOLDEN_HQ_DIR:?GOLDEN_HQ_DIR}; n=0; rmx(){ for p in "$@"; do [ -e "$p" ] || [ -L "$p" ] || continue; rm -rf --one-file-system -- "$p" && n=$((n+1)); done; }
 for h in /home/* /root; do
   [ -d $h ] || continue
-  rmx $h/.codex/auth.json $h/.claude/.credentials.json $h/.claude.json $h/.grok $h/.gemini $h/.git-credentials $h/.config/gh $h/.config/gcloud \
+  rmx $h/.codex/auth.json $h/.claude/.credentials.json $h/.claude.json $h/.grok $h/.gemini $h/.git-credentials $h/.config/git/credentials $h/.elanous-secrets $h/.config/gh $h/.config/gcloud \
       $h/.aws $h/.docker $h/.kube $h/.npmrc $h/.netrc $h/.config/age $h/.elanous $h/seat-state $h/source $h/worktrees \
       $h/.bash_history $h/.cache $h/.bun/install/cache $h/.npm/_cacache $h/.local/state
   [ -d $h/.ssh ] && { find $h/.ssh -mindepth 1 ! -name authorized_keys -exec rm -rf {} + 2>/dev/null; [ -f $h/.ssh/authorized_keys ] && : > $h/.ssh/authorized_keys; }
@@ -40,6 +40,6 @@ fi
 rmx /var/lib/tailscale/tailscaled.state /var/lib/tailscale/files /tmp/src.tar.zst /tmp/repo.bundle /tmp/g-*.log
 find /tmp /var/tmp -mindepth 1 -maxdepth 1 -mmin +0 ! -name 'systemd-*' -exec rm -rf {} + 2>/dev/null
 rm -f /etc/ssh/ssh_host_*; : > /etc/machine-id; journalctl --rotate >/dev/null 2>&1; journalctl --vacuum-time=1s >/dev/null 2>&1
-left=$(find /home /root -xdev \( -name auth.json -o -name '.credentials.json' -o -name '*.pem' -o -name 'id_ed25519' -o -name 'id_rsa' -o -name '.git-credentials' -o -name 'hosts.yml' \) 2>/dev/null | grep -v -E "/node_modules/|/share/elanous/.*/test|/source/|/$HQD/latest/" | head -20)
+left=$(find /home /root -xdev \( -name auth.json -o -name '.credentials.json' -o -name '*.pem' -o -name 'id_ed25519' -o -name 'id_rsa' -o -name '.git-credentials' -o -name 'git-credentials' -o -name 'hosts.yml' \) 2>/dev/null | grep -v -E "/node_modules/|/share/elanous/.*/test|/source/|/$HQD/latest/" | head -20)
 echo "SANITIZE removed=$n"; [ -n "$left" ] && { echo "SECRET-LEFT:"; echo "$left"; exit 4; } || echo "SECRET-LEFT none"
 fstrim -v / 2>&1 | tail -1; sync

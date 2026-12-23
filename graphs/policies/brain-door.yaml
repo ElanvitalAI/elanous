@@ -92,6 +92,11 @@ paid:
   # account whose week was full). Nobody approved that spending: the door leaves the account out until its window resets, and raises one card.
   suspect_card_key: brain-paid-suspect
 
+# An account this full gets no new long work (roles with `long: true`) while another subscription can take it: a credits ban is read only
+# when an account is chosen, so a long job begun just below the stop line can pass 100 % and be billed. Short work (a review, one answer)
+# goes on up to the stop line (accounts.yaml subscription_cap_percent). An ops value: `brain-door.yaml#near_full.percent`.
+near_full: { percent: 90 }
+
 # What the brains that passed every filter are good for, and how they are ranked (roles with `rank: fit` · 내부 문서 `BRAIN-DOOR`).
 # has / never = by catalog family. A need for vision takes only a family listed with it (unlisted = not known). `never` names a role or a
 # kind of work: GLM does not review (대표). Rank: asked speed → a window with spare that ends within near_reset_hours → pace (order.pace) →
@@ -103,7 +108,13 @@ fit:
     gpt:    { has: [vision] }
     glm:    { never: [review, judge] }
   near_reset_hours: 24
-  success: { window_days: 7, min_runs: 10, gap_pct: 15 }
+  # Runs already sent count against their account before the snapshot shows them: 12-22 one codex account got 37 fleet runs in a row and its
+  # weekly window went down about 4 points (0.1 each).
+  run_pct: 0.1
+  # one_at_a_time_after: a brain whose last runs in one kind of body (capsule · mission) all ended without a result gets one new goal at a
+  # time there, and its first result opens it again by itself. 12-23: Claude in child harnesses stood at 0 of 5, below min_runs, so it
+  # stayed first in the order and took every goal. (0 = never)
+  success: { window_days: 7, min_runs: 10, gap_pct: 15, one_at_a_time_after: 5 }
 
 # A consumer re-asks the door with its error at most this many times for one run before it stops and says why.
 failover:
@@ -118,15 +129,21 @@ all_out:
 # kit/resource-facts) or a uses.yaml loop-voice grade. Fleet stages name their role here (fleet-pool.yaml stages.<s>).
 roles:
   # FLEET-MISSION-BRAIN-BY-PACE (대표 12-22 «모든 브레인을 쓰는 행위는 중앙 로직으로»): the implementation order — agy hydrogen → Claude ACP →
-  # GLM → codex team/third (never `default`) → grok. An ops value: `eln ops-value set 'brain-door.yaml#roles.implement.order' …`.
+  # GLM → codex team/third → grok. An ops value: `eln ops-value set 'brain-door.yaml#roles.implement.order' …`.
   # over_pace_last = a payer burning faster than its window goes after the others · signin_required = an unmeasured sign-in is not «can».
   # codex_effort = how hard codex thinks on a mission that must finish the job. Its own default for terra is low: the same repair ended
   # after about a minute with nothing changed on low and on medium, and was finished, tested and committed on high (12-22, one run each).
-  implement:       { order: 'gemini-acp-medium, claude-acp, glm, terra-team, terra-third, grok', over_pace_last: true, signin_required: true, rank: fit, codex_effort: high }
-  hand-hard:       { use: hand-hard, signin_required: true }
-  hand-medium:     { use: hand-medium, signin_required: true }
-  hand-easy:       { use: hand-easy, signin_required: true }
+  # relay_only = the login of that account is on HQ and stays there: it is a brain only where the HQ relay answers, never a login of the
+  # host that asks. Its own bans and its window decide whether it is open (대표 12-23 telegram 1031).
+  # terra-default joins the order by that ops value, once every server has this build (an older one refuses the name).
+  implement:       { order: 'gemini-acp-medium, claude-acp, glm, terra-team, terra-third, grok', relay_only: [terra-default], over_pace_last: true, signin_required: true, rank: fit, codex_effort: high, long: true }
+  hand-hard:       { use: hand-hard, signin_required: true, long: true }
+  hand-medium:     { use: hand-medium, signin_required: true, long: true }
+  hand-easy:       { use: hand-easy, signin_required: true, long: true }
   review:          { use: review }
+  # PREPARE-BY-BRAIN-DOOR: the text turns before a harness run implements (goal elaboration · rework classification). They used the
+  # reviewer's default, so codex prepared runs that were given another brain (12-22 13:19).
+  prepare:         { order: 'gemini-acp, claude-acp, terra-team, terra-third, grok', over_pace_last: true }
   autopsy:         { grade: brain-high }
   decompose:       { grade: brain-high }
   goal-authoring:  { grade: brain-high }

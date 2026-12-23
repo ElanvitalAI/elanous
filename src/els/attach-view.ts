@@ -2,6 +2,7 @@
 // terminal, one status line under it, and the herdr prefix keys. No colours of its own; status words come later from
 // status-vocab. Pure functions: the terminal itself is wired in src/cli/els-cli.ts.
 
+import type { Cursor, SlowLine } from './slow-line.js';
 import { StringDecoder } from 'node:string_decoder';
 import { childSummary, STATUS, wordOfSeatState, type StatusColor, type StatusWord } from './status-vocab.js';
 import { parsePaneSeatStatus } from './seat-status.js';
@@ -562,25 +563,45 @@ export const SYNC_END = `${ESC}[?2026l`;
 const COMPOSED_HEAD = `${ESC}[?25l${ESC}[H`;
 const CURSOR_TAIL = /(?:\u001b\[\d+;\d+H\u001b\[\?25h|\u001b\[\?25l)$/;
 
+/** Where the frame leaves the visible cursor, from 0 · undefined when it is hidden. */
+const cursorOf = (tail: string): Cursor => { const at = /\[(\d+);(\d+)H/.exec(tail); return at ? { row: Number(at[1]) - 1, col: Number(at[2]) - 1 } : undefined; };
 /** ELS-APP-RENDER-SINGLE-FRAME: the terminal side of the full-screen app. Each composed frame (composeView's output) goes
  *  out as ONE write wrapped in a synchronized update; after the first frame only the rows that changed since the previous
  *  frame are written (changedRowsPaint), and an unchanged frame writes nothing. A different row count (the first frame, a
- *  resize) is a full repaint from home — no 2J (the view's entry already cleared the screen once). */
-export function createAppFrameWriter(write: (text: string) => void): (screen: string) => void {
-  let previous: string[] | undefined;
+ *  resize) is a full repaint from home — no 2J (the view's entry already cleared the screen once).
+ *  ELS-SLOW-LINE-LATEST-FRAME: with `line`, a frame that arrives while the terminal is still drawing replaces the waiting one;
+ *  when the line is free only the difference to the newest frame goes out, in pieces the line can carry. */
+export function createAppFrameWriter(write: (text: string) => void, line?: SlowLine): (screen: string) => void {
+  let shown: string[] | undefined;                                // the rows the terminal has (or was sent)
+  let next: { rows: string[]; tail: string } | undefined;
   let lastTail = '';
+  const send = (text: string): void => { const bytes = `${SYNC_BEGIN}${text}${SYNC_END}`; write(bytes + (line?.sent(bytes) ?? '')); };
+  const flush = (): void => {
+    if (!next) return;
+    const { rows, tail } = next;
+    const full = shown === undefined || shown.length !== rows.length;
+    const changed = rows.flatMap((row, at) => full || shown![at] !== row ? [at] : []);
+    if (!full && changed.length === 0 && tail === lastTail) return;
+    if (line && (!line.ready() || (full && line.passing()))) return;
+    const rowsNow = line ? line.pick(changed, full ? [] : shown!, rows, cursorOf(tail)?.row ?? -1) : changed;
+    if (!full && rowsNow.length === 0 && (tail === lastTail || line?.passing())) return;
+    const cols = Bun.stringWidth(rows[0]!.replace(ESCAPE, ''));   // every composed row is exactly the terminal's width
+    const whole = full && rowsNow.length === rows.length;
+    // A row not sent yet is remembered as «unknown», so the next write still owes it.
+    const base = full ? rows.map(() => '\u0000') : [...shown!];
+    const target = base.map((row, i) => rowsNow.includes(i) ? rows[i]! : row);
+    const paint = whole ? `${COMPOSED_HEAD}${rows.join('\r\n')}` : `${ESC}[?25l${changedRowsPaint(base, target, cols).paint}`;
+    shown = target; lastTail = tail;
+    send(`${paint}${tail}`);
+  };
+  line?.onFlush(flush);
   return (screen) => {
-    if (!screen.startsWith(COMPOSED_HEAD)) { previous = undefined; write(`${SYNC_BEGIN}${screen}${SYNC_END}`); return; }
+    if (!screen.startsWith(COMPOSED_HEAD)) { shown = undefined; next = undefined; send(screen); return; }
     const rows = screen.slice(COMPOSED_HEAD.length).split('\r\n');
     const tail = CURSOR_TAIL.exec(rows[rows.length - 1]!)?.[0] ?? '';
     rows[rows.length - 1] = `${rows[rows.length - 1]!.slice(0, rows[rows.length - 1]!.length - tail.length)}${ESC}[K`;
-    const cols = Bun.stringWidth(rows[0]!.replace(ESCAPE, ''));   // every composed row is exactly the terminal's width
-    const step = changedRowsPaint(previous, rows, cols);
-    const full = previous === undefined || previous.length !== rows.length;
-    previous = rows;
-    if (!full && step.changed.length === 0 && tail === lastTail) return;
-    lastTail = tail;
-    const paint = full ? `${COMPOSED_HEAD}${rows.join('\r\n')}` : `${ESC}[?25l${step.paint}`;
-    write(`${SYNC_BEGIN}${paint}${tail}${SYNC_END}`);
+    line?.seen(next?.rows, rows, cursorOf(tail));
+    next = { rows, tail };
+    flush();
   };
 }

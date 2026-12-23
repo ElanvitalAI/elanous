@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { appendSecurityFu, checkHitsFromWhy, inSecurityWindow, loadSecurityFuPolicy, readSecurityFuQueue, scorePostLandReview, type SecurityFuRow } from './post-land-security-fu.js';
+import { appendSecurityFu, assessChange, checkHitsFromWhy, comparePostLandCandidates, inSecurityWindow, loadSecurityFuPolicy, readSecurityFuQueue, scorePostLandReview, type SecurityFuRow } from './post-land-security-fu.js';
 
 test('scores security findings by class and count within the unit interval', () => {
   const { weights, threshold } = loadSecurityFuPolicy();
@@ -54,4 +54,40 @@ test('twice-daily KST windows · fu owner · check hits from a landed why', () =
     .toEqual(['auth:src/oauth/a.ts', 'secret:src/secret/b.ts']);
   expect(checkHitsFromWhy('same-head receipt r · security-4 terra pass')).toEqual([]);
   expect(checkHitsFromWhy(undefined)).toEqual([]);
+});
+
+test('assesses change kind, lines, unmeasured state, and orders FU queue within the same class score', () => {
+  const cfg = loadSecurityFuPolicy();
+  expect(cfg.changeKindRank).toEqual({ code: 3, policy: 2, test: 1, 'rename-only': 0 });
+  const unmeasured = assessChange(['auth:src/oauth/a.ts'], undefined, cfg);
+  expect([unmeasured.kind, unmeasured.lines, unmeasured.unmeasured, unmeasured.renameOnly, unmeasured.hitFiles]).toEqual(['code', null, true, false, 1]);
+  const renamed = assessChange(['auth:src/oauth/old.ts'], [{ path: 'src/sim/new.ts', oldPath: 'src/oauth/old.ts', added: 0, deleted: 0, renamed: true }], cfg);
+  expect([renamed.kind, renamed.lines, renamed.unmeasured, renamed.renameOnly, renamed.hitFiles]).toEqual(['rename-only', 0, false, true, 1]);
+  const bigCode = assessChange(['auth:src/oauth/b.ts', 'auth:src/oauth/c.ts'], [
+    { path: 'src/oauth/b.ts', added: 30, deleted: 10, renamed: false },
+    { path: 'src/oauth/c.ts', added: 5, deleted: 5, renamed: false },
+  ], cfg);
+  expect([bigCode.kind, bigCode.lines, bigCode.unmeasured, bigCode.renameOnly, bigCode.hitFiles]).toEqual(['code', 50, false, false, 2]);
+  const smallCode = assessChange(['auth:src/oauth/d.ts'], [{ path: 'src/oauth/d.ts', added: 3, deleted: 2, renamed: false }], cfg);
+
+  const ordered = [
+    { pr: 1, score: 1, change: renamed },
+    { pr: 2, score: 1, change: smallCode },
+    { pr: 3, score: 1, change: bigCode },
+    { pr: 4, score: 1, change: unmeasured },
+  ].sort((a, b) => comparePostLandCandidates(a, b, cfg.changeKindRank));
+  expect(ordered.map(c => c.pr)).toEqual([4, 3, 2, 1]);
+
+  const root = mkdtempSync(join(tmpdir(), 'security-fu-change-'));
+  try {
+    const base: SecurityFuRow = {
+      at: '2026-12-22T02:00:00Z', pr: 1, head: 'a'.repeat(40), score: 1,
+      findingsRef: '1@' + 'a'.repeat(40), owner: 'TC', cc: 'OP', state: 'open',
+    };
+    appendSecurityFu(root, { ...base, pr: 10, changeKind: 'rename-only', changedLines: 0, hitFiles: 1 });
+    appendSecurityFu(root, { ...base, pr: 11, changeKind: 'code', changedLines: 5, hitFiles: 1 });
+    appendSecurityFu(root, { ...base, pr: 12, changeKind: 'code', changedLines: 50, hitFiles: 2 });
+    appendSecurityFu(root, { ...base, pr: 13, changeKind: 'code', changedLines: '미측정', hitFiles: 1 });
+    expect(readSecurityFuQueue(root, cfg).map(r => r.pr)).toEqual([13, 12, 11, 10]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

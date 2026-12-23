@@ -12,10 +12,10 @@ organs:
     decisions:
       stuck-hand-reap: { mode: act, owner: RUN-DOCTOR, door: hand-reap, per_hour_floor: 1, per_hour_ceiling: 40, undo: restore from verified harvest, verify: stuck_hands_open == 0 }
       run-retry-other-host: { mode: act, owner: RUN-DOCTOR, door: 'gate desk submit', per_hour_floor: 1, per_hour_ceiling: 40, undo: 'cancel queued attempt', verify: 'stalled_items_over_10m <= 0' }
-      run-relaunch: { mode: act, owner: RUN-DOCTOR, door: 'trigger registry retry', per_hour_floor: 1, per_hour_ceiling: 40, undo: 'cancel trigger fire', verify: 'stalled_items_over_10m <= 0' }
+      run-relaunch: { mode: act, owner: RUN-DOCTOR, door: 'trigger registry retry or conductor goal queue', per_hour_floor: 1, per_hour_ceiling: 40, undo: 'cancel trigger fire or stop the goal', verify: 'stalled_items_over_10m <= 0' }
       run-cancel-stale: { mode: act, owner: RUN-DOCTOR, door: 'gate desk cancel expired attempt', per_hour_floor: 1, per_hour_ceiling: 40, undo: 'resubmit cancelled job', verify: 'stalled_items_over_10m <= 0' }
       run-reassign: { mode: act, owner: RUN-DOCTOR, door: 'DSP reassignment', per_hour_floor: 1, per_hour_ceiling: 40, undo: 'withdraw reassignment', verify: 'stalled_items_over_10m <= 0' }
-      run-escalate: { mode: act, owner: RUN-DOCTOR, door: 'BRD GUARDIAN DSP routing', per_hour_floor: 1, per_hour_ceiling: 40, undo: 'withdraw handoff', verify: 'stalled_items_over_10m <= 0' }
+      run-escalate: { mode: act, owner: RUN-DOCTOR, door: 'failure inbox record, one repair goal per cause', per_hour_floor: 1, per_hour_ceiling: 40, undo: 'close the failure record', verify: 'stalled_items_over_10m <= 0' }
   fleet-lead:
     decisions:
       fleet-canary-run: { mode: act, owner: FLEET-LEAD, door: 'rail canary <verified request>', per_hour_floor: 2, per_hour_ceiling: 6, undo: 'hold bulk', verify: 'canary_pass_ratio = 1' }
@@ -55,8 +55,12 @@ organs:
       # ORG-SUPPLY-UNDER-TC (지시 12-18 13:2x): the supply organs' levers on a TC row (rx-levers.yaml BRD · DSP)
       # brd-ready-refill: predecessors that LANDED are cleared (rx-levers brd-ready-refill) · the old list = elan/rx-levers/undo/brd-ready-refill-*.json
       brd-ready-refill: { mode: prescribe, owner: BRD, door: 'eln release checklist set <cell> --version <v> --no-predecessor', per_hour_max: 2, undo: 'eln release checklist set <cell> --version <v> --predecessor <predecessors>', verify: 'ready_binding <= 0' }
+      brd-roster-pull: { mode: act, owner: BRD, door: 'BRD roster refill', per_hour_max: 2, undo: 'move cells back to their source boards and restore the roster', verify: 'ready_to_claim_per_hour >= the target in force (self-breach settle_min)' }
       gate-room-request: { mode: prescribe, owner: GATE-DESK, door: 'gate-desk demand → capacity request rows for GUARDIAN (liveScaleTick · rx-levers gate-room-request)', per_hour_max: 4, undo: 'request rows expire on their own (expiresAt) — nothing to undo', verify: 'pregate_waiting <= 3' }
+      # closed-hosts-recheck: the jam was not room, so the servers are measured again now (rx-levers next of gate-room-request)
+      closed-hosts-recheck: { mode: prescribe, owner: GATE-DESK, door: 'trigger registry re-fire of host-readiness (rx-levers closed-hosts-recheck)', per_hour_max: 2, undo: 'a re-fire request: nothing to undo', verify: 'pregate_waiting <= 3' }
       dsp-reassign: { mode: prescribe, owner: DSP, door: 'trigger registry re-fire of the fleet conductor (rx-levers dsp-reassign)', per_hour_max: 4, undo: 'a re-fire request — nothing to undo (the conductor run is its own ledger)', verify: 'idle_with_work <= 0' }
+      fleet-impl-reassign: { mode: prescribe, owner: FLEET-LEAD, door: 'trigger registry re-fire of fleet-conductor (rx-levers fleet-impl-reassign)', per_hour_max: 4, undo: 'a re-fire request — the conductor run is its own ledger', verify: 'stage_throughput:impl > 0' }
       land-repair:   { mode: prescribe, owner: TRAIN-MANAGER, door: 'land repair lane · repair-wake.json re-wake (rx-levers land-repair-lane)', per_hour_max: 10, undo: 'revert the repair commit', verify: 'same-head receipt ⊕ ready' }
       # TRAIN-MANAGER-STACK-REBIND-LEVER — a child waiting on a merged-not-retargeted · closed · stalled (stack_stall_h) base PR: dry
       # smart-merge rebuild (parentHeads = the base head) must be a clean own-commit rebuild → pushed (fast-forward · never forced) →
@@ -65,7 +69,8 @@ organs:
       # A1 — TC-MAIL cells filed from a machine sender's mail close to the incident lane (MACHINE-MAIL-NOT-CELL) · 100/h drains the
       # 12-17 backlog (0.4.16 3,172 · 0.4.17 84) in a day and a half without one bulk write · undo = the reopen list file
       rail-now:      { mode: act, owner: TC, door: 'eln loop trigger emit rail.now', per_hour_max: 1, undo: 'Request only. Hold the rail before dispatch if needed.', verify: 'kpi:ops_install_lag_min<=0' }
-      mail-drain:    { mode: act, owner: TC, door: 'eln release checklist set <cell> --status done', per_hour_max: 100, undo: 'eln release checklist set <cell> --status yellow (undo file list)', verify: 'kpi:tc_mail_cells_yellow<=20' }
+      mail-drain:    { mode: act, owner: TC, door: 'eln release checklist set <cell> --status done', per_hour_max: 100, undo: 'eln release checklist set <cell> --status yellow (undo file list)', verify: 'kpi:tc_mail_cells_yellow<=20', refusal_stop: { after: 3, hold_h: 24, to: JUDGE-BUTLER } }
+      # refusal_stop (CEO 12-23): the same refusal 3 times in 24 h ends the tries, names the reason and who can act on the cells. Only the judge closes a cell with a contract.
       # A6 — a named dead / duplicate cell closes with its reason
       close:         { mode: act, owner: TC, door: 'eln release checklist set <cell> --status done', per_hour_max: 20, undo: 'eln release checklist set <cell> --status yellow (undo file list)', verify: 'probe:door-ran:close#<cell>' }
   ux:

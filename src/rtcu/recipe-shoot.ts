@@ -6,7 +6,14 @@ import { desktopOnly } from '../platform/desktop-only.js';
 import policy from '../../graphs/policies/computer-use.yaml';
 import { runWithRecipe, type RecipeStore, type RecipeDriver, type ScreenView } from '../graph-runner/capability-providers/computer-use-recipe.js';
 import type { Shot } from '../kit/atelier-storyboard/shotlist.js';
-import { writeMotionTracks, type MotionStep } from '../video-pipeline/onboarding-recording.js';
+import { readMotionCapture, writeMotionTracks, type MotionStep } from '../video-pipeline/onboarding-recording.js';
+import { requestRecipeCellForShot, type StoryboardRecipeRequestOptions } from './storyboard-recipe-request.js';
+
+export interface ShootRecipeOptions {
+  /** Open a board cell automatically when the shot's recipe is missing (default: true). */
+  readonly requestCell?: boolean;
+  readonly requestOptions?: StoryboardRecipeRequestOptions;
+}
 
 const login = new RegExp(policy.recipe_shoot.login_re, 'i');
 const sensitive = new RegExp(policy.recipe_shoot.sensitive_field_re, 'i');
@@ -35,11 +42,27 @@ function uncovered(frame: ScreenFrame, masks: readonly { rect: Rect }[]) {
   });
 }
 
-export async function shootRecipe(shot: Shot, store: RecipeStore, host: ShootHost, root: string, runId: string) {
+export async function shootRecipe(
+  shot: Shot,
+  store: RecipeStore,
+  host: ShootHost,
+  root: string,
+  runId: string,
+  options?: ShootRecipeOptions,
+) {
   const capture = shot.capture;
   if (!capture) throw Error('Expected a capture shot');
   const recipe = capture.recipeKey && store.load(capture.recipeKey);
-  if (!recipe) return { status: 'needs-recipe', modelCalls: 0 } as const;
+  if (!recipe) {
+    const cell = options?.requestCell === false
+      ? undefined
+      : requestRecipeCellForShot(shot, store, options?.requestOptions);
+    return {
+      status: 'needs-recipe',
+      modelCalls: 0,
+      ...(cell && (cell.status === 'requested' || cell.status === 'already-requested') ? { cell } : {}),
+    } as const;
+  }
   if (!host.allowedApps.includes(recipe.target_app)) return { status: 'blocked', modelCalls: 0 } as const;
   const count = recipe.steps.length;
   const duration = Math.round(shot.dur_s * 1000);
@@ -104,5 +127,6 @@ export async function shootRecipe(shot: Shot, store: RecipeStore, host: ShootHos
     if (error !== stop) throw error;
   }
   writeMotionTracks(dir, runId, shot.id, steps, status === 'done');
+  if (status === 'done' && !readMotionCapture(dir).ok) throw Error('Completed capture failed masked frame verification');
   return { status, modelCalls, runId, dir };
 }

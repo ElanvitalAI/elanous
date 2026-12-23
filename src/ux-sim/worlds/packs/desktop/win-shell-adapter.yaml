@@ -5,3 +5,5 @@ scenarios:
     module: src/ux-sim/sim-world/desktop/win-shell-adapter.ts
   - id: WIN-SHELL-ADAPTER-EDGES
     module: src/ux-sim/sim-world/desktop/win-shell-adapter.ts
+  - id: WIN-SHELL-ADAPTER-REPAIR
+    module: src/ux-sim/sim-world/desktop/win-shell-adapter-repair.ts

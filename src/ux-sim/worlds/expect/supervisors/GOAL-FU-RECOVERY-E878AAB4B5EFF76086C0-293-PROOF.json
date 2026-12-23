@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-E878AAB4B5EFF76086C0-293-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22 FU-RECOVERY-E878AAB4B5EFF76086C0-293",
+      "reason": "A GREEN measured on an older main does not classify a newer-base RED as a host-environment failure; a same-base disagreement still retries the host."
+    }
+  }
+}

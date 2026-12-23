@@ -7,9 +7,9 @@
 //   ④ the world: «main 기존 빨강 3 · 이 PR 새 실패 0 → 서명 · main 빨강 칸 1» · seed 1–5 × legacy/graph
 // Expectations are literals (rule 11).
 import { describe, expect, test } from 'bun:test';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { assessCriterionForSign, isBaselineClause, loadJudgingSignPolicy } from '../kit/requirement-judge/sign-decision.js';
 import { assessSimEvidence, loadSimEvidencePolicy, mainBaselineHead, simSummariesInText, simTestsInReceipt, type MainRedScene, type SimSummaryIn } from '../kit/requirement-judge/sim-evidence.js';
 import type { PrCellBinding } from '../land-graph/cell-link.js';
@@ -27,6 +27,8 @@ const runs = (prefix: string, world: string, scene: string, verdictOf: (e: Engin
   [1, 2, 3, 4, 5].map(seed => ({ runId: `${prefix}-s${seed}-${scene}`, summary: { scenarios: (['legacy', 'graph'] as const).map(e => rec(world, scene, e, seed, verdictOf(e, seed), reasonOf(e, seed))) } })) as never;
 const index = new Map([['SCN-A', 'w'], ['C5', 'capsule-events']]);
 const policy = loadSimEvidencePolicy();
+// 605d9906f5b9 (#51530) enforces 4f49c3a0f3 (#45768): registered scenes with a module require a sourceAt reader.
+const sourceAt = (_head: string, path: string) => readFileSync(resolve(import.meta.dir, '../..', path), 'utf8');
 
 describe('① focused red only on main-also failures = focused exit 0', () => {
   test('simTestsInReceipt: exit 1 with baseline newFailures [] counts · a head-only failure does not', () => {
@@ -65,7 +67,7 @@ describe('② main red the same way is no gap', () => {
     expect(mainBaselineHead('main-e0e0', policy)).toBeNull();
   });
   test('xfail on every seed and engine = registered red on main → met · basis expect-red', () => {
-    const r = assessSimEvidence({ cellId: 'B', criterion: 'C5 seed 1~5', e4Line: null, prs }, { summaries: runs(`2-${H2.slice(0, 12)}`, 'capsule-events', 'C5', () => 'xfail', () => 'C5 gate-declined and pty axes unmeasured'), index, policy });
+    const r = assessSimEvidence({ cellId: 'B', criterion: 'C5 seed 1~5', e4Line: null, prs }, { summaries: runs(`2-${H2.slice(0, 12)}`, 'capsule-events', 'C5', () => 'xfail', () => 'C5 gate-declined and pty axes unmeasured'), index, policy, sourceAt });
     expect(r.need).toBe('met');
     expect(r.need === 'met' && r.note).toBe('sim C5 main 기존 빨강 10(expect-red) — PR 새 실패 0');
     expect(r.need === 'met' && r.mainRed).toEqual([{ scene: 'C5', world: 'capsule-events', pr: 2, head: H2, verdicts: ['xfail'], reasons: ['C5 gate-declined and pty axes unmeasured'], basis: ['expect-red'] }]);
@@ -206,6 +208,7 @@ async function world(seed: number, engine: Engine) {
     expireHolds: () => [],
     post: () => null, answerHand: () => null, escalateHand: () => null,
     simSummaries: () => summaries,
+    simSourceAt: sourceAt,
     simMainIndependent: m => m === M0.slice(0, 12),
     openMainRed: (red: MainRedScene, from) => { opened.push({ scene: red.scene, basis: red.basis, from }); return `MAIN-RED-${red.scene}`; },
   };

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SPOT-PREPARES-ITSELF": {
+      "expect": "green",
+      "reason": "Each handed-over spot calls prepare immediately and source checks run concurrently.",
+      "greenSince": "2026-12-23 SPOT-PREPARES-ITSELF"
+    }
+  }
+}

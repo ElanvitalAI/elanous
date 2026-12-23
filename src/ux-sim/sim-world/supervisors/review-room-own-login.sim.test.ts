@@ -5,10 +5,10 @@ import { join } from 'node:path';
 import type { SimWorldScenarioContext } from '../types.js';
 import { simWorldScenarios } from './review-room-own-login.js';
 
-test('supervisors/REVIEW-ROOM-OWN-LOGIN-PROOF', async () => {
+test.each(simWorldScenarios.map(s => [s.id, s] as const))('supervisors/%s', async (_, scenario) => {
   const universeRoot = mkdtempSync(join(tmpdir(), 'sim-review-room-'));
   try {
     const ctx = { seed: 1, universeRoot, recorder: { event: () => {} } } as unknown as SimWorldScenarioContext;
-    expect(await simWorldScenarios[0]!.run(ctx)).toEqual({ ok: true });
+    expect(await scenario.run(ctx)).toEqual({ ok: true });
   } finally { rmSync(universeRoot, { recursive: true, force: true }); }
 }, 120_000);

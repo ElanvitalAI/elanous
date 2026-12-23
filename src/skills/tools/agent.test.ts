@@ -61,8 +61,9 @@ function gatedProvider(
     async *streamChat(messages: LLMMessage[]) {
       calls.count += 1;
       if (prompts) {
-        const last = messages[messages.length - 1];
-        prompts.push(typeof last?.content === 'string' ? last.content : JSON.stringify(last ?? null));
+        // 468d99f4e4 appends a system checkpoint after the initial user task.
+        const task = messages.find(message => message.role === 'user');
+        prompts.push(typeof task?.content === 'string' ? task.content : JSON.stringify(task ?? null));
       }
       await new Promise<void>((resolve) => { releases.push(resolve); });
       yield { type: 'text', delta: 'worker done' };

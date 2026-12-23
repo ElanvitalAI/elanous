@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: MAIN-TYPES-BECOME-GOALS
+    module: src/ux-sim/sim-world/land/MAIN-TYPES-BECOME-GOALS.ts

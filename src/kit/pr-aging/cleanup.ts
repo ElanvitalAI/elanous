@@ -28,7 +28,9 @@ export function cleanupOf(p: TriagePr, f: FleetPr, fact: FleetFacts | undefined,
       policy.keepTitleMarkers.some(m => p.title.toLowerCase().includes(m)) ||
       (p.labels.some(l => policy.keepLabels.includes(l)) && !agentKept(p, policy))) return;
   if (fleetProtections({ ...f, triageCls: 'wait' }, fleet, policy.closeCellStatuses).hard.length) return;
-  if (fact.landed && (!fact.landed.startsWith('cell ') || fact.landed === 'cell ' + cleanupCell(p)))
+  // TRIAGE-CLOSE-NEEDS-GIT-PROOF: a landed cell or a registered scene names the same work, it does not prove it: a live PR of the same
+  // cell that only shares files stays open. Close only when git shows the change in main (same patch, or merge = main).
+  if ((fact.patchIdInMain || fact.inMain) && fact.landed && (!fact.landed.startsWith('cell ') || fact.landed === 'cell ' + cleanupCell(p)))
     return { action: 'close', why: 'Already on main: ' + fact.landed };
   if (staleRed(p, now, hours))
     return { action: 'recover', why: 'Same-head RED with no activity for at least ' + hours + ' hours' };

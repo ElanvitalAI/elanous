@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVIEW-MIX-CLAUDE-POOL": {
+      "expect": "green",
+      "greenSince": "REVIEW-NO-HARDCODED-REVIEWERS",
+      "reason": "The Claude review pool picks the nearest-reset usable account, skips spent or logged-out accounts and probes live once."
+    }
+  }
+}

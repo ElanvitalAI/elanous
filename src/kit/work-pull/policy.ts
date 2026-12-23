@@ -10,7 +10,7 @@ const PROGRESS: readonly ProgressSignal[] = ['claim', 'cell-change', 'activity',
 const RESOLVE: readonly BlockResolve[] = ['reply-to', 'cell-ref', 'cell-touch', 'addressed-mail'];
 
 export interface PullPolicy {
-  readonly roster?: { must: number; main: number; reserve: number };
+  readonly roster?: { must: number; main: number; reserve: number; /** how long OP's order for one board still orders the boards after it · 0 = never */ carryDays: number };
   readonly coordinatorDepths: readonly number[];
   readonly priorities: readonly string[];
   readonly reserveMarkers: readonly string[];
@@ -111,7 +111,7 @@ export function parsePullPolicy(text: string): PullPolicy {
     if (typeof n !== 'number' || !Number.isSafeInteger(n)) throw Error('Invalid work-pull roster.' + key);
     return Math.max(0, n);
   };
-  const roster = sizes && { main: size('main'), must: Math.min(size('main'), size('must')), reserve: size('reserve') };
+  const roster = sizes && { main: size('main'), must: Math.min(size('main'), size('must')), reserve: size('reserve'), carryDays: sizes.carry_days === undefined ? 0 : size('carry_days') };
   const order = (raw.order ?? {}) as Record<string, unknown>;
   const writer = (raw.writer ?? {}) as Record<string, unknown>;
   const block = (raw.block ?? {}) as Record<string, unknown>;

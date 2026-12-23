@@ -30,6 +30,7 @@ function DesignCanvasRoute() {
   const boardId = params.get('board') ?? '';
   const frameParam = params.get('frame');
   const projectId = params.get('project') || undefined;
+  const runId = params.get('runId') || undefined;
   const { client } = useDaemon();
   const [load, setLoad] = useState<Load>({ state: 'loading' });
   // ED5: the desktop's native browser as the editor's browser column (stays «not connected» outside the desktop app).
@@ -52,16 +53,16 @@ function DesignCanvasRoute() {
   }, [client, boardId, projectId]);
 
   const onSave = useCallback(async (board: DesignBoard) => {
-    const r = await saveDesignBoard(client, board);
+    const r = await saveDesignBoard(client, board, runId);
     if (!r.ok) throw new Error(`${r.reason}${r.errors?.length ? `: ${r.errors[0]}` : ''}`);
     return r.board;
-  }, [client]);
+  }, [client, runId]);
 
   return (
     <div data-el="design.canvas.page" className="flex h-full min-h-0 flex-col">
       <header className="flex items-center gap-3 px-4 py-2 text-sm">
         {boardId ? (
-          <Link href={designBoardHref(boardId)} data-el="design.canvas.back" className="text-muted-foreground underline-offset-4 hover:text-foreground hover:underline">
+          <Link href={`${designBoardHref(boardId)}${runId ? `&runId=${encodeURIComponent(runId)}` : ''}`} data-el="design.canvas.back" className="text-muted-foreground underline-offset-4 hover:text-foreground hover:underline">
             ← Board
           </Link>
         ) : null}

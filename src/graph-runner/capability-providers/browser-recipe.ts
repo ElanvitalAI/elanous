@@ -1,4 +1,6 @@
 import { recordRecipeStep, type Recipe, type RecipeStep } from '../../decide/recipe.js';
+import { noteGraphScreen } from '../../rtcu/graph-screen-row.js';
+import { effectiveInstanceRoot } from '../../instance/resolve.js';
 import type { GraphCapabilityProvider } from '../capabilities.js';
 
 // The desktop binds an approved recipe and its controllers. Graph input cannot supply actions.
@@ -55,15 +57,10 @@ function recipeProvider(host: BrowserRecipeHost): GraphCapabilityProvider {
         }
         if (actual.layer === 'screen') {
           signal?.throwIfAborted();
-          let result: 'done' | 'vault' | 'blocked' = 'blocked';
-          if (step.layer === 'dom' && host.selfHeal && !healed) {
-            healed = true; // One repair attempt per run; screen fallback remains available.
-            result = await host.selfHeal(actual.target, runId, steps.length + 1, signal);
-          }
-          if (result !== 'done') {
-            signal?.throwIfAborted();
-            result = await host.screen(actual.target, step.layer === 'dom' ? 'dom-missing' : 'recipe', signal);
-          }
+          const result = step.layer === 'dom' && host.selfHeal && !healed
+            ? (healed = true, await host.selfHeal(actual.target, runId, steps.length + 1, signal))
+            : await host.screen(actual.target, step.layer === 'dom' ? 'dom-missing' : 'recipe', signal);
+          noteGraphScreen(context.stateRoot ?? effectiveInstanceRoot(), runId, { status: result === 'done' ? 'done' : 'needs-human', part: context.nodeId });
           if (result !== 'done') return finish('needs-human', result);
         }
         const from = steps.at(-1)?.layer;

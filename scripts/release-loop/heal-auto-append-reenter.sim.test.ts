@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { runGraph, type GraphRunOptions } from '../../src/graph-runner/runner.js';
+import { decideGraphApproval, runGraph, type GraphRunOptions } from '../../src/graph-runner/runner.js';
 import { readGraphContext } from './node-verdict.js';
 import { runGateRepairNode } from './gate-repair-node.js';
 import { planAdaptiveGateHeal } from './adaptive-gate-heal.js';
@@ -173,10 +173,15 @@ test('HEAL-AUTO-APPEND-REENTER sim: one release run consumes a landed repair and
     return { exitCode: 0, stdout: JSON.stringify({ outcome: 'ok', verdict: 'pass', summary: `simulated ${nodeId ?? 'release'} boundary` }), stderr: '' };
   };
   try {
-    const state = await runGraph(join(import.meta.dir, '../../graphs/release/release-loop.yaml'), {
+    const releaseGraph = join(import.meta.dir, '../../graphs/release/release-loop.yaml');
+    let state = await runGraph(releaseGraph, {
       runId, input: { version: '0.3.8', previousVersion: '0.3.7', gateExecutor: 'pod', gatePodPool: 'pool-gcp2@gcp2:1', gateImagePin: 'cut-commit', graphCutover: 'legacy', autoAppendRepair: true },
       deps: { root, runBash },
     });
+    // WIN-AUTO-UPDATE-CHAIN-1218 (#46899): the release graph ends with an owner approval for the signed Windows upload.
+    expect(state.pending?.nodeId).toBe('approve-win-signed-upload');
+    decideGraphApproval(state.graphId, state.runId, 'approved', 'OP', root);
+    state = await runGraph(releaseGraph, { resumeRunId: state.runId, deps: { root, runBash } });
     const repairId = state.path.find((id) => /^gate-repair-[a-f0-9]{12}$/.test(id));
     expect(state.runId).toBe(runId);
     expect(state.status).toBe('done');
@@ -198,7 +203,7 @@ test('HEAL-AUTO-APPEND-REENTER sim: one release run consumes a landed repair and
     expect(new Set(gateExecutionIds).size).toBe(2);
     expect(receiptAuditInput).toMatchObject({ version: '0.3.8', autoAppendRepair: true });
   } finally { rmSync(root, { recursive: true, force: true }); }
-});
+}, 30_000);
 
 test('HEAL-AUTO-APPEND-REENTER sim: coupled sources stop at same-run HITL without append or audit', async () => {
   const root = mkdtempSync(join(tmpdir(), 'heal-auto-coupled-'));

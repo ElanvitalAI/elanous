@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
+import { endedPrs } from './output.js';
 import { conversionRates, councilMinutes, foldStageTable, metMap, organFlow, parseStageCapacityPolicy, stageTargets, type StageReadings } from './index.js';
 
 const REPO = resolve(import.meta.dir, '../../..');
@@ -40,36 +41,93 @@ describe('stage-capacity policy', () => {
 });
 
 describe('back-solved targets', () => {
-  test('measured rates (6 h) → targets: train = L ÷ success · review = train ÷ pass · submits = (originals + author rework) ÷ green · hands = (train + review attempts × rework rate) ÷ green × cycle · claimable = hands × 2', () => {
+  test('measured rates (6 h) → targets: train = L ÷ success · review = L ÷ pass · greens = L + author rework · new PRs = L ÷ share that lands · hands = (new PRs + author rework) × cycle · claimable = hands × 2', () => {
     const rates = conversionRates(base(), policy);
     expect([rates.train_success.value, rates.review_pass.value, rates.pregate_green.value, rates.hand_pr_cycle_h.value]).toEqual([0.8, 0.5, 0.6, 0.3]);
-    expect(stageTargets(30, rates, policy, 100)).toEqual({ land: 30, train: 37.5, review: 75, pregate: 75, impl: 125, hands: 38, supply: 76 });
+    expect(stageTargets(30, rates, policy, 100)).toEqual({ land: 30, train: 37.5, review: 60, pregate: 60, impl: 35.3, hands: 20, supply: 40 });
+  });
+  test('a worse train or review asks for more tries of that stage, and no pass rate asks for more new PRs', () => {
+    const at = (window: Partial<StageReadings['window']>) => stageTargets(50, conversionRates(base({ window: { ...base().window, ...window } }), policy), policy, 100);
+    const good = at({}), train = at({ landed: 60 }), review = at({ reviewPassed: 48 }), check = at({ pregateGreen: 60 });
+    expect([train.impl, review.impl, check.impl]).toEqual([good.impl, good.impl, good.impl]);
+    expect(good.impl).toBe(58.8);
+    expect(check).toEqual(good); // its row counts passed checks, not tries
+    expect([train.train! > good.train!, review.review! > good.review!]).toEqual([true, true]);
+    expect([train.review, train.pregate]).toEqual([good.review, good.pregate]);
+  });
+  test('the table says how many check tries the target takes, and whether the share of PRs that land was read', () => {
+    const why = (window: Partial<StageReadings['window']>, id: string) => foldStageTable(base({ window: { ...base().window, ...window } }), 50, policy, NOW).stages.find(s => s.id === id)!.why;
+    expect(why({}, 'pregate')).toContain('필요한 검사 시도 166.7/h = 통과 100 ÷ 통과율 0.6(측정 300건)');
+    expect(why({ pregateDone: null, pregateGreen: null }, 'pregate')).toContain('통과율 0.6(기본값)');
+    expect(why({}, 'impl')).toContain('착지하는 몫 0.85(기본값)');
+    expect(why({ prsRead: 100, prsEnded: 80, prsLanded: 60 }, 'impl')).toContain('착지하는 몫 0.75(측정 80건) · 최근 닫힌 PR 100건 가운데');
+    expect(foldStageTable(base({ window: { ...base().window, prsEnded: 80, prsLanded: 60 } }), 50, policy, NOW).stages.find(s => s.id === 'impl')!.target).toBe(66.7);
+  });
+  test('closed pull requests are counted from GitHub; an answer that fails is not a count', () => {
+    const at = (min: number) => new Date(NOW - min * 60_000).toISOString(), git = () => null, pulls = () => [];
+    const closed = () => [{ closed_at: at(5), merged_at: at(5) }, { closed_at: at(9), merged_at: null }, { closed_at: at(900), merged_at: at(900) }];
+    expect(endedPrs({ pulls, git, closed }, NOW - 6 * 3_600_000, NOW, 1000)).toEqual({ read: 3, ended: 2, landed: 1 });
+    // A full page: 90 closed just now, 10 closed weeks ago and only commented on today. The old ones are not among the last closed.
+    const mixed = () => Array.from({ length: 100 }, (_, i) => i < 90 ? { closed_at: at(i), merged_at: i % 2 ? at(i) : null, updated_at: at(i) } : { closed_at: at(50_000), merged_at: at(50_000), updated_at: at(90) });
+    expect(endedPrs({ pulls, git, closed: mixed }, NOW - 6 * 3_600_000, NOW, 1000)).toEqual({ read: 90, ended: 90, landed: 45 });
+    expect(endedPrs({ pulls, git, closed: () => { throw new Error('rate limit'); } }, NOW - 6 * 3_600_000, NOW, 1000)).toBeNull();
+    expect(endedPrs({ pulls, git }, NOW - 6 * 3_600_000, NOW, 1000)).toBeNull();
   });
   test('too few samples → the policy default (marked) · out of range → clamped', () => {
     const rates = conversionRates(base({ window: { ...base().window, taken: 2, landed: 2, reviewResults: 100, reviewPassed: 5 } }), policy);
     expect(rates.train_success).toMatchObject({ source: 'default', value: policy.rates.train_success.default });
     expect(rates.review_pass).toMatchObject({ source: 'measured', raw: 0.05, value: policy.rates.review_pass.min, clamped: true });
   });
+  test('STAGE-RATE-UNKNOWN: unmeasured or zero-clamped conversion rates set dependent stage targets to null and list them in verdict.unmeasured', () => {
+    const zeroAndDefault = foldStageTable(base({
+      landsPerHour: 10,
+      window: { taken: 102, landed: 0, reviewResults: 28, reviewPassed: 15, pregateDone: 0, pregateGreen: 0, submits: 0, handsWorkingMean: 0 },
+    }), 50, policy, NOW);
+    expect(zeroAndDefault.rates.train_success).toMatchObject({ source: 'measured', raw: 0, value: 0.3, clamped: true });
+    expect(zeroAndDefault.rates.hand_pr_cycle_h).toMatchObject({ source: 'default', raw: null });
+    expect(zeroAndDefault.stages.find(s => s.id === 'land')?.target).toBe(50);
+    for (const id of ['review', 'pregate', 'impl'] as const) {
+      expect(typeof zeroAndDefault.stages.find(s => s.id === id)?.target).toBe('number');
+      expect(zeroAndDefault.verdict.unmeasured).not.toContain(id);
+    }
+    for (const id of ['train', 'hands', 'supply'] as const) {
+      expect(zeroAndDefault.stages.find(s => s.id === id)?.target).toBeNull();
+      expect(zeroAndDefault.verdict.unmeasured).toContain(id);
+    }
+
+    const reviewOnlyUnknown = foldStageTable(base({
+      landsPerHour: 10,
+      window: { ...base().window, reviewResults: 0, reviewPassed: 0 },
+    }), 50, policy, NOW);
+    for (const id of ['land', 'train', 'impl'] as const) {
+      expect(typeof reviewOnlyUnknown.stages.find(s => s.id === id)?.target).toBe('number');
+      expect(reviewOnlyUnknown.verdict.unmeasured).not.toContain(id);
+    }
+    for (const id of ['review', 'pregate', 'hands', 'supply'] as const) {
+      expect(reviewOnlyUnknown.stages.find(s => s.id === id)?.target).toBeNull();
+      expect(reviewOnlyUnknown.verdict.unmeasured).toContain(id);
+    }
+  });
 });
 
 describe('staffing from author rework and output', () => {
   test('zero, partial and full failure rework change staffing independently of review throughput', () => {
     const plan = (reviewRework: number) => stageTargets(30, conversionRates(base({ window: { ...base().window, reviewRework } }), policy), policy, 100);
-    // 37.5 / .6 × .3 = 18.75 hand-hours before rework
-    expect([plan(0).hands, plan(60).hands, plan(120).hands]).toEqual([19, 29, 38]);
+    // 30 / .85 × .3 = 10.6 hand-hours before rework
+    expect([plan(0).hands, plan(60).hands, plan(120).hands]).toEqual([11, 16, 20]);
     expect(plan(0).review).toBe(plan(120).review);
   });
   test('repeated author-card failures count across all review attempts, not only successful PRs', () => {
     const readings = base({ window: { ...base().window, reviewResults: 100, reviewPassed: 25, reviewRework: 75 } });
     const rates = conversionRates(readings, policy);
-    // 37.5 accepted trains need 150 reviews; 112.5 author reworks + 37.5 originals = 150 submissions before gate losses.
-    expect(stageTargets(30, rates, policy, 100).hands).toBe(75);
+    // 30 landings need 120 reviews; 90 author reworks + 35.3 new PRs.
+    expect(stageTargets(30, rates, policy, 100).hands).toBe(38);
   });
   test('legacy reviews without dispositions use observed failures even below the throughput clamp', () => {
     const t = foldStageTable(base({ window: { ...base().window, reviewResults: 100, reviewPassed: 5 } }), 30, policy, NOW);
     expect(t.rates.review_pass.clamped).toBe(true);
     expect(t.aux.review_rework_rate).toBeNull();
-    expect(t.aux.hands_demand).toBe(108);
+    expect(t.aux.hands_demand).toBe(54);
   });
   test('zero live permits a bootstrap step, unknown live leaves demand visible, zero cap freezes expansion', () => {
     const rates = conversionRates(base(), policy);
@@ -94,7 +152,7 @@ describe('staffing from author rework and output', () => {
 describe('front red', () => {
   test('claimable target = min(back-solved, live hands × cap) — hole ⑧: the loss-multiplied chain no longer inflates supply', () => {
     const rates = conversionRates(base(), policy);
-    expect(stageTargets(30, rates, policy, 22).supply).toBe(Math.min(58, 22 * policy.rates.claimableCapPerLiveHand));
+    expect(stageTargets(30, rates, policy, 22).supply).toBe(Math.min(40, 22 * policy.rates.claimableCapPerLiveHand));
   });
   test('S2 shape — review bottleneck: reviews 6/h with 40 GREEN waiting · claimable below the back-solved number → front review (not supply)', () => {
     const t = foldStageTable(base({ landsPerHour: 9, claimable: 30, handsWorking: 38, handsLive: 38, submitsPerHour: 130, pregateGreensPerHour: 80,

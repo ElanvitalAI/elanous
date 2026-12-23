@@ -22,7 +22,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     let label = 'Pay now';
     let tag = 'BUTTON';
     // Synthetic DOM device executes the production locate/classification expression.
-    const window = {};
+    const window = { HTMLFormElement: class {} };
     const element = {
       tagName: tag, innerText: label, textContent: label,
       ownerDocument: { defaultView: window },

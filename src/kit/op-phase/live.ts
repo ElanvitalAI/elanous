@@ -16,7 +16,7 @@ import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import { withFileLockSync } from '../../storage/file-lock.js';
 import { spawnElanous } from '../../instance/spawn-elanous.js';
 import {
-  activePhase, deciderTargets, desiredWindow, isResourceKnob, capacityRowFor, recoveryHold, type RecoveryHold, divergingActors, lastCompletedCalibration, latestCapacity, latestObserved, observedRowFor, overlayPolicies, parseLedger, parsePhasePolicy, parsePhaseSubscription, pick, rowId,
+  activePhase, decideSet, type SetRequest, ledgerStanding, deciderTargets, desiredWindow, isResourceKnob, capacityRowFor, recoveryHold, type RecoveryHold, divergingActors, lastCompletedCalibration, latestCapacity, latestObserved, observedRowFor, overlayPolicies, parseLedger, parsePhasePolicy, parsePhaseSubscription, pick, rowId,
   unsignedResourcePlans, type ActivePhase, type CalibrationRow, type CapacityField, type DesiredRow, type JobRow, type Measured, type PhasePolicy, type PhaseRow,
   type PhaseSubscription, type PhaseTargets, type ResourcePlanRow, type SignatureRow,
 } from './index.js';
@@ -46,7 +46,7 @@ export function livePhasePolicy(path = phasePolicyPath()): PhasePolicy {
   return cached(`policy:${path}`, path, () => parsePhasePolicy(parse(readFileSync(path, 'utf8'))));
 }
 
-/** The standing numbers (graphs/policies/throughput-targets.yaml targets) — read directly (kit/stage-slots reads this kit). */
+/** Bootstrap numbers (graphs/policies/throughput-targets.yaml targets) — read directly (kit/stage-slots reads this kit). */
 export function standingTargets(root = repoRoot()): PhaseTargets {
   const p = join(root, 'graphs', 'policies', 'throughput-targets.yaml');
   return cached(`standing:${p}`, p, () => {
@@ -176,6 +176,14 @@ export function liveActive(stateRoot = elanousStateRoot(), now = Date.now(), opt
     }
     return { policy, active: { ...active, toExpire: null }, rows: readRows(stateRoot) };
   }, { breakDeadHolder: true });
+}
+
+/** Resolve both CLI writers against the same ledger snapshot. */
+export function liveSet(stateRoot: string, req: SetRequest, now: Date) {
+  const policy = livePhasePolicy();
+  const rows = readRows(stateRoot);
+  const standing = ledgerStanding(rows, policy) ?? standingTargets();
+  return decideSet(req, policy, standing, liveCaps(policy), now, deciderTargets(rows, policy));
 }
 
 /** PHASE-TARGET-CARRY: the decider's last standing-phase targets on the live ledger · null = none / unreadable (never throws). */
@@ -476,7 +484,7 @@ export function cosTick(stateRoot: string, now: Date, deps: CosTickDeps = {}): C
         appendRow(stateRoot, rec.row);
         const at = now.toISOString();
         appendRow(stateRoot, { v: 1, id: rowId('job', at, key.slice(0, 6)), type: 'job', at, by: policy.calibrator, why: `suppressed ${rec.row.id}`, kind: 'phase-dryrun', launchKey: key, state: 'collected', of: rec.row.id, receipt: jobFile(stateRoot, key) });
-        lines.push(`보정 ${rec.row.id} → suppressed(rejected-recently)`);
+        lines.push(`보정 ${rec.row.id} → suppressed(${rec.row.facts?.find(f => f.name === 'suppressed')?.value ?? 'no reason'})`);
         collected.push(rec.row.id);
         continue;
       }
@@ -570,7 +578,7 @@ export function adoptCalibration(stateRoot: string, id: string, by: string, now:
   const at = now.toISOString();
   appendRow(stateRoot, { v: 1, id: rowId('calibration', at, 'ok'), type: 'calibration', at, by, why: `채택 ${id}`, decision: 'approved', phase: rec.phase, of: id });
   const knobs = knobsAfter(rec, active);
-  const row: DesiredRow = { v: 1, id: rowId('desired', at, 'cal'), type: 'desired', at, by, why: `보정 ${id} 채택 — ${rec.why}`.slice(0, 600), phase: active.phase, targets: rec.targets ?? active.targets,
+  const row: DesiredRow = { v: 1, id: rowId('desired', at, 'cal'), type: 'desired', at, by, why: `보정 ${id} 채택 — ${rec.why}`.slice(0, 600), phase: active.phase, targets: active.targets, // a calibration moves knobs: its own forecast never becomes the target
     budgets: active.budgets, until: active.until, expiresAt: active.until, knobs, decision: 'approved', calibration: id };
   return appendRow(stateRoot, row);
 }
@@ -807,6 +815,6 @@ export function resolveRecovery(stateRoot: string, cause: string, by: string, wh
   if (active.phase !== 'RECOVERY' || active.recovery?.cause !== cause) return `해소 행만(수습 국면 아님 · 지금 ${active.phase})`;
   const mins = Math.round((now.getTime() - Date.parse(rows.find(r => r.id === active.desiredId)?.at ?? at)) / MIN);
   const def = policy.phases[policy.defaultPhase]!;
-  appendRow(stateRoot, { v: 1, id: rowId('desired', at, 'end'), type: 'desired', at, by: by.toUpperCase(), why: `수습 해제 — 원인 ${cause} 해소 ${mins}분 · 회고: ${why}`, phase: def.name, targets: def.targets ?? standingTargets(), budgets: {}, until: null, expiresAt: null, decision: 'approved' });
+  appendRow(stateRoot, { v: 1, id: rowId('desired', at, 'end'), type: 'desired', at, by: by.toUpperCase(), why: `수습 해제 — 원인 ${cause} 해소 ${mins}분 · 회고: ${why}`, phase: def.name, targets: def.targets ?? ledgerStanding(rows, policy) ?? standingTargets(), budgets: {}, until: null, expiresAt: null, decision: 'approved' });
   return `수습 해제 ${mins}분 → ${def.name}`;
 }

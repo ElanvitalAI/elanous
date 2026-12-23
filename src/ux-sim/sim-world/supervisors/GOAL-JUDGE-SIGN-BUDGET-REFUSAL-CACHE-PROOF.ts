@@ -36,12 +36,13 @@ const JUDGE_ROOM = 20;                              // the sign window: 20 judgm
 const REFUSED = 200; const NEW = 5;
 const head = (pr: number): string => (pr.toString(16).padStart(8, '0') + 'c0ffee').repeat(4).slice(0, 40);
 const proof = { kind: 'sim', ref: REF, status: 'exists' } as const;
-const contract: GoalContract = {
+/** One contract per cell: a row three cells share is not signed. */
+const contractFor = (pr: number): GoalContract => ({
   contract: 'goal-contract@1', sim: { device: 'supervisors', status: 'exists' },
   core: [{ id: 'C1', claim: 'carried refusals spend no signing budget', security4: 'none', proof }],
-  edges: [{ id: 'E1', case: 'an aged refusal is judged again', expect: 'pinned', proof }],
-  universe: [{ id: 'U1', universe: 'test', event: '200 unchanged refusals and 5 new scene receipts', proof }],
-};
+  edges: [{ id: 'E1', case: `an aged refusal is judged again (PR ${pr})`, expect: 'pinned', proof }],
+  universe: [{ id: 'U1', universe: 'test', event: `200 unchanged refusals and 5 new scene receipts (PR ${pr})`, proof }],
+});
 const passRow = (engine: 'legacy' | 'graph', seed: number) => ({ world: 'supervisors', scenario: SCENE, engine, seed, expected: 'green', actual: 'pass', verdict: 'pass', diffFirstLine: null, observedReason: null, dir: 'd', wallMs: 1 });
 /** The 5-seed × 2-engine receipt of a PR head («<pr>-<head12>-s<seed>-<scene>»). */
 const receipt = (pr: number): SimSummaryIn[] => [1, 2, 3, 4, 5].map(seed =>
@@ -60,7 +61,7 @@ function world(root: string, seed: number, override: Readonly<Record<string, num
   const add = (id: string, pr: number, reviewCoreClear: boolean) => {
     const h = head(pr);
     cells.set(id, { id, title: id, status: 'yellow', owner: 'SIM-H-01', evidence: `#${pr} merged`, doneCriterion: 'the scene passes on the landed head',
-      contract, updatedAt: new Date(T0).toISOString(), updatedBy: 'SIM-H-01' });
+      contract: contractFor(pr), updatedAt: new Date(T0).toISOString(), updatedBy: 'SIM-H-01' });
     facts.set(pr, { pr, merged: true, landedHead: h, files: ['src/judge-butler/body.ts', 'src/judge-butler/judge-tick-complete.sim.test.ts'], securityFindings: [],
       binding: { declared: [id], title: [], branch: [], pipeline: [], selfDeclared: true, evidence: [] }, reviewCoreClear, securityClear: true,
       receipt: { head: h, dir: `PREGATE-GREEN/${pr}-${h.slice(0, 12)}-simhost`, focusedFiles: 1, focused: { pass: 9, fail: 0 }, grade: 'L2', focusedExit: 0, focusedList: ['src/judge-butler/judge-tick-complete.sim.test.ts'] } });

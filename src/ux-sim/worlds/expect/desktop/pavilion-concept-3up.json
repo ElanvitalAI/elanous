@@ -1,7 +1,0 @@
-{
-  "schema": 1,
-  "entries": {
-    "desktop/PAVILION-CONCEPT-3UP": { "expect": "green", "reason": "One brief, three concepts, second concept applied and original booth restored.", "greenSince": "2026-12-14" },
-    "desktop/PAVILION-CONCEPT-3UP-EDGES": { "expect": "green", "reason": "Missing engines use labeled samples, failed cards are omitted and blank fields use the sample brief.", "greenSince": "2026-12-14" }
-  }
-}

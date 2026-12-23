@@ -44,3 +44,8 @@ kinds:
     from: { file: src/self-implement/gate-remote-supervise.policy.yaml, path: production.wall_limit_seconds, unit: sec }
   harness-child:                 # src/harness/harness-queue.ts launch — 하니스 자식 한 런(골 하나 · 구현 ⊕ 리뷰 라운드)
     timeout_min: 360
+# TEST-RUN-ORPHANS (OP 12-23): one test process that grew to 100 GB took a 64 GB host down with it, and one of 61 GB left HQ with 0.2 GB. A
+# small shell beside every `bun test` (scripts/lib/test-memory.ts) measures it, compressed pages included, and ends it over this line.
+test_run:
+  memory_gb_max: 12              # 12-23 live runs held 0.4 to 3.3 GB; the smallest check hosts have 16 GB
+  check_sec: 10

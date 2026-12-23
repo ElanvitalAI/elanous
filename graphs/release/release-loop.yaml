@@ -188,8 +188,8 @@ edges:
     on: outcome
   - { from: release-post-publish-join, on: outcome, map: { ok: verify, fail: traffic-failed-restore, error: traffic-failed-restore } }
   - { from: verify, on: outcome, map: { ok: desktop-build, fail: traffic-failed-restore, error: traffic-failed-restore } }
-  # Windows signs the verified cut even when notarization failed. Combined upload still requires a valid Mac receipt.
-  - { from: desktop-build, on: outcome, map: { ok: desktop-win-sign, fail: desktop-win-sign, error: desktop-win-sign } }
+  # Windows signs the verified cut even when Mac signing/notarization errored. A deterministic preflight fail (e.g. source symlinks) stops the release before leasing a Windows VM.
+  - { from: desktop-build, on: outcome, map: { ok: desktop-win-sign, fail: traffic-failed-restore, error: desktop-win-sign } }
   # DESKTOP-WIN-SIGN-RAIL: signed installer upload requires crown approval. A failed signature, rejection or timeout skips Windows only:
   # desktop-assets-upload publishes the Mac assets, never an unsigned installer, and the rest of the release continues.
   - { from: desktop-win-sign, on: outcome, map: { ok: desktop-win-feed-stage, partial: desktop-assets-upload, fail: desktop-assets-upload, error: desktop-assets-upload } }

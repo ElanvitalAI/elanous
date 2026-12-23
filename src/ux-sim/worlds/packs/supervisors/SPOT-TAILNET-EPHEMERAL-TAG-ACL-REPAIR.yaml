@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: SPOT-TAILNET-EPHEMERAL-TAG-ACL-REPAIR
+    module: src/ux-sim/sim-world/supervisors/SPOT-TAILNET-EPHEMERAL-TAG-ACL-REPAIR.ts

@@ -3,7 +3,7 @@
 // when asked (board.json · board-history.jsonl · per-organ board-card.json). No organ's state is touched.
 // Sources: terrain ⊕ pressure (terrain-live) · stage-slots snapshot ⊕ policy (route purposes) · gate-desk last-scale ⊕ capacity.jsonl
 // (lease answers) · spot fleet ⊕ decision (RES graph-state) · lane rooms (stage-slots liveLaneHosts ⊕ gate-remote host cap — the
-// desk's own room rule) · host@1 (kit/host-source hostList) · world registry (foldWorld · host-registry hostRowOf) · council Rx
+// desk's own room rule) · host@1 (kit/host-source hostList) · world registry (readWorldView · host-registry hostRowOf) · council Rx
 // (cos/council/state.json) · loop bodies (liaison-map actors ⊕ agent.yaml identity.address ⊕ last-tick age).
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, openSync, readSync, fstatSync, closeSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
@@ -145,10 +145,9 @@ export async function liveBoardInputs(o: LiveBoardOpts): Promise<BoardInputs> {
     return { value: all.map(h => ({ id: h.id, lifecycle: h.lifecycle, health: h.health, registryHealth: h.registryHealth, state: h.state, serving: h.serving, roles: [...h.roles] })) };
   }));
   const registry = take(read<RegistryHostFact[]>('world-registry', 'eln world host ls', () => {
-    const rl = require('../resource-ledger/resource-ledger.js') as typeof import('../resource-ledger/resource-ledger.js');
-    const wr = require('../resource-ledger/world-registry.js') as typeof import('../resource-ledger/world-registry.js');
+    const rv = require('../resource-ledger/room-view.js') as typeof import('../resource-ledger/room-view.js');
     const hr = require('../resource-ledger/host-registry.js') as typeof import('../resource-ledger/host-registry.js');
-    const actors = wr.foldWorld(rl.readResourceLedgerShared(rl.resourceLedgerPath()), o.now).actors;
+    const actors = rv.readWorldView(undefined, o.now).actors;
     const hosts = [...new Set(actors.filter(a => a.kind === 'host' || a.kind === 'vm').map(a => a.host ?? a.id.replace(/^(host|vm):/u, '')))];
     // a fresh load report (host@1 updatedAt · the guardian's load probe) beside a «down» row = reach lost, not the host (12-17 ssh-only outage)
     const loadAt = new Map(hostLoads.map(h => [h.id, h.at] as const));

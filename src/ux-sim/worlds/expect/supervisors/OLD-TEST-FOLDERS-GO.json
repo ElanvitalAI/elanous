@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/OLD-TEST-FOLDERS-GO": {
+      "expect": "green",
+      "greenSince": "2026-12-23 OLD-TEST-FOLDERS-GO",
+      "reason": "Folders left by finished tests go by the clock on the server named; a folder in use, used lately, with a login file, tied to GitHub or with any other name stays, and nothing goes while one process cannot be read; the shipped state starts nothing."
+    }
+  }
+}

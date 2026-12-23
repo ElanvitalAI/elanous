@@ -1,0 +1,42 @@
+graph_id: guardian-spot-prepare
+version: 1
+# SPOT-LAUNCH-APART — the second half of a new spot: join → onboard, each machine on its own. guardian-spot-workers only launches and ends,
+# so the next launch round never waits for a preparation (12-23: one round held the door from 11:37 to 12:09 while spots prepared).
+# KPI-OWNERS: 수호자 임대관(lease) — graphs/loop-agents/guardian/agent.yaml supervises: names this graph back.
+# Node kinds: code (agent · cmd) = prepare. A machine is admitted only by HQ's own checks inside it (identity · version · no login · one real task).
+supervisors:
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
+loop:
+  title: Guardian spot prepare — a launched spot joins, is verified and takes work
+  root: 수호자
+  managed_by: trigger-registry
+  description: >-
+    The launch node writes prepare-wanted.json for every machine that started. This graph takes every handed over machine, each on its own:
+    join, then the onboarding door, then ready — or, when either fails, the machine is ended with its reason. It keeps reading the fleet while
+    it runs, so a machine launched meanwhile starts at once and a slow one holds nobody back. What a run cut short leaves is taken by the next.
+  owner: GUARDIAN
+  trigger:
+    condition:
+      predicate: { kind: state-changed, parts: [{ file: '{seatState}/RES/graph-state/spot-workers/prepare-wanted.json' }] }
+      cooldown_min: 1
+      max_wait_min: 30
+      on_max_wait: fire
+  goal:
+    kind: file-mtime
+    path: '{seatState}/RES/graph-state/spot-workers/prepare-last.json'
+  failure:
+    goal_deadline_min: 60
+    max_attempts: 1
+    backoff_sec: [60]
+  legacy:
+    kind: marker
+    path: '{seatState}/OP/tools/.graph-cutover/guardian-spot-prepare'
+  cutover_after: 0
+entry_node: prepare
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: prepare, kind: agent, recipe: 'cmd:res-spot-prepare', max_visits: 1 }
+  - { node_id: done, kind: gate, max_visits: 1 }
+  - { node_id: failed, kind: gate, max_visits: 1 }
+edges:
+  - { from: prepare, on: outcome, map: { ok: done, none: done, fail: done, error: failed } }          # fail = a machine was ended with its reason

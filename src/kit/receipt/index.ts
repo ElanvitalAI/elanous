@@ -12,8 +12,8 @@
 //   판단 근거 = single receipt.json / SUMMARY.json schema validation (fail-closed null on malformed/mismatched PR)
 //   수복과 인계 = atomic writePregateReceipt + appendReceiptRow for isolated test universes & live writers
 import { customerNameRefusal } from './customer-name.js';
-import { createHash } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { greenPregateSteps, loadReceiptDeltaPolicy, type PregateDeltaLink } from '../../cli/receipt-delta.js';
 import type { Receipt } from '../../land-graph/land-graph.js';
@@ -131,11 +131,29 @@ export function focusedBaselineOf(v: unknown, passed: boolean): NonNullable<Rece
     const newFailures = o.newFailures.map(String);
     // Since #50562 the desk writes both spellings of the one list. If they disagree, neither can be trusted.
     if (o.newRed !== undefined && !(names(o.newRed) && JSON.stringify([...o.newRed].sort()) === JSON.stringify([...newFailures].sort()))) return undefined;
+    if (!newFailures.length && !passed) return undefined;
     return { mine: o.mine, onMain: o.onMain, newFailures };
   }
   if ('mine' in o || 'newFailures' in o) return undefined;
   if (!names(o.newRed) || !names(o.preexisting) || (!o.newRed.length && !passed)) return undefined;
   return { mine: o.newRed.length + o.preexisting.length, onMain: o.preexisting.length, newFailures: [...o.newRed] };
+}
+
+/** Why `focusedBaselineOf` could not use the comparison, for the person the held cell is handed to. */
+export function baselineUnreadWhy(v: unknown, passed: boolean): string {
+  if (!v || typeof v !== 'object') return 'the receipt has no comparison with main';
+  const o = v as Record<string, unknown>, names = (x: unknown) => Array.isArray(x) && x.every(n => typeof n === 'string');
+  if (o.error !== undefined) return `the comparison with main failed: ${String(o.error).slice(0, 120)}`;
+  if (o.unknown !== undefined && !(Array.isArray(o.unknown) && !o.unknown.length)) {
+    const unknown = Array.isArray(o.unknown) ? o.unknown : [o.unknown];
+    return `not compared with main: ${unknown.slice(0, 2).map(String).join(', ')}`;
+  }
+  const desk = !('mine' in o || 'newFailures' in o);
+  for (const k of desk ? ['newRed', 'preexisting'] : ['newFailures']) {
+    if (o[k] === undefined) return `the comparison with main has no \`${k}\``;
+    if (!names(o[k])) return `\`${k}\` in the comparison with main is not a list of test names`;
+  }
+  return passed ? 'the comparison with main contradicts itself' : 'another stage failed, so «no new failure» proves nothing';
 }
 
 /** Validate the retained GREEN chain before admitting its child. Both the
@@ -178,7 +196,7 @@ export function readPregateReceipt(
       && customerNameRefusal(join(dirname(dirname(dir)), 'PREGATE-RED'), r.pr, r.head)) return null;
     const deltaDepth = !opts.red && r.delta !== undefined ? verifiedDeltaDepth(dir, r, loadReceiptDeltaPolicy().max_depth) : undefined;
     if (deltaDepth === null) return null;
-    const steps = Array.isArray(r.steps) ? r.steps as Array<{ name?: unknown; exit?: unknown }> : [];
+    const steps = Array.isArray(r.steps) ? r.steps as Array<{ name?: unknown; exit?: unknown; rawExit?: unknown }> : [];
     const focusedStep = steps.find(x => x && x.name === 'focused');
     const tscStep = steps.find(x => x && typeof x.name === 'string' && /tsc/u.test(x.name));
     const sha = r.rawSha256 && typeof r.rawSha256 === 'object'
@@ -187,7 +205,13 @@ export function readPregateReceipt(
     let mtimeMs: number | undefined;
     try { mtimeMs = statSync(file).mtimeMs; } catch { mtimeMs = undefined; }
     const contractScenes = contractScenesOf(r);
-    const focusedBaseline = unmeasured ? undefined : focusedBaselineOf(r.focusedBaseline, r.status === 'LIGHT_PASS_NOT_FULL_GATE' && !r.failure && steps.length > 0 && steps.every(x => x?.exit === 0));
+    // A RED receipt still carries its comparison: «0 new» on a focused failure is preexisting-only (host-environment),
+    // and a named new failure is the PR's own repair. Only a passing receipt may hide a zero-new comparison, and only
+    // when another stage failed — that stage's log lines are not the focused stage's (JUDGE-READS-DESK-BASELINE).
+    const focusedFailed = steps.some(x => x?.name === 'focused' && typeof x.exit === 'number' && x.exit !== 0);
+    const passed = r.status === 'LIGHT_PASS_NOT_FULL_GATE' && !r.failure && steps.length > 0 && steps.every(x => x?.exit === 0);
+    const focusedBaseline = unmeasured ? undefined : focusedBaselineOf(r.focusedBaseline, passed || focusedFailed);
+    const baselineUnread = !focusedBaseline && !unmeasured && focusedStep && (focusedStep.exit !== 0 || focusedStep.rawExit) ? baselineUnreadWhy(r.focusedBaseline, passed || focusedFailed) : undefined;
     return {
       dir,
       ...(deltaDepth !== undefined ? { deltaDepth } : {}),
@@ -205,7 +229,7 @@ export function readPregateReceipt(
       ...(mtimeMs !== undefined ? { mtimeMs } : {}),
       ...(typeof sha === 'string' ? { focusedSha: sha } : {}),
       ...(typeof r.grade === 'string' ? { grade: r.grade } : {}),
-      ...(focusedBaseline ? { focusedBaseline } : {}),
+      ...(focusedBaseline ? { focusedBaseline } : {}), ...(baselineUnread ? { baselineUnread } : {}),
       ...(typeof r.patchId === 'string' && sha40Pattern.test(r.patchId) ? { patchId: r.patchId } : {}),
       // LAND-NO-SPIN (a): the main the receipt merged and measured on (pregate `base`) — a carried receipt is dropped when main
       // since then touched its focused / own files (graphs/policies/land-no-spin.yaml pregate_carry).
@@ -218,6 +242,8 @@ export function readPregateReceipt(
             .filter(x => x && typeof x.name === 'string' && typeof x.exit === 'number' && x.exit !== 0)
             .map(x => ({ name: x.name as string, exit: x.exit as number })),
           ...(typeof r.failure === 'string' ? { failure: r.failure } : {}),
+          // A receipt without a step list says nothing about what ran, so only an empty list counts.
+          ...(!unmeasured && Array.isArray(r.steps) && !r.steps.length && contractScenes !== 'red' ? { noStep: true as const } : {}),
         },
       } : {}),
     };
@@ -257,6 +283,8 @@ export function freshPregateReceiptIndex(seatState: () => string, o: {
   stamp?: (dir: string) => number | null;
   /** A lane root other than `<seat-state>/RES/evidence/<lane>` (undefined = that default). */
   root?: (lane: PregateLane, seatState: string) => string | undefined;
+  /** Lists one lane (a scene counts the calls). */
+  list?: typeof indexPregateReceiptDirs;
 } = {}): (pr: number, lane?: PregateLane) => string[] {
   const stamp = o.stamp ?? ((dir: string) => { try { return statSync(dir).mtimeMs; } catch { return null; } });
   const memo = new Map<PregateLane, { root: string; at: number | null; index: Map<number, string[]> }>();
@@ -266,7 +294,7 @@ export function freshPregateReceiptIndex(seatState: () => string, o: {
     const at = stamp(root);
     let m = memo.get(lane);
     if (!m || m.root !== root || m.at !== at || at === null) {
-      m = { root, at, index: indexPregateReceiptDirs(state, lane, root) };
+      m = { root, at, index: (o.list ?? indexPregateReceiptDirs)(state, lane, root) };
       memo.set(lane, m);
     }
     return m.index.get(pr) ?? [];
@@ -278,10 +306,10 @@ export function findSameHeadPregateReceipt(
   seatState: string,
   pr: number,
   head: string,
-  opts: { lane?: PregateLane; defaultHost?: string } = {},
+  opts: { lane?: PregateLane; defaultHost?: string; dirs?: (pr: number, lane: PregateLane) => readonly string[] } = {},
 ): PregateReceipt | null {
   const lane = opts.lane ?? 'PREGATE-GREEN';
-  const dirs = listPregateReceiptDirs(pr, lane, seatState)
+  const dirs = (opts.dirs?.(pr, lane) ?? listPregateReceiptDirs(pr, lane, seatState))
     .filter(d => d.split('/').pop()!.startsWith(`${pr}-${head.slice(0, head12Len)}-`))
     .map(d => {
       try { return { d, m: statSync(join(d, 'receipt.json')).mtimeMs }; }
@@ -322,14 +350,20 @@ export function readPregateRedReceipts(
     .filter((r): r is PregateReceipt => !!r && r.head === head);
 }
 
-/** SUMMARY.json (fallback receipt.json) status of a same-head GREEN receipt naming `pr` and `head`. */
-export function readPregateGreenStatus(
+export interface PregateGreenPass {
+  readonly status: string;
+  readonly mtimeMs?: number;
+}
+
+/** Verified same-head GREEN receipts naming `pr` and `head`, with their status and receipt.json mtime. */
+export function readPregateGreenPasses(
   dirs: readonly string[],
   pr: number,
   head: string,
   defaultHost?: string,
-): string | null {
+): PregateGreenPass[] {
   const prefix = `${pr}-${head.slice(0, head12Len)}-`;
+  const out: PregateGreenPass[] = [];
   for (const d of dirs) {
     if (!d.split('/').pop()!.startsWith(prefix)) continue;
     const r = readPregateReceipt(d, {
@@ -337,25 +371,38 @@ export function readPregateGreenStatus(
       ...(defaultHost !== undefined ? { defaultHost } : {}),
     });
     if (!r || r.head !== head) continue;
+    let status: string | null = null;
     for (const f of ['SUMMARY.json', 'receipt.json']) {
       try {
         const st = (JSON.parse(readFileSync(join(d, f), 'utf8')) as { status?: unknown }).status;
-        if (typeof st === 'string' && st) return st;
+        if (typeof st === 'string' && st) { status = st; break; }
       } catch { /* next file */ }
     }
+    if (status) out.push({ status, ...(r.mtimeMs !== undefined ? { mtimeMs: r.mtimeMs } : {}) });
   }
-  return null;
+  return out;
+}
+
+/** SUMMARY.json (fallback receipt.json) status of a same-head GREEN receipt naming `pr` and `head`. */
+export function readPregateGreenStatus(
+  dirs: readonly string[],
+  pr: number,
+  head: string,
+  defaultHost?: string,
+): string | null {
+  return readPregateGreenPasses(dirs, pr, head, defaultHost)[0]?.status ?? null;
 }
 
 /** Scan one pregate lane directory for recent receipts within `maxAgeMs` (used by throughput controller & steward sources). */
 export function scanRecentPregateReceipts(
   laneDir: string,
-  opts: { nowMs: number; maxAgeMs: number; includeUnreadable?: boolean },
+  opts: { nowMs: number; maxAgeMs: number; includeUnreadable?: boolean; prs?: { has(pr: number): boolean } },
 ): RecentPregateReceipt[] {
   if (!existsSync(laneDir)) return [];
   const out: RecentPregateReceipt[] = [];
   for (const name of readdirSync(laneDir)) {
     const m = pregateDirPattern.exec(name);
+    if (opts.prs && m && m[1] !== 'x' && !opts.prs.has(Number(m[1]))) continue; // the name tells the PR: no disk read for the others
     const dir = join(laneDir, name);
     const file = join(dir, 'receipt.json');
     let mtimeMs: number;
@@ -560,6 +607,25 @@ export function putReceiptRow(ledgerPath: string, row: { kind: string; goal: str
     const held = previous.find(item => item.kind === row.kind && item.pr === row.pr && item.odi === row.odi && (item.status ?? null) === (row.status ?? null) && typeof item.id === 'string' &&
       (!budget || (Date.parse(String(item.at)) >= cutoff && ++count >= budget.limit)));
     if (!held) return undefined;
+    // Resolve the provisional cause under the same lock as deduplication. A racing
+    // pending observation must never overwrite an exact verdict. Keep the row id.
+    if (row.kind === 'carry' && row.status === 'rerun-same-head-suppressed' && held.why !== row.why &&
+        /^ · prior=(pass|fail|waived) · /.test(String(row.why).slice(row.status.length))) {
+      const lines = readFileSync(ledgerPath, 'utf8').split('\n');
+      const index = lines.findIndex(line => {
+        try {
+          const item = JSON.parse(line);
+          return item?.kind === 'carry' && item.id === held.id && item.odi === held.odi && item.status === held.status;
+        } catch { return false; }
+      });
+      if (index < 0) throw Error('missing suppression row');
+      lines[index] = JSON.stringify({ ...held, why: row.why, ref: row.ref });
+      const tmp = `${ledgerPath}.${randomUUID()}.tmp`;
+      try {
+        writeFileSync(tmp, lines.join('\n'), { flag: 'wx', mode: 0o600 });
+        renameSync(tmp, ledgerPath);
+      } finally { rmSync(tmp, { force: true }); }
+    }
     twin = true;
     // a twin still reports the other PRs on its own diff (the held row's dupOf ⊕ any PR that put the same odi since)
     heldDup = [...new Set([...(Array.isArray(held.dupOf) ? held.dupOf as number[] : []),

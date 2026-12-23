@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESIGN-GENJOB-MEDIAREF-RULE": {
+      "expect": "green",
+      "reason": "A synthetic generation result is recorded once, returned by the board route, and kept out of git without copying the picture.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

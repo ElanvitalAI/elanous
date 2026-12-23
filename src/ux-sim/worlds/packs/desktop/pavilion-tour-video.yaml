@@ -1,7 +1,0 @@
-schema: 1
-world: desktop
-scenarios:
-  - id: PAVILION-TOUR-VIDEO
-    module: src/ux-sim/sim-world/desktop/pavilion-tour-video.ts
-  - id: PAVILION-TOUR-VIDEO-EDGES
-    module: src/ux-sim/sim-world/desktop/pavilion-tour-video.ts

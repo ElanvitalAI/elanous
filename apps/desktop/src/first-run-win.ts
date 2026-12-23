@@ -18,7 +18,7 @@ import { createInterface } from 'node:readline';
 import daemonProbePolicyPack from '../../../graphs/policies/desktop-daemon-probe.yaml';
 import kitScript from '../../../scripts/windows-setup.ps1' with { type: 'text' };
 import {
-  connectDaemon, decodeWslOutput, defaultWslExec, parseWslList, pickWslDistro, type DaemonConnection, type WslExec,
+  connectDaemon, decodeWslOutput, defaultWslExec, measureWslPresence, parseWslList, pickWslDistro, type DaemonConnection, type WslExec,
 } from './daemon-probe.js';
 import type {
   Detected, FirstRunPolicy, HealthAnswer, KitCheckRowId, KitCheckStatus, KitCliPackage, KitEnvCheck, KitResult, KitRun, RunResult, SignInProcess,
@@ -236,6 +236,8 @@ export interface WindowsHostDeps {
   wslExec?: WslExec;
   wslRegistration?: () => Promise<'empty' | 'nonempty' | 'unknown'>;
   lxssDirectory?: () => boolean | null;
+  /** Is WSL itself on this PC (services and Store package; seam)? */
+  wslPresence?: () => ReturnType<typeof measureWslPresence>;
   /** Is the kit's resume task running right now (after the WSL restart)? */
   resumeRunning?: () => Promise<boolean>;
   /** Start the kit (elevated through UAC, or as the person); resolves when that process ends. */
@@ -279,9 +281,12 @@ export function createWindowsHost(deps: WindowsHostDeps) {
   const findDistro = async (): Promise<DistroLookup> => {
     if (distro) return { kind: 'present', name: distro };
     const list = await exec(['-l', '-v'], 10_000).catch(() => undefined);
-    if (!list || list.executionFailed) return { kind: 'unknown' };
     // createWslExec reserves null for ENOENT and maps timeouts/signals to a nonzero exit.
-    if (list.code === null) return { kind: 'absent' };
+    if (list && !list.executionFailed && list.code === null) return { kind: 'absent' };
+    // Windows 11 keeps System32\lxss and the wsl.exe stub (exit 1) on a PC without WSL, so the checks below read «unknown» there and
+    // a declined approval left the Windows service stopped (measured 12-23). Without WSL's services there is no distro.
+    if (list?.code !== 0 && await (deps.wslPresence ?? (() => measureWslPresence({ env })))().catch(() => 'unknown') === 'missing') return { kind: 'absent' };
+    if (!list || list.executionFailed) return { kind: 'unknown' };
     if (list.code !== 0) {
       try {
         if (lxssDirectory() === false && await registration() === 'empty') return { kind: 'absent' };

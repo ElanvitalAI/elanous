@@ -1,5 +1,0 @@
-schema: 1
-world: ops
-scenarios:
-  - id: BROWSER-PAGE-UNTRUSTED
-    module: src/ux-sim/sim-world/ops/browser-page-untrusted.ts

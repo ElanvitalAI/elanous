@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/PREGATE-DETACHED-LOST-ACK": {
+      "expect": "green",
+      "greenSince": "2026-12-22 PREGATE-DETACHED-LOST-ACK",
+      "reason": "A lost launch acknowledgement and a cut receipt keep one attempt until the whole receipt is read."
+    }
+  }
+}

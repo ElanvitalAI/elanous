@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/RTCU-AUTO-CAPTURE-WINDOWS-LIVE-NEXT": {
+      "expect": "green",
+      "greenSince": "2026-12-22 RTCU-AUTO-CAPTURE-WINDOWS-LIVE-NEXT",
+      "reason": "Validated capture exports both capture.mp4 and linked capture.md; host failover, invalid timelines, and stale screens fail closed."
+    }
+  }
+}

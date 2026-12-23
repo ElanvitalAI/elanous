@@ -1,8 +1,10 @@
 schema: 1
 world: supervisors
 scenarios:
+  - id: RUN-DOCTOR-SUPER-ELAN
+    module: src/ux-sim/sim-world/supervisors/RUN-DOCTOR-SUPER-ELAN.ts
   - id: GOAL-RUN-DOCTOR-SUPER-ELAN-PROOF
-    module: src/ux-sim/sim-world/supervisors/run-doctor-super-elan.ts
+    module: src/ux-sim/sim-world/supervisors/run-doctor-super-elan-proof.ts
   - id: GOAL-LAND-REPAIR-48623-PROOF
     module: src/ux-sim/sim-world/supervisors/GOAL-LAND-REPAIR-48623-PROOF.ts
   - id: GOAL-RUN-DOCTOR-R2-R4-ON-48623-PROOF

@@ -1,20 +1,33 @@
 period_min: 5
 disk_percent: 95
 readiness_failures: 3
-# DISK-LADDER-100-200-300 (대표 12-22): free disk below disk_grow_free_gb (before the readiness floor 20) → the root volume grows by
+# DISK-LADDER-100-200-300 (대표 12-22): free disk below host-room.yaml classes.fixed.less_gb (before the readiness floor 20) → the root volume grows by
 # disk_grow_step_gb up to disk_grow_max_gb. A volume of disk_replace_from_gb or more also prepares a fresh machine beside it; the old
 # one keeps working until the fresh one is GREEN, finishes its work, then retires. At the cap: clean, else hold new work ⊕ one alarm.
+# REPLACED-MACHINE-DELETE-ASKS (12-23): 0 = a person is asked · 1 = done without asking. Growing a disk depends on none of the three.
+buy_fixed: 0         # buy a fixed machine: beside one short of disk or failing its check, or for more room (scale-out)
+replace_deletes: 0   # drain, retire and delete the old machine once the new one serves
+disk_clean: 0        # run the workspace cleaner on a machine whose disk is at disk_grow_max_gb
 disk_grow_step_gb: 100
 disk_grow_max_gb: 300
 disk_replace_from_gb: 200
-disk_grow_free_gb: 35
 drain_seconds: 120
 poll_seconds: 5
 tailnet_secret: TAILSCALE_API_KEY
 fixed_reuse: true
+max_fixed: 5                 # fixed machines in all, whatever their role; demand above this goes to spots
 # Ledger-only bounds. Missing values hold paid expansion.
 max_fixed_gate: null
 max_fixed_test_shard: null
 cooldown_min: null
 demand_threshold: null
 recovery_min: 15
+recovery_wait_max_min: 120   # the wait between checks of a bought machine that is not ready doubles from recovery_min up to this
+# FIXED-SERVERS-WIND-DOWN: fixed servers go down one at a time to this count. 0 = off. Only a server with the host knob `wind_down_order`
+# may go. It is closed, finishes its work, is searched for files that exist only there, and is powered off. Its disk is kept.
+# A fixed server that is started again comes up with an empty /tmp (tmpfiles «D /tmp»; 12-23), so what is only there is moved first.
+wind_down_to: 0
+wind_down_stages: [test, cheap-check]   # the lines of waiting checks (stage-slots.yaml)
+wind_down_queue_max: 30      # checks waiting in these lines together; above this a server on its way out goes back to work
+wind_down_quiet_min: 60      # the line must stay this short before a server is closed, and again while it is closed
+recovery_ask_after: 2        # after this many failed checks a person is told once; the checks go on and nothing is deleted

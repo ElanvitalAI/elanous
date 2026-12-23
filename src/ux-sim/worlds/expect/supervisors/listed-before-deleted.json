@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LISTED-BEFORE-DELETED": {
+      "expect": "green",
+      "reason": "A clean-up deletes only what an earlier list named.",
+      "greenSince": "2026-12-23 LISTED-BEFORE-DELETED"
+    }
+  }
+}

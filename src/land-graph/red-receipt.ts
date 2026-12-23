@@ -32,6 +32,9 @@ export const TIMEOUT_EXIT = 124;
 export type RedKind = 'focused-only' | 'tsc-timeout' | 'merge-conflict' | 'launcher-infra' | 'infra-only' | 'no-focused-stage' | 'other';
 export interface RedVerdict { kind: RedKind; tscTimeout: boolean; focusedRed: boolean; other: string[] }
 
+/** Steps that only bring the code onto the server. When one of these is what failed, no check of the PR ran. */
+export const SETUP_STEPS: ReadonlySet<string> = new Set(['fetch-main', 'fetch-head', 'fetch-base', 'checkout', 'install']);
+
 /** Zero-step pregate launcher/infra failures (no stage ran on the PR — retryable infra, not an author pregate-red). */
 export const TRANSIENT_PREGATE_FAILURES: ReadonlySet<string> = new Set([
   'launcher-exit-before-dispatch',
@@ -65,12 +68,30 @@ export function contentRed(r: Pick<Receipt, 'red' | 'focusedBaseline'>): boolean
       || (name === 'focused' && (!r.focusedBaseline || r.focusedBaseline.newFailures.length > 0))));
 }
 
-/** RED receipt → which red it is. Fail closed: an unknown empty-step RED is `other`. */
+/** A RED that ended before any check of the PR: no step was recorded at all, whatever the failure is called, or only a setup step failed. */
+function neverMeasured(red: NonNullable<Receipt['red']>): boolean {
+  return red.failed.length ? red.failed.every(s => SETUP_STEPS.has(s.name)) : !!red.noStep || isTransientPregateInfraFailure(red.failure);
+}
+
+const startCause = (red: NonNullable<Receipt['red']>): string => red.failure ?? (red.failed.map(s => `${s.name}=${s.exit}`).join(', ') || 'no reason recorded');
+
+/** PREGATE-ZERO-STEP-NOT-MEASURED: one server that cannot start says nothing about the PR. The same head stopped for the same reason
+ *  on a second server goes back to its author instead of being tried for ever. `reds` = one head, newest first. */
+export function markStoppedTwice<T extends Receipt>(reds: readonly T[]): T[] {
+  return reds.map((r, i) => {
+    if (!r.red || !r.host || !neverMeasured(r.red)) return r;
+    const cause = startCause(r.red);
+    const other = reds.slice(i + 1).find(o => o.red && o.host && o.host !== r.host && neverMeasured(o.red) && startCause(o.red) === cause);
+    return other ? { ...r, red: { ...r.red, alsoOn: other.host } } : r;
+  });
+}
+
+/** RED receipt → which red it is. Fail closed: an unknown RED that ran steps is `other`. */
 export function redVerdict(r: Pick<Receipt, 'red'>): RedVerdict | null {
   if (!r.red) return null;
   const failed = r.red.failed;
-  if ((!failed.length && isTransientPregateInfraFailure(r.red.failure))
-    || (failed.length > 0 && failed.every(s => s.name === 'checkout' || s.name === 'install'))) {
+  if (neverMeasured(r.red)) {
+    if (r.red.alsoOn) return { kind: 'other', tscTimeout: false, focusedRed: false, other: [`could not start on two servers, also ${r.red.alsoOn} (${startCause(r.red)})`] };
     return { kind: 'launcher-infra', tscTimeout: false, focusedRed: false, other: [] };
   }
   const measuredFailures = failed.filter(s => s.name !== 'infra-error');

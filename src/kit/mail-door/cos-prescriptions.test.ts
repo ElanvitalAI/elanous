@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { organId } from '../../loop-agent/organ-id.js';
 import { MsgStore } from '../../msg/msg-store.js';
 import { observePrescription, openPrescription, prescriptionFile, readPrescriptions } from './cos-prescriptions.js';
 
@@ -29,6 +30,6 @@ test('two missed checks hand to deputy; third makes one OP card even after later
     expect([miss(3).status, readPrescriptions(file)[0]?.missed]).toEqual(['handed', 2]);
     expect(miss(4).missed).toBe(3);
     miss(5);
-    expect((mail.db.query('SELECT recipient FROM msg_messages ORDER BY id').all() as Array<{ recipient: string }>).map(row => row.recipient)).toEqual(['TRAIN-MANAGER', 'JUDGE-BUTLER', 'OP']);
+    expect((mail.db.query('SELECT recipient FROM msg_messages ORDER BY id').all() as Array<{ recipient: string }>).map(row => row.recipient)).toEqual(['TRAIN-MANAGER', organId('JUDGE-BUTLER'), 'OP']);
   } finally { mail.close(); rmSync(root, { recursive: true, force: true }); }
 });

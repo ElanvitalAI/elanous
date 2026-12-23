@@ -1,4 +1,0 @@
-schema: 1
-world: supervisors
-scenarios:
-  - { id: DESKTOP-CODEX-MISSING-LINE-REFRESH, module: src/ux-sim/sim-world/supervisors/desktop-codex-missing-line-refresh.ts }

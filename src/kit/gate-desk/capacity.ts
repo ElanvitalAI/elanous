@@ -20,6 +20,7 @@ import { parse as parseYaml } from 'yaml';
 import { onboardKindOf } from '../onboard-done/index.js';
 import { readinessBlocks, readinessCurrent, type liveReadinessGate } from '../host-readiness/index.js';
 import { registryBlock, healthBlock } from '../resource-facts/placement-health.js';
+import { isRoutePurpose, servesPurpose } from '../resource-facts/route.js';
 import type { HostFact } from '../resource-facts/types.js';
 import { jobAvoidNow, matchesHostTags, type Job, type JobKind, type JobKinds } from './index.js';
 
@@ -85,7 +86,11 @@ export interface ResponseRow extends RowBase { readonly type: 'response'; readon
 export interface RoomEntry { readonly host: string; readonly slots: number; readonly freeSlots: number; readonly leaseId: string; readonly grantedAt: string; readonly expiresAt: string | null }
 export interface RoomRow extends RowBase { readonly type: 'room'; readonly lanes: Readonly<Record<string, readonly RoomEntry[]>> }
 export interface CooldownRow extends RowBase { readonly type: 'cooldown'; readonly host: string; readonly fails: number; readonly until: string }
-export type CapRow = RequestRow | ResponseRow | RoomRow | CooldownRow;
+/** ASK-ANSWERS-WHEN-READY: what the spot fleet does for an ask the lease pool did not fill · `etaAt` only when the time is measured. */
+export interface SupplyRow extends RowBase { readonly type: 'supply'; readonly requestId: string; readonly lane: string; readonly missionId?: string; readonly state: 'assigned' | 'building' | 'blocked'; readonly hosts: readonly string[]; readonly granted: number;
+  readonly etaAt?: string; readonly limit?: string; readonly next?: string; readonly closed?: readonly { readonly provider: string; readonly failed: number; readonly why: string }[];
+  readonly eta: { readonly known: boolean; readonly median_s: number | null; readonly p90_s: number | null; readonly samples: number; readonly few: boolean; readonly ok: number; readonly launched: number; readonly stage: string | null; readonly reason: string } }
+export type CapRow = RequestRow | ResponseRow | RoomRow | CooldownRow | SupplyRow;
 
 export function parseCapLedger(text: string): CapRow[] {
   const out: CapRow[] = [];
@@ -267,6 +272,8 @@ export function planScale(i: { jobs: readonly Job[]; kinds: JobKinds; policy: Ca
     // A full step of pregate pressure confirmed on the next tick need not wait out the normal blip filter.
     const urgentPregate = lane === 'pregate' && needSlots >= policy.stepMaxSlots
       && prev.overSince !== null && now > prev.overSince;
+    // DESK-ASK-WHEN-SHORT (12-23): a slot is free for a moment between two passes. needSlots is what is missing after the room is used,
+    // so a need larger than the room is a shortage of hosts, not a slow pass (216 queued, 27 missing, 3 free: no ask for an hour).
     // Confirmed urgent pregate demand must still reach guardian facts; spare room alone is not proof of underfill.
     // Once scale-up is refused, use the existing room/recovery path instead of repeating that request.
     const refusedWithRoom = room > 0 && i.rows.some(r => r.type === 'response' && r.decision === 'refused'
@@ -283,7 +290,7 @@ export function planScale(i: { jobs: readonly Job[]; kinds: JobKinds; policy: Ca
       }
     } else if (over && m.overSince !== null && (urgentPregate || now - m.overSince >= policy.scaleUpAfterMin * MIN)) {
       if (capBound) action = `over · cap-bound (cap room ${capLeft} ≤ host room ${hostRoom}) · raise the stage-slots cap, not hosts`;
-      else if (room > 0 && (!urgentPregate || refusedWithRoom)) action = 'over · dispatcher underfill with usable room';
+      else if (room > 0 && needSlots <= room && (!urgentPregate || refusedWithRoom)) action = 'over · dispatcher underfill with usable room';
       else if (busy) action = 'over · waiting answer';
       else if (!cooled) action = 'over · cooldown';
       else {
@@ -367,7 +374,7 @@ export function emptyPoolReason(req: Pick<RequestRow, 'lane' | 'requiredHostTag'
   let ready = false;
   if (spots && role) for (const f of spots.hosts) {
     const relay = spots.gate.done ? onboardKindOf(f, spots.gate.done).kind === 'relay' : f.preemptible;
-    if (!relay || !f.roles.some(r => r === role) || !matchesHostTags(req, f.tags)) continue;
+    if (!relay || !(isRoutePurpose(req.lane) ? servesPurpose(f.roles, req.lane) : f.roles.some(r => r === role)) || !matchesHostTags(req, f.tags)) continue;
     if (registryBlock(f, req.lane) || healthBlock(f)) continue;
     const block = readinessBlocks(f, req.lane, spots.gate.policy, spots.gate.done);
     if (!block) { ready = true; continue; }

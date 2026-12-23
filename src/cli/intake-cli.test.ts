@@ -95,7 +95,7 @@ test('intake candidates --json reads three injected sources, limits only after s
   await program.parseAsync(['intake', 'candidates', '--json', '--limit', '1'], { from: 'user' });
   expect(JSON.parse(output.pop()!).candidates).toHaveLength(1);
   expect(input).toEqual(before);
-  expect(runIntakeCandidatesCli({ limit: '-1' }, deps)).rejects.toThrow('--limit');
+  await expect(runIntakeCandidatesCli({ limit: '-1' }, deps)).rejects.toThrow('--limit');
 });
 
 test('intake candidates --limit validates the raw string: blank, negative and fractional are rejected, 2 is accepted', async () => {

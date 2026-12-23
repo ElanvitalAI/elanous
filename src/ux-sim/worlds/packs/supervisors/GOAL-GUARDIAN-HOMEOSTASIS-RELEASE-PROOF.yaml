@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-GUARDIAN-HOMEOSTASIS-RELEASE-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-GUARDIAN-HOMEOSTASIS-RELEASE-PROOF.ts }

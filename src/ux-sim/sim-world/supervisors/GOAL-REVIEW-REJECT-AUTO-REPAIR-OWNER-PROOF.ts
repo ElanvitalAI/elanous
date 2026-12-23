@@ -72,6 +72,8 @@ export interface OwnerWorld {
 export interface OwnerWorldOptions { readonly onlyPr?: number;
   /** The open PRs instead of `PRS` · `landsAfterPlan` = PRs that merge after the owner plan read them and before it launches. */
   readonly prs?: readonly SimPr[]; readonly landsAfterPlan?: readonly number[];
+  /** No policy port: the owner nodes load the shipped policy with this world's operating values, as the live run does. */
+  readonly shippedPolicy?: boolean;
   readonly failFirstSpawn?: boolean; readonly activityReads?: number[][]; readonly ownDiffId?: (head: string) => string | null; readonly pushedAgoMin?: Readonly<Record<number, number>> }
 
 export function ownerWorld(root: string, o: OwnerWorldOptions = {}): OwnerWorld {
@@ -109,7 +111,7 @@ export function ownerWorld(root: string, o: OwnerWorldOptions = {}): OwnerWorld 
     repairOwner: {
       ...live,
       // REPAIR-GATE-OPEN (12-15): the shipped policy has no gate · the scene keeps proving the gated path on a gated copy
-      policy: () => { const p = loadRepairOwnerPolicy(); return { ...p, launch: { ...p.launch, gateCell: GATE } }; },
+      ...(o.shippedPolicy ? {} : { policy: () => { const p = loadRepairOwnerPolicy(); return { ...p, launch: { ...p.launch, gateCell: GATE } }; } }),
       cellStatus: id => {
         if (id !== GATE) return BOARD[id] ?? null;
         for (const n of o.landsAfterPlan ?? []) merged.add(n); // the plan asks for the gate first

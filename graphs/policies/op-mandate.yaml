@@ -91,6 +91,12 @@ symptoms:
   ownerless-signal: { severity: 3, power: signals, owner: COS, order: "주인 없는 신호 — 역할 주소 지정 · 발행 차단", ladder: [COS, OP, OP-DECIDE] }
   elan-report-missing: { severity: 3, power: reports, owner: COS, order: "보고 없는 엘란 — 보고 요청 · 다음 틱에도 없으면 런 닥터", ladder: [COS, RUN-DOCTOR] }
   kpi-below-target: { severity: 4, power: orders, owner: from-stage, order: "KPI 이탈 — 단계 주인에게 오더", ladder: [from-stage, COS, OP-DECIDE] }
+  # CEO-TICK-READS-THE-STAGES: a red stage of the council's table. First sight = one line on the tick · second tick running = cause_search.
+  stage-red: { severity: 4, power: orders, owner: from-stage, order: "단계가 목표에 못 미침 — 까닭 찾기", ladder: [from-stage, COS, OP-DECIDE] }
+# The same deviation on a second tick running (a red stage · an HQ overload whose cause nobody recognised): the same order is not sent
+# again. The tick opens one cell that finds the cause, with what it saw, and names it `cause-search-open` for again_h hours
+# (order-routes.yaml «cause-search:*» holds the cell of each).
+cause_search: { owner: TC, again_h: 24, order: "같은 처방으로 풀리지 않았다. 까닭을 찾아 고친다" }
 # guardian-no-acts: acts over the last N brain turns at most this many → no-acts
 no_acts: { turns: 48, acts_max: 2 }
 # HQ overload: load/cpu at or over load_per_cpu → rank the causes (value / min · at least 1 to count) and order the top `top` owners.
@@ -130,7 +136,7 @@ revival:
   tick_every_min: 15     # the op-ceo-tick cadence (graphs/triggers/op-ceo-tick.yaml */15) — MTTR is counted in these steps
   op_stale_min: 30
   nexus_attempts: 2
-  nexus_door: ['loop', 'trigger', 'tick']
+  nexus_door: ['loop', 'trigger', 'tick', '--only', 'op-ceo-tick']  # A concurrent full pass skips overlapping full ticks with rc 0.
   op_trigger: op-ceo-tick   # the nexus watch runs only on hosts where this trigger is registered live (src/kit/op-mandate/nexus-watch.ts)
   fallback: OP   # the Director reads the OP box (CLAUDE-OP has no reader · OP-ELAN-DECIDES-FIRST)
   roll_call: [GUARDIAN, COS, RUN-DOCTOR, TC, TRAIN-MANAGER, REVIEW-LOOP, JUDGE-BUTLER]

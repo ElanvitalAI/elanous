@@ -14,6 +14,7 @@ import { join } from 'node:path';
 import type { GraphEvent } from './graph-events.js';
 import { appendGraphRunEvent, graphRunEventLedgerPath, readGraphRunEvents } from './graph-run-event-ledger.js';
 import {
+  forkGraphRun,
   readGraphRun,
   ResumePrecheckBlockedError,
   runGraph,
@@ -101,12 +102,14 @@ async function runUntilPausedAfterStep2(
   runId: string,
   _countsFile: string,
   boardEdition?: { version?: string; commit?: string },
+  input?: { commit: string },
 ): Promise<{ ledgerPath: string; tailSeq: number }> {
   const res = await runGraph(graphPath, {
     runId,
     quiet: true,
     routeGraphEvents: false,
     budgetUsd: 1,
+    ...(input ? { input } : {}),
     ...(boardEdition ? { boardEdition } : {}),
     deps: { root: stateRoot },
   });
@@ -140,6 +143,37 @@ function makeExternalEvent(params: {
 }
 
 describe('RUN-RESUME-PRECHECK — pre-resume external events, board drift, and ledger integrity', () => {
+  test('fork creates an independent ledger and resumes through precheck', async () => {
+    const dir = scratch('fork-precheck-');
+    const root = join(dir, 'state');
+    mkdirSync(root, { recursive: true });
+    const counts = join(dir, 'counts.log');
+    const graph = writePausedRunFixture(dir, counts);
+    const sourceCommit = '1111111111111111111111111111111111111111';
+    const targetCommit = '2222222222222222222222222222222222222222';
+    const { ledgerPath } = await runUntilPausedAfterStep2(graph, root, 'source', counts, undefined, { commit: sourceCommit });
+    const sourceLedger = readFileSync(ledgerPath, 'utf8');
+
+    const fork = forkGraphRun('sim-resume-precheck', 'source', 'target', targetCommit, {
+      root, isAncestor: (from, to) => from === sourceCommit && to === targetCommit,
+    });
+    expect(fork.graphEventSequence).toBe(1);
+    expect(fork.resumePrecheckCursor).toBe(1);
+    expect(readGraphRunEvents(graphRunEventLedgerPath(root, 'sim-resume-precheck', 'target'))).toMatchObject([{
+      eventId: 'sim-resume-precheck:target:1', sequence: 1, type: 'graph-fork',
+      data: { forkedFromRunId: 'source', forkedFromCommit: sourceCommit, forkedToCommit: targetCommit },
+    }]);
+    const resumed = await runGraph(graph, {
+      resumeRunId: 'target', budgetUsd: 10, quiet: true, routeGraphEvents: false,
+      resumePrecheck: { now: () => new Date(FIXED_NOW_ISO) }, deps: { root },
+    });
+    expect(resumed.status).toBe('done');
+    expect(resumed.resumePrechecks?.[0]).toMatchObject({ verdict: 'allow', ledgerPresent: true });
+    expect(readExecCounts(counts)).toEqual({ 'step-1': 1, 'step-2': 1, 'step-3': 1, done: 1 });
+    expect(readFileSync(ledgerPath, 'utf8')).toBe(sourceLedger);
+    expect(readGraphRun('sim-resume-precheck', 'source', root).status).toBe('paused');
+  });
+
   test('E4: benign within-scope external evidence + matching board edition resumes existing checkpoint without re-running completed nodes', async () => {
     const dir = scratch('resume-precheck-allow-');
     const stateRoot = join(dir, 'state');

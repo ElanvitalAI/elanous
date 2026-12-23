@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { act } from 'react';
 import { parseHTML } from 'linkedom';
 import { handleDesignBoards } from '../../../../../src/nexus/api/design-boards';
+import { runUndoRows } from '../../../../../src/rtcu/run-undo';
 import { createDesignBoard, type DesignBoard } from '../../../../../src/design/design-model';
 import { testDesktopDeviceIds } from '../../../../../test/design-device-frames-regression';
 
@@ -69,9 +70,9 @@ function fakeClient(stored: Map<string, DesignBoard>, calls: { method: string; p
   };
 }
 
-async function mount(id: string | null, client: ReturnType<typeof fakeClient>, onOpenFrame: (b: string, f: string) => void = () => {}) {
+async function mount(id: string | null, client: ReturnType<typeof fakeClient>, onOpenFrame: (b: string, f: string) => void = () => {}, runId?: string) {
   const { DesignBoardScreen } = await import('./DesignBoardScreen');
-  await act(async () => { root.render(<DesignBoardScreen id={id} client={client} onOpenFrame={onOpenFrame} />); });
+  await act(async () => { root.render(<DesignBoardScreen id={id} client={client} onOpenFrame={onOpenFrame} runId={runId} />); });
   await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
 }
 
@@ -111,6 +112,21 @@ test('loads the board, a frame click reports board and frame, making a wireframe
   expect(after.steps.find((s) => s.id === 'b')?.frameId).toBe('b-frame');
   expect(after.frames.find((f) => f.id === 'b-frame')?.stepId).toBe('b');
   expect(host.querySelectorAll('[data-el="design.board.make-wireframe"]')).toHaveLength(0);
+});
+
+test('a run-scoped board screen saves its edit through the server into that run ledger', async () => {
+  const project = mkdtempSync(join(tmpdir(), 'design-run-screen-'));
+  const ledger = join(project, 'ledger');
+  try {
+    const deps = { undoRoot: ledger, resolveRepository: () => ({ repoRoot: project, repoSource: 'config' as const }) };
+    const call = (path: string, init?: RequestInit) => handleDesignBoards(new Request(`http://test${path}`, init), path, deps);
+    expect((await call('/v1/design/boards', { method: 'POST', body: JSON.stringify(board) })).status).toBe(201);
+    await mount('b1', { fetchResponse: call }, () => {}, 'screen-run');
+    await click(host.querySelector('[data-el="design.board.make-wireframe"][data-step-id="b"]'));
+    expect(runUndoRows(ledger, 'screen-run').map(row => [row.kind, row.target])).toEqual([['canvas', 'b1']]);
+    const saved = await (await call('/v1/design/boards/b1')).json();
+    expect(saved.board.steps.find((step: { id: string }) => step.id === 'b').frameId).toBe('b-frame');
+  } finally { rmSync(project, { recursive: true, force: true }); }
 });
 
 test('system application is blocked while an edit is saving or awaiting retry', async () => {
@@ -284,5 +300,24 @@ test('drafts for a different board cannot become save candidates', async () => {
   expect(host.querySelector('[role="alert"]')?.textContent).toContain('현재 보드와 프로젝트');
   expect(host.querySelector('[data-el="design.compare.card"]')).toBeNull();
   expect(calls.map((call) => call.method)).toEqual(['GET']);
+});
+test('Windows screen measurement shows pending, size, and an honest reason', async () => {
+  let finish!: (response: Response) => void;
+  const base = fakeClient(new Map([['b1', board]]), []);
+  const actions: string[] = [];
+  const client = { fetchResponse(path: string, init?: RequestInit) {
+    if (init?.method !== 'POST') return base.fetchResponse(path, init);
+    actions.push(JSON.parse(String(init.body)).action);
+    return new Promise<Response>(resolve => { finish = resolve; });
+  } };
+  await mount('b1', client);
+  await click(host.querySelector('[data-el="design.board.measure-windows"]'));
+  expect(host.querySelector('[data-el="design.board.windows-status"]')?.textContent).toBe('Measuring Windows screen…');
+  await act(async () => { finish(Response.json({ ok: true, windowsScreen: { measured: true, width: 1366, height: 768 } })); });
+  expect(host.querySelector('[data-el="design.board.windows-status"]')?.textContent).toBe('Windows screen: 1366 × 768');
+  await click(host.querySelector('[data-el="design.board.measure-windows"]'));
+  await act(async () => { finish(Response.json({ ok: true, windowsScreen: { measured: false, reason: 'No Windows virtual PC is available to measure.' } })); });
+  expect(host.querySelector('[data-el="design.board.windows-status"]')?.textContent).toBe('No Windows virtual PC is available to measure.');
+  expect(actions).toEqual(['measure-windows-screen', 'measure-windows-screen']);
 });
 testDesktopDeviceIds();

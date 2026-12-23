@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/MULTIOS-TRY-THREE-KEEP-ONE": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Three fake snapshot guests show their outcomes, bring only the chosen file, and restore on selection, cancellation, and task failure."
+    }
+  }
+}

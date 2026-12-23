@@ -1,0 +1,9 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: MISSION-KEY-RENEWED
+    module: src/ux-sim/sim-world/fleet/mission-takes-the-new-key.ts
+  - id: MISSION-KEY-TAKEN-BACK
+    module: src/ux-sim/sim-world/fleet/mission-takes-the-new-key.ts
+  - id: MISSION-KEY-TAKEN-BACK-AFTER-RENEWAL
+    module: src/ux-sim/sim-world/fleet/mission-takes-the-new-key.ts

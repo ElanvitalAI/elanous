@@ -16,7 +16,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const fail = (reason: string, diff: unknown) => ({ ok: false as const, reason, diff: JSON.stringify(diff) });
     const shipped = loadActDoors('tc').find(d => d.id === 'mail-drain');
     if (!shipped) return fail('the shipped tc mail-drain door is missing', loadActDoors('tc'));
-    const door = { ...shipped, perHourMax: 4 };   // a small cap so the breaker is reached in the scene (the shipped one is 100/h)
+    const { refusalStop, ...hourly } = shipped;
+    const door = { ...hourly, perHourMax: 4 };   // a small cap so the breaker is reached in the scene (the shipped one is 100/h)
     const t0 = new Date('2026-12-17T02:10:00Z');
     const items: ActItem[] = [1, 2, 3].map(n => ({ id: `TC-MAIL-37192${n}`, why: 'machine mail', version: '0.4.16' }));
     let spawns = 0;
@@ -31,6 +32,38 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     if (c.breaker !== true || spawns !== 4) return fail('tick 3: the door refused its hourly cap → breaker (no spawn)', { c, spawns });
     const d = runActDoor({ stateRoot: root, organ: 'tc', door, items, port: { run: () => true }, now: new Date(t0.getTime() + 61 * 60_000) });
     if (d.acted.filter(r => r.ok).length !== 3) return fail('next hour: tried again and closed', d.acted);
+    // REFUSED-THREE-TIMES-STOPS: the shipped rule, over the same day. Ten cells wait and all get one refusal that names its own cell.
+    const day = join(ctx.universeRoot, 'tc-stop'); mkdirSync(day, { recursive: true });
+    const ten: ActItem[] = Array.from({ length: 10 }, (_, n) => ({ id: `TC-MAIL-50000${n}`, why: 'machine mail', version: '0.4.25' }));
+    let tries = 0;
+    const run = (hour: number, port: { run(_: string, i: ActItem): { ok: boolean; detail?: string; transient?: boolean } }) =>
+      runActDoor({ stateRoot: day, organ: 'tc', door: shipped, items: ten, port, now: new Date(t0.getTime() + hour * 3_600_000) });
+    const refuse = { run: (_: string, i: ActItem) => { tries += 1; return { ok: false, detail: `rc=1 ${i.id}: use the judge door` }; } };
+    const slow = run(0, { run: () => { tries += 1; return { ok: false, transient: true, detail: 'timeout' }; } });
+    tries = 0;
+    const first = run(1, refuse), later = run(5, refuse), after = tries, next = run(26, { run: () => ({ ok: true }) });
+    const seen = { rule: refusalStop, slow: [slow.acted.length, slow.stopped === undefined], first: [first.acted.length, first.stopped?.count, first.stopped?.waiting, first.stopped?.to, first.stopped?.reason],
+      later: [later.acted.length, later.stopped?.count], tries: after, next: next.acted.filter(r => r.ok).length };
+    ctx.recorder.event('drain.stop', seen);
+    const want = { rule: { after: 3, holdH: 24, to: 'JUDGE-BUTLER' }, slow: [10, true], first: [3, 3, 7, 'JUDGE-BUTLER', 'rc=# <cell>: use the judge door'], later: [0, 3], tries: 3, next: 10 };
+    if (JSON.stringify(seen) !== JSON.stringify(want)) return fail('the same refusal three times stops the door, names the reason and the owner, and a day later it tries again', { seen, want });
+    // A success clears what came before it, also when both are in one tick, and only refusals with the same words add up.
+    const say = (name: string) => {
+      const dir = join(ctx.universeRoot, name); mkdirSync(dir, { recursive: true });
+      return (hour: number, answers: readonly (string | null)[]) => {
+        let n = 0;
+        const r = runActDoor({ stateRoot: dir, organ: 'tc', door: shipped, items: answers.map((_, i) => ({ id: `TC-MAIL-6${hour}${i}`, why: 'machine mail', version: '0.4.25' })), now: new Date(t0.getTime() + hour * 3_600_000),
+          port: { run: () => { const a = answers[n++]!; return a === null ? { ok: true } : { ok: false, detail: a }; } } });
+        return [r.acted.length, r.stopped?.count ?? 0];
+      };
+    };
+    const no = 'rc=1 not yours', mixed = say('tc-mixed'), codes = say('tc-codes');
+    const order = [mixed(0, [no, no]), mixed(2, [null, no]), mixed(4, [no]), mixed(6, [no])];
+    const numbers = say('tc-numbers')(0, ['rc=1 closed in 0.4.24', 'rc=1 closed in 0.4.25', 'rc=1 closed in 0.4.26']); // one refusal, another board each time
+    const apart = codes(0, ['rc=1 PERMISSION-DENIED', 'rc=1 BOARD-PUBLISHED', 'rc=1 VERSION-PINNED', 'rc=2 PERMISSION-DENIED']);
+    ctx.recorder.event('drain.count', { order, apart, numbers });
+    // two old ones, then a success and one refusal in the same tick: only that one is left, and two more reach three
+    if (JSON.stringify({ order, apart, numbers }) !== '{"order":[[2,0],[2,0],[1,0],[1,3]],"apart":[4,0],"numbers":[3,3]}') return fail('refusals are counted in ledger order after the last success, and different codes stay apart', { order, apart, numbers });
     return { ok: true };
   },
 }];

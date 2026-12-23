@@ -41,13 +41,13 @@ export function liveFactsSources(stateRoot: string, version: string, items = lis
       const focused = f === 'unreadable' ? (typeof r.focusedExit === 'number' ? { exit: r.focusedExit } : null) : 'swept' in f ? { exit: f.exit } : { pass: f.pass, fail: f.fail };
       return { head: r.head, dir: r.dir, focusedFiles: r.focused.length, focused, focusedList: r.focused,
         ...(r.grade ? { grade: r.grade } : {}), focusedExit: r.focusedExit ?? null,
-        ...(r.focusedBaseline ? { focusedBaseline: r.focusedBaseline } : {}), ...(r.reusedFrom ? { reusedFrom: r.reusedFrom } : {}) };
+        ...(r.focusedBaseline ? { focusedBaseline: r.focusedBaseline } : {}), ...(r.baselineUnread ? { baselineUnread: r.baselineUnread } : {}), ...(r.reusedFrom ? { reusedFrom: r.reusedFrom } : {}) };
     },
     olderReceiptHead: (pr, head) => landDeps.olderReceiptHead(pr, head),
     security: (pr, head) => landDeps.security(pr, head),
-    contractReview: (pr, head) => contractPrs.has(pr)
+    contractReview: (pr, head, supplies) => contractPrs.has(pr)
       ? contractReviewAtLanded(stateRoot, pr, head, {
-        receipt: h => landDeps.receipt(pr, h), repo: HQ_REPO_DIR,
+        supplies, receipt: h => landDeps.receipt(pr, h), repo: HQ_REPO_DIR,
         carries: (oldHead, newHead) => (reviewCarry ??= reviewCarryDoor(HQ_REPO_DIR, stateRoot))(pr, oldHead, newHead),
         sceneRegistered: scene => simSceneIndex().has(scene),
       }) : { reviewCoreClear: false, securityClear: false },

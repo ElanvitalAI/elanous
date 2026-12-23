@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FAIL-STRUCT-903BC685F2F958039A42-3462-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23 FAIL-STRUCT-903BC685F2F958039A42-3462",
+      "reason": "An intentional OP hold («held») is a line at a door the hold owner runs, not an unclassified refusal; a real refusal in the same ledger still counts."
+    }
+  }
+}

@@ -143,7 +143,7 @@ export async function appTryChangeProof(root: string, mutation = false): Promise
 }
 
 async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome> {
-  const { seen, expected } = await appTryChangeProof(ctx.universeRoot, false);
+  const { seen, expected } = await appTryChangeProof(ctx.universeRoot, process.env.SIM_APP_TRY_CHANGE_MUTATE === '1');
   ctx.recorder.event('app.try-change.proved', seen as unknown as Record<string, unknown>);
   return JSON.stringify(seen) === JSON.stringify(expected)
     ? { ok: true }

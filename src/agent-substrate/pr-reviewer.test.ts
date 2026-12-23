@@ -878,6 +878,31 @@ it('REVIEW-SCOPE-CONTRACT is rendered in its own review prompt section', () => {
 });
 
 describe('buildReviewPrompt / renderReview', () => {
+  it('REVIEW-ASKS-ABOUT-STOPS — every review asks how far a new stop reaches, how it ends, and whether a test switches it off', () => {
+    const general = buildReviewPrompt({ prDiff: '+x', phaseIntent: 'p' });
+    const security = buildReviewPrompt({ prDiff: '+x', phaseIntent: 'p', reviewerContext: [{ label: 'c', body: promptModule.SECURITY_ONLY_REVIEW_MARKER }] });
+    for (const prompt of [general, security]) {
+      expect(prompt).toContain('switch its own');
+      expect(prompt).toContain('reach past the one job');
+      expect(prompt).toContain('stay until a person ends it');
+      expect(prompt).toContain('an irreversible deletion, money or a customer release may wait for a person');
+      expect(prompt).not.toMatch(/a permission, a deletion/); // a deletion that can be undone is not exempt
+      expect(prompt).toContain('not one when continuing would spoil the other jobs too');
+      expect(prompt).toContain('refuses bad input, writes nothing');
+      expect(prompt.indexOf('(11) STOPS')).toBeLessThan(prompt.indexOf('+x'));
+    }
+  });
+  it('a feature that ships switched off is told to turn on, and never blocks', () => {
+    for (const reviewerContext of [[], [{ label: 'security', body: promptModule.SECURITY_ONLY_REVIEW_MARKER }]]) {
+      const p = buildReviewPrompt({ prDiff: '+x', phaseIntent: 'helper', reviewerContext });
+      const rule = p.slice(p.indexOf('(12) SHIPPED OFF'), p.indexOf('WHAT BLOCKS (this decides MUST-FIX'));
+      expect(rule).toContain('is a SHOULD-FIX that says «turn it on»');
+      expect(rule).toContain('the edge scene that must be green first');
+      expect(rule).toContain('a money cap, a secret,');
+      expect(rule).toContain('a switch that turns a safeguard off');
+      expect(rule).not.toContain('MUST-FIX');
+    }
+  });
   it('buildReviewPrompt — POST-PR·VERDICT 계약·의도 주입', () => {
     const p = buildReviewPrompt({ prDiff: '+x', phaseIntent: 'lineage helper', acceptance: 'export+test' });
     expect(p).toContain('POST-PR review');
@@ -1064,9 +1089,8 @@ describe('buildReviewPrompt / renderReview', () => {
     const p = buildReviewPrompt({ prDiff: '+x', phaseIntent: 'helper' });
     expect(p).toContain('DEAD/UNUSED');
     expect(p).toContain('SCOPE CREEP');
-    expect(p).toContain('dead/unused additions'); // FAIL 어휘에 포함
   });
-  it('buildReviewPrompt — 기존 9개 규칙·응답 계약을 보존하고 GOODHART PASSING PROOF를 제10 항목으로 추가한다', () => {
+  it('buildReviewPrompt — 기존 9개 규칙·응답 계약을 보존하고 GOODHART PASSING PROOF(제10)와 STOPS(제11), SHIPPED OFF(제12)를 추가한다', () => {
     const p = buildReviewPrompt({ prDiff: '+x', phaseIntent: 'helper' });
     // ⛔⭐ 규칙 «구역»만 센다 — 프롬프트 전체를 세면 diff·intent 안의 `(1)` 까지 걸린다.
     //    📏 실측(2026-09-01 · 리뷰 watch item 을 받아 재봄):
@@ -1075,10 +1099,10 @@ describe('buildReviewPrompt / renderReview', () => {
     //      ⇒ 좁히는 축은 「줄머리」가 아니라 ***「규칙 구역」***이었다. 두 자를 눌러 보고 골랐다.
     const rulesRegion = p.slice(0, p.indexOf('Do NOT rubber-stamp'));
     const checklist = rulesRegion.match(/\(\d+\)/g) ?? [];
-    expect(checklist).toHaveLength(10);
+    expect(checklist).toHaveLength(12);
     expect(p).toContain('delivers the phase intent CORRECTLY and soundly: (1) correctness/latent bugs, (2) does it meet the stated\nacceptance criteria, (3) design/regression risk, (4) missing wiring (new code never called), (5) tests present\nand honest (no Goodhart),');
-    expect(p).toContain('(6) DEAD/UNUSED additions: any new export, env var, field, constant, or function that NOTHING in the diff or\n    codebase consumes = FAIL (wire it or delete it — do not ship speculative/unused surface),');
-    expect(p).toContain('(7) SCOPE CREEP: changes materially beyond the stated intent (unrequested refactors, extra features, contract\n    changes to shared functions not needed by the goal) — surface explicitly; FAIL if risky/unwarranted, else WARN.');
+    expect(p).toContain('(6) DEAD/UNUSED additions: any new export, env var, field, constant, or function that NOTHING in the diff or\n    codebase consumes = SHOULD-FIX (wire it or delete it — do not ship speculative/unused surface),');
+    expect(p).toContain('(7) SCOPE CREEP: changes materially beyond the stated intent (unrequested refactors, extra features, contract\n    changes to shared functions not needed by the goal) — surface explicitly under SHOULD-FIX.');
     expect(p).toContain('(8) TEST SIDE EFFECTS: when test files change alongside non-test repository files, determine whether those files are');
     expect(p).toContain('check literal repository paths in tests, injected stubs for functions that write them,');
     expect(p).toContain('and whether those path files changed in the same diff. A path the phase intent names as "이 런의 골 문서" is excluded from this');
@@ -1088,9 +1112,27 @@ describe('buildReviewPrompt / renderReview', () => {
     expect(p).toContain('preserve unknown, require the value, or answer only\n    for callers that know it');
     expect(p).toContain('Do not report ordinary defaults or values that remain internal and are never surfaced in output.');
     expect(p).toContain('(10) GOODHART PASSING PROOF:');
+    expect(p).toContain('(11) STOPS');
     expect(p).toContain('First line EXACTLY one of: VERDICT: PASS | VERDICT: WARN | VERDICT: FAIL.');
     expect(p).toContain('"MUST-FIX:" followed by blocker findings');
     expect(p).toContain('"SHOULD-FIX:" followed by non-blocker findings');
+  });
+  it('only a break of what works today, a real path to harm, or a weakened test is a blocker', () => {
+    for (const reviewerContext of [[], [{ label: 'security', body: promptModule.SECURITY_ONLY_REVIEW_MARKER }]]) {
+      const p = buildReviewPrompt({ prDiff: '+x', phaseIntent: 'helper', reviewerContext });
+      const rule = p.slice(p.indexOf('WHAT BLOCKS (this decides MUST-FIX'), p.indexOf('Do NOT rubber-stamp'));
+      expect(rule).toContain('[A] The change breaks, in ordinary use, something that works today.');
+      expect(rule).toContain('[B] The code shown has a path that will really happen to a leaked secret, a bypassed permission, an irreversible deletion');
+      expect(rule).toContain('[C] A false green: the change loosens what an existing test expects, or deletes or skips an existing test');
+      expect(rule).toContain('"새 기능 미완:" at the start of the text = on the usual path, every time, the code shown does not do the one main thing the title promises');
+      expect(rule).toContain('No mark when the main thing works on the usual path');
+      expect(rule).toContain('"증명 부족:" at the start of the text = the scene or test offered as proof of that main thing proves nothing');
+      expect(rule).toContain('Everything else is SHOULD-FIX and never makes the verdict FAIL');
+      expect(p).toContain('FAIL = at least one MUST-FIX of kind [A], [B] or [C].');
+      expect(p).toContain('Core means kind [A], [B] or [C] of WHAT BLOCKS.');
+      // no older line still asks for a FAIL on something else
+      expect(p).not.toMatch(/= FAIL \(|FAIL if risky|Keep MUST-FIX for|unmet acceptance/);
+    }
   });
   it('buildReviewPrompt — Goodhart 지적 시에만 같은 줄에 통과 증명·관측 위치를 적으라고 하며 세 예시를 든다', () => {
     const p = buildReviewPrompt({ prDiff: '+x', phaseIntent: 'helper' });
@@ -1758,6 +1800,9 @@ describe('REVIEW-POLICY-MOCK-FIRST — default evidence policy', () => {
     const prompt = buildReviewPrompt(input);
     expect(prompt).toContain('Mock-first evidence policy (default');
     expect(prompt).toContain('Missing production/live proof by itself is not a MUST-FIX');
+    // REVIEW-JUDGES-CODE-NOT-PAPERS: text around the code is no finding; code defects and missing proof stay one
+    expect(prompt).toContain('Never a finding by itself: the wording of the PR body;');
+    expect(prompt).toContain('Still a finding: a defect in the code, also one the body admits; a required test or scene that is missing from the tree or proves nothing.');
     expect(prompt).toContain('GOODHART');
     expect(prompt).toContain('SECURITY-DATA-LOSS');
     expect(prompt).toContain('MOCK-FIRST-CLASSIFICATION:');
@@ -1926,6 +1971,25 @@ it('REVIEW-DELTA-STACKED-BASE keeps the repair diff beside every oversized sourc
   expect(prompts.map(p => p.match(/🙂/gu)?.length ?? 0).reduce((a, b) => a + b)).toBe(30_000);
   expect(prompts[0]).toContain('시작');
   expect(prompts.at(-1)).toContain('끝');
+});
+
+it('REVIEW-DELTA-SHOWS-CITED-FILES: a cited file outside the delta diff arrives whole, and never makes the input too large', async () => {
+  const prDiff = 'diff --git a/x b/x\n@@ -1 +1 @@\n-old\n+repair\n';
+  const body = `HEAD_LINE\n${'const a = 1;\n'.repeat(3_000)}TAIL_LINE`;
+  const prompt = async (more: { deltaReview?: boolean; inputCapBytes?: number }) => {
+    const prompts: string[] = [];
+    const result = await reviewPullRequest({ phaseIntent: 'delta', prDiff, reviewerContext: [{ label: 'src/cited.ts', body }], ...more },
+      async text => { prompts.push(text); return 'VERDICT: PASS'; });
+    expect(result.reviewed).toBe(true);
+    expect(prompts).toHaveLength(1);
+    return prompts[0]!;
+  };
+  expect(await prompt({ deltaReview: true, inputCapBytes: 900_000 })).toContain(body);
+  expect(await prompt({ deltaReview: true })).toContain(body);
+  expect(await prompt({ inputCapBytes: 900_000 })).not.toContain(body);
+  const tight = await prompt({ deltaReview: true, inputCapBytes: 60_000 });
+  expect(tight).not.toContain(body);
+  expect(Buffer.byteLength(tight)).toBeLessThanOrEqual(60_000);
 });
 
 it('splits oversized resolution evidence without silently dropping its middle', async () => {

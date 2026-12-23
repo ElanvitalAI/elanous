@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-HOST-ROOM-HEALS-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23 HOST-ROOM-HEALS",
+      "reason": "A server short of disk or swap is taken in once, spared new work by stage, asked about once, and given its work back after a new reading. Nothing is deleted."
+    }
+  }
+}

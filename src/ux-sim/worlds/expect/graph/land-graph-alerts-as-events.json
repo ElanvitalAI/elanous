@@ -3,8 +3,8 @@
   "entries": {
     "graph/LAND-GRAPH-ALERTS-AS-EVENTS": {
       "expect": "green",
-      "reason": "Both alerts are response-required requests and duplicate triggers are suppressed.",
-      "greenSince": "2026-12-19"
+      "reason": "The third identical failure and the review cap each emit one informational event without acknowledgement.",
+      "greenSince": "2026-12-21"
     }
   }
 }

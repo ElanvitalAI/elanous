@@ -4,7 +4,7 @@
     "supervisors/GOAL-M5-DSP-RX-TO-ELAN-RENT-PROOF": {
       "expect": "green",
       "greenSince": "2026-12-22 M5-DSP-RX-TO-ELAN-RENT",
-      "reason": "DSP owed organ prescriptions for implement and repair cells route directly into kit/elan-implement (1 prescription -> 1 body lease with ledger rx linkage and open -> done status), harvesting newly opened PRs, skipping wrong-board, held, duplicate, and non-lease rows, and turning RED (0 leases) when rx routing is disabled."
+      "reason": "DSP owed organ prescriptions enter the real lease tick and Rx ledgers. MAIN-RED-WAVE-403 extends the same scene: new PR numbers persist before harvest; exhausted leases record done -> failed -> organ handoff; lease/relet/harvest/giveup carry kind and rx; injected filesystem write failures return failed, persist retries, and recover without duplicate starts. Wrong-board, held, duplicate and non-lease rows stay skipped; disabling routing remains RED."
     }
   }
 }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVIEW-LOOP-ACT-BODY": {
+      "expect": "green",
+      "greenSince": "REVIEW-LOOP-ACT-BODY",
+      "reason": "REVIEW-LOOP reads its breached review_oldest_queued_min through the shared self-breach door, pulls its own reviewer-swap (terra out, claude-acp kept), does not pull again inside the settle window, and never swaps out the last reviewer standing (escalates to TC with the reason)."
+    }
+  }
+}

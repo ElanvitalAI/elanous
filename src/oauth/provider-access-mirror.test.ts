@@ -4,10 +4,12 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
-import { collectProviderAccessMirrors } from './provider-access-mirror.js';
+import { collectProviderAccessMirrors, loadProviderAccessMirrorPolicy } from './provider-access-mirror.js';
 import { installRemoteCodexCliMirror, installRemoteProviderAccessMirrors } from '../task-agent/parent-host.js';
 import { refreshGrokSubscriptionToken, resolveGrokCredential } from '../grok/credential.js';
 
+/** The format and lock tests below cover both logins; the shipped policy keeps Claude home (mirror-push-choose.sim.test.ts). */
+const both = { ...loadProviderAccessMirrorPolicy(), mirrorProviders: ['grok', 'claude'] as const };
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 
@@ -22,16 +24,16 @@ test('fake Grok and Claude auth files yield only fresh access and no refresh', (
   writeFileSync(join(home, '.claude', '.credentials.json'), JSON.stringify({
     claudeAiOauth: { accessToken: 'claude-access', refreshToken: 'never-copy', expiresAt: now + 4 * 60 * 60_000, scopes: ['user:inference'] },
   }));
-  const mirrors = collectProviderAccessMirrors({ home, now });
+  const mirrors = collectProviderAccessMirrors({ home, now, policy: both });
   expect(mirrors.map((m) => m.provider)).toEqual(['grok', 'claude']);
   expect(JSON.stringify(mirrors)).not.toContain('never-copy');
   const calls: string[] = [];
   installRemoteProviderAccessMirrors({ host: 'fixture', cwd: '/tmp' }, mirrors, (_host, _script, _timeout, stdin) => {
     calls.push(stdin ?? ''); return { status: 0, stdout: '', stderr: '' };
-  });
+  }, both);
   expect(calls).toHaveLength(1);
   expect(calls[0]).not.toContain('never-copy');
-  expect(collectProviderAccessMirrors({ home, now: now + 3 * 60 * 60_000 }).map((m) => m.provider)).toEqual([]);
+  expect(collectProviderAccessMirrors({ home, now: now + 3 * 60 * 60_000, policy: both }).map((m) => m.provider)).toEqual([]);
 });
 
 test('remote installer writes only access to provider homes and mirror store', () => {
@@ -45,7 +47,7 @@ test('remote installer writes only access to provider homes and mirror store', (
     const result = spawnSync('/bin/sh', ['-c', script], { env: { ...process.env, HOME: remoteHome }, input: stdin, encoding: 'utf8' });
     return { status: result.status, stdout: result.stdout, stderr: result.stderr };
   };
-  installRemoteProviderAccessMirrors({ host: 'fixture', cwd: '/tmp' }, mirrors, shell);
+  installRemoteProviderAccessMirrors({ host: 'fixture', cwd: '/tmp' }, mirrors, shell, both);
   const file = (parts: string[]) => readFileSync(join(remoteHome, ...parts), 'utf8');
   const grok = file(['.grok', 'auth.json']);
   const claude = file(['.claude', '.credentials.json']);
@@ -55,16 +57,17 @@ test('remote installer writes only access to provider homes and mirror store', (
   expect(JSON.parse(claude).claudeAiOauth.refreshToken).toBe('');
   expect(JSON.parse(store).providers.anthropic.source).toBe('mirror');
   const storePath = join(remoteHome, '.elanous', 'remote-parent-credentials', 'cli-mirror', 'auth.json');
+  rmSync(storePath); // read-only: a writer replaces it
   writeFileSync(storePath, JSON.stringify({ ...JSON.parse(store), version: 7 }));
   const staleLock = join(remoteHome, '.elanous', 'remote-parent-credentials', 'cli-mirror', 'remote-codex-mirror.lock');
   writeFileSync(staleLock, 'dead'); utimesSync(staleLock, new Date(0), new Date(0));
-  installRemoteProviderAccessMirrors({ host: 'fixture', cwd: '/tmp' }, mirrors, shell);
+  installRemoteProviderAccessMirrors({ host: 'fixture', cwd: '/tmp' }, mirrors, shell, both);
   expect(JSON.parse(readFileSync(storePath, 'utf8')).version).toBe(7);
   expect(existsSync(staleLock)).toBe(false);
   const reusedPidGuard = `${staleLock}.guard`;
   writeFileSync(reusedPidGuard, JSON.stringify({ pid: process.pid, startedAt: 1, nonce: 'old-process' }));
   utimesSync(reusedPidGuard, new Date(0), new Date(0));
-  installRemoteProviderAccessMirrors({ host: 'fixture', cwd: '/tmp' }, mirrors, shell);
+  installRemoteProviderAccessMirrors({ host: 'fixture', cwd: '/tmp' }, mirrors, shell, both);
   expect(readFileSync(reusedPidGuard, 'utf8')).toBe('flock-v2');
   let refreshCalls = 0;
   expect(refreshGrokSubscriptionToken({ home: remoteHome, execImpl: () => { refreshCalls++; } })).toBe('no-credential');
@@ -99,7 +102,7 @@ test('concurrent Codex and provider pushes reclaim one stale lock and preserve a
       elanousAuth: JSON.stringify({ version: 1, providers: { 'openai-codex': { authMode: 'chatgpt', tokens: { accessToken: `codex-${suffix}`, refreshToken: '', refresh_token: '', expiresAt: Date.now() + 4 * 60 * 60_000 } } } }),
       codexAuth: JSON.stringify({ auth_mode: 'chatgpt', tokens: { access_token: `codex-${suffix}`, refresh_token: '', refreshToken: '' } }),
     }], capture);
-    installRemoteProviderAccessMirrors(target, [{ provider: 'claude', access: `claude-${suffix}`, expiresAt: Date.now() + 4 * 60 * 60_000 }], capture);
+    installRemoteProviderAccessMirrors(target, [{ provider: 'claude', access: `claude-${suffix}`, expiresAt: Date.now() + 4 * 60 * 60_000 }], capture, both);
   }
   const run = (job: { script: string; stdin: string }) => new Promise<void>((resolve, reject) => {
     const child = spawn('/bin/sh', ['-c', job.script], { env: { ...process.env, HOME: remoteHome }, stdio: ['pipe', 'ignore', 'pipe'] });
@@ -130,7 +133,7 @@ test('new push waits on the previous version flock without replacing its inode',
   const guardInode = statSync(guard).ino;
   let script = '', stdin = '';
   installRemoteProviderAccessMirrors({ host: 'fixture', cwd: '/tmp' }, [{ provider: 'claude', access: 'fresh', expiresAt: Date.now() + 4 * 60 * 60_000 }],
-    (_host, command, _timeout, input) => { script = command; stdin = input ?? ''; return { status: 0, stdout: '', stderr: '' }; });
+    (_host, command, _timeout, input) => { script = command; stdin = input ?? ''; return { status: 0, stdout: '', stderr: '' }; }, both);
   const newer = spawn('/bin/sh', ['-c', script], { env: { ...process.env, HOME: remoteHome }, stdio: ['pipe', 'ignore', 'pipe'] });
   newer.stdin.end(stdin);
   await Bun.sleep(120);

@@ -6,6 +6,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { rotatedCodexChildEnv } from '../oauth/codex-account-store.js';
 import { EST_COST_USD, type WorkerBackend, type WorkerJob, type WorkerOutcome } from './runner.js';
 import type { OrchestrationWorkerRuntime } from './spec.js';
 import { parseDeskResult, type DeskResult } from './sources.js';
@@ -44,6 +45,8 @@ export function workerScript(job: WorkerJob, dir: string, env: NodeJS.ProcessEnv
   const kind = job.worker.kind;
   const scrub = kind === 'claude' ? 'unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX CLAUDECODE CLAUDE_CODE_ENTRYPOINT'
     : kind === 'codex' ? 'unset OPENAI_API_KEY CODEX_API_KEY' : ':';
+  // Which login pays is chosen here: with no CODEX_HOME the CLI takes whatever ~/.codex holds (a fleet host refuses instead).
+  const login = kind === 'codex' ? { ...(env.CODEX_HOME ? { CODEX_HOME: env.CODEX_HOME } : {}), ...rotatedCodexChildEnv(env) } : {};
   const cli = elnCli(env).map(shq).join(' ');
   const body = kind === 'eln'
     ? `${model ? `ELANOUS_LLM_MODEL=${shq(model)} ` : ''}${cli} llm "$(cat ${shq(fullFile)})" | tee ${shq(outFile)}`
@@ -51,7 +54,7 @@ export function workerScript(job: WorkerJob, dir: string, env: NodeJS.ProcessEnv
       ? `codex exec --skip-git-repo-check --ephemeral -s read-only -C ${shq(dir)} ${model ? `-m ${shq(model)} ` : ''}-o ${shq(`${outFile}.last`)} - < ${shq(fullFile)} 2>&1 | tee ${shq(outFile)}`
       : `claude -p --model ${shq(model ?? 'haiku')} --no-session-persistence --disallowed-tools Bash Edit Write WebFetch WebSearch < ${shq(fullFile)} 2>&1 | tee ${shq(outFile)}`;
   writeFileSync(script, ['#!/bin/bash', `export PATH=${shq(env.PATH ?? '')}`, `export HOME=${shq(env.HOME ?? homedir())}`,
-    ...(env.ELANOUS_STATE_DIR ? [`export ELANOUS_STATE_DIR=${shq(env.ELANOUS_STATE_DIR)}`] : []), scrub,
+    ...(env.ELANOUS_STATE_DIR ? [`export ELANOUS_STATE_DIR=${shq(env.ELANOUS_STATE_DIR)}`] : []), ...Object.entries(login).map(([k, v]) => `export ${k}=${shq(v)}`), scrub,
     `printf '\\033[1;36m▶ %s\\033[0m\\n' ${shq(`${job.worker.id} · ${kind}${model ? ` · ${model}` : ''} · ${job.worker.persona ?? job.worker.role}`)}`,
     `printf '\\033[2m%s\\033[0m\\n\\n' ${shq(job.prompt.split('\n').find((l) => l.trim())!.slice(0, 160))}`,
     ...gather, body, 'rc=${PIPESTATUS[0]}', `echo $rc > ${shq(rcFile)}`, 'printf "\\n\\033[1m[done rc=%s]\\033[0m\\n" $rc', 'sleep 600', 'exit $rc', ''].join('\n'));

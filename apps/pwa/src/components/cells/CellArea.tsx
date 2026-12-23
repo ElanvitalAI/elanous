@@ -112,6 +112,7 @@ export function CellArea({ cells, chatSpace = false, focusId, layout, policy, bo
                 {/* One wrapper, same place in the tree in every role: only its style changes, so nothing remounts. */}
                 <div
                   aria-hidden={scaled ? 'true' : undefined}
+                  data-cell-scaled={scaled ? 'true' : undefined}
                   style={scaled
                     ? { position: 'absolute', left: 0, bottom: 0, width: full.w, height: Math.max(0, full.h - header), transform: `scale(${scale})`, transformOrigin: 'bottom left', pointerEvents: 'none' }
                     : { position: 'absolute', inset: 0 }}

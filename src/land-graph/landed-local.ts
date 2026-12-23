@@ -97,6 +97,8 @@ export interface MainIndexOpts {
   /** An unreadable git (non-repo cwd · missing ref) is not retried inside this many ms — one failed spawn per window, one warn. */
   readonly retryAfterMs?: number;
   readonly now?: () => number;
+  /** a tip read less than this many ms ago is still the tip */
+  readonly heldMs?: number;
 }
 interface IndexFile { v: 1; tip: string; oldestPr: number; merges: Record<string, MainMerge> }
 
@@ -106,6 +108,7 @@ export function memoMainMergedIndex(git: GitRun, o: MainIndexOpts | string = {})
   const ref = opts.ref ?? 'origin/main'; const max = opts.maxCommits ?? 20_000;
   const warn = opts.warn ?? (why => console.error(`[land-graph · landed-local] ${why} — landed reads fall back to the budgeted gh door`));
   let memo: { tip: string; index: MainMergedIndex } | null = null;
+  let readAt = 0;
   const now = opts.now ?? Date.now;
   let failedAt: number | null = null;
   const load = (): IndexFile | null => {
@@ -123,10 +126,11 @@ export function memoMainMergedIndex(git: GitRun, o: MainIndexOpts | string = {})
   };
   return () => {
     if (failedAt !== null && now() - failedAt < (opts.retryAfterMs ?? 0)) return null;
+    if (memo && now() - readAt < (opts.heldMs ?? 0)) return memo.index;
     const rp = git(['rev-parse', '--verify', `${ref}^{commit}`]);
     const tip = (rp.stdout ?? '').trim();
     if (rp.status !== 0 || !tip) { failedAt = now(); warn(`git rev-parse ${ref} unreadable: ${gitWhy(rp)}`); return null; }
-    failedAt = null;
+    failedAt = null; readAt = now();
     if (memo?.tip === tip) return memo.index;
     const saved = load();
     let index: MainMergedIndex | null = null;
@@ -160,6 +164,13 @@ export function memoMainMergedIndex(git: GitRun, o: MainIndexOpts | string = {})
 interface CacheFile { v: 1; merged: Record<string, PrInfo>; notMerged: Record<string, number> }
 export const landedFactsPath = (stateRoot: string): string => join(stateRoot, 'land-graph', 'landed-facts.json');
 export const mainMergedIndexPath = (stateRoot: string): string => join(stateRoot, 'land-graph', 'main-merged-index.json');
+/** Did this PR land, by the index the last landing pass saved · no git run · null = not readable. */
+export function savedLanded(stateRoot: string): ((pr: number) => boolean) | null {
+  try {
+    const j = JSON.parse(readFileSync(mainMergedIndexPath(stateRoot), 'utf8')) as IndexFile;
+    return j.v === 1 && j.merges && Number.isFinite(j.oldestPr) ? pr => pr < j.oldestPr || Object.hasOwn(j.merges, pr) : null;
+  } catch { return null; }
+}
 
 function readCache(path: string): CacheFile {
   try {
@@ -259,8 +270,8 @@ export function snapshotOpenNumbers(read: () => { readonly prs: ReadonlyArray<{ 
 }
 
 /** Positive squash evidence only. A miss still needs the snapshot or a governed read. */
-export function mergedOnMain(stateRoot: string, git: GitRun) {
-  const index = localIndex(stateRoot, git);
+export function mergedOnMain(stateRoot: string, git: GitRun, heldMs = 0) {
+  const index = localIndex(stateRoot, git, heldMs);
   return (pr: number) => index()?.merges.has(pr) ?? false;
 }
 
@@ -275,10 +286,10 @@ export function mergedFiles(stateRoot: string, git: GitRun): (pr: number) => str
   };
 }
 
-function localIndex(stateRoot: string, git: GitRun): () => MainMergedIndex | null {
+function localIndex(stateRoot: string, git: GitRun, heldMs = 0): () => MainMergedIndex | null {
   const policy = liveLandedReadPolicy();
   return memoMainMergedIndex(git, {
-    file: mainMergedIndexPath(stateRoot), maxCommits: policy.mainLogMaxCommits,
+    heldMs, file: mainMergedIndexPath(stateRoot), maxCommits: policy.mainLogMaxCommits,
     retryAfterMs: policy.budgetWindowSec * 1000,
   });
 }

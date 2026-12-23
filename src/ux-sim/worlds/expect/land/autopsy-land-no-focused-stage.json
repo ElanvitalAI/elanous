@@ -5,6 +5,11 @@
       "expect": "green",
       "reason": "A code diff with no runnable focused test is RED no-focused-stage at the light pregate; a sibling test still runs focused, and a doc diff stays L0.",
       "greenSince": "2026-12-14"
+    },
+    "land/SCENE-PR-FINDS-ITS-PACK": {
+      "expect": "green",
+      "reason": "30 of the 240 red pregates of 12-22..12-23 were PRs of scenes whose file name has a capital letter: no scene ran and the train never saw them.",
+      "greenSince": "2026-12-23 SCENE-PR-FINDS-ITS-PACK"
     }
   }
 }

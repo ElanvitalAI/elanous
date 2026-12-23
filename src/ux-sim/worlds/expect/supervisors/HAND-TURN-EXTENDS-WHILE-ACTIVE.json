@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HAND-TURN-EXTENDS-WHILE-ACTIVE": {
+      "expect": "green",
+      "greenSince": "HAND-TURN-EXTENDS-WHILE-ACTIVE",
+      "reason": "A real ACP hand turn stays alive while active, stops on silence or the total cap, records its duration, and saves interrupted work."
+    }
+  }
+}

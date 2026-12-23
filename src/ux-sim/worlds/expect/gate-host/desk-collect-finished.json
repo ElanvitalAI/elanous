@@ -20,6 +20,31 @@
       "expect": "green",
       "reason": "The claim keeps the start time of its own process, so a reused pid is seen after a real claim.",
       "greenSince": "DESK-COLLECT-FINISHED"
+    },
+    "gate-host/DESK-ASKS-RUNNING-ONCE": {
+      "expect": "green",
+      "reason": "Runs still at work are found with one ssh per server; ended, missing and unanswered ones each get a collector.",
+      "greenSince": "DESK-ASKS-RUNNING-ONCE"
+    },
+    "gate-host/DESK-STARTS-IN-GROUPS": {
+      "expect": "green",
+      "reason": "Collectors and new starts share one spread, so a pass never starts a burst of processes on HQ.",
+      "greenSince": "DESK-STARTS-IN-GROUPS"
+    },
+    "gate-host/DESK-REFILLS-AFTER-COLLECT": {
+      "expect": "green",
+      "reason": "The seat of a check its server calls ended is filled in the same pass without waiting for the result; at work, unknown and unread ones keep theirs.",
+      "greenSince": "DESK-REFILLS-AFTER-COLLECT"
+    },
+    "gate-host/DESK-PLACES-EVERY-PASS": {
+      "expect": "green",
+      "reason": "Late results or slow reads never use the time kept for starting checks, and the pass still ends before its kill time.",
+      "greenSince": "DESK-PLACES-EVERY-PASS"
+    },
+    "gate-host/DESK-LANE-CAP-FROM-LEDGER": {
+      "expect": "green",
+      "reason": "The lane cap follows its ledger value in the next pass, a value out of range changes nothing, and a lower one stops no running check.",
+      "greenSince": "DESK-LANE-CAP-FROM-LEDGER"
     }
   }
 }

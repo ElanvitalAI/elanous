@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GOAL-SCENE-LINE-PER-DONE-LINE": {
+      "expect": "green",
+      "reason": "Real goal authors and synthetic conductor harvest carry per-condition scene evidence.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

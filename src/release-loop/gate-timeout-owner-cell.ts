@@ -202,8 +202,8 @@ function ensureChecklistCell(input: { version: string; id: string; title: string
         core: [{ id: 'C1', claim: `${input.testId ?? input.id} is measured within the gate timeout again`, security4: 'none' as const,
           proof: { kind: 'synthetic' as const, ref: doneProof.command, command: doneProof.command, status: 'exists' as const } }],
         sim: { device: 'supervisors' as const, status: 'exists' as const },
-        edges: [{ id: 'E1', case: 'The test stays unmeasurable after the repair', expect: 'pinned' as const, proof: scene }],
-        universe: [{ id: 'U1', universe: 'test' as const, event: 'A gate cut measures the test inside its timeout', proof: scene }],
+        edges: [{ id: 'E1', case: `${input.testId ?? input.id} runs past the gate timeout again`, expect: 'pinned' as const, proof: scene }],
+        universe: [{ id: 'U1', universe: 'test' as const, event: `A gate cut measures ${input.testId ?? input.id} inside its timeout`, proof: scene }],
       }))({ kind: 'sim' as const, ref: `supervisors/GOAL-${input.id}-PROOF`, status: 'new' as const }),
       origin: { by: 'generator', generator: 'gate-timeout', purpose: 'work' },
     });

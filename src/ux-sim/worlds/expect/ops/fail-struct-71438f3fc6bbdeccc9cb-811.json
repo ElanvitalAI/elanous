@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FAIL-STRUCT-71438F3FC6BBDECCC9CB-811": {
+      "expect": "green",
+      "reason": "An owned local gate retains B-PREGATE after fresh single-volume measurements and the repeated gap closes.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

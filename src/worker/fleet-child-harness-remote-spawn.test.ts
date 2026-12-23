@@ -106,6 +106,34 @@ test('remote CHILD_RESULT: the worker gets the goal without the HQ cell claim an
   expect(existsSync(join(root, 'artifacts'))).toBe(false);
 });
 
+test('a remote process failure cannot turn a printed done receipt into success', async () => {
+  const run = async (code: number, state: BatchEnvelope['state']) => {
+    const remote = liveBatchRemote(ORIGIN, 60_000, { artifactRoot: join(tmp(), 'artifacts'),
+      exec: fakeSsh(() => ({ code, stdout: receipt('CELL-1', 'child result', { state }), stderr: 'error: cleanup failed' }), newLog()) });
+    return remote.run('worker-a', goal);
+  };
+  const success = await run(0, 'done');
+  const failed = await run(1, 'done');
+  const refused = await run(1, 'refused');
+  expect(success.state === 'finished' && success.envelope.state).toBe('done');
+  expect(failed.state === 'finished' && [failed.envelope.state, failed.envelope.summary]).toEqual([
+    'failed', 'worker batch exited 1 after reporting done',
+  ]);
+  expect(refused.state === 'finished' && refused.envelope.state).toBe('refused');
+});
+
+test('empty, broken and unknown remote answers never become completed work', async () => {
+  for (const stdout of ['', '{broken', receipt('CELL-1', 'uncertain').replace('"state":"done"', '"state":"unknown"')]) {
+    const remote = liveBatchRemote(ORIGIN, 60_000, { artifactRoot: join(tmp(), 'artifacts'),
+      exec: fakeSsh(() => ({ code: 0, stdout }), newLog()) });
+    const answer = await remote.run('worker-a', goal);
+    expect(answer.state === 'finished' && answer.envelope.state).toBe('failed');
+  }
+  const disconnected = liveBatchRemote(ORIGIN, 60_000, { artifactRoot: join(tmp(), 'artifacts'),
+    exec: fakeSsh(() => ({ code: 255 }), newLog()) });
+  expect((await disconnected.run('worker-a', goal)).state).toBe('lost');
+});
+
 test('lease heartbeats: one stdin newline per policy tick while the claim renews · a refused renewal ends the attempt as lost', async () => {
   vi.useFakeTimers();
   const log = newLog();

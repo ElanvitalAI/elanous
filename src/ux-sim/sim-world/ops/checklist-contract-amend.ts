@@ -41,7 +41,8 @@ const bothWays = (goal: string): GoalContract => {
   return {
     ...base,
     core: [...base.core, { id: 'C2', claim: 'B to A is proved too', security4: 'none', proof: PROOF }],
-    edges: [{ ...base.edges[0]!, case: 'A or B missing' }],
+    // the cell's own first edge stays: only `release checklist rows` changes it
+    edges: [...base.edges, { ...base.edges[0]!, id: 'E2', case: 'A or B missing' }],
   };
 };
 /** core-edge-proof refuses this: the proof scene does not exist. */
@@ -155,7 +156,7 @@ export async function contractAmendScene(configRoot: string) {
         leaseRowKept: rows.some((row) => row.field === 'claim' && row.to === 'TC'),
         doneCriterionFollows: amended.doneCriterion?.includes('B to A') ?? false,
         writerKept: prior.writer?.seat === 'UX' && JSON.stringify(amended.writer) === JSON.stringify(prior.writer),
-        edgeCase: amended.contract?.edges[0]?.case,
+        edgeCase: amended.contract?.edges.map((e) => e.case).join(' · '),
         revisions: revisions(CELL),
       },
       refused: { refused: refusal !== null && refusal.includes('NO-SUCH-SCENE'), untouched },
@@ -171,8 +172,8 @@ export async function contractAmendScene(configRoot: string) {
       amend: {
         id: 'SIM-CONTRACT-AMEND', owner: 'TC', evidence: 'PR #1 landed', status: 'yellow', cores: ['C1', 'C2'],
         createdKept: true, priorRowsKept: true, leaseRowKept: true, doneCriterionFollows: true,
-        writerKept: true, edgeCase: 'A or B missing',
-        revisions: [{ from: 1, to: 2, by: 'OP', reason: '계약 개정 rev 2 · core +C2 · edges ~E1 · by OP · 사유: review: the contract proves one direction only' }],
+        writerKept: true, edgeCase: 'B missing · A or B missing',
+        revisions: [{ from: 1, to: 2, by: 'OP', reason: '계약 개정 rev 2 · core +C2 · edges +E2 · by OP · 사유: review: the contract proves one direction only' }],
       },
       refused: { refused: true, untouched: true },
       noReason: { refused: true, untouched: true },
@@ -181,8 +182,8 @@ export async function contractAmendScene(configRoot: string) {
         before: 'green', noReasonRefused: true,
         combos: Object.fromEntries(combos.map(([name]) => [name, true])), untouched: true, statusAfterNoReason: 'green', after: 'yellow',
         revisions: [
-          { from: 1, to: 2, by: 'OP', reason: '계약 개정 rev 2 · core +C2 · edges ~E1 · 서명 무효 → yellow · by OP · 사유: review: the contract proves one direction only' },
-          { from: 2, to: 3, by: 'OP', reason: '계약 개정 rev 3 · core −C2 · edges ~E1 · by OP · 사유: back to one direction' },
+          { from: 1, to: 2, by: 'OP', reason: '계약 개정 rev 2 · core +C2 · edges +E2 · 서명 무효 → yellow · by OP · 사유: review: the contract proves one direction only' },
+          { from: 2, to: 3, by: 'OP', reason: '계약 개정 rev 3 · core −C2 · edges −E2 · by OP · 사유: back to one direction' },
         ],
         transitions: [[1, 2], [2, 3]],
       },

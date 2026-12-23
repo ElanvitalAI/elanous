@@ -1,24 +1,26 @@
+import { withLocalCloudHostLock, type CloudHostLockHandle } from '../resource-ledger/cloud-local-host-lock.js';
 // 관측 = 단계 JSON 줄, 가린 PNG와 녹화 프레임, timeline.json, 설치 판정(install{rc,dir,key,fresh,busy}).
 // 판단 근거 = expect, 정책 skip 사유, 프로세스 시작 시각과 창 신선도, 기다린 설치 rc ⊕ 폴더 ⊕ Uninstall 키.
 // 수복과 인계 = partial은 영수 없이, fail은 실패 행과 마지막 프레임으로 인계, 보안 데스크톱은 영수 없이 OP에게 인계.
-import { ps51Argv } from '../kit/win-ps/ps51.js';
 import Ajv from 'ajv';
-import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { createInterface } from 'node:readline';
 import { parse } from 'yaml';
 import { resourceFacts, type HostFact } from '../kit/resource-facts/index.js';
 import { SHA40 } from '../kit/smart-merge/delta.js';
 import { leaseSshArgs } from '../kit/win-ps/lease-ssh.js';
+import { ffmpeg } from '../video-pipeline/recipes/ffmpeg.js';
 import { winPolicy, type winStore } from './win-real-machine.js';
 import { runnerPolicy } from './win-receipt-runner.js';
 import { selfKillName } from '../kit/win-ps/installer-name.js';
 import { configuredGuardianVision, draftVisionPlan, type GuardianVision, type VisionPlan, type VisionSnapshot } from './win-scenario-vision-plan.js';
+import { sshTransport } from './win-scenario-ssh.js';
+import type { Install, Step, Capture, DeploySettings, ScenarioTransport } from './win-scenario-types.js';
+export type { DeploySettings, ScenarioTransport } from './win-scenario-types.js';
+export { sshPsArgv, deployBody } from './win-scenario-ssh.js';
 export { selfKillName };
 
-type Install = { args: string[]; dir: string; exe: string; uninstall_display_re: string };
 export type WinArch = 'arm64' | 'x86_64';
 type InstallLedger = { measured_sec: number; x86_64: number; arm64: number };
 type Policy = { evidence_labels: string[]; installers: Record<string, string>; install: Record<string, Install>; skip_reasons: string[];
@@ -77,14 +79,6 @@ function validInstall(i: Install | undefined): boolean {
   return true;
 }
 
-type Step = {
-  id: string; action: 'launch' | 'wait_window' | 'click' | 'invoke' | 'type' | 'expect' | 'run_cli';
-  timeout_sec: number; timeout_key?: string; target: string | { title_re: string; control_type?: string; auto_id?: string; name?: string };
-  new_only?: boolean; skip?: string;
-  window?: { title_re: string };
-  expect?: { exists?: boolean; value?: string; absent_re?: string; rc?: number };
-  irreversible: boolean; approved?: boolean; needs_human?: 'uac'; text?: string;
-};
 const str = { type: 'string', minLength: 1 };
 const valid = new Ajv().compile<Omit<Step, 'timeout_sec'> & { timeout_sec: string }>({
   type: 'object', additionalProperties: false, required: ['id','action','target','timeout_sec','irreversible'],
@@ -126,19 +120,13 @@ export function validateScenario(doc: unknown): Step[] {
   });
 }
 
-export interface ScenarioTransport {
-  /** Read-only preflight. A failure may select another host before any deployment. */
-  probe?(): Promise<void>;
-  deploy(steps: Step[], settings: DeploySettings): Promise<void>;
-  run(): AsyncIterable<string>;
-  fetch(artifacts: string[]): Promise<void>;
-}
 
 type Host = Pick<HostFact, 'host' | 'health' | 'tags' | 'roles' | 'hq' | 'paid' | 'paidApproved' | 'registryHealth'>;
 type Input = {
   root: string; store: ReturnType<typeof winStore>; pr: number; head: string; scenario: string; dryRun?: boolean;
   guardianVision?: GuardianVision;
   installer?: string; skip?: string[]; capture?: boolean;
+  encodeVideo?: (framesDir: string, outPath: string, fps: number) => boolean | Promise<boolean>;
   hosts?: readonly Host[]; transport?: (host: string, dir: string) => ScenarioTransport;
   /** Explicit target outside the world ledger (Parallels VM). Needs `transport`; skips ledger host choice. */
   target?: string;
@@ -149,9 +137,6 @@ type InstallReason = typeof INSTALL_REASONS[number];
 type InstallProbe = { rc: number | null; dir: boolean; key: boolean; fresh: boolean; busy: boolean; ms: number };
 type Evidence = { reason?: string; new_only?: false; id: string; result: 'skip' | 'pass' | 'fail' | 'timeout' | 'needs-human'; ms: number; sha256?: string; rc?: number; install?: InstallProbe };
 
-type Capture = Policy['capture'] & { vision?: 'uia-v1' };
-/** What a transport deploys besides the steps: the chosen installer's staged path ⊕ its install probe ⊕ optional capture. */
-export type DeploySettings = { installer: string; install: Install; capture?: Capture };
 /** The deploy settings of one installer key (policy `installers` ⊕ `install` share their keys). */
 export function deploySettings(head: string, key = 'atelier', capture?: Capture): DeploySettings {
   const cfg = policy();
@@ -225,9 +210,32 @@ type Clip = {
   frames: [number, number] | null; masks: { kind: string; rect: number[] }[];
 };
 
-async function collectTimeline(dir: string, transport: ScenarioTransport, rows: Evidence[], complete: boolean, onSnapshot: (s: VisionSnapshot) => void) {
+async function encodeCaptureVideo(dir: string, fps: number, custom?: Input['encodeVideo']): Promise<boolean> {
+  const outPath = join(dir, 'capture.mp4');
+  const framesDir = join(dir, 'frames');
+  const ok = custom
+    ? await custom(framesDir, outPath, fps)
+    : ffmpeg([
+        '-framerate', String(fps),
+        '-i', join(framesDir, '%05d.png'),
+        '-vf', 'pad=ceil(iw/2)*2:ceil(ih/2)*2',
+        '-c:v', 'libx264',
+        '-pix_fmt', 'yuv420p',
+        '-movflags', '+faststart',
+        outPath,
+      ]).ok;
+  if (ok && existsSync(outPath) && statSync(outPath).size > 0) {
+    chmodSync(outPath, 0o600);
+    return true;
+  }
+  try { if (existsSync(outPath)) unlinkSync(outPath); } catch {}
+  return false;
+}
+
+async function collectTimeline(dir: string, transport: ScenarioTransport, rows: Evidence[], complete: boolean, onSnapshot: (s: VisionSnapshot) => void, encodeVideo?: Input['encodeVideo']): Promise<{ reason?: string; video: boolean }> {
   const path = join(dir, 'timeline.json');
   const timeline: { complete: boolean; steps: Clip[]; reason?: string } = { complete: false, steps: [] };
+  let video = false;
   try {
     await transport.fetch(['timeline.json']);
     const raw = JSON.parse(readFileSync(path, 'utf8'));
@@ -272,16 +280,19 @@ async function collectTimeline(dir: string, transport: ScenarioTransport, rows: 
       for (const name of names) if (!statSync(join(dir, name)).size) throw Error('missing frame');
     }
     const lastReason = timeline.steps.at(-1)?.snapshot_reason;
-    if (lastReason) return lastReason;
-    if (complete && timeline.reason === 'recording-truncated') return timeline.reason;
+    if (lastReason) return { reason: lastReason, video };
+    if (complete && timeline.reason === 'recording-truncated') return { reason: timeline.reason, video };
     if (complete && raw.complete !== true) throw Error('incomplete timeline');
     timeline.complete = complete;
     if (complete && !timeline.reason) {
+      video = count > 0 ? await encodeCaptureVideo(dir, policy().capture.fps, encodeVideo) : false;
       const skipped = rows.some(row => row.result === 'skip');
       const lines = ['# Windows capture', '',
         'Status: ' + (skipped ? 'Partial (skipped steps).' : 'Complete.'), '',
         'Source: [validated timeline](timeline.json) · [step evidence](steps.json).', '',
-        'Recording: masked PNG sequence in `frames/`; this is not an encoded video.',
+        video
+          ? 'Recording: [encoded video](capture.mp4) and masked PNG sequence in `frames/`.'
+          : 'Recording: masked PNG sequence in `frames/`; this is not an encoded video.',
         'Review the images before sharing. Mask metadata does not certify that every secret was detected.', '',
         '| Step | Result | Start (ms) | End (ms) | Frames |',
         '| --- | --- | --- | --- | --- |'];
@@ -299,7 +310,7 @@ async function collectTimeline(dir: string, transport: ScenarioTransport, rows: 
     const vision = raw.steps.at(-1)?.vision;
     if (last?.snapshot_source === 'window' && vision)
       onSnapshot({ origin: vision.origin, tree: vision.tree, masks: last.masks });
-    return timeline.reason;
+    return { reason: timeline.reason, video };
   } finally {
     writeFileSync(path, JSON.stringify(timeline), { mode: 0o600 });
   }
@@ -307,7 +318,7 @@ async function collectTimeline(dir: string, transport: ScenarioTransport, rows: 
 
 type ScenarioResult = {
   result: 'pass' | 'fail' | 'partial' | 'needs-human' | 'dry-run';
-  reason?: string; summary?: string[]; log?: string; lastFrame?: string; recording?: string;
+  reason?: string; summary?: string[]; log?: string; lastFrame?: string; recording?: string; video?: string;
   steps?: Step[]; installer?: string; capture?: Policy['capture'];
   skipped?: { id: string; reason: string }[];
   plan?: VisionPlan;
@@ -346,192 +357,164 @@ export async function runScenario(o: Input): Promise<ScenarioResult> {
   const attempts: { host: string; status: 'ready' | 'unavailable'; reason?: 'unreachable' }[] = [];
   // Reachability receipt of the one failover loop below (slot order = candidate order).
   const preflight: Array<{ slot: number; reachable: boolean }> = [];
-  const rows: Evidence[] = [];
-  let reason = 'deploy';
-  let lastFrame: string | undefined;
-  let verified: Buffer | undefined;
-  let snapshot: VisionSnapshot | undefined;
-  let complete = false;
-  try {
+  const execute = async (slot: number, lock: CloudHostLockHandle): Promise<ScenarioResult | undefined> => {
+    const rows: Evidence[] = [];
+    let reason = 'deploy';
+    let lastFrame: string | undefined;
+    let verified: Buffer | undefined;
+    let snapshot: VisionSnapshot | undefined;
+    let complete = false;
     // Preparation only: deployment stages files, while run() starts device input.
     // Never fail over after run() begins, even if it produced no evidence yet.
-    for (const [slot, candidate] of candidates.entries()) {
-      host = candidate;
       steps = applyInstallCeiling(loaded, scenarioArch(host, hosts));
       for (const skip of skipped) steps.find(step => step.id === skip.id)!.skip = skip.reason;
       let reachable = false;
       try {
-        transport = o.transport?.(host, dir) ?? sshTransport(host, dir);
+        transport = o.transport?.(host, dir) ?? sshTransport(host, dir, policy());
         // Reachability check inside the single failover loop, before any deployment side effect.
         await transport.probe?.();
         reachable = true;
         await transport.deploy(steps, settings);
         attempts.push({ host, status: 'ready' });
-        break;
       } catch (error) {
         // An unreachable probe is recorded as the existing failover reason for this candidate.
         attempts.push({ host, status: 'unavailable', ...(reachable ? {} : { reason: 'unreachable' as const }) });
         transport = undefined;
-        if (candidate === candidates.at(-1)) {
+        if (host === candidates.at(-1)) {
           preflight.push({ slot, reachable });
           writeFileSync(join(dir, 'preflight.json'), JSON.stringify(preflight), { mode: 0o600 });
           if (preflight.every(p => !p.reachable)) return { result: 'needs-human', reason: 'no reachable Windows test host' };
-          throw error;
-        }
+          // No host took the scenario: nothing ran, and the run still ends with its failure row and receipt.
+          if ((error as NodeJS.ErrnoException)?.code === 'ETIMEDOUT') reason = 'timeout';
+        } else return undefined;
       } finally {
         if (preflight.length === slot) preflight.push({ slot, reachable });
       }
-    }
-    writeFileSync(join(dir, 'preflight.json'), JSON.stringify(preflight), { mode: 0o600 });
-    if (!transport) throw Error('no prepared Windows test host');
-    reason = 'invalid-evidence';
-    for await (const line of transport.run()) {
-      const row = parseStep(line, steps[rows.length]);
-      if (row.result === 'needs-human') {
-        rows.push(row);
-        reason = 'uac';
-        break;
-      }
-      rows.push(row);
-      if (row.result !== 'pass' && row.result !== 'skip') { reason = row.reason ?? row.result; break; }
-    }
-    complete = rows.length === steps.length && rows.every(r => r.result === 'pass' || r.result === 'skip');
-    if (complete) reason = 'pass';
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException)?.code === 'ETIMEDOUT') reason = 'timeout';
-  }
-  try {
-    const frames = rows.filter(r => r.sha256);
-    const files = frames.map(r => r.id + '.png');
-    if (files.length) {
-      const original = reason;
-      reason = 'frame';
-      await transport!.fetch(files);
-      for (const [i, file] of files.entries()) {
-        const path = join(dir, file);
-        const bytes = readFileSync(path);
-        if (createHash('sha256').update(bytes).digest('hex') !== frames[i].sha256) throw Error(reason);
-        lastFrame = file;
-        if (capture && file === rows.at(-1)?.id + '.png') verified = bytes;
-      }
-      reason = complete ? 'pass' : original;
-    }
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException)?.code === 'ETIMEDOUT') reason = 'timeout';
-  }
-  let recording: string | undefined;
-  if (capture && transport) {
-    let timelineFailed = false;
-    try { recording = await collectTimeline(dir, transport, rows, reason === 'pass', value => { snapshot = value; }); }
-    catch { timelineFailed = true; if (reason === 'pass') reason = 'timeline'; }
-    // Never present an earlier successful step as the final snapshot when
-    // the final step has no verified snapshot or the timeline could not be checked.
-    if ((recording && SNAPSHOT_REASONS.has(recording)) || (timelineFailed && !rows.at(-1)?.sha256)) {
-      lastFrame = undefined;
-    }
-  }
-  if (rows.at(-1)?.result === 'needs-human') return { result: 'needs-human', reason: 'uac' };
-  if (skipped.length && reason === 'pass') reason = 'skip';
-  const result = reason === 'pass' ? 'pass' : 'fail';
-  const summary = rows.map(r => [r.id, r.result, r.sha256?.slice(0, cfg.hash_prefix) ?? '-', r.ms + 'ms',
-    ...(r.new_only === false ? ['new_only=false'] : []), ...(r.result === 'skip' ? [r.reason] : [])].join(' '));
-  const log = join(dir, 'steps.json');
-  writeFileSync(log, JSON.stringify({ rows, summary, reason, lastFrame, recording, attempts }), { mode: 0o600 });
-  const details = { reason, summary, recording, log: join(relative, 'steps.json'),
-    lastFrame: lastFrame && join(relative, lastFrame) };
-  if (skipped.length) return { result: 'partial', skipped, ...details };
-  const passed = rows.filter(r => r.result === 'pass').length;
-  // winStore accepts counts only. Its logSha256 binds the full step summary to this receipt.
-  const receipt = o.store.write({ pr: o.pr, head: o.head, host, result, log,
-    summary: passed + ' pass · ' + (result === 'pass' ? 0 : 1) + ' fail' });
-  const failed = rows.at(-1);
-  if (failed && steps[rows.length - 1]?.action === 'expect' && (failed.result === 'fail' || failed.result === 'timeout')) {
-    const brain = o.guardianVision ?? (snapshot && await configuredGuardianVision());
-    const plan = await draftVisionPlan(brain, dir, failed.id, verified, snapshot, cfg.capture.stop_timeout_sec * 1000);
-    // Keep the receipt-bound steps log immutable; planning is a separate, non-executing row.
-    const planLog = join(relative, 'vision-plan.json');
-    writeFileSync(join(dir, 'vision-plan.json'), JSON.stringify({ after: failed.id, dryRun: true,
-      executed: 0, ...plan }), { mode: 0o600, flag: 'wx' });
-    return { result, receipt, ...details, plan, planLog };
-  }
-  return { result, receipt, ...details };
-}
-
-/** The ssh argv of one Windows PowerShell 5.1 call (lease alias -F when the host has one · BatchMode · Stop on error) — exported for
- *  the transport's own tests. */
-export const sshPsArgv = (host: string, body: string): string[] =>
-  [...leaseSshArgs(host), '-o', 'BatchMode=yes', host, ...ps51Argv("$ErrorActionPreference='Stop';" + body)];
-/** Deploy step: refuse a non-Windows host (5.1 has no $IsWindows), then a private folder for the run. */
-export const deployBody = (remote: string): string => `if ($env:OS -ne 'Windows_NT') { exit 1 }
-        New-Item -Type Directory -Path '${remote}' | Out-Null
-        $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-        icacls.exe '${remote}' /inheritance:r /grant:r ("*" + $sid + ":(OI)(CI)F") | Out-Null
-        if ($LASTEXITCODE -ne 0) { exit 1 }`;
-
-function sshTransport(host: string, dir: string): ScenarioTransport {
-  const p = runnerPolicy();
-  const cfg = policy();
-  const id = randomUUID();
-  const remote = p.remote_root + '/' + id;
-  const options = [...leaseSshArgs(host), '-o', 'BatchMode=yes'];
-  const timeout = p.timeout_sec * 1000;
-  // WIN-SCENARIO-RUNNER-PS51 (12-17 06:05 run1 install FAIL «pwsh» not found): Windows PowerShell 5.1 ships with every Windows —
-  // pwsh 7 does not (mbpo VM · Azure blank · elangram's ssh PATH has neither). One launcher for every Windows ssh call (kit/win-ps).
-  const command = (body: string) => sshPsArgv(host, body);
-  function call(cmd: string, args: string[]) {
-    const r = spawnSync(cmd, args, { timeout, stdio: 'ignore' });
-    if (r.error || r.status !== 0) throw r.error ?? Error(cmd);
-  }
-  let outputs: string[] = [];
-  return {
-    async probe() { call('ssh', command("if ($env:OS -ne 'Windows_NT') { exit 1 }; exit 0")); },
-    async deploy(steps, settings) {
-      outputs = steps.map(step => remote + '/' + step.id + '.step.json');
-      const file = join(dir, 'scenario.json');
-      writeFileSync(file, JSON.stringify({ steps, evidence_labels: cfg.evidence_labels, cli: cfg.cli, ...settings, poll_ms: cfg.poll_ms }),
-        { mode: 0o600 });
-      call('ssh', command(deployBody(remote)));
-      call('scp', [...options, resolve(import.meta.dir, '../../scripts/win-scenario/uia_runner.py'), file, host + ':' + remote + '/']);
-    },
-    async *run() {
-      // OpenSSH runs outside the interactive desktop. Use only the already logged-in
-      // account's interactive token, with no password, elevation or UAC changes.
-      const body = `
-        $name = 'uia-${id}'
-        $who = [Security.Principal.WindowsIdentity]::GetCurrent().Name
-        $principal = New-ScheduledTaskPrincipal -UserId $who -LogonType Interactive -RunLevel Limited
-        $action = New-ScheduledTaskAction -Execute '${cfg.python}' -Argument '-I -u ${remote}/uia_runner.py' -WorkingDirectory '${remote}'
-        $limit = New-TimeSpan -Seconds ${p.timeout_sec}
-        $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit $limit -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
-        Register-ScheduledTask -TaskName $name -Action $action -Principal $principal -Settings $settings | Out-Null
-        try {
-          Start-ScheduledTask -TaskName $name
-          $end = [DateTime]::UtcNow + $limit
-          foreach ($file in @('${outputs.join("','")}')) {
-            while (!(Test-Path -LiteralPath $file)) {
-              if ([DateTime]::UtcNow -ge $end) { exit 1 }
-              Start-Sleep -Milliseconds ${cfg.poll_ms}
-            }
-            $line = Get-Content -LiteralPath $file -Raw -Encoding utf8
-            $line
-            if (($line | ConvertFrom-Json).result -notin @('pass','skip')) { break }
+      writeFileSync(join(dir, 'preflight.json'), JSON.stringify(preflight), { mode: 0o600 });
+    if (transport) {
+      reason = 'invalid-evidence';
+      let runError: unknown;
+      let returnError: unknown;
+      const iterator = transport.run()[Symbol.asyncIterator]();
+      try {
+        while (true) {
+          let next: IteratorResult<string>;
+          try {
+            next = await iterator.next();
+          } catch (error) {
+            runError = error;
+            if ((error as NodeJS.ErrnoException)?.code === 'ETIMEDOUT') reason = 'timeout';
+            break;
           }
-        } finally { Unregister-ScheduledTask -TaskName $name -Confirm:$false }`;
-      const child = spawn('ssh', command(body), { timeout, stdio: ['ignore', 'pipe', 'ignore'] });
-      const closed = new Promise<boolean>(done => {
-        child.once('error', () => done(false));
-        child.once('close', code => done(code === 0));
-      });
-      for await (const line of createInterface({ input: child.stdout })) yield line;
-      if (!await closed) throw Error('ssh');
-    },
-    async fetch(files) {
-      if (files[0].startsWith('frames/')) {
-        // One SFTP glob avoids opening an SSH connection for each numbered frame.
-        call('scp', [...options, host + ':' + remote + '/frames/[0-9][0-9][0-9][0-9][0-9].png', join(dir, 'frames')]);
-      } else {
-        call('scp', [...options, ...files.map(file => host + ':' + remote + '/' + file), dir]);
+          if (next.done) break;
+          const row = parseStep(next.value, steps[rows.length]);
+          if (row.result === 'needs-human') {
+            rows.push(row);
+            reason = 'uac';
+            break;
+          }
+          rows.push(row);
+          if (row.result !== 'pass' && row.result !== 'skip') { reason = row.reason ?? row.result; break; }
+        }
+        if (runError === undefined) {
+          complete = rows.length === steps.length && rows.every(r => r.result === 'pass' || r.result === 'skip');
+          if (complete) reason = 'pass';
+        }
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code === 'ETIMEDOUT') reason = 'timeout';
+      } finally {
+        try {
+          await iterator.return?.();
+        } catch (error) {
+          returnError = error;
+        }
       }
-    },
+      // A run that looks finished can leave its task running too: the cleanup on the host may have failed.
+      const stopped = await transport.stop().catch(() => false);
+      if (stopped !== true) {
+        lock.retain();
+        throw new Error('remote task termination uncertain; host lock retained', { cause: runError ?? returnError });
+      }
+    }
+    try {
+      const frames = rows.filter(r => r.sha256);
+      const files = frames.map(r => r.id + '.png');
+      if (files.length) {
+        const original = reason;
+        reason = 'frame';
+        await transport!.fetch(files);
+        for (const [i, file] of files.entries()) {
+          const path = join(dir, file);
+          const bytes = readFileSync(path);
+          if (createHash('sha256').update(bytes).digest('hex') !== frames[i].sha256) throw Error(reason);
+          lastFrame = file;
+          if (capture && file === rows.at(-1)?.id + '.png') verified = bytes;
+        }
+        reason = complete ? 'pass' : original;
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === 'ETIMEDOUT') reason = 'timeout';
+    }
+    let recording: string | undefined;
+    let video = false;
+    if (capture && transport) {
+      let timelineFailed = false;
+      try {
+        const collected = await collectTimeline(dir, transport, rows, reason === 'pass', value => { snapshot = value; }, o.encodeVideo);
+        recording = collected.reason;
+        video = collected.video;
+      }
+      catch { timelineFailed = true; if (reason === 'pass') reason = 'timeline'; }
+      // Never present an earlier successful step as the final snapshot when
+      // the final step has no verified snapshot or the timeline could not be checked.
+      if ((recording && SNAPSHOT_REASONS.has(recording)) || (timelineFailed && !rows.at(-1)?.sha256)) {
+        lastFrame = undefined;
+      }
+    }
+    if (rows.at(-1)?.result === 'needs-human') return { result: 'needs-human', reason: 'uac' };
+    if (skipped.length && reason === 'pass') reason = 'skip';
+    const result = reason === 'pass' ? 'pass' : 'fail';
+    const summary = rows.map(r => [r.id, r.result, r.sha256?.slice(0, cfg.hash_prefix) ?? '-', r.ms + 'ms',
+      ...(r.new_only === false ? ['new_only=false'] : []), ...(r.result === 'skip' ? [r.reason] : [])].join(' '));
+    const log = join(dir, 'steps.json');
+    writeFileSync(log, JSON.stringify({ rows, summary, reason, lastFrame, recording, attempts }), { mode: 0o600 });
+    const details = { reason, summary, recording, log: join(relative, 'steps.json'),
+      lastFrame: lastFrame && join(relative, lastFrame),
+      ...(video ? { video: join(relative, 'capture.mp4') } : {}) };
+    if (skipped.length) return { result: 'partial', skipped, ...details };
+    const passed = rows.filter(r => r.result === 'pass').length;
+    // winStore accepts counts only. Its logSha256 binds the full step summary to this receipt.
+    const receipt = o.store.write({ pr: o.pr, head: o.head, host, result, log,
+      summary: passed + ' pass · ' + (result === 'pass' ? 0 : 1) + ' fail' });
+    const failed = rows.at(-1);
+    if (failed && steps[rows.length - 1]?.action === 'expect' && (failed.result === 'fail' || failed.result === 'timeout')) {
+      const brain = o.guardianVision ?? (snapshot && await configuredGuardianVision());
+      const plan = await draftVisionPlan(brain, dir, failed.id, verified, snapshot, cfg.capture.stop_timeout_sec * 1000);
+      // Keep the receipt-bound steps log immutable; planning is a separate, non-executing row.
+      const planLog = join(relative, 'vision-plan.json');
+      writeFileSync(join(dir, 'vision-plan.json'), JSON.stringify({ after: failed.id, dryRun: true,
+        executed: 0, ...plan }), { mode: 0o600, flag: 'wx' });
+      return { result, receipt, ...details, plan, planLog };
+    }
+    return { result, receipt, ...details };
   };
+  for (const [slot, candidate] of candidates.entries()) {
+    host = candidate;
+    let entered = false;
+    try {
+      const result = await withLocalCloudHostLock(join(o.root, 'win-scenario-hosts'), host.toLowerCase(), async lock => {
+        entered = true;
+        return execute(slot, lock);
+      });
+      if (result) return result;
+    } catch (error) {
+      // Only admission can advance here. Execution/receipt/release failures must
+      // never replay device input on another host.
+      if (entered) throw error;
+      attempts.push({ host, status: 'unavailable' });
+      if (preflight.length === slot) preflight.push({ slot, reachable: false });
+      if (candidate === candidates.at(-1)) throw error;
+    }
+  }
+  throw Error('no prepared Windows test host');
 }

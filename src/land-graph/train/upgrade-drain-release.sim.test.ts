@@ -101,5 +101,16 @@ test('TRAIN-DRAIN-RELEASE · the successor reads the live reservation (only ever
     expect(liveReservations({ ...transfer, releasedAt: 2000 }, file)).toEqual(transfer.reserved);
     writeFileSync(file, '{not json');
     expect(liveReservations(transfer, file)).toEqual(transfer.reserved);
+    // A syntactically valid but corrupt row is also unknown, never an empty reservation.
+    writeFileSync(file, 'null');
+    expect(liveReservations(transfer, file)).toEqual(transfer.reserved);
+    for (const row of [
+      { files: [null], prs: [3] },
+      { files: ['src/3.ts'], prs: ['3'] },
+      { files: [42], prs: [] },
+    ]) {
+      writeFileSync(file, JSON.stringify({ from: transfer.from, to: transfer.to, releasedAt: transfer.releasedAt, ...row }));
+      expect(liveReservations(transfer, file)).toEqual(transfer.reserved);
+    }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

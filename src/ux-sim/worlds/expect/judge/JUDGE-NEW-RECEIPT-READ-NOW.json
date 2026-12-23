@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/JUDGE-NEW-RECEIPT-READ-NOW": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A receipt that arrived since the last tick is read in the next one; without a new receipt nothing is read again"
+    }
+  }
+}

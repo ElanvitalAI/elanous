@@ -155,6 +155,34 @@ function held(db: Database, root: string, landing = false) {
   return false;
 }
 
+/** RAIL-WAITS-FOR-GREEN-CANARY: what the mandatory canary says about one installed build. `none` = this ledger never saw the install.
+ *  A hold that only ran out of time (`fleet-watch`) lets work go on, but it is not a green canary, and neither is
+ *  one that somebody opened: only the canary's own passing results are. */
+export function installedCanary(root: string, sha: string, now = Date.now()): 'none' | 'green' | 'running' | 'not-green' {
+  if (!existsSync(file(root))) return 'none';
+  const db = canaryLedger(root);
+  try {
+    const row = db.query('SELECT fact, at, started FROM installs WHERE installSha=?').get(sha) as { fact: string; at: string; started: number } | null;
+    if (!row) return 'none';
+    const gating = db.query('SELECT row FROM results WHERE installSha=?').values(sha).map(([r]) => JSON.parse(String(r)) as { observed?: boolean; reason: string }).filter(r => !r.observed);
+    if (gating.length) return gating.filter(r => r.reason === canaryPolicy().pass.reason).length >= canaryPolicy().required ? 'green' : 'not-green';
+    if (row.started > now || (row.started === 0 && now - Date.parse(row.at) < opsNumber('fleet-canary.yaml#bulk_open.hold_min', root) * 60_000)) return 'running';
+    return 'not-green';
+  } finally { db.close(); }
+}
+
+/** Why the mandatory canary of one build is not green. `environment` = every failed probe names a known reason outside the build (no host, a
+ *  time limit, GitHub). No result, or a reason nobody listed, is unknown: it says nothing in the build's favour. */
+export function canaryReason(root: string, sha: string): { why: string; cause: 'regression' | 'environment' | 'unknown' } {
+  const db = canaryLedger(root);
+  try {
+    const p = canaryPolicy();
+    const failed = db.query('SELECT row FROM results WHERE installSha=?').values(sha).map(([r]) => JSON.parse(String(r)) as { observed?: boolean; reason: string; host?: string }).filter(r => !r.observed && r.reason !== p.pass.reason);
+    return { why: failed.map(r => r.reason + (r.host ? ' on ' + r.host : '')).join(', ') || 'no result',
+      cause: failed.some(r => p.regressions.has(r.reason)) ? 'regression' : failed.length && failed.every(r => p.environment.has(r.reason)) ? 'environment' : 'unknown' };
+  } finally { db.close(); }
+}
+
 // Decide and register the dispatch in one short transaction. An install recorded after it waits for the dispatch to return (afterLaunches).
 export function launchIfOpen(root: string, launch: () => void, _host = '', exempt = false,
   dispatchSec = opsNumber('fleet-canary.yaml#bulk_open.fence_min', root) * 60) {

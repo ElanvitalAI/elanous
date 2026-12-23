@@ -12,6 +12,15 @@ export function repairKey(g: Pick<GoalRow, 'id' | 'kind'>, policy: FleetConducto
   return pr ? String(pr) : isRepairKind(g.kind, policy) ? g.id : null;
 }
 
+/** A first proof shows that an image can deliver, not that a hard goal can be done (12-23 19:36: the goal it was given asked to be split in four,
+ *  so 18 spots stayed out of implementing). It takes an untried goal, the one that has the least to prove; with none untried, any goal as before. */
+export function proofGoals(pool: readonly GoalRow[]): GoalRow[] {
+  const asks = (g: GoalRow): number => g.contract?.core?.length ?? Infinity;
+  const untried = pool.filter(g => !g.attempts && !g.cls && !g.failureHistory?.length && !g.resumedFrom && !g.splitTried && !g.childNext && !g.replacement && !g.promotion && !g.cuts?.length);
+  const least = Math.min(...untried.map(asks));
+  return untried.length ? untried.filter(g => asks(g) === least) : [...pool];
+}
+
 export function waitingCells(l: Ledger, policy: FleetConductorPolicy): number {
   return Object.values(l.goals).filter(g => g.status === 'verified' && !g.askRunId && !repairKey(g, policy)).length;
 }

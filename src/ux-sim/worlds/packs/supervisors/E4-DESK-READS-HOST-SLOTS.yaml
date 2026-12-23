@@ -1,0 +1,6 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: E4-DESK-READS-HOST-SLOTS, module: src/ux-sim/sim-world/supervisors/E4-DESK-READS-HOST-SLOTS.ts }
+  - { id: E4-DESK-READS-HOST-SLOTS-STALE-EDGE, module: src/ux-sim/sim-world/supervisors/E4-DESK-READS-HOST-SLOTS.ts }
+  - { id: E4-DESK-READS-HOST-SLOTS-INFRA-EDGE, module: src/ux-sim/sim-world/supervisors/E4-DESK-READS-HOST-SLOTS.ts }

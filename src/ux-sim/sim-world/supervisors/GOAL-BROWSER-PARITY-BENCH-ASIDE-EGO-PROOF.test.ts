@@ -23,7 +23,9 @@ test('rejects duplicate, unknown, invalid and evidence-free observations', () =>
   expect(browserParityReport(input)).toContain('100%; 1000; 0');
   expect(() => browserParityReport({ ...input, receipts: [r, r] })).toThrow('Duplicate');
   for (const patch of [{ task: 'absent' }, { arm: 'absent' }, { tokens: -1 }, { tokens: NaN },
-    { elapsedMs: Infinity }, { elapsedMs: -1 }, { evidence: '' }, { completed: 'yes' }]) {
+    { elapsedMs: Infinity }, { elapsedMs: -1 }, { evidence: '' }, { completed: 'yes' },
+    { unmeasuredReason: '' }, { model: '' }, { fallbackFrom: 'primary-brain' },
+    { model: 'same-brain', fallbackFrom: 'same-brain' }]) {
     expect(() => browserParityReport({ ...input, receipts: [{ ...r, ...patch }] } as BenchmarkInput)).toThrow('Invalid');
   }
 });

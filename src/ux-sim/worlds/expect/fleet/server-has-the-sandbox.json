@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SERVER-HAS-THE-SANDBOX": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The readiness probe installs a missing sandbox; a server where that fails gets no subagent and keeps its other bodies."
+    }
+  }
+}

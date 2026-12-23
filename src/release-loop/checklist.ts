@@ -1,6 +1,7 @@
 import { claimsFromHistory } from '../kit/cell-busy/index.js';
 import { isDeepStrictEqual } from 'node:util';
 import { parseGoalContract, type GoalContract } from '../kit/goal-contract/index.js';
+import { copiedRowLine, copiedRows, type CopiedRow } from '../kit/goal-contract/copied-rows.js';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
@@ -241,7 +242,7 @@ export function evidenceFallbackNote(resolution: EvidenceCommandResolution): str
 /** A checklist item as a judge reads it — the judge butler's first read and its re-read before signing share this one shape,
  *  so the stored doneProof travels with the cell (JUDGE-EVIDENCE-ACCEPT-SIM-RUN). */
 export function judgeCellInput(i: ChecklistItem, writerSeat?: string) {
-  return { id: i.id, title: i.title, status: i.status, contract: i.contract, doneProof: i.doneProof, ...(i.owner ? { owner: i.owner } : {}), evidence: i.evidence ?? '', ...(i.doneCriterion ? { doneCriterion: i.doneCriterion } : {}), updatedAt: i.updatedAt, updatedBy: i.updatedBy, ...(writerSeat ? { writerSeat } : {}) };
+  return { id: i.id, title: i.title, status: i.status, contract: i.contract, ...(i.contract?.core?.length ? {} : { noRows: true }), doneProof: i.doneProof, ...(i.owner ? { owner: i.owner } : {}), evidence: i.evidence ?? '', ...(i.doneCriterion ? { doneCriterion: i.doneCriterion } : {}), updatedAt: i.updatedAt, updatedBy: i.updatedBy, ...(writerSeat ? { writerSeat } : {}) };
 }
 
 /** Test runs (bun test · tsc · pregate) — the seat host refuses to execute these locally. */
@@ -1023,6 +1024,16 @@ export function recoveredRosterItem(id: string, title: string, body: string, by:
   return buildAddedItem(input, validateAddInput(input), by, at);
 }
 
+/** COPIED-ROWS-DOOR (12-23: 80% of the day's new cells came in with a row that other cells already had). A hand fixes its row and adds the
+ *  cell again, also when the row was drafted by a machine: three cells with one draft say nothing about any of them. A generator is never
+ *  refused: its cell may be the only record of a failure, and the graph asks for its rows before work. */
+function refuseCopiedRows(input: ChecklistAddInput, board: readonly ChecklistItem[], copies?: CopiedRow[]): void {
+  if (input.origin?.by !== 'hand' || !input.contract) return;
+  // The claim counts here too: `contractRowsState` leaves it out because a rewrite of rows cannot change it.
+  const rows = (copies ?? copiedRows([...board.filter(c => c.id !== input.id), input])).filter(r => r.cells.includes(input.id));
+  if (rows.length) throw new CliUserError(rows.map(r => copiedRowLine({ ...r, cells: [input.id, ...r.cells.filter(c => c !== input.id)] })).join('\n'));
+}
+
 export function addItem(v: string, raw: ChecklistAddInput, options: { allowDuplicateId?: boolean } = {}): Checklist {
   const drafted = draftContractAtDoor(raw);
   const input = drafted.input;
@@ -1036,6 +1047,7 @@ export function addItem(v: string, raw: ChecklistAddInput, options: { allowDupli
       if (!options.allowDuplicateId) throw new CliUserError(`다른 판에 이미 있는 칸: ${displayedId}`, '--allow-duplicate-id 로 허용');
     }
     assertPredecessorsExist(input.predecessors, data, otherItems);
+    refuseCopiedRows(input, data.items);
     const by = process.env.ELANOUS_TRACK || 'cli';
     const at = new Date().toISOString();
     const item = buildAddedItem(input, refs, by, at);
@@ -1101,7 +1113,7 @@ export function rolloverYellowAtCut(from: string, to: string): string[] {
 
 /** One rejected row of a bulk add: its 1-based position in the input, its id (if any) and every reason. */
 export interface ChecklistBulkAddError { row: number; id: string | null; errors: string[] }
-export interface ChecklistBulkAddResult { version: string; dryRun: boolean; added: ChecklistItem[]; errors: ChecklistBulkAddError[]; checklist?: Checklist }
+export interface ChecklistBulkAddResult { version: string; dryRun: boolean; added: ChecklistItem[]; errors: ChecklistBulkAddError[]; copied: CopiedRow[]; checklist?: Checklist }
 
 /**
  * CHECKLIST-BULK-ADD — validate every row first (row-local checks, then ledger checks: same-version duplicate,
@@ -1128,6 +1140,7 @@ export function addItems(v: string, inputs: readonly ChecklistAddInput[], option
     if (!d) return undefined;
     try { return validateDrafted(d); } catch (error) { fail(index, error instanceof Error ? error.message : String(error)); return undefined; }
   });
+  const copied = copiedRows(inputs);
   const firstRow = new Map<string, number>();
   inputs.forEach((input, index) => {
     if (typeof input.id !== 'string') return;
@@ -1151,6 +1164,10 @@ export function addItems(v: string, inputs: readonly ChecklistAddInput[], option
         fail(index, `없는 선행 칸: ${predecessor}`);
       }
     });
+    const copies = copiedRows([...data.items, ...inputs]);
+    inputs.forEach((input, index) => {
+      try { refuseCopiedRows(input, data.items, copies); } catch (error) { fail(index, (error as Error).message); }
+    });
     if (errors.size) { invalid = true; return false; }
     inputs.forEach((input, index) => {
       const item = buildAddedItem(input, refs[index], by, at);
@@ -1162,9 +1179,9 @@ export function addItems(v: string, inputs: readonly ChecklistAddInput[], option
     return !options.dryRun;
   });
   const rows = [...errors.values()].sort((a, b) => a.row - b.row);
-  if (invalid) return { version: v, dryRun: Boolean(options.dryRun), added: [], errors: rows };
-  debug.log('release-loop.checklist', options.dryRun ? 'bulk-add-dry-run' : 'bulk-add', { version: v, count: added.length, by });
-  return { version: v, dryRun: Boolean(options.dryRun), added, errors: [], ...(options.dryRun ? {} : { checklist }) };
+  if (invalid) return { version: v, dryRun: Boolean(options.dryRun), added: [], errors: rows, copied };
+  debug.log('release-loop.checklist', options.dryRun ? 'bulk-add-dry-run' : 'bulk-add', { version: v, count: added.length, by, copied });
+  return { version: v, dryRun: Boolean(options.dryRun), added, errors: [], copied, ...(options.dryRun ? {} : { checklist }) };
 }
 
 /** Parse a bulk-add file: JSONL (one object per line) or a Markdown table whose header names the row fields. */
@@ -1342,9 +1359,9 @@ export function noteDispatchSkip(v: string, id: string, reason: string, expected
 }
 
 /** Apply a measured verdict only while the release cell is still the snapshot that was judged. */
-export function setItemIfSnapshot(v: string, id: string, patch: Parameters<typeof setItem>[2], by: string, expected: Pick<ChecklistItem, 'title' | 'status' | 'evidence'> & Partial<Pick<ChecklistItem, 'doneCriterion' | 'contract' | 'doneProof' | 'body'>>, attribution?: GreenAttribution): Checklist {
+export function setItemIfSnapshot(v: string, id: string, patch: Parameters<typeof setItem>[2], by: string, expected: Pick<ChecklistItem, 'title' | 'status' | 'evidence'> & Partial<Pick<ChecklistItem, 'doneCriterion' | 'contract' | 'doneProof' | 'body'>>, attribution?: GreenAttribution, check?: BoardCheck): Checklist {
   const before = patch.status === 'green' ? expected : null;
-  const out = setItemGuarded(v, id, patch, by, expected, true);
+  const out = setItemGuarded(v, id, patch, by, expected, true, check);
   // A measured green is a green fact too (the judge-butler signs through here) — attribution names the decider and the doer.
   if (before) recordCellFacts(v, [id], patch, by, attribution, out);
   return out;
@@ -1361,8 +1378,10 @@ export function appendEvidenceLine(v: string, id: string, line: string, by: stri
   try { setItemIfSnapshot(v, id, { evidence: i.evidence ? `${i.evidence}\n${line}` : line }, by, { title: i.title, status: i.status, evidence: i.evidence }); return true; } catch { return false; }
 }
 
-function setItemGuarded(v: string, id: string, patch: Parameters<typeof setItem>[2], by: string, expected?: Pick<ChecklistItem, 'title' | 'status' | 'evidence'> & Partial<Pick<ChecklistItem, 'doneCriterion' | 'contract' | 'doneProof' | 'body'>>, signature = false): Checklist {
-  return setItemsGuarded(v, [id], patch, by, expected, signature);
+/** A rule about the whole board, asked inside the write: no cell can be saved between the check and the write. It throws to refuse. */
+type BoardCheck = (items: readonly ChecklistItem[]) => void;
+function setItemGuarded(v: string, id: string, patch: Parameters<typeof setItem>[2], by: string, expected?: Pick<ChecklistItem, 'title' | 'status' | 'evidence'> & Partial<Pick<ChecklistItem, 'doneCriterion' | 'contract' | 'doneProof' | 'body'>>, signature = false, check?: BoardCheck): Checklist {
+  return setItemsGuarded(v, [id], patch, by, expected, signature, check);
 }
 
 export function setItems(v: string, ids: string[], patch: Parameters<typeof setItem>[2], by: string): Checklist {
@@ -1392,7 +1411,8 @@ export function completeRecoveryRepair(version: string, failureId: string, pr: n
   if (!Number.isSafeInteger(pr) || pr <= 0) throw Error('Invalid recovery PR');
   const id = 'FU-RECOVERY-' + failureId;
   const item = listChecklist(version).items.find(i => i.id === id);
-  if (!item || !isDeepStrictEqual(item.contract, contract)) throw Error('Missing recovery contract for ' + id);
+  // The core is the repair's promise. Its edge and event rows may have been rewritten for the cell since (CONTRACT-ROWS-OF-ITS-OWN).
+  if (!item || !isDeepStrictEqual(item.contract?.core, contract.core)) throw Error('Missing recovery contract for ' + id);
   if (item.status === 'done') return;
   const receipt = 'PR merged #' + pr;
   const evidence = item.evidence?.split('\n').includes(receipt) ? item.evidence
@@ -1400,7 +1420,7 @@ export function completeRecoveryRepair(version: string, failureId: string, pr: n
   setItemsGuarded(version, [id], { status: 'done', evidence }, 'RECOVERY', item, 'recovery-land');
 }
 
-function setItemsGuarded(v: string, ids: string[], originalPatch: Parameters<typeof setItem>[2], by: string, expected?: Pick<ChecklistItem, 'title' | 'status' | 'evidence'> & Partial<Pick<ChecklistItem, 'doneCriterion' | 'contract' | 'doneProof' | 'body'>>, signature: boolean | 'recovery-land' = false): Checklist {
+function setItemsGuarded(v: string, ids: string[], originalPatch: Parameters<typeof setItem>[2], by: string, expected?: Pick<ChecklistItem, 'title' | 'status' | 'evidence'> & Partial<Pick<ChecklistItem, 'doneCriterion' | 'contract' | 'doneProof' | 'body'>>, signature: boolean | 'recovery-land' = false, check?: BoardCheck): Checklist {
   // CHECKLIST-PROOF-AMEND: a proof or contract amendment names who and why on its history rows.
   const amendReason = originalPatch.reason?.trim() || undefined;
   if (!ids.length || new Set(ids).size !== ids.length) throw new CliUserError('칸 id 는 하나 이상, 중복 없이 지정한다');
@@ -1423,6 +1443,7 @@ function setItemsGuarded(v: string, ids: string[], originalPatch: Parameters<typ
   }
   return mutate(v, (data, otherItems, readVersion) => {
     let changed = false;
+    check?.(data.items);
     for (const id of ids) {
       let patch = originalPatch;
       const item = data.items.find((i) => i.id === id);
@@ -1535,7 +1556,7 @@ function setItemsGuarded(v: string, ids: string[], originalPatch: Parameters<typ
         const completion = contractCompletion(contract);
         // CHECKLIST-CONTRACT-AMEND: a done-when that was only the old contract's projection follows the amended contract
         // (a hand-written criterion or proof stays as written).
-        const projected = item.contract ? contractCompletion(item.contract) : undefined;
+        const projected = item.contract?.core?.length ? contractCompletion(item.contract) : undefined;
         const followCriterion = !item.doneCriterion || item.doneCriterion === projected?.doneCriterion;
         const followProof = !item.doneProof || isDeepStrictEqual(item.doneProof, projected?.doneProof);
         patch = {

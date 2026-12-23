@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-RAIL-REGULAR-FAIL-UPDATEALL-UNREACHABLE-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-RAIL-REGULAR-FAIL-UPDATEALL-UNREACHABLE-PROOF.ts

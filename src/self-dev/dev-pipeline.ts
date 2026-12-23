@@ -51,6 +51,7 @@ import { applyGlmCredentialFallback, GlmChildCredentialError } from './glm-crede
 import { reviewReasoningEffort } from '../model-tier/review-effort.js';
 import { readCachedGrokQuota } from '../oauth/codex-account-store.js';
 import { getProvider, getProviderForConfig, inferProviderFromModel } from '../llm.js';
+import { acpModelForTier } from '../llm/acp-llm/backends.js';
 import { resolveRoleProviderChain, type ProviderChainRole } from './role-provider-chain.js';
 import { loadTokens } from '../oauth/store.js';
 import { podCodexLeaseCredential } from '../task-orchestrator/surfaces/pod-codex-lease.js';
@@ -1114,6 +1115,8 @@ export async function buildDefaultSelfImplementSeams(
   plan: ResolvedDevPlan,
   deps: {
     llmReview?: (prompt: string) => Promise<string>;
+    /** The preparation brain (tests) · default = the brain door. */
+    prepareLLM?: (prompt: string) => Promise<string>;
     streamLLM?: typeof import('../llm.js').streamLLM;
     reviewScopeDiff?: DefaultSeamsOptions['reviewScopeDiff'];
     progress?: SurfaceUx['progress'];
@@ -1153,6 +1156,8 @@ export async function buildDefaultSelfImplementSeams(
   if (glmReviewReplacement) {
     try { debug.log('self-dev.review-fallback', 'glm-review-replaced', { from: reviewRole.model, to: glmReviewReplacement, source: reviewRole.source }); } catch { /* fail-soft */ }
   }
+  // hq:agy · agy:… is a route of its own: the provider named beside it does not run it.
+  const onSubscriptionRef = (model: string): boolean => acpModelForTier(model, 'best') !== null;
   const reviewAttemptForModel = (model: string, label: string, configuredProvider?: string) => {
     // GLM's historical alias and both OpenRouter spellings identify the same model even when
     // a Pod/default role carries no provider source. Resolve the provider from the canonical ID.
@@ -1162,7 +1167,7 @@ export async function buildDefaultSelfImplementSeams(
       || normalizedInput === 'openrouter/z-ai/glm-5.3';
     const normalizedModel = isGlm53
       ? 'openrouter/z-ai/glm-5.3'
-      : configuredProvider === 'openrouter' && !model.startsWith('openrouter/') ? `openrouter/${model}` : model;
+      : configuredProvider === 'openrouter' && !model.startsWith('openrouter/') && !onSubscriptionRef(model) ? `openrouter/${model}` : model;
     const inferredProvider = inferProviderFromModel(normalizedModel);
     // Pod review is Codex-only. Model-only `getProvider('gpt-6…')` preserves the
     // historical OpenAI Chat Completions route, so pin this model family to the
@@ -1377,6 +1382,15 @@ export async function buildDefaultSelfImplementSeams(
   if (reviewDeferredToHost) {
     try { debug.log('self-dev.review-fallback', 'review-deferred-to-host', { env: REVIEW_DEFERRED_TO_HOST_ENV, source: deps.reviewDeferredToHost !== undefined ? 'option' : 'env' }); } catch { /* fail-soft */ }
   }
+  // A caller's own LLM and the Pod's configured role chain prepare as before · so does a provider the brain door does not supply (a user's own API).
+  const doorSupplies = (name?: string): boolean => {
+    const { loadBrainDoorPolicy } = require('../kit/brain-door/index.js') as typeof import('../kit/brain-door/index.js');
+    return !!loadBrainDoorPolicy().policy?.providers[(name ?? '').replace(/^acp:/, '')];
+  };
+  // A run pinned to HQ's relay also judges its rework on that brain: 12-22 three runs lost finished work to the reviewer's API key (401).
+  const relayPinned = !!(require('../llm/brain-relay/policy.js') as typeof import('../llm/brain-relay/policy.js')).parseHqRelayRef(process.env.ELANOUS_LLM_MODEL?.trim());
+  const prepareLLM = deps.prepareLLM ?? (reviewerIsDefaultApiCall && !inPod && deps.streamLLM === undefined && (relayPinned || doorSupplies(primaryReviewAttempt.provider?.name))
+    ? (require('../kit/brain-door/prepare-llm.js') as typeof import('../kit/brain-door/prepare-llm.js')).prepareLlm() : undefined);
   const opensPr = plan.completion !== 'worktree-only';
   const target = plan.target === undefined ? undefined : revalidateHarnessTarget(plan.target);
   if (target?.status === 'outside-home') {
@@ -1393,6 +1407,8 @@ export async function buildDefaultSelfImplementSeams(
     ...(plan.self?.maxWaitSec !== undefined ? { implementMaxWaitSec: plan.self.maxWaitSec } : {}),
     ...(plan.self?.activityGraceSec !== undefined ? { implementActivityGraceSec: plan.self.activityGraceSec } : {}),
     llmReview,
+    ...(prepareLLM ? { prepareLLM } : {}),
+    ...(prepareLLM && relayPinned ? { judgmentLLM: prepareLLM } : {}),
     ...(subscriptionReviewLLM ? { subscriptionReviewLLM } : {}),
     ...(inPod && reviewerIsDefaultApiCall ? { recoveryLLM: chainLLM('recovery') } : {}),
     ...(reviewerIsDefaultApiCall ? { reviewerRan: () => reviewerRan.review } : {}),

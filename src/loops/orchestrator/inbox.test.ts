@@ -131,7 +131,7 @@ test('ask-op failed context never invents facts; ack failure rolls back reply', 
     const ack = store.ack.bind(store);
     store.ack = () => { throw Error('ack unavailable'); };
     const input = { store, context: async () => { throw Error('boom'); } };
-    expect(runAskOpContextInbox(input)).rejects.toThrow('ack unavailable');
+    await expect(runAskOpContextInbox(input)).rejects.toThrow('ack unavailable');
     expect(store.listReplies(second.id)).toHaveLength(0);
     store.ack = ack;
     expect(await runAskOpContextInbox(input)).toEqual({ replied: 1, acknowledged: 1 });

@@ -14,7 +14,7 @@ import { loadLivenessPolicy, type Evidence, type LivenessPolicy } from '../pin-l
 import { buildOverlapMap, loadOverlapPolicy, overlapPeersOf, type FeatureNode, type OverlapMap, type OverlapPolicy } from './index.js';
 import { cachedMergeTreeConflicts, commitTimeMs, commitTimesBatch, fetchPrHead, hasCommit, localPrRefHead, localPrRefHeads, prHeadFiles, prHeadSymbols, spawnGit, worktreeDiff, type GitRunner, type HeadFilesCache } from './git.js';
 import { liveGhGovernorPolicy, type GhGovernorPolicy } from '../gh-governor/index.js';
-import { assessLocalGitLatest, type LocalGitFreshness, type LocalGitLatestState, type OpenPrRecord } from '../gh-governor/open-pr-snapshot.js';
+import { assessLocalGitLatest, lastOpenPrSnapshotFile, type LocalGitFreshness, type LocalGitLatestState, type OpenPrRecord } from '../gh-governor/open-pr-snapshot.js';
 import { runningFleet } from './inventory.js';
 import { pregateLaneDir } from '../receipt/index.js';
 
@@ -35,8 +35,13 @@ export interface LiveOverlapOpts {
   /** WORK-NEXT-GIT-SINGLE-FLIGHT — never spawn git (claim-time doors): commit facts from the shared commit-time cache only
    *  (kit/git-read-cache cacheOnlyGitRunner) · PR files from the snapshot · no worktree diffs. */
   readonly gitFree?: boolean;
+  /** With a deadline: 'skip' answers the heads left over without git and names their number in `unmeasured`, and what was read is
+   *  saved for the next reader. The default throws, for a caller that checkpoints each PR itself. */
+  readonly onBudget?: 'throw' | 'skip';
 }
-export interface LiveOverlap { readonly map: OverlapMap; readonly unmeasured: readonly string[]; readonly version: string | null }
+export interface LiveOverlap { readonly map: OverlapMap; readonly unmeasured: readonly string[]; readonly version: string | null;
+  /** onBudget 'skip' · how many PR heads the time ran out on */
+  readonly unread?: { readonly heads: number; readonly of: number } }
 
 const PATH_TOKEN = /(?:^|[\s`'"(\[,])((?:src|scripts|graphs|docs|test|tests|apps|packages|bin|catalog)\/[\w@./-]*[\w-])/gu;
 /** Paths a cell names in its own text (title · body · done-when · refs) — the claim-time prediction. */
@@ -58,6 +63,20 @@ export function liveOverlapMap(o: LiveOverlapOpts = {}): LiveOverlap {
   return walk.finish(walk.cars.map(car => car.measure()));
 }
 
+/** The files the open-PR list already carries for this very head. Null when the list is of another head or was cut, and then git answers.
+ *  OVERLAP-READS-THE-LIST (12-23): 902 of 1,044 PRs stayed unread in 45 s, one `git diff` each, while the list in hand named the files of all. */
+export function listedFiles(p: Pick<OpenPrRecord, 'headRefOid' | 'files' | 'changedFiles'>, head: string): string[] | null {
+  if (p.headRefOid.toLowerCase() !== head.toLowerCase() || !p.files.length || p.changedFiles !== p.files.length) return null;
+  return [...new Set(p.files.map(f => f.path))].sort();
+}
+
+function sharedPrCopy(stateRoot: string, slug: string | null, cwd: string, nowMs: number): { prs: OpenPrRecord[]; at: number; old: boolean } | null {
+  const limits = liveGhGovernorPolicy()?.snapshot;
+  const f = limits ? lastOpenPrSnapshotFile(stateRoot, { slug, cwd }, limits.staleMaxSec * 1000, nowMs) : null; // a landing drops the file: the dropped one still names the rest
+  const age = f ? (nowMs - f.fetchedAt) / 1000 : Infinity; // not-policy: unit conversion
+  return f && limits && age < limits.staleMaxSec ? { prs: [...f.prs], at: f.fetchedAt, old: age >= limits.ttlSec } : null;
+}
+
 /** Keep the synchronous map for other callers. The train can checkpoint each PR before
  * assembling the complete graph, including edges between dirty and clean cars. */
 export function prepareOverlapWalk(o: LiveOverlapOpts, remainingMs?: () => number) {
@@ -69,10 +88,14 @@ export function prepareOverlapWalk(o: LiveOverlapOpts, remainingMs?: () => numbe
   const snapshotGit: GitRunner = o.gitSnapshot === undefined ? runner
     : (cwd, args, timeout, opts) => runner(cwd, args, timeout, { ...opts, noLazyFetch: true });
   // The PR walk and the final pair comparisons share one deadline.
+  let cut = 0, unreadHeads = 0;
   const git: GitRunner = !remainingMs ? snapshotGit : (cwd, args, timeout, opts) => {
     const left = remainingMs();
+    if (left <= 0 && o.onBudget === 'skip') { cut++; return { status: 124, out: '' }; } // not-policy: the exit code of a timeout
     if (left <= 0) throw new Error('Overlap tick budget exhausted');
-    return snapshotGit(cwd, args, Math.min(timeout, left), opts);
+    const r = snapshotGit(cwd, args, Math.min(timeout, left), opts);
+    if (r.status === null) cut++; // it started in time and did not finish
+    return r;
   };
   const t = policy.gitTimeoutMs;
   const unmeasured: string[] = [];
@@ -170,7 +193,10 @@ export function prepareOverlapWalk(o: LiveOverlapOpts, remainingMs?: () => numbe
   if (o.openPrs) {
     prs = [...o.openPrs];
   } else {
-    try {
+    // A reader with a deadline takes the shared copy as it is, with its time. On 12-23 refreshing it first took 26 s of the council's 45 s.
+    const copy = o.onBudget === 'skip' ? sharedPrCopy(stateRoot, getSlug(), repo, nowMs) : null;
+    if (copy) { prs = copy.prs; if (copy.old) unmeasured.push(`open PR list as of ${new Date(copy.at).toISOString()}`); }
+    else try {
       const slug = getSlug();
       prs = req<typeof import('../work-pull/open-pr-pages.js')>('../work-pull/open-pr-pages.js').readAllOpenPrs({
         caller: 'feature-overlap', cwd: repo, args: slug ? ['--repo', slug] : [],
@@ -213,6 +239,7 @@ export function prepareOverlapWalk(o: LiveOverlapOpts, remainingMs?: () => numbe
   const commitAt = o.git || o.gitFree ? commitTimesBatch(git, repo, open.map(p => syncedOf(p.number) ?? p.headRefOid), t)
     : req<typeof import('../git-read-cache/index.js')>('../git-read-cache/index.js').commitPresenceMs(repo, open.map(p => syncedOf(p.number) ?? p.headRefOid), (r, s) => commitTimesBatch(git, r, s, t));
   const present = (sha: string): boolean => commitAt.has(sha.toLowerCase());
+  const headsCut = cut > 0;
   // TRAIN-MANAGER-HEAD-FILES: live git only (an injected / git-free runner answers itself) — one file per state root
   const headFiles = o.git || o.gitFree ? null : fileHeadFilesCache(join(stateRoot, 'cache', 'git-read', 'pr-head-files.json'), nowMs);
   const headSyms = o.git || o.gitFree ? null : fileHeadFilesCache(join(stateRoot, 'cache', 'git-read', 'pr-head-symbols.json'), nowMs);
@@ -230,6 +257,7 @@ export function prepareOverlapWalk(o: LiveOverlapOpts, remainingMs?: () => numbe
     if (receipt) { try { evidence.push({ source: 'pregate', atMs: statSync(join(greenRoot, receipt)).mtimeMs }); } catch { /* no time */ } }
     if (queuedNow) evidence.push({ source: 'land-queue', atMs: ms(dec!.at) });
     function measure(): FeatureNode {
+      const cutBefore = cut;
       let symbols: string[] | undefined;
       if (stage === 'ready' || stage === 'landing-queue') {
         let have = present(head);
@@ -247,8 +275,10 @@ export function prepareOverlapWalk(o: LiveOverlapOpts, remainingMs?: () => numbe
           }
         }
       }
-      const localFiles = syncedHead ? prHeadFiles(git, repo, localBase, syncedHead, t, headFiles?.cache ?? null) : null;
-      if (remainingMs && syncedHead && !localFiles && remainingMs() <= 0) throw new Error('PR diff timed out');
+      const listed = listedFiles(p, head);
+      const localFiles = listed ?? (syncedHead ? prHeadFiles(git, repo, localBase, syncedHead, t, headFiles?.cache ?? null) : null);
+      if (remainingMs && o.onBudget !== 'skip' && syncedHead && !localFiles && remainingMs() <= 0) throw new Error('PR diff timed out');
+      if (cut > cutBefore || (headsCut && !present(head))) unreadHeads++;
       const files = localFiles ?? [...new Set(p.files.map(f => f.path))].sort();
       return { id: `pr:${p.number}`, stage, pr: p.number, head, ...(p.headRefName ? { branch: p.headRefName } : {}), cell, author: p.author?.login ?? null, draft: !!p.isDraft,
         writer: wip ? wip.prWriterSeat({ number: p.number, title: p.title ?? '', branch: p.headRefName ?? '', body }, writerPolicy) ?? null : null,
@@ -266,7 +296,8 @@ export function prepareOverlapWalk(o: LiveOverlapOpts, remainingMs?: () => numbe
     const conflicts = (a: FeatureNode, b: FeatureNode): string[] | null => (a.head && b.head && present(a.head) && present(b.head) ? cachedMergeTreeConflicts(git, repo, a.head, b.head, t, pairTrees?.cache ?? null) : null);
     const map = buildOverlapMap(nodes, policy, liveness, nowMs, conflicts);
     pairTrees?.save();
-    return { map, unmeasured, version };
+    if (cut) unmeasured.push(`overlap map cut short: ${unreadHeads} of ${cars.length} PRs not read (${cut} git reads left for the next one)`);
+    return { map, unmeasured, version, unread: { heads: unreadHeads, of: cars.length } };
   }
   return { cars, finish };
 }

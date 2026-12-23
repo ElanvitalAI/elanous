@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: TICK-SPAWN-REFLEX-PROOF-FU
+    module: src/ux-sim/sim-world/ops/tick-spawn-reflex-proof-fu.ts

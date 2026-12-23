@@ -1,6 +1,7 @@
 import { healReleaseBudgetStop, releaseChildActor } from './release-graph-budget-heal.js';
 import { activateRoster, readRoster, rosterOffBoard } from '../kit/work-pull/index.js';
 import { resourceFacts } from '../kit/resource-facts/facts.js';
+import { gatePlacement } from '../kit/gate-desk/placement.js';
 import { hasRetirementInfo, hostsByTag, hostsFor, workerHosts } from '../kit/resource-facts/route.js';
 import { DEFAULT_RELEASE_PAGES_HOST } from '../kit/resource-facts/defaults.js';
 /**
@@ -25,9 +26,9 @@ import { DEFAULT_RELEASE_PAGES_HOST } from '../kit/resource-facts/defaults.js';
  */
 import { spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, closeSync, openSync, createReadStream, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { gte } from 'semver';
 import { parse as parseYaml } from 'yaml';
@@ -110,6 +111,8 @@ export interface StepState {
   actualAt?: string;
   actualEvidence?: string;
   warnings?: string[];
+  /** The child claimed success without evidence for the current cut. */
+  invalidDesktopReceipt?: boolean;
   lateCarded?: boolean;
   /** Progress watch: the step log's size and when it last grew (stall = no growth for STALL_MIN). */
   logSize?: number;
@@ -127,6 +130,9 @@ export interface StepState {
   retryClass?: HealClass;
   /** RELEASE-STEP-HEAL: when the step first fell into the network wait (give_up_after_min counts from here). */
   netWaitSince?: string;
+  /** Pregate's single retry uses a host from the tool's own rejection. */
+  pregateRetryHost?: string;
+  pregateAttemptHost?: string;
 }
 
 /** RELEASE-STEP-HEAL failure classes the decision ladder retries (graphs/release/step-heal.yaml). */
@@ -281,16 +287,31 @@ export function lintDesktopSteps(steps: StepDef[]) {
 }
 
 // A zero exit from a wrapper cannot attest to signing or CDN verification.
-function verifiedDesktopReceipt(state: RunState, id: string, receipt?: Record<string, unknown>): boolean {
-  if (id !== 'desktop-win-sign' && id !== 'desktop-feed-publish') return true;
-  if (!receipt || receipt.version !== state.version || !receipt.commit || receipt.outcome === 'fail') return false;
+function desktopReceiptError(state: RunState, id: string, receipt?: Record<string, unknown>): string | undefined {
+  if (id !== 'desktop-win-sign' && id !== 'desktop-feed-publish') return;
+  if (!receipt || receipt.version !== state.version || !receipt.commit || receipt.outcome === 'fail') return 'invalid receipt for this cut';
   try {
-    if (receipt.commit !== readFileSync(join(dirname(state.prepDir), 'cut.sha'), 'utf8').trim()) return false;
-  } catch { return false; }
-  return id === 'desktop-win-sign'
+    if (receipt.commit !== readFileSync(join(dirname(state.prepDir), 'cut.sha'), 'utf8').trim()) return 'invalid receipt for this cut';
+  } catch { return 'invalid receipt for this cut'; }
+  const valid = id === 'desktop-win-sign'
     ? receipt.windowsSigned === 'signed' && receipt.signed === true && receipt.signature === 'valid' &&
-      receipt.timestamped === true && !!receipt.assetsDir && !!receipt.sha256
-    : receipt.feedStatus === 'done' && !!receipt.feedRunId;
+      receipt.timestamped === true && typeof receipt.assetsDir === 'string' && isAbsolute(receipt.assetsDir) &&
+      typeof receipt.sha256 === 'string' && /^[a-f\d]{64}$/i.test(receipt.sha256)
+    : receipt.feedStatus === 'done' && typeof receipt.feedRunId === 'string' &&
+      /^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/i.test(receipt.feedRunId);
+  if (!valid) return 'invalid receipt for this cut';
+  if (id === 'desktop-win-sign') {
+    const folder = receipt.assetsDir as string;
+    try { if (!statSync(folder).isDirectory()) return 'assets folder does not exist'; }
+    catch { return 'assets folder does not exist'; }
+    if (typeof receipt.installer !== 'string' || basename(receipt.installer) !== receipt.installer || !receipt.installer.endsWith('.exe')) return 'invalid signed installer name';
+    try {
+      const file = join(folder, receipt.installer);
+      if (!statSync(file).isFile()) return 'signed installer file missing';
+      if (createHash('sha256').update(readFileSync(file)).digest('hex') !== (receipt.sha256 as string).toLowerCase()) return 'signed installer hash mismatch';
+    } catch { return 'signed installer file missing or unreadable'; }
+  }
+  return;
 }
 
 export function desktopReleaseWarning(state: RunState): string | undefined {
@@ -349,7 +370,7 @@ export function releaseSteps(version: string, clock: ReleaseClock, files: { note
   const NT = q((opts as { npmTokenFile?: string }).npmTokenFile ?? join(getElanousConfigDir(), 'secrets', 'npm-token'));
   const tree = `cd ${W} && bun bin/elanous.mjs${paths.instanceRoot ? ` --config-dir ${q(paths.instanceRoot)}` : ''}`;
   const pollLedger = join(seat, 'REL', `poll-${v}.jsonl`);
-  const pregateHosts = opts.pregateHosts ?? hostsFor('pregate');
+  const pregateHosts = opts.pregateHosts ?? gatePlacement()({ kind: 'res-pregate', purpose: 'pregate', candidates: [], worldGates: true });
   const preferredPregateHost = opts.pregateHost;
   const pregateHost = preferredPregateHost && pregateHosts.includes(preferredPregateHost)
     ? preferredPregateHost : pregateHosts[0];
@@ -487,12 +508,12 @@ export function rehearsalSteps(version: string, clock: ReleaseClock, files: { no
   const home = dirname(files.prepDir);
   const all = releaseSteps(version, clock, files, { ...opts, repo, instanceRoot: join(home, 'instance'), worktree: W } as PlanOptions);
   const SHA = q(join(home, 'cut.sha'));
-  // The notes read the live universe: the previous release and the brains' sign-in facts live only there. The step writes its --out
-  // file in the rehearsal home, so the rehearsal meets the same brains as the release.
-  const liveNotes = releaseSteps(version, clock, files, { ...opts, repo, worktree: W } as PlanOptions).find(s => s.id === 'notes')!.cmd;
+  // The notes read the live universe (previous release and brains' sign-in/usage facts) via ELANOUS_RELEASE_LIVE_READ_ROOT,
+  // while --config-dir stays on the rehearsal instance so graph runs, brain observations, and cards write only to the rehearsal home.
+  const liveRoot = paths.instanceRoot ?? effectiveInstanceRoot();
   const steps = all.filter(s => REHEARSAL_STEP_IDS.includes(s.id)).map(s => {
     const r: StepDef = { ...s, hard: false, always: false, clock: { anchor: 'rehearsal', offsetMin: 0 }, checks: [] };
-    if (s.id === 'notes') r.cmd = liveNotes;
+    if (s.id === 'notes') r.cmd = `export ELANOUS_RELEASE_LIVE_READ_ROOT=${q(liveRoot)} && ${s.cmd}`;
     if (s.id === 'cut') r.cmd = `(git -C ${q(repo)} worktree remove --force ${q(W)} 2>/dev/null; true) && ${s.cmd}`;
     if (s.id === 'cut-push') r.cmd = `cd ${q(W)} && git push -q origin HEAD:refs/heads/rehearsal/${version}-$(cut -c1-12 ${SHA})`;
     if (s.id === 'pregate') r.cmd = s.cmd!.replace(q(`refs/heads/release/${version}`), `refs/heads/rehearsal/${version}-$(cut -c1-12 ${SHA})`);
@@ -707,6 +728,14 @@ export function projectCreatedEvent(rows: LedgerRow[], state: RunState | null): 
   return rows;
 }
 
+/** The cut or publish step that runs now, or null. Only the newest release counts: an old run that died mid-step holds nothing. */
+export function releaseStepRunning(stateRoot: string): string | null {
+  const newest = listRuns(stateRoot).filter(v => !v.endsWith('-rehearsal')).sort((a, b) => Bun.semver.order(a, b)).at(-1);
+  const run = newest ? loadRun(stateRoot, newest) : null;
+  const step = run && !run.done ? ['cut', 'publish'].find(id => run.steps[id]?.status === 'running') : undefined;
+  return step ? `${newest} ${step}` : null;
+}
+
 export function listRuns(stateRoot: string): string[] {
   const dir = join(stateRoot, 'release-graph');
   if (!existsSync(dir)) return [];
@@ -721,11 +750,12 @@ export function hasWouldRunSteps(state: RunState): boolean {
 export function releaseRunnableSince(state: RunState, nowMs: number, opts?: PlanOptions): number | null {
   const created = Date.parse(state.createdAt);
   let since = Infinity;
-  for (const step of stepsFor(state, opts)) {
+  const steps = stepsFor(state, opts), byId = new Map(steps.map(s => [s.id, s]));
+  for (const step of steps) {
     const st = state.steps[step.id];
     if (!st || (st.status !== 'pending' && st.status !== 'would-run') || step.inProcess) continue;
+    if (!stepAncestorsSatisfied(state, byId, step, 'live', nowMs)) continue;
     const needs = step.needs.map(n => state.steps[n]);
-    if (!needs.every(ns => ns && (ns.status === 'done' || ns.status === 'skipped'))) continue;
     const earliest = earliestStart(step, state.clock);
     if (earliest !== null && nowMs < earliest) continue;
     const times = [created, earliest ?? created, ...needs.map(ns => Date.parse(ns?.endedAt ?? ''))].filter(Number.isFinite);
@@ -734,10 +764,17 @@ export function releaseRunnableSince(state: RunState, nowMs: number, opts?: Plan
   return Number.isFinite(since) ? since : null;
 }
 
+/** COREFIX-51885: a step that the live tick can still start, now or at its clock time. A run whose open steps all stand behind a failed one has none. */
+export function releaseHasWork(state: RunState, nowMs: number, opts?: PlanOptions): boolean {
+  const steps = stepsFor(state, opts), byId = new Map(steps.map(s => [s.id, s]));
+  return steps.some(step => ['pending', 'would-run'].includes(state.steps[step.id]?.status ?? '')
+    && stepAncestorsSatisfied(state, byId, step, 'live', nowMs));
+}
+
 /**
  * STAGE-SLOTS-BY-PRESSURE (`release` stage): partition active release runs against the guardian's `release` slot cap.
  * Finished/hard-stopped runs and idle runs with no runnable step always tick without consuming a slot. In-flight trains
- * (any step `running` or `cut` already done) keep their slots; runnable pending trains are admitted up to `cap` (oldest
+ * (any step `running`, or `cut` done with a step that can still start) keep their slots; runnable pending trains are admitted up to `cap` (oldest
  * createdAt first), and the rest wait.
  */
 export function partitionReleaseRuns(
@@ -751,7 +788,8 @@ export function partitionReleaseRuns(
   const pending: Array<{ version: string; createdAt: string }> = [];
   for (const { version, state } of runs) {
     if ((state.done && !hasWouldRunSteps(state)) || state.hardStop) { alwaysTick.push(version); continue; }
-    const active = Object.values(state.steps).some((st) => st.status === 'running') || state.steps.cut?.status === 'done';
+    const active = Object.values(state.steps).some((st) => st.status === 'running')
+      || (state.steps.cut?.status === 'done' && releaseHasWork(state, nowMs, opts));
     if (active) { inFlight.push({ version, createdAt: state.createdAt }); continue; }
     if (releaseRunnableSince(state, nowMs, opts) !== null) pending.push({ version, createdAt: state.createdAt });
     else alwaysTick.push(version);
@@ -911,7 +949,7 @@ export function resumeFrom(stateRoot: string, version: string, target: string, b
   while (grew) { grew = false; for (const s of steps) if (!descendants.has(s.id) && s.needs.some(n => descendants.has(n))) { descendants.add(s.id); grew = true; } }
   // DESKTOP-FEED-PLATFORM-SPLIT: Windows signs and publishes without the Mac receipt. A Mac-only resume keeps what Windows
   // already finished: signing again would put different bytes behind a version that users may have installed.
-  if (state.steps[MAC_STEP]?.status === 'failed' && resolveTargets(steps, target).join() === MAC_STEP) {
+  if (resolveTargets(steps, target).join() === MAC_STEP) {
     for (const id of WINDOWS_STEPS) if (state.steps[id]?.status === 'done') descendants.delete(id);
   }
   const kept: string[] = [];
@@ -985,6 +1023,23 @@ function satisfied(st: StepState, step: StepDef, mode: Mode, nowMs: number): boo
   return false;
 }
 
+/**
+ * Every ancestor of the step lets it start. A manual skip or mark can satisfy a step while leaving its own prerequisites open.
+ * The tick and the release slot (`releaseRunnableSince`, `releaseHasWork`) ask this same question.
+ */
+function stepAncestorsSatisfied(state: RunState, byId: ReadonlyMap<string, StepDef>, step: StepDef, mode: Mode, nowMs: number, checked = new Set<string>()): boolean {
+  return step.needs.every(id => {
+    if (checked.has(id)) return true;
+    const ancestor = byId.get(id);
+    const status = state.steps[id];
+    const independentSign = step.id === 'desktop-win-sign' && id === 'desktop-build' &&
+      status?.status === 'failed' && status.deferredMacFailure;
+    if (!ancestor || !status || (!independentSign && !satisfied(status, ancestor, mode, nowMs))) return false;
+    checked.add(id);
+    return stepAncestorsSatisfied(state, byId, ancestor, mode, nowMs, checked);
+  });
+}
+
 /** One tick at a time per version (cron tick ∥ `run --watch`): an exclusive lock file; a lock older than 10 min is a dead tick. */
 export async function tickRelease(version: string, deps: ExecDeps): Promise<TickSummary> {
   const lock = join(runDir(deps.stateRoot, version), 'tick.lock');
@@ -1026,20 +1081,11 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
   const state = loadRun(deps.stateRoot, version);
   if (!state) throw new Error(`release graph: no run for ${version}`);
   const mode = deps.mode(state.version, state);
-  const steps = stepsFor(state, deps.planOptions);
+  const retryHost = state.steps.pregate?.pregateRetryHost;
+  const pregateHosts = deps.planOptions?.pregateHosts ?? gatePlacement()({ kind: 'res-pregate', purpose: 'pregate', candidates: [], worldGates: true });
+  const steps = stepsFor(state, { ...deps.planOptions, pregateHosts: retryHost ? pregateHosts.filter(host => host === retryHost) : pregateHosts, ...(retryHost ? { pregateHost: retryHost } : {}) });
   const byId = new Map(steps.map(s => [s.id, s]));
-  // A manual skip or mark can satisfy a step while leaving its own prerequisites open.
-  const ancestorsSatisfied = (step: StepDef, checked = new Set<string>()): boolean =>
-    step.needs.every(id => {
-      if (checked.has(id)) return true;
-      const ancestor = byId.get(id);
-      const status = state.steps[id];
-      const independentSign = step.id === 'desktop-win-sign' && id === 'desktop-build' &&
-        status?.status === 'failed' && status.deferredMacFailure;
-      if (!ancestor || !status || (!independentSign && !satisfied(status, ancestor, mode, nowMs))) return false;
-      checked.add(id);
-      return ancestorsSatisfied(ancestor, checked);
-    });
+  const ancestorsSatisfied = (step: StepDef) => stepAncestorsSatisfied(state, byId, step, mode, nowMs);
   const events: LedgerRow[] = [];
   const log = (row: { kind: string; step?: string; [k: string]: unknown }) => { const full: LedgerRow = { ...row, at, mode }; events.push(full); ledger(deps.stateRoot, version, full, now); };
   const progress = () => { state.lastProgressAt = at; };
@@ -1178,6 +1224,21 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
       st.logSize = fileSize(join(logs, `${step.id}.log`));
       log({ kind: 'node-log-missing', step: step.id, exit });
     }
+    // argparse reports the tool's current accepted choices. Only retry its explicit host refusal,
+    // and only with a safe literal from those choices (the registry may have changed since planning).
+    if (step.id === 'pregate' && exit === 2 && !st.pregateRetryHost && !existsSync(join(logs, `${step.id}.security4`))) {
+      const tail = readTail(join(logs, 'pregate.log'), heal.network.tailBytes);
+      const choices = tail.match(/argument --host: invalid choice:[^\n]*\(choose from ([^\n)]*)\)/)?.[1];
+      const hosts = choices?.split(',').map(s => s.trim().replace(/^['"]|['"]$/g, '')).filter(s => /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(s)) ?? [];
+      const alternate = hosts.find(host => host !== st.pregateAttemptHost && pregateHosts.includes(host));
+      if (alternate) {
+        st.pregateRetryHost = alternate;
+        st.status = 'pending'; delete st.pid;
+        st.retryAfter = new Date(nowMs + 1).toISOString();
+        log({ kind: 'pregate-host-retry', step: step.id, from: st.pregateAttemptHost ?? null, host: alternate });
+        continue;
+      }
+    }
     // RELEASE-STEP-HEAL decision node (graphs/release/step-heal.yaml): a dead pid without rc, or a transport failure in the
     // log's tail, re-runs THIS step only (its siblings and dependents keep their state) — the stop/waiver path below is the
     // ladder's last rung, after the retries. Security-4 always stops first.
@@ -1214,9 +1275,11 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
           }
         } catch { /* corrupt optional step receipt does not erase exit=0 completion */ }
       }
-      if (mode === 'live' && !verifiedDesktopReceipt(state, step.id, stepReceipt)) {
-        const reason = `${step.id} exited successfully without a valid receipt for this cut`;
+      const receiptError = mode === 'live' ? desktopReceiptError(state, step.id, stepReceipt) : undefined;
+      if (receiptError) {
+        const reason = `${step.id} exited successfully but ${receiptError}`;
         st.status = 'failed';
+        st.invalidDesktopReceipt = true;
         log({ kind: 'step-failed', step: step.id, exit, hard: true, causeKind: 'invalid-receipt', cause: reason });
         if (WINDOWS_STEPS.includes(step.id)) holdWindows(step.id, reason); else stop(step.id, 'graph', reason);
         continue;
@@ -1236,21 +1299,21 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
       }
       continue;
     }
+    let windowsSigned = 'missing';
+    let causeKind: string | undefined;
+    let cause: string | undefined;
+    const receiptPath = join(logs, `${step.id}.receipt.json`);
+    if (existsSync(receiptPath)) {
+      try {
+        const parsed = JSON.parse(readFileSync(receiptPath, 'utf8')) as Record<string, unknown>;
+        if (parsed?.windowsSigned === 'signed' || parsed?.windowsSigned === 'unsigned') windowsSigned = parsed.windowsSigned;
+        if (typeof parsed?.causeKind === 'string' && parsed.causeKind) causeKind = parsed.causeKind;
+        if (typeof parsed?.cause === 'string' && parsed.cause) cause = parsed.cause;
+      } catch { /* ignore unreadable failure receipt */ }
+    }
     if (step.hard) {
       const desktopBuild = step.id === 'desktop-build' || step.id === 'desktop-win-sign';
       const windowsStep = WINDOWS_STEPS.includes(step.id);
-      let windowsSigned = 'missing';
-      let causeKind: string | undefined;
-      let cause: string | undefined;
-      const receiptPath = join(logs, `${step.id}.receipt.json`);
-      if (existsSync(receiptPath)) {
-        try {
-          const parsed = JSON.parse(readFileSync(receiptPath, 'utf8')) as Record<string, unknown>;
-          if (parsed?.windowsSigned === 'signed' || parsed?.windowsSigned === 'unsigned') windowsSigned = parsed.windowsSigned;
-          if (typeof parsed?.causeKind === 'string' && parsed.causeKind) causeKind = parsed.causeKind;
-          if (typeof parsed?.cause === 'string' && parsed.cause) cause = parsed.cause;
-        } catch { /* ignore unreadable failure receipt */ }
-      }
       if ((desktopBuild || windowsStep) && !cause) cause = rc === null ? 'Process gone without a receipt' : `No failure receipt (exit ${exit})`;
       // Never promote raw child logs to public blocker cards: they can contain credentials.
       const causeDetail = cause ? ` (${causeKind ? `${causeKind}: ` : ''}${cause})` : '';
@@ -1274,11 +1337,18 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
     } else if (strict) {
       st.status = 'failed';
       log({ kind: 'step-failed', step: step.id, exit, hard: false, noncritical: true });
-      stop(step.id, 'guard', `${step.id} exited ${exit} (non-critical refusal · normal profile)`, true);
+      const reason = step.id === 'pregate' && (exit === 2 || step.host === 'none' || exit === -1)
+        ? `Pregate not run: could not start (exit ${exit}; non-critical refusal · normal profile)`
+        : `${step.id} exited ${exit} (non-critical refusal · normal profile)`;
+      stop(step.id, 'guard', reason, true);
     } else {
-      st.status = 'done'; st.by = 'graph(soft-fail)'; st.warnings = [...(st.warnings ?? []), `exit ${exit} waived (advisory step)`];
-      log({ kind: 'step-warn', step: step.id, exit });
-      card(step.id, `soft:${step.id}`, `[release graph warning · ${version}] ${step.id} exited ${exit} — waived and continuing. Log ${join(logs, `${step.id}.log`)}`);
+      const causeDetail = cause ? `${causeKind ? `${causeKind}: ` : ''}${cause}` : '';
+      st.status = 'done'; st.by = 'graph(soft-fail)';
+      st.warnings = [...(st.warnings ?? []), `exit ${exit} waived (advisory step)${causeDetail ? ` — ${causeDetail}` : ''}`];
+      log({ kind: 'step-warn', step: step.id, exit, ...(causeKind ? { causeKind } : {}), ...(cause ? { cause } : {}) });
+      card(step.id, `soft:${step.id}`, step.id === 'pregate' && (exit === 2 || step.host === 'none' || exit === -1)
+        ? `[release graph warning · ${version}] Pregate not run: could not start (exit ${exit}). Log ${join(logs, `${step.id}.log`)}`
+        : `[release graph warning · ${version}] ${step.id} exited ${exit}${causeDetail ? ` (${causeDetail})` : ''} — waived and continuing. Log ${join(logs, `${step.id}.log`)}`);
     }
   }
 
@@ -1414,8 +1484,10 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
           }
           log({ kind: 'heal-net-give-up', step: step.id, waitedMin: Math.round((nowMs - since) / 60_000) });
           st.status = 'failed'; st.exit = st.exit ?? -1; st.endedAt = at; delete st.retryAfter; progress();
-          if (step.hard) stop(step.id, 'graph', `${step.id}: network did not come back within ${heal.network.giveUpAfterMin} min`);
-          else { st.status = 'done'; st.by = 'graph(soft-fail)'; card(step.id, `soft:${step.id}`, `[release graph warning · ${version}] ${step.id}: network did not come back within ${heal.network.giveUpAfterMin} min — waived and continuing.`); }
+          const netReason = `${step.id}: network did not come back within ${heal.network.giveUpAfterMin} min`;
+          if (WINDOWS_STEPS.includes(step.id)) holdWindows(step.id, netReason);
+          else if (step.hard) stop(step.id, 'graph', netReason);
+          else { st.status = 'done'; st.by = 'graph(soft-fail)'; card(step.id, `soft:${step.id}`, `[release graph warning · ${version}] ${netReason} — waived and continuing.`); }
           changed = true; continue;
         }
         delete st.retryAfter;
@@ -1516,12 +1588,14 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
       // DESKTOP-GATE-RESPECT-VERIFY-SOFTFAIL: a new verify attempt voids the previous attempt's receipt and desktop verdict.
       if (step.id === desktopPlan.steps[0]?.needs) for (const file of [VERIFY_RECEIPT_FILE, DESKTOP_GATE_FILE]) rmSync(join(logs, file), { force: true });
       try {
+        if (step.id === 'pregate') st.pregateAttemptHost = step.host;
         st.pid = deps.start(step, step.cmd, logPath, rcPath, join(logs, `${step.id}.security4`));
         st.status = 'running'; st.startedAt = at; st.logSize = fileSize(logPath); st.lastOutputAt = at; st.stallWoken = false; progress(); changed = true;
         log({ kind: 'started', step: step.id, pid: st.pid, cmd: step.cmd, host: step.host });
       } catch (e) {
         st.status = 'failed'; st.exit = -1; st.endedAt = at; progress();
         log({ kind: 'start-failed', step: step.id, error: String(e) });
+        if (step.id === 'pregate') card(step.id, 'soft:pregate', `[release graph warning · ${version}] Pregate not run: could not start (${String(e)}).`);
         if (WINDOWS_STEPS.includes(step.id)) holdWindows(step.id, `${step.id} could not start: ${String(e)}`);
         else if (step.hard) stop(step.id, 'graph', `${step.id} could not start: ${String(e)}`);
       }
@@ -1551,7 +1625,7 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
     ? state.hardStop.step !== 'dev-bump' && !state.hardStop.noncritical && !anyRunning
       && steps.filter(s => s.always).every(s => state.steps[s.id]!.status !== 'pending')
     : steps.every(s => ['done', 'skipped'].includes(state.steps[s.id]!.status) || held.has(s.id) || (mode === 'shadow' && satisfied(state.steps[s.id]!, s, mode, nowMs)));
-  if (state.hardStop?.step === 'dev-bump') {
+  if (state.hardStop?.step === 'dev-bump' || steps.some(s => state.steps[s.id]?.status === 'failed' && state.steps[s.id]?.invalidDesktopReceipt)) {
     // Also correct persisted runs that were marked finished after traffic restore.
     state.done = false;
   } else if (finished && !state.done) {
@@ -1633,7 +1707,15 @@ export function defaultDetect(opts: { seatState: string; repo: string; run?: (cm
   };
 }
 
-export function defaultStart(cwd: string, shell = '/bin/zsh') {
+/** SERVER-BUN-PIN: the kept Bun customers get (`.bun-version`). Our machine may run a newer one; what we ship is not made with it. */
+function customerBunDirs(cwd: string, home: string): string[] {
+  try {
+    const dir = join(home, `.bun-${readFileSync(join(cwd, '.bun-version'), 'utf8').trim()}`);
+    return existsSync(join(dir, 'bun')) ? [dir] : [];
+  } catch { return []; }
+}
+
+export function defaultStart(cwd: string, shell = '/bin/zsh', home = homedir()) {
   return (_step: StepDef, cmd: string, logPath: string, rcPath: string, security4Path: string): number => {
     // The step runs exactly as REL's hand run: the tick's graph-runner context (ELANOUS_GRAPH_*) must not leak in — version-node
     // would otherwise read the tick's run input as its own graph context.
@@ -1641,7 +1723,7 @@ export function defaultStart(cwd: string, shell = '/bin/zsh') {
     for (const key of Object.keys(env)) if (key.startsWith('ELANOUS_GRAPH_')) delete env[key];
     // The tick runs from cron (PATH=/usr/bin:/bin): give the step the toolchain REL's shell has — this bun, the installed
     // elanous/eln/els shims, Homebrew (gh · npm · git).
-    env.PATH = [dirname(process.execPath), join(homedir(), '.local', 'share', 'elanous', 'bin'), join(homedir(), '.bun', 'bin'), '/opt/homebrew/bin', '/usr/local/bin', env.PATH ?? '/usr/bin:/bin'].join(':');
+    env.PATH = [...customerBunDirs(cwd, home), dirname(process.execPath), join(home, '.local', 'share', 'elanous', 'bin'), join(home, '.bun', 'bin'), '/opt/homebrew/bin', '/usr/local/bin', env.PATH ?? '/usr/bin:/bin'].join(':');
     env.ELANOUS_ACTOR = releaseChildActor();
     // Redirect before shell startup/parse. Archive the prior attempt so classifiers only see the current failure.
     if (existsSync(logPath)) renameSync(logPath, `${logPath}.${randomUUID()}`);

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ONE-49112-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "GOAL-ONE-49112-PROOF: empty tags array with gate role passes gate_role in sweepReadiness and is admitted to pregate, while non-gate role with empty tags stays rejected."
+    }
+  }
+}

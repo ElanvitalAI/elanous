@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GRID-CAPTAIN-BORROWS-RESIDENCES": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "One captain uses bodies on several residences; a residence that goes away costs no piece and no try."
+    }
+  }
+}

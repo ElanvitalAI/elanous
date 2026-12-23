@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-49244-4": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The screen entry rejects a concurrent request while the first request is being prepared."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CLEAR-FU-49307-PROOF": {
+      "expect": "green",
+      "reason": "The clear-sweep conductor harvest (clearNode review) dispatches CLEAR-FU-<pr> from a clear-with-edge review of an open pending head — owner OP, P2, doneProof aimed at this PR's proof test — and re-running the same batch after a failed capsule adds no duplicate row. Repair PR #49307 landed on main; the scene proves the harvest contract end-to-end.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

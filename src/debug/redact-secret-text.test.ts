@@ -130,3 +130,20 @@ describe('redactSecrets — 키 축 ⊕ 텍스트 축 (공용 소비자 무회�
     expect(o).toEqual({ n: 42, b: true, z: null });
   });
 });
+
+describe('a cookie header inside free text (LOG-COOKIE-TEXT)', () => {
+  const hidden: readonly [string, string][] = [
+    ['GET / Cookie: sid=AAA111; theme=BBB222 -> 200', 'GET / Cookie: *** -> 200'],
+    ['set-cookie: sid=AAA111; Path=/; HttpOnly', 'set-cookie: ***'],
+    [`curl -H 'Cookie: sid=AAA111; b=BBB222' https://example.com`, `curl -H 'Cookie: ***' https://example.com`],
+    ['{"cookie":"sid=AAA111; b=BBB222","status":200}', '{"cookie":"***","status":200}'],
+    ['{\\"cookie\\":\\"sid=AAA111\\",\\"status\\":200}', '{\\"cookie\\":\\"***\\",\\"status\\":200}'],
+    ['Cookie: a="AAA111 BBB222"; c=CCC333', 'Cookie: ***'],
+    ['Cookie: sid=AAA111==\nnext line', 'Cookie: ***\nnext line'],
+  ];
+  for (const [input, output] of hidden) test(`hides ${JSON.stringify(input).slice(0, 40)}`, () => { expect(redactSecretText(input)).toBe(output); });
+
+  test('text about cookies stays', () => {
+    for (const text of ['cookie: see the note', 'the cookie = one per session', 'cookies: 3', 'cookieCount=3', 'Set-Cookie: missing']) expect(redactSecretText(text)).toBe(text);
+  });
+});

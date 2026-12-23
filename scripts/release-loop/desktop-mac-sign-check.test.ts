@@ -1,5 +1,8 @@
 import { expect, test } from 'bun:test';
-import { checkMacSigning } from './desktop-mac-sign-check.js';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { checkMacSigning, runMacSignCheckCli } from './desktop-mac-sign-check.js';
 import { desktopReleasePolicy } from './desktop-build-node.js';
 import type { CommandRunner } from './node-verdict.js';
 
@@ -33,4 +36,37 @@ test('an identity this session rejects, or a key it cannot use, is named without
   const unusable = session(true, 1).refusal!;
   expect(unusable).toContain('not usable from the signing keychain');
   expect(rejected + unusable).not.toContain(secret);
+});
+
+test('runMacSignCheckCli writes a sanitized failure receipt when signing is refused', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mac-sign-receipt-'));
+  try {
+    const receiptPath = join(dir, 'mac-sign-check.receipt.json');
+    const run: CommandRunner = (command, args) => {
+      if (command === 'eln') return { status: 0, stderr: '', stdout: [
+        [policy.identity_secret, identity], [policy.keychain_secret, '/scene/release.keychain-db'],
+        [policy.notary_profile_secret, 'scene'], [policy.keychain_password_secret, secret],
+      ].map(([name, value]) => `export ${name}='${value}'`).join('\n') };
+      if (command === 'security') return { status: 0, stderr: '', stdout: args.includes('-v') ? '0 valid identities found' : `  1) ABCD "${identity}" (CSSMERR_TP_NOT_TRUSTED)` };
+      return { status: 0, stdout: '', stderr: '' };
+    };
+    const errors: string[] = [];
+    const code = await runMacSignCheckCli(receiptPath, {
+      run,
+      runInput: () => ({ status: 0 }),
+      runInSession: async () => null,
+      logError: line => errors.push(line),
+      secrets: { APPLE_SIGN_KEYCHAIN_PASSWORD: secret },
+    });
+    expect(code).toBe(1);
+    const receipt = JSON.parse(readFileSync(receiptPath, 'utf8')) as { nodeId: string; outcome: string; causeKind: string; cause: string };
+    expect(receipt.nodeId).toBe('mac-sign-check');
+    expect(receipt.outcome).toBe('fail');
+    expect(receipt.causeKind).toBe('mac-signing');
+    expect(receipt.cause).toContain('CSSMERR_TP_NOT_TRUSTED');
+    expect(receipt.cause).not.toContain(secret);
+    expect(errors.join('\n')).toContain('CSSMERR_TP_NOT_TRUSTED');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

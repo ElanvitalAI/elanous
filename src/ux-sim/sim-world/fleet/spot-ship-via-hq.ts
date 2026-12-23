@@ -9,6 +9,7 @@
 // walks the REAL fleet-conductor place / harvest node bodies over the shipped policy and the REAL capsule ship step (shipLocal ·
 // endAfterShip) against real git repos in the universe: «spot» fleet checkout → «HQ» checkout → a bare «origin». The ship port is the
 // git half of the live port (fetch → push · never forced) with the PR number as a literal (no GitHub). Live by default — no shadow mode.
+import { nodeShipRound } from '../../../kit/fleet-conductor/ship-round.js';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -101,11 +102,11 @@ export async function runSpotShipScene(universe: string): Promise<SpotShipResult
   batchText[permBatch] = batchOut([{ id: 'PERM-CELL', state: 'done', summary: 'graph worktree-completed · engine graph (no PR)' }]);
 
   // ④ HQ harvest: ship → push → draft PR → pregate queued · the permanent host's PR-less done stays an autopsy
-  const h = nodeHarvest(d(30));
+  nodeHarvest(d(30)); const h = await nodeShipRound(d(30));
   const l1 = readLedger(d(30));
   const g1 = l1.goals['SHIP-CELL']!;
   const harvest = { goal: g1.status, pr: g1.pr ?? null, pregate: l1.pregates[String(g1.pr)]?.state ?? null, shipHead: g1.ship?.head === s.head,
-    originHead: git(origin, ['rev-parse', `refs/heads/${s.branch}`]).trim() === s.head, shipped: (h.shipped as Record<string, string> | undefined) ?? null };
+    originHead: git(origin, ['rev-parse', `refs/heads/${s.branch}`]).trim() === s.head, shipped: h.shipped };
   const permanent = { goal: l1.goals['PERM-CELL']!.status };
 
   // ⑤ the 12-04 shape: an older spot build tried its own PR, died at open-pr with the branch kept, and the goal was carded
@@ -115,14 +116,14 @@ export async function runSpotShipScene(universe: string): Promise<SpotShipResult
   // ⑥ one more whose host is gone: the ship keeps failing → carded after ship.retry_max
   l1.goals['GONE-CELL'] = { ...goal('GONE-CELL', 30), status: 'carded', cls: 'unclassified', batch: 'fc-gone', host: SPOT, summary: 'done · CAPSULE_SHIP GONE-CELL branch=capsule/gone head=0123456789ab' };
   writeFileSync(join(cdir, 'ledger.json'), JSON.stringify(l1));
-  nodeHarvest(d(31));
+  nodeHarvest(d(31)); await nodeShipRound(d(31));
   const l2 = readLedger(d(31));
   const old = l2.goals['OLD-CELL']!;
   const stranded = { goal: old.status, pregate: l2.pregates[String(old.pr)]?.state ?? null, branch: old.ship?.branch ?? null };
   // GONE-CELL got the shared repo's branch? no — capsule/gone does not exist on the spot repo, so the ship fails for real
   const statuses = [l2.goals['GONE-CELL']!.status];
   shipFails = true;
-  for (let i = 2; i <= policy.ship.retryMax; i++) { nodeHarvest(d(31 + i)); statuses.push(readLedger(d(31 + i)).goals['GONE-CELL']!.status); }
+  for (let i = 2; i <= policy.ship.retryMax; i++) { nodeHarvest(d(31 + i)); await nodeShipRound(d(31 + i)); statuses.push(readLedger(d(31 + i)).goals['GONE-CELL']!.status); }
   const lEnd = readLedger(d(40));
   const failing = { statuses, cls: lEnd.goals['GONE-CELL']!.cls ?? null };
 
@@ -140,7 +141,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     ctx.recorder.step('spot-ship-via-hq');
     const r = await runSpotShipScene(ctx.universeRoot);
     const checks = [
-      { ok: eq(r.place, [{ host: 'spot-sim-1', env: { ELANOUS_CAPSULE_SHIP: 'hq', ELANOUS_CAPSULE_PROD_DISPATCH: '1' }, pushStep: false, hqStep: true }, { host: 'hand-perm', env: { ELANOUS_CAPSULE_PROD_DISPATCH: '1' }, pushStep: true, hqStep: false }]), reason: 'the preemptible capsule was not launched in ship mode without the push/PR step (or the permanent host changed)' },
+      { ok: eq(r.place, [{ host: 'spot-sim-1', env: { ELANOUS_CAPSULE_SHIP: 'hq', ELANOUS_CAPSULE_PROD_DISPATCH: '1', ELANOUS_CAPSULE_RELAY: '1' }, pushStep: false, hqStep: true }, { host: 'hand-perm', env: { ELANOUS_CAPSULE_PROD_DISPATCH: '1', ELANOUS_CAPSULE_RELAY: '1' }, pushStep: true, hqStep: false }]), reason: 'the preemptible capsule was not launched in ship mode without the push/PR step (or the permanent host changed)' },
       { ok: eq(r.capsule, { line: 'CAPSULE_SHIP SHIP-CELL branch=capsule/cap-sim-1 head=<sha>', branchHead: 'local branch at head', replyLine: true }), reason: 'the capsule did not leave its work on a local branch named on its envelope' },
       { ok: eq(r.harvest, { goal: 'done', pr: 9001, pregate: 'queued', shipHead: true, originHead: true, shipped: { 'SHIP-CELL': '#9001' } }), reason: 'HQ did not push the branch, open the PR and queue the pregate' },
       { ok: eq(r.permanent, { goal: 'autopsy' }), reason: 'a permanent host without a PR was shipped instead of autopsied' },

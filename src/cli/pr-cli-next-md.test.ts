@@ -120,7 +120,7 @@ test('pr land emits the next-md warning but still merges with exit code 0', asyn
     process.env.ELANOUS_STATE_DIR = root;
     enableLandingFreeze({ reason: 'drill', by: 'MK' }, root);
     expect(await runPrLand({ body: note('feat') }, deps)).toBe(0);
-    expect(lines.at(-1)).toContain('동결 중 · drill · 끝 시각 미지정');
+    expect(lines.at(-1)).toContain('동결 중 · drill · 끝 시각 20');
     expect(merges).toBe(0);
     disableLandingFreeze(root);
     expect(await runPrLand({ body: note('feat') }, deps)).toBe(0);

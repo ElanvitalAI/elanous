@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: LINE-STOP-IS-ENVIRONMENT
+    module: src/ux-sim/sim-world/fleet/line-stop-is-environment.ts

@@ -34,15 +34,15 @@ export const exhaustedBudget = (text: string) => text.includes(budgetMarker) || 
 /** The refusal requireLiveCapsuleBrain throws; shared so the classifier reads the gate's own words, not a transcript mention. */
 export const LIVE_CAPSULE_BRAIN_REFUSAL = 'production capsule refused: fake-llm or unavailable credential';
 
-export function implementAbortClass(detail: string) {
+export function implementAbortClass(detail: string, source: 'terminal' | 'transcript' = 'terminal') {
   if (detail.includes('tool-budget-no-change') || detail.includes(budgetMarker)) return 'tool-budget-no-change';
   if (/unmerged (?:files|paths)|fix conflicts and then commit/i.test(detail)) return 'commit-unmerged';
   // requireLiveCapsuleBrain's typed refusal: the production gate itself refused a fake or credential-less brain.
   if (detail.includes(LIVE_CAPSULE_BRAIN_REFUSAL)) return 'fake-llm';
-  if (/wall[- ]?clock|timed?[- ]?out|timeout|deadline exceeded/i.test(detail)) return 'wallclock';
+  if (source === 'terminal' && /wall[- ]?clock|timed?[- ]?out|timeout|deadline exceeded/i.test(detail)) return 'wallclock';
   if (/contract[- ]refused|(?:goal[- ]contract|contract).*?(?:refused|invalid|incomplete|missing)/i.test(detail)) return 'contract-refused';
-  if (/push[- ](?:fail(?:ed)?|refused)|non-fast-forward|failed to push/i.test(detail)) return 'push-fail';
-  if (/test[- ]fail(?:ed)?|focused tests? failed|\b[1-9]\d* fail\b|typecheck failed|tsc failed/i.test(detail)) return 'test-fail';
+  if (source === 'terminal' && /push[- ](?:fail(?:ed)?|refused)|non-fast-forward|failed to push/i.test(detail)) return 'push-fail';
+  if (source === 'terminal' && /test[- ]fail(?:ed)?|focused tests? failed|\b[1-9]\d* fail\b|typecheck failed|tsc failed/i.test(detail)) return 'test-fail';
   // Provider events, not mentions of --fake-llm in goals/help/source, establish the brain.
   const events = detail.split(/\r?\n/).filter(line => /\bllm\.(?:provider|response|stream)\b/.test(line));
   const real = events.some(line => /["']?source["']?\s*[:=]\s*["']?real\b/i.test(line)
@@ -60,7 +60,10 @@ export function implementAbortClass(detail: string) {
 /** Read the complete child transcript before its human summary is truncated. */
 export function childAbortReason(detail: string, facts: { timedOut: boolean; changed: boolean; toolCalls?: number; reached?: boolean; bootReason?: string }) {
   if (facts.timedOut) return 'wallclock';
-  const reason = implementAbortClass(detail);
+  // Transcript text includes commands, tool output and the goal itself. None of those
+  // establish a deadline, a failed test, or a failed push. Only the driver's
+  // timeout fact above establishes a wallclock at this boundary.
+  const reason = implementAbortClass(detail, 'transcript');
   if (reason !== 'other' && reason !== 'no-diff') return reason;
   if (facts.changed) return reason;
   // Not one tool call and no end of its own: the brain never answered, which is not «nothing to change».

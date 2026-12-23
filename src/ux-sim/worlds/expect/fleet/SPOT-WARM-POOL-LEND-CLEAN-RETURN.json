@@ -1,0 +1,85 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SPOT-WARM-POOL-LEND-CLEAN-RETURN": {
+      "expect": "green",
+      "greenSince": "SPOT-WARM-POOL-LEND-CLEAN-RETURN",
+      "reason": "A warm spot goes from one job to the next only after its processes, files and key are proven gone."
+    },
+    "fleet/SPOT-WARM-POOL-LEND-CLEAN-RETURN-E1": {
+      "expect": "green",
+      "greenSince": "SPOT-WARM-POOL-LEND-CLEAN-RETURN",
+      "reason": "A warm spot goes from one job to the next only after its processes, files and key are proven gone."
+    },
+    "fleet/SPOT-WARM-POOL-LEND-CLEAN-RETURN-E1-SILENT": {
+      "expect": "green",
+      "greenSince": "SPOT-WARM-POOL-LEND-CLEAN-RETURN",
+      "reason": "A warm spot goes from one job to the next only after its processes, files and key are proven gone."
+    },
+    "fleet/SPOT-WARM-POOL-LEND-CLEAN-RETURN-E2": {
+      "expect": "green",
+      "greenSince": "SPOT-WARM-POOL-LEND-CLEAN-RETURN",
+      "reason": "A warm spot goes from one job to the next only after its processes, files and key are proven gone."
+    },
+    "fleet/SPOT-WARM-POOL-LEND-CLEAN-RETURN-E3": {
+      "expect": "green",
+      "greenSince": "SPOT-WARM-POOL-LEND-CLEAN-RETURN",
+      "reason": "A warm spot goes from one job to the next only after its processes, files and key are proven gone."
+    },
+    "fleet/SPOT-WARM-POOL-LEND-CLEAN-RETURN-E4": {
+      "expect": "green",
+      "greenSince": "SPOT-WARM-POOL-LEND-CLEAN-RETURN",
+      "reason": "A warm spot goes from one job to the next only after its processes, files and key are proven gone."
+    },
+    "fleet/SPOT-WARM-POOL-LEND-CLEAN-RETURN-E5": {
+      "expect": "green",
+      "greenSince": "SPOT-WARM-POOL-LEND-CLEAN-RETURN",
+      "reason": "A warm spot goes from one job to the next only after its processes, files and key are proven gone."
+    },
+    "fleet/SPOT-WARM-POOL-LEND-CLEAN-RETURN-E6": {
+      "expect": "green",
+      "greenSince": "SPOT-WARM-POOL-LEND-CLEAN-RETURN",
+      "reason": "A warm spot goes from one job to the next only after its processes, files and key are proven gone."
+    },
+    "fleet/SPOT-WARM-POOL-LEND-CLEAN-RETURN-E7": {
+      "expect": "green",
+      "greenSince": "SPOT-WARM-POOL-LEND-CLEAN-RETURN",
+      "reason": "A warm spot goes from one job to the next only after its processes, files and key are proven gone."
+    },
+    "fleet/SPOT-WARM-POOL-LEND-CLEAN-RETURN-E8": {
+      "expect": "green",
+      "greenSince": "SPOT-WARM-POOL-LEND-CLEAN-RETURN",
+      "reason": "A warm spot goes from one job to the next only after its processes, files and key are proven gone."
+    },
+    "fleet/SPOT-WARM-POOL-LEND-CLEAN-RETURN-POOL-FILE-LOST": {
+      "expect": "green",
+      "greenSince": "SPOT-WARM-POOL-LEND-CLEAN-RETURN",
+      "reason": "A warm spot goes from one job to the next only after its processes, files and key are proven gone."
+    },
+    "fleet/SPOT-WARM-POOL-LEND-CLEAN-RETURN-UNSAVED": {
+      "expect": "green",
+      "greenSince": "SPOT-WARM-POOL-LEND-CLEAN-RETURN",
+      "reason": "A warm spot goes from one job to the next only after its processes, files and key are proven gone."
+    },
+    "fleet/SPOT-WARM-POOL-LEND-CLEAN-RETURN-CONDUCTOR": {
+      "expect": "green",
+      "greenSince": "SPOT-WARM-POOL-LEND-CLEAN-RETURN",
+      "reason": "A warm spot goes from one job to the next only after its processes, files and key are proven gone."
+    },
+    "fleet/SPOT-WARM-POOL-LEND-CLEAN-RETURN-BASE-CHANGED": {
+      "expect": "green",
+      "greenSince": "SPOT-WARM-POOL-LEND-CLEAN-RETURN",
+      "reason": "A warm spot goes from one job to the next only after its processes, files and key are proven gone."
+    },
+    "fleet/SPOT-WARM-POOL-LEND-CLEAN-RETURN-ROOM-SHORT": {
+      "expect": "green",
+      "greenSince": "WARM-POOL-OWN-SLOT",
+      "reason": "The pool's one spot is bought before a stage that always asks for more."
+    },
+    "fleet/SPOT-WARM-POOL-LEND-CLEAN-RETURN-IMAGE-UNPROVEN": {
+      "expect": "green",
+      "greenSince": "WARM-POOL-PROVEN-IMAGE",
+      "reason": "A pool spot on an image with no implementation proof gets no role and can never register."
+    }
+  }
+}

@@ -2,13 +2,14 @@ import { expect, test } from 'bun:test';
 import { mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { loadFleetConductorPolicy, nodeHarvest, readLedger, type ConductorPorts } from './graph-nodes.js';
+import { nodeShipRound } from './ship-round.js';
 import { conductorTestDir } from './conductor-test-dir.js';
 import { loadMissionHarvestPolicy, registerSupervisorMission } from './mission-harvest.js';
 
 const first = { missionId: '11111111-aaaa-4bbb-8ccc-000000000001', host: 'worker-a', cell: 'SIM-END-1', version: '0.4.17', priority: 'P0', title: 'first', branch: 'OP/end-1', checkout: '~/fleet/wt/end-1', base: 'main', seat: 'OP', claim: false };
 const second = { ...first, missionId: '22222222-aaaa-4bbb-8ccc-000000000002', cell: 'SIM-END-2', branch: 'OP/end-2', checkout: '~/fleet/wt/end-2' };
 
-test('two independently registered missions completing together are each harvested once across ticks', () => {
+test('two independently registered missions completing together are each harvested once across ticks', async () => {
   const dir = conductorTestDir('harvest-completions-');
   try {
     const now = new Date('2026-12-15T11:00:00Z');
@@ -22,17 +23,20 @@ test('two independently registered missions completing together are each harvest
     } as unknown as ConductorPorts;
     const d = { dir, now, policy: loadFleetConductorPolicy(), missionHarvest, ports, runId: 'running' };
     nodeHarvest(d);
+    await nodeShipRound(d);
     expect(shipped).toEqual([]);
     done = true;
     nodeHarvest({ ...d, runId: 'both-finished' });
+    await nodeShipRound({ ...d, runId: 'both-finished' });
     nodeHarvest({ ...d, runId: 'restart' });
+    await nodeShipRound({ ...d, runId: 'restart' });
     expect(shipped.sort()).toEqual([first.branch, second.branch].sort());
     const events = readFileSync(join(dir, 'events.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
     expect(events.filter(e => e.kind === 'mission-harvest-ship').map(e => e.cell).sort()).toEqual([first.cell, second.cell].sort());
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('harvest event write failure before shipping leaves registration retryable', () => {
+test('harvest event write failure before shipping leaves registration retryable', async () => {
   const dir = conductorTestDir('harvest-event-failure-');
   try {
     const now = new Date('2026-12-15T11:00:00Z');
@@ -51,7 +55,9 @@ test('harvest event write failure before shipping leaves registration retryable'
     expect(readLedger(d).missionInbox ?? 0).toBe(0);
     rmSync(events, { recursive: true });
     nodeHarvest({ ...d, runId: 'retry' });
+    await nodeShipRound({ ...d, runId: 'retry' });
     nodeHarvest({ ...d, runId: 'restart' });
+    await nodeShipRound({ ...d, runId: 'restart' });
     expect(ships).toBe(1);
     const rows = readFileSync(events, 'utf8').trim().split('\n').map(line => JSON.parse(line));
     expect(rows.filter(e => e.kind === 'mission-harvest-ship')).toHaveLength(1);

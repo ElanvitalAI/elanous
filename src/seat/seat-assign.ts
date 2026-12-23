@@ -289,7 +289,15 @@ export async function seatAssign(input: SeatAssignInput, deps: SeatAssignDeps): 
   }
   const ladder = deps.coordinators();
   const coordinators = new Set(['OP', ...(ladder.hq ? [ladder.hq.toUpperCase()] : []), ...ladder.spaces.map(s => s.toUpperCase())]);
+  let isAssigner = false;
   if (!coordinators.has(actor) && !(actor && ladder.isCoordinator?.(actor))) {
+    try {
+      const { loadDispatchPolicy } = require('../kit/dispatch/index.js') as typeof import('../kit/dispatch/index.js');
+      const assigners = new Set((loadDispatchPolicy().policy?.assigners ?? []).map(s => s.trim().toUpperCase()).filter(Boolean));
+      isAssigner = assigners.has(actor);
+    } catch { isAssigner = false; }
+  }
+  if (!coordinators.has(actor) && !isAssigner && !(actor && ladder.isCoordinator?.(actor))) {
     log('seat.assign.refused', { seat, cellId, actor, code: 'not-coordinator' });
     return { ok: false, code: 'not-coordinator', reason: `seat assign: ${actor || '(no seat)'} is not a coordinator (${[...coordinators].join(' · ')}${ladder.isCoordinator ? ' · space coordinators' : ''}) — pass --from <coordinator seat>` };
   }

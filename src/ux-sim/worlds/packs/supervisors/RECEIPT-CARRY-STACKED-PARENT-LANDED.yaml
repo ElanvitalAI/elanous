@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: RECEIPT-CARRY-STACKED-PARENT-LANDED, module: src/ux-sim/sim-world/supervisors/RECEIPT-CARRY-STACKED-PARENT-LANDED.ts }

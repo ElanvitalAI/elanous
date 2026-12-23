@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: SYSTEM-LANDS-NAMED-KINDS, module: src/ux-sim/sim-world/supervisors/SYSTEM-LANDS-NAMED-KINDS.ts }

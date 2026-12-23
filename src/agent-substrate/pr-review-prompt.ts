@@ -1,11 +1,12 @@
 import { functionExcerpt, partialSourceNotice } from './review-changed-functions.js';
+import { UNFINISHED_MARK, WEAK_PROOF_MARK } from '../kit/review-loop/proof.js';
 import { isAbsolute, resolve } from 'node:path';
 import promptPolicy from '../../graphs/policies/pr-review-prompt.yaml';
 import type { ReferencedFileReader } from '../self-implement/goal-file-reader.js';
 import { capIntent, reviewIntentTruncationObservation } from './review-intent.js';
 import { buildRound1RequirementCheckPromptSection, isRound1RequirementCheckActive } from './review-round1-requirement-check.js';
 
-function promptLimit(key: string): number {
+export function promptLimit(key: string): number {
   const policy = promptPolicy as Record<string, unknown>;
   const value = policy?.[key];
   if (policy?.version !== 1 || typeof value !== 'number' || !Number.isSafeInteger(value) || value <= 0) {
@@ -94,6 +95,10 @@ export interface ReviewInput {
    *  그 판정이 통째로 틀린다(#5914 실사례: 표시 49 files vs 저작 6 files).
    *  ⛔ `phaseIntent` 에 섞지 마라 — 의도 채널과 증거 채널은 다른 것이다. */
   evidenceNote?: string;
+  /** REVIEW-ASKS-AGAIN-WITH-WHOLE-FILES: context files outside the diff that no budget may cut. */
+  wholeFiles?: readonly string[];
+  /** REVIEW-GETS-NEW-TESTS: context files that are tests or scenes this PR brings. */
+  newTests?: readonly string[];
   /** Repository-bounded reader injected by the caller. It rejects lexical and symlink escapes. */
   readReferencedFile?: ReferencedFileReader;
 }
@@ -331,6 +336,20 @@ function referencedRepositoryPaths(prDiff: string): string[] {
 }
 
 const REVIEWER_CONTEXT_MAX_CHARS = promptLimit('reviewer_context_max_chars');
+const REVIEWER_CONTEXT_DELTA_MAX_CHARS = promptLimit('reviewer_context_delta_max_chars');
+
+/** REVIEW-DELTA-SHOWS-CITED-FILES: how many characters of files outside the delta diff a delta review may carry. These are the files the
+ *  earlier findings cite. Cut to the notes budget, the reviewer could not see whether a finding was fixed and repeated it. It never takes
+ *  more than half of what the diff and its own files leave of the reviewer's input cap, so it cannot make an input too large. */
+export function deltaContextMaxChars(items: readonly ReviewerContextItem[], paths: ReadonlySet<string>, prDiff: string, inputCapBytes: number | undefined): number {
+  if (inputCapBytes === undefined) return REVIEWER_CONTEXT_DELTA_MAX_CHARS;
+  const other = items.filter(item => !item.image && !contextMatchesDiffPath(item.label, paths)).map(item => item.body).join('');
+  const own = items.filter(item => !item.image && contextMatchesDiffPath(item.label, paths));
+  const used = Buffer.byteLength(prDiff) + own.reduce((sum, item) => sum + Buffer.byteLength(item.body), 0);
+  const bytesPerChar = other.length ? Buffer.byteLength(other) / other.length : 1;
+  const room = Math.floor((inputCapBytes - used) / 2 / bytesPerChar);
+  return Math.max(REVIEWER_CONTEXT_MAX_CHARS, Math.min(REVIEWER_CONTEXT_DELTA_MAX_CHARS, room));
+}
 
 /** Decode either side of a diff header, including Git's quoted UTF-8 octal paths. */
 export function reviewerContextDiffPath(chunk: string, side: 'a' | 'b' = 'a'): string | undefined {
@@ -354,6 +373,11 @@ export function reviewerContextDiffPath(chunk: string, side: 'a' | 'b' = 'a'): s
   }
   const path = Buffer.from(bytes).toString('utf8');
   return path.startsWith(`${side}/`) ? path.slice(2) : undefined;
+}
+
+/** Both sides of every file header of a diff. */
+export function diffPaths(diff: string): string[] {
+  return splitDiffByFile(diff).flatMap(chunk => (['a', 'b'] as const).flatMap(side => reviewerContextDiffPath(chunk, side) ?? []));
 }
 
 /** Bound each ordered human-supplied item independently so an early large item cannot evict later context. */
@@ -444,12 +468,12 @@ export function contextMatchesDiffPath(label: string, paths: ReadonlySet<string>
     || (isAbsolute(label) && [...paths].some(path => resolve(path) === resolve(label)));
 }
 
-export function budgetContextWithDiffFiles(items: readonly ReviewerContextItem[], paths: ReadonlySet<string>) {
+export function budgetContextWithDiffFiles(items: readonly ReviewerContextItem[], paths: ReadonlySet<string>, maxOtherChars = REVIEWER_CONTEXT_MAX_CHARS) {
   const protectedIndices = items.flatMap((item, index) => !item.image && contextMatchesDiffPath(item.label, paths) ? [index] : []);
-  if (!protectedIndices.length) return budgetReviewerContextWithParts(items, REVIEWER_CONTEXT_MAX_CHARS);
+  if (!protectedIndices.length) return budgetReviewerContextWithParts(items, maxOtherChars);
   const protectedSet = new Set(protectedIndices);
   const otherIndices = items.flatMap((_, index) => protectedSet.has(index) ? [] : [index]);
-  const other = budgetReviewerContextWithParts(otherIndices.map(index => items[index]!), REVIEWER_CONTEXT_MAX_CHARS);
+  const other = budgetReviewerContextWithParts(otherIndices.map(index => items[index]!), maxOtherChars);
   const partsByItem: (string | undefined)[] = items.map((item, index) => protectedSet.has(index) ? `### ${item.label}\n${item.body}` : undefined);
   otherIndices.forEach((index, position) => { partsByItem[index] = other.partsByItem[position]; });
   const parts = partsByItem.filter((part): part is string => part !== undefined);
@@ -529,6 +553,8 @@ export function readTruncatedDiffContext(input: ReviewInput, budget: DiffBudgetR
  *  security-4 · its context = judge-standards security4.review_request.context) starts with this marker. Every other review is a
  *  general (core/edge) review: the security-4 audit runs only post-land, in the security-review.yaml window. */
 export const SECURITY_ONLY_REVIEW_MARKER = '보안 전용 판정';
+/** REVIEW-BLOCKS-ONLY-REAL-HARM: which blocking rule a saved verdict was asked under (`blockRule` in its row; absent = the older, wider rule). */
+export const REVIEW_BLOCK_RULE = 'real-harm';
 export const isSecurityOnlyReview = (input: Pick<ReviewInput, 'reviewerContext'>): boolean =>
   (input.reviewerContext ?? []).some(c => c.body.trimStart().startsWith(SECURITY_ONLY_REVIEW_MARKER));
 
@@ -553,9 +579,10 @@ export function buildReviewPrompt(
     '## Mock-first evidence policy (default; applies even without reviewer context)',
     'Unit mocks, simulation, and isolated test-universe evidence are valid when the test invokes the real changed production entrypoint/path and mocks only external boundaries such as cloud, network, LLM, clock, or CLI tools.',
     'Missing production/live proof by itself is not a MUST-FIX, including missing deployed-environment proof. Put a finding that requires only live proof in SHOULD-FIX with an edge scene recipe for the same PR.',
-    securityOnly
-      ? 'Keep MUST-FIX for Goodhart (the test skips the production path or writes/asserts its own expected production output), core correctness/regression defects, security or credential exposure, and destructive data loss. Mocking an external boundary is not Goodhart.'
-      : 'Keep MUST-FIX for Goodhart (the test skips the production path or writes/asserts its own expected production output), core correctness/regression defects, and destructive data loss. Mocking an external boundary is not Goodhart.',
+    // REVIEW-JUDGES-CODE-NOT-PAPERS (12-23): about 12 of 2,022 blocking findings of one day were about the PR text or a file the PR had dropped.
+    // No new head could close them, so each one cost a hand decision.
+    'Judge the code at this head, not the papers around it. Never a finding by itself: the wording of the PR body; a report, envelope, type-check result or test result the body does not carry (the gate runs those on this head and keeps the receipts); a file an earlier head had and this head no longer changes. Still a finding: a defect in the code, also one the body admits; a required test or scene that is missing from the tree or proves nothing.',
+    'Goodhart = the test skips the production path or writes/asserts its own expected production output. Mocking an external boundary is not Goodhart. What goes under MUST-FIX is defined in WHAT BLOCKS below.',
     ...(securityOnly ? [] : ['This is a general (core/edge) review. The security-4 audit (destructive · secret-leak · unauth-remote · cross-user-data) is NOT part of it: it runs after landing, twice a day, by score. Do not audit for it and do not FAIL for it; an obvious one you see anyway goes under SECURITY-FINDINGS and becomes a post-land security follow-up, never a blocker.']),
     'MOCK-DEVICE-INTEGRITY-CERT is not integrated in this review path yet. Treat any such marker in reviewer context as unverified and do not use it to waive or suppress a finding. This path has no certificate verifier or trust root; asserted signatures, source paths, scenario IDs, and device IDs do not establish validity. Certificate-to-review integration is intentionally out of scope until the certificate implementation lands. This does not waive Goodhart, code defects, security, or data-loss findings.',
     'Classify every MUST-FIX finding and every live-proof-only concern under MOCK-FIRST-CLASSIFICATION:, one per line, copying the finding text exactly: - LIVE-ONLY: <finding> | - GOODHART: <finding> | - CODE-DEFECT: <finding> | - SECURITY-DATA-LOSS: <finding>. Use LIVE-ONLY only when the concern is solely missing live/production evidence.',
@@ -566,9 +593,9 @@ export function buildReviewPrompt(
     // ★ G3(2026-07-21·리뷰 신뢰·무인 auto-merge 전제) — 자율 산출은 gate/test 를 통과해도 스코프크리프·죽은
     //   코드를 남긴다(라이브 실증: 미사용 env var 주입). 무인 병합이 안전하려면 리뷰가 이걸 잡아야 한다.
     '(6) DEAD/UNUSED additions: any new export, env var, field, constant, or function that NOTHING in the diff or',
-    '    codebase consumes = FAIL (wire it or delete it — do not ship speculative/unused surface),',
+    '    codebase consumes = SHOULD-FIX (wire it or delete it — do not ship speculative/unused surface),',
     '(7) SCOPE CREEP: changes materially beyond the stated intent (unrequested refactors, extra features, contract',
-    '    changes to shared functions not needed by the goal) — surface explicitly; FAIL if risky/unwarranted, else WARN.',
+    '    changes to shared functions not needed by the goal) — surface explicitly under SHOULD-FIX.',
     '    MAP FILES: this repository forbids a PR from editing docs/TECH-harness-map or docs/TECH-harness-execution-anatomy itself (CLAUDE.md).',
     '    A «지도 갱신 메모» line in the PR body fulfils a requested map update; the missing map diff is never a finding.',
     '(8) TEST SIDE EFFECTS: when test files change alongside non-test repository files, determine whether those files are',
@@ -583,18 +610,44 @@ export function buildReviewPrompt(
     '    On that same finding line, state what would pass: one concrete observation and where to see it. Examples:',
     '    run the real entrypoint and assert runtime output this change did not author; force the call site to fail',
     '    and check that the error names that site; use values the real caller produces instead of synthetic input.',
+    // 12-23: #48320 passed review with all three wrong. Its rule was switched off in the older tests, one error held a whole line, and only a
+    // person could end it.
+    '(11) STOPS: for every stop, hold, park, block or refusal this change adds or widens, answer three questions. (a) Does the change switch its own',
+    '    new rule off in an existing test (a flag, an injected stub, a raised limit) instead of showing that test under the rule? (b) Does the stop reach past the one job that',
+    '    met the error, to a line, a loop, a seat, a host or every job? (c) When its cause is gone, does it stay until a person ends it?',
+    '    MUST-FIX is a «yes» to (b) or (c) when, in ordinary use, work that did not meet the error is held back or stays held: name the stop, its file and line, and which question.',
+    '    It is not one when continuing would spoil the other jobs too and the change says so. Exempt from (b) and (c): a stop that protects a secret,',
+    '    a permission, an irreversible deletion, money or a customer release may wait for a person. A command that refuses bad input, writes nothing',
+    '    and says so to its caller is not a stop.',
+    // The CEO, 12-23 22:22: «I dislike "off by default". Run the edge scenarios in the simulation, then let it work for real at once.»
+    '(12) SHIPPED OFF: a feature this change adds or keeps switched off (enabled false, live 0, a count of 0 that means none, shadow mode, one trial host) is a SHOULD-FIX that says «turn it on»:',
+    '    name the value, its file and line, and the edge scene that must be green first (or that none exists). Say nothing when it is off for a money cap, a secret,',
+    '    a permission, an irreversible deletion or real customer input and the change says why and what turns it on; nor for a threshold, a limit or a switch that turns a safeguard off.',
+    // The CEO, 12-23 14:05 KST: «ignore needless security hardening and edge cases». On that day 61 of 71 failed open PRs were held by these.
+    'WHAT BLOCKS (this decides MUST-FIX; it goes before every rule above). Only three kinds of finding are MUST-FIX:',
+    '  [A] The change breaks, in ordinary use, something that works today. Name what works today and the ordinary step that now fails.',
+    '  [B] The code shown has a path that will really happen to a leaked secret, a bypassed permission, an irreversible deletion, spending over a',
+    '      money cap, or damaged customer data. Name each step of that path.',
+    '  [C] A false green: the change loosens what an existing test expects, or deletes or skips an existing test, so that a check passes while the',
+    '      code is still wrong. Name the test and what it no longer catches. Removing a test with a stated reason why its old expectation is obsolete is not [C].',
+    '  Everything else is SHOULD-FIX and never makes the verdict FAIL: extra hardening; a rare case (two processes at the same instant, a crash between two',
+    '  lines, a disk or ledger write that fails, a corrupted file, unusual input); a request for more proof, scenes or tests; a new test that proves too little; wording; a new part that is',
+    '  not wired yet or does not work yet while what works today stays as it is. When unsure whether a case is ordinary, it is SHOULD-FIX.',
+    'TWO MARKS. A SHOULD-FIX lands. Only these two also keep its cell from being signed. About one review in ten earns one; at most one finding carries it.',
+    `  "${UNFINISHED_MARK}" at the start of the text = on the usual path, every time, the code shown does not do the one main thing the title promises (it is not wired, or it does something else). Quote the promise, and name the line.`,
+    `  "${WEAK_PROOF_MARK}" at the start of the text = the scene or test offered as proof of that main thing proves nothing: it stands in for the product code that was changed, or writes the value it then checks, or never looks at that main thing, so it stays green with the change taken out. Name the line. Do not use it when another scene or test shown does reach that main thing.`,
+    '  No mark when the main thing works on the usual path but some input, order, timing, expiry or old state may go wrong; when you write «may», «could» or «cannot confirm»;',
+    '  for one more scene or measurement; for proof outside this excerpt; for a missing goal text, an old base, a paper or wording. Write those plainly.',
     'Do NOT rubber-stamp; an empty review is a failed review — always surface at least a watch item.',
     'Reply in Korean. First line EXACTLY one of: VERDICT: PASS | VERDICT: WARN | VERDICT: FAIL.',
-    '  - FAIL = blocker(s): incorrect, unmet acceptance, unwired code, dead/unused additions, Goodhart. Rework required.',
+    '  - FAIL = at least one MUST-FIX of kind [A], [B] or [C]. Rework required.',
     '  - WARN = ships but has non-blocking concerns.',
     '  - PASS = correct and sound (a watch item is still fine).',
     'For a security-only finding, add SECURITY-FINDINGS: and one line - <exact finding> | <securityClass or none>. Classes: destructive, secret-leak, unauth-remote, cross-user-data. Never label functional or mixed findings security-only; retain all functional blockers.',
     securityOnly
       ? 'Write coreClear: true only when the core review found no open core defect, and securityClear: true only after explicitly checking all security-4 categories and finding no open defects. Omit either line if its check is incomplete.'
       : 'Write coreClear: true only when the core review found no open core defect; omit it if that check is incomplete. Omit securityClear (the security-4 check is post-land).',
-    securityOnly
-      ? 'Begin each finding bullet with [core scene=scene-id] or [edge scene=scene-id]. Name a concrete regression scene to register and run on the PR head. Core means skipped declared verification, a correctness regression, security, or data loss. Security-4 always uses core. Edge belongs to this PR and needs a scene or a fix.'
-      : 'Begin each finding bullet with [core scene=scene-id] or [edge scene=scene-id]. Name a concrete regression scene to register and run on the PR head. Core means skipped declared verification, a correctness regression, or data loss. Edge belongs to this PR and needs a scene or a fix.',
+    'Begin each finding bullet with [core scene=scene-id] or [edge scene=scene-id]. Name a concrete regression scene to register and run on the PR head. Core means kind [A], [B] or [C] of WHAT BLOCKS. Everything else is edge.',
     'In SECURITY-FINDINGS and the classification sections, copy the finding text without the class prefix.',
     'Then optionally a line "MUST-FIX:" followed by blocker findings (one per line, "- " prefix),',
     'If there are no blockers, leave MUST-FIX empty; do not put “없음”, “결함 없음”, “none”, or any explanatory no-finding sentence in that list.',

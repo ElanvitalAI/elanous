@@ -869,3 +869,20 @@ describe('EVIDENCE-WIRING-EXEMPT', () => {
     expect(r).toMatchObject({ exitCode: 0, stdout: '', stderr: ' 1 pass\n 0 fail\n' });
   });
 });
+
+describe('child abort classification uses the driver deadline', () => {
+  const facts = { changed: false, toolCalls: 19, reached: true, timedOut: false };
+  test('commands and evidence do not become terminal failures', () => {
+    for (const text of [
+      'timeout 150 bun test scene.test.ts\nEVIDENCE: scenes are green\nGOAL-COMPLETE',
+      'EVIDENCE: previous test-fail fixed\nGOAL-COMPLETE',
+      'git push failed in an old log\nGOAL-COMPLETE',
+    ]) expect(buildImplementReport(text, facts).abortReason).toBe('no-diff');
+  });
+  test('a command does not hide a provider diagnostic', () => {
+    expect(buildImplementReport('timeout 150 bun test x.ts\nprovider error', facts).abortReason).toBe('brain-call-failed');
+  });
+  test('the measured timeout still wins', () => {
+    expect(buildImplementReport('GOAL-COMPLETE', { ...facts, timedOut: true }).abortReason).toBe('wallclock');
+  });
+});

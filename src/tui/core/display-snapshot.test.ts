@@ -54,7 +54,7 @@ test('compaction → restart: the restart paints the transcript last shown, then
   const compacted = loadSession(id, root)!.messages;
   // Pre-fix restart: the boot painted the store — reordered rows and a stubbed mail row.
   expect(heads(compacted)).not.toEqual(SHOWN);
-  expect(compacted.some((row) => row.content === '[seat-mail 9002 from TC] [notice · seat-mail]')).toBe(true);
+  expect(compacted.some((row) => row.content.startsWith('[seat-mail 9002 from TC] mail line two'))).toBe(true); // compaction now re-labels the mail row and keeps its body
 
   // The running TUI merged the compaction (#40049) and saves what it shows.
   const merged = displayRowsAfterReload({ sameSession: true, compacted: false, displayed: shown, reloaded: compacted }).rows;

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ONE-50011-PROOF": {
+      "expect": "green",
+      "reason": "Unsent cards cannot authorize rollout callbacks.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

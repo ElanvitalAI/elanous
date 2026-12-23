@@ -1,3 +1,9 @@
 version: 1
 default_decision: ask
+default_action_decision: allow
+max_rules: 500
+max_extensions: 200
 audit_file: browser-enterprise-audit.jsonl
+policy_file: browser-enterprise-policy.json
+# How soon a withdrawn approval takes a running extension down, when no page is opened before that.
+extension_recheck_ms: 1000

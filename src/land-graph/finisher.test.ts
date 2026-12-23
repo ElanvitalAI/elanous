@@ -19,6 +19,19 @@ const hx = (n: number, c = 'a') => `${String(n).padStart(6, '0')}${c.repeat(34)}
 const mk = (n: number, o: Partial<PrInfo> = {}): PrInfo => ({ number: n, head: hx(n), base: 'main', draft: false, state: 'OPEN', title: `pr ${n}`, author: 'TC', files: [`src/f${n}.ts`], headRef: `b${n}`, createdAt: '2026-11-26T05:00:00Z', ...o });
 const rc = (pr: number, head: string, o: Partial<Receipt> = {}): Receipt => ({ dir: `/r/${pr}-${head.slice(0, 12)}-minim5`, head, host: 'minim5', focused: [`src/f${pr}.test.ts`], rawDir: '', focusedExit: 0, ...o });
 
+test('a cached pregate pass without a receipt does not suppress receipt recovery', () => {
+  const pr = mk(7);
+  const book = { jobs: { [jobKey(pr.number, pr.head)]: { pr: pr.number, head: pr.head, kind: 'pregate' as const, state: 'pass' as const, at: '2026-12-23T00:00:00Z', why: 'same-head receipt on file' } } };
+  const launched: number[] = [];
+  const result = runFinisher(book, [{ pr, kind: 'pregate', need: 'receipt' }], {
+    now: () => new Date('2026-12-23T01:00:00Z'), alive: () => false, hasReceipt: () => null,
+    launchPregate: p => { launched.push(p.number); return { ok: true, pid: 42 }; },
+    refresh: () => ({ result: 'error' }),
+  }, true);
+  expect(launched).toEqual([7]);
+  expect(result[0]?.state).toBe('queued');
+});
+
 describe('BASELINE-FAIL-NONBLOCK · decide', () => {
   const pr = mk(1);
   const facts = (r: Receipt, focused: Focused): Facts => ({ org: { path: ORG }, pr, receipt: r, olderReceiptHead: null, focused, hold: null, security: [], landedBefore: false });

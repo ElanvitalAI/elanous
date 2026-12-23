@@ -65,3 +65,11 @@ export function renderGhosttyFrame(ctx: GhosttyCanvas, snapshot: GhosttySnapshot
     ctx.fillRect(snapshot.cursorX * cw, (snapshot.cursorY + 1) * ch - 2, (wide ? 2 : 1) * cw, 2);
   }
 }
+
+/** The height of the empty rows under the last text (or the cursor): a fresh shell has its prompt in the top rows only.
+ *  A strip cell shows the terminal's bottom, so it moves the picture down by this much (globals.css). */
+export function emptyBelowPx(snapshot: Pick<GhosttySnapshot, 'rowData' | 'cursorY'>, cellHeight: number): number {
+  let last = Math.max(0, snapshot.cursorY);
+  for (let row = snapshot.rowData.length - 1; row > last; row -= 1) if (snapshot.rowData[row]!.text) last = row;
+  return Math.max(0, snapshot.rowData.length - 1 - last) * cellHeight;
+}

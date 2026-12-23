@@ -13,6 +13,7 @@ import { inboxLiveness, seatInboxAlivePath } from '../loops/inbox-liveness.js';
 import { resolveSeatStateRoot } from '../loops/msg-wake.js';
 import { probeTickHosts } from '../kit/resource-facts/availability-pulse.js';
 import type { HostProbe } from './hosts.js';
+import { tickHasTime } from '../kit/tick-clock/index.js';
 import { resourceFacts, sanitizeHosts } from '../kit/resource-facts/index.js';
 import { liveHandScaleHosts } from '../kit/hand-pool-scale/live.js';
 import { reachableForSweep } from '../kit/resource-facts/route.js';
@@ -30,11 +31,17 @@ export function readRoute(stateRoot: string = effectiveInstanceRoot(), nowMs = D
   } catch { return null; }
 }
 
-export interface GuardianLive { readonly view: GuardianView; readonly ports: GuardianPorts; readonly store: MsgStore; readonly stateRoot: string; close(): void }
+export interface GuardianLive { readonly view: GuardianView; readonly ports: GuardianPorts; readonly store: MsgStore; readonly stateRoot: string; close(): void;
+  /** Ask the servers for their processes now — a view built with `later` holds none. */
+  readonly sweep?: (only?: string) => Pick<GuardianView, 'procs' | 'registry'> }
+
+/** Who answers for a server's processes. `later` = do not ask while the view is built: a letter seldom needs it, and asking them all took two
+ *  minutes of a round (12-23). */
+export interface SweepAsk { procs(host: string): readonly Proc[] | null; registry(host: string): readonly Registration[]; readonly later?: boolean }
 
 /** `pulseProbes` = the probes the pulse already took this tick (GUARDIAN-PULSE-BUDGET: reused, not re-probed · their unreachable
  *  hosts are never ssh'd by the sanitize sweep) · absent = probe here (the `tick` door). */
-export function guardianLive(now: Date = new Date(), pulseProbes?: readonly HostProbe[]): GuardianLive {
+export function guardianLive(now: Date = new Date(), pulseProbes?: readonly HostProbe[], ask: SweepAsk = { procs: listProcs, registry: remoteRegistry }): GuardianLive {
   const stateRoot = effectiveInstanceRoot();
   const me = hostname().split('.')[0]!.toLowerCase();
   // CLOUD-HQ-FORMAL: probe and sanitize sets come from resource facts (capacity hosts ⊕ the HQ) — no office host list.
@@ -42,14 +49,23 @@ export function guardianLive(now: Date = new Date(), pulseProbes?: readonly Host
   const reserved = new Set(facts.filter(f => f.health === 'reserved').map(f => f.host));
   const probes = (pulseProbes ?? probeTickHosts(facts))
     .map(probe => reserved.has(probe.host) ? { ...probe, reserved: true } : probe);
-  const procs = new Map<string, readonly Proc[] | null>();
-  const registry = new Map<string, readonly Registration[]>();
-  const sweep = reachableForSweep(sanitizeHosts(facts), probes);
-  for (const h of sweep.skipped) procs.set(h, null); // unreachable this pulse = unknown (never «no orphans»)
-  for (const h of sweep.hosts) {
-    procs.set(h, listProcs(h));
-    registry.set(h, h === me ? readLocalRegistry(stateRoot) : remoteRegistry(h));
-  }
+  /** Every server's processes, or one server's. */
+  const sweep = (only?: string): Pick<GuardianView, 'procs' | 'registry'> => {
+    const procs = new Map<string, readonly Proc[] | null>();
+    const registry = new Map<string, readonly Registration[]>();
+    const found = reachableForSweep(sanitizeHosts(facts).filter(h => !only || h === only), probes);
+    for (const h of found.skipped) procs.set(h, null); // unreachable this pulse = unknown (never «no orphans»)
+    for (const h of found.hosts) {
+      if (tickHasTime()) {
+        procs.set(h, ask.procs(h));
+        registry.set(h, h === me ? readLocalRegistry(stateRoot) : ask.registry(h));
+      }
+      // Not asked, or cut while asking: unknown. A registry that was cut would make a registered process look like an orphan.
+      if (!tickHasTime()) procs.set(h, null);
+    }
+    return { procs, registry };
+  };
+  const swept = ask.later ? { procs: new Map(), registry: new Map(), unswept: true } : sweep();
   const self = new Map<string, ReadonlySet<number>>([[me, new Set([process.pid, process.ppid])]]);
   // ready supply — yellow, unowned cells of the current board (current-board record → release.graph.version)
   let ready: GuardianView['ready'] = null;
@@ -104,5 +120,5 @@ export function guardianLive(now: Date = new Date(), pulseProbes?: readonly Host
   const handScaleHosts = () => (scaleHosts ??= liveHandScaleHosts(now));
   let idleCpuTarget: number | undefined;
   try { idleCpuTarget = opsNumber('hand-idle.yaml#cpu_percent', stateRoot); } catch { /* retain measured CPU */ }
-  return { view: { now, probes, procs, registry, ready, hands, self, cases, handScaleHosts, idleCpuTarget }, ports, store, stateRoot, close: () => store.close() };
+  return { view: { now, probes, ...swept, ready, hands, self, cases, handScaleHosts, idleCpuTarget }, sweep, ports, store, stateRoot, close: () => store.close() };
 }

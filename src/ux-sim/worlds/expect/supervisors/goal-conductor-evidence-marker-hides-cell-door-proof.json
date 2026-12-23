@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CONDUCTOR-EVIDENCE-MARKER-HIDES-CELL-DOOR-PROOF": {
+      "expect": "green",
+      "reason": "Real conductor read distinguishes planned proof, passed proof and duplicate work.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

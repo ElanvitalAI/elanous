@@ -1,6 +1,7 @@
 // The installed CLI inventories its own Commander tree, including hidden commands.
 // Only a successful snapshot of the current install can authorize an action.
-import { realpathSync, statSync } from 'node:fs';
+import { lstatSync, realpathSync, statSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import type { ProfilePorts } from '../agent-rights/profile.js';
 import { liveInstallProbe } from '../serve-upgrade-watch/index.js';
 import type { collectCommandEntrances } from '../../self-dev/entrance-inventory.js';
@@ -17,6 +18,10 @@ function validTable(table: CommandTable): boolean {
     && Array.isArray(e.options) && e.options.every(option => typeof option.flags === 'string'));
   if (!validEntries) return false;
   const paths = new Set(table.map(e => e.path.join('\0')));
+  // A truncated inventory must not turn a known group into a permissive leaf.
+  for (const group of ['msg', 'work']) {
+    if (paths.has(group) && !table.some(e => e.path.length === 2 && e.path[0] === group)) return false;
+  }
   return table.every(e => e.path.length === 1 || paths.has(e.path.slice(0, -1).join('\0')));
 }
 
@@ -39,6 +44,8 @@ export function commandSource(identity: (binary: string) => string | undefined, 
 const probe = liveInstallProbe();
 function targetIdentity(binary: string): string | undefined {
   const resolved = Bun.which(binary, process.env.PATH ? { PATH: process.env.PATH } : undefined);
+  const seen = installSeenFrom(binary, process.cwd());
+  if (seen) return seen;
   const installId = probe?.installed()?.id;
   if (!resolved) return installId;
   let real = resolved;
@@ -56,13 +63,44 @@ export const installedCommands = commandSource(targetIdentity, (binary, timeout)
   return r.exitCode === 0 ? JSON.parse(r.stdout.toString()).entrances : [];
 });
 
-// SSH and checkout commands may target a different revision. Ask that exact CLI,
-// using the same approved transport and cwd, without caching a local install identity.
-export function targetCommands(ports: ProfilePorts, prefix: readonly string[], timeoutMs: number, cwd?: string): CommandTable {
+/** Which build `binary` runs when it is started in `cwd`: the launcher file and the `current` link of its own install. The launcher is the
+ *  same file across installs, so without that link nothing says what it runs · null = unknown, ask every time. */
+export function installSeenFrom(binary: string, cwd: string): string | null {
   try {
-    const r = ports.exec([...prefix, 'self', 'entrances', '--json'], timeoutMs, cwd);
-    const table = r.rc === 0 ? JSON.parse(r.out).entrances : [];
-    return validTable(table) ? table : [];
+    const found = Bun.which(binary, { cwd, PATH: process.env.PATH ?? '' });
+    if (!found) return null;
+    const real = realpathSync(found), file = statSync(real), link = join(dirname(real), '..', 'current');
+    return [real, file.ino, file.mtimeMs, realpathSync(link), lstatSync(link).mtimeMs].join('|');
+  } catch { return null; }
+}
+
+// VOCABULARY-ASKED-ONCE (12-23: a guardian round spent 114 of its 569 s asking the same installed CLI for its command list again before
+// every command its brain picked). One list per caller, command and install. A new install, or an install nobody can name, is asked.
+const asked = new WeakMap<ProfilePorts, Map<string, { install: string; table: CommandTable }>>();
+
+// SSH and checkout commands may target a different revision. Ask that exact CLI, using the same approved transport and cwd. `installed` =
+// the local command whose install can be named; the others are asked every time.
+export function targetCommands(ports: ProfilePorts, prefix: readonly string[], timeoutMs: number, cwd?: string, installed?: string): CommandTable {
+  const install = () => (installed ? ports.installOf?.(installed, cwd) ?? null : null);
+  try {
+    const key = JSON.stringify([prefix, cwd ?? '']);
+    const known = asked.get(ports) ?? new Map<string, { install: string; table: CommandTable }>();
+    // An install switched while the list was read: that list may be the old build's. Read once more, and refuse if it moves again
+    // or can no longer be named.
+    let named = false;
+    for (const _ of ['first', 'again']) {
+      const before = install(), hit = known.get(key);
+      if (named && !before) return [];
+      named = before !== null;
+      if (before && hit?.install === before) return hit.table;
+      const r = ports.exec([...prefix, 'self', 'entrances', '--json'], timeoutMs, cwd);
+      if (before !== install()) continue;
+      const table = r.rc === 0 ? JSON.parse(r.out).entrances : [];
+      if (!validTable(table)) return [];
+      if (before) asked.set(ports, known.set(key, { install: before, table }));
+      return table;
+    }
+    return [];
   } catch { return []; }
 }
 

@@ -152,4 +152,6 @@ export function proposeRecipeApi(recipe: ScreenRecipe, runId: string, api?: { sh
     ...(api && { shortcut: api.shortcut }),
     method: api ? 'shortcuts.run' : 'System.Windows.Automation.InvokePattern.Invoke' } as const);
 }
-export type RecipeApiCard = NonNullable<ReturnType<typeof proposeRecipeApi>>;
+export type RecipeApiCard = Omit<NonNullable<ReturnType<typeof proposeRecipeApi>>, 'method'> & {
+  readonly method: string; readonly officeVersion?: string;
+};

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-680D86E8EFA1CA9D71DC-341-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22 FU-RECOVERY-680D86E8EFA1CA9D71DC-341",
+      "reason": "A host-specific pregate RED is remeasured on another eligible host and never relaunched on the broken one."
+    }
+  }
+}

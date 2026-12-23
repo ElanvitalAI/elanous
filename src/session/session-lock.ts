@@ -21,7 +21,6 @@
 import { randomUUID } from 'node:crypto';
 import {
   closeSync,
-  fstatSync,
   linkSync,
   mkdirSync,
   openSync,
@@ -33,6 +32,8 @@ import {
   type BigIntStats,
 } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import { isMainThread } from 'node:worker_threads';
+import { debug } from '../debug/log.js';
 
 // 출처: src/session/index.ts INDEX_LOCK_TIMEOUT_MS (10_000ms) — 세션 파일 잠금 기본 상한을 인덱스 잠금 상한과 맞춘다.
 export const SESSION_LOCK_TIMEOUT_MS = 10_000; // not-policy: POSIX session file lock acquisition bound matching index lock
@@ -86,11 +87,16 @@ type HolderStatus =
 interface InProcessEntry {
   token: string;
   depth: number;
-  stat: BigIntStats;
 }
 
 const SLEEP_CELL = new Int32Array(new SharedArrayBuffer(4));
 const heldLocks = new Map<string, InProcessEntry>();
+/** Tokens this module published and is done with, whose file could not be removed. The file names our own live pid, so no
+ *  dead-holder check ever frees it; only the token proves nobody holds it (a worker thread shares the pid, not the token).
+ *  12-22: six seats answered nothing for 5-26 h behind such a file. */
+const abandonedTokens = new Set<string>();
+/** Dead locks whose refused removal is already in the log. */
+const refusedReclaims = new Set<string>();
 const scopedDefaultOpts: SessionLockOpts[] = [];
 
 /** Scoped override for default session-lock timings (restored in finally; never adds a busy-proceed bypass). */
@@ -165,6 +171,15 @@ function parseOwner(rawText: string): ParsedOwner | null {
   return { pid, token, start, raw: firstLine };
 }
 
+/** A lock that carries our own pid and is older than this program image: the image before us took it and was replaced in place
+ *  (execve keeps the pid: the loop watchdog's restart, an update). Its memory is gone, so nobody can release it.
+ *  12-23: 13 hands on one server saved nothing for up to 26 h behind such files, stalled on each write and were restarted again.
+ *  A worker thread has a later birth than the main thread that shares its pid, so only the main thread may judge. */
+function fromBeforeThisImage(lockPath: string, owner: ParsedOwner): boolean {
+  if (!isMainThread || owner.pid !== process.pid) return false;
+  try { return statSync(lockPath).mtimeMs < performance.timeOrigin; } catch { return false; }
+}
+
 function inspectHolder(lockPath: string): HolderStatus | null {
   let raw: string;
   try {
@@ -185,6 +200,7 @@ function inspectHolder(lockPath: string): HolderStatus | null {
     return { state: 'alive', owner };
   }
 
+  if (fromBeforeThisImage(lockPath, owner)) return { state: 'dead', owner };
   if (isLinuxZombie(owner.pid)) return { state: 'dead', owner };
   if (owner.start !== null) {
     const currentStart = processStart(owner.pid);
@@ -201,17 +217,17 @@ function buildPayload(token: string): string {
 }
 
 /** Publish a lock file atomically with full PID:token payload already written.
- *  Returns BigIntStats on success, or null on EEXIST. */
-function tryPublishExclusive(targetPath: string, token: string): BigIntStats | null {
+ *  Returns true on success, false on EEXIST. */
+function tryPublishExclusive(targetPath: string, token: string): boolean {
   const payload = buildPayload(token);
   const stagePath = `${targetPath}.${process.pid}.${token}.acq`;
   writeFileSync(stagePath, payload, { encoding: 'utf-8', mode: 0o600 });
   try {
     linkSync(stagePath, targetPath);
-    return statSync(stagePath, { bigint: true });
+    return true; // nothing after the link may fail: the caller must always get the handle that frees it
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
-    if (code === 'EEXIST') return null;
+    if (code === 'EEXIST') return false;
     if (code === 'EPERM' || code === 'ENOTSUP' || code === 'EXDEV') {
       return tryOpenExclusiveFallback(targetPath, payload);
     }
@@ -221,19 +237,18 @@ function tryPublishExclusive(targetPath: string, token: string): BigIntStats | n
   }
 }
 
-function tryOpenExclusiveFallback(targetPath: string, payload: string): BigIntStats | null {
+function tryOpenExclusiveFallback(targetPath: string, payload: string): boolean {
   let fd: number;
   try {
     fd = openSync(targetPath, 'wx', 0o600);
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'EEXIST') return null;
+    if ((err as NodeJS.ErrnoException).code === 'EEXIST') return false;
     throw err;
   }
   try {
     writeSync(fd, payload);
-    const st = fstatSync(fd, { bigint: true });
     closeSync(fd);
-    return st;
+    return true;
   } catch (err) {
     try { closeSync(fd); } catch { /* ignore */ }
     try { unlinkSync(targetPath); } catch { /* ignore */ }
@@ -241,14 +256,33 @@ function tryOpenExclusiveFallback(targetPath: string, payload: string): BigIntSt
   }
 }
 
-function releaseOwnedFile(targetPath: string, expectedToken: string, expectedStat: BigIntStats): void {
+function releaseOwnedFile(targetPath: string, expectedToken: string): void {
+  removeOwnedByToken(targetPath, expectedToken, 'release');
+}
+
+/** Remove `targetPath` only while it still carries `token`. A removal that fails is recorded, and the next acquire in this
+ *  process finishes it. Returns true when the path is free of `token`. */
+function removeOwnedByToken(targetPath: string, token: string, stage: 'release' | 'reclaim'): boolean {
   try {
-    const currentStat = statSync(targetPath, { bigint: true });
-    if (currentStat.dev !== expectedStat.dev || currentStat.ino !== expectedStat.ino) return;
-    const owner = parseOwner(readFileSync(targetPath, 'utf-8'));
-    if (owner?.token !== expectedToken) return;
-    unlinkSync(targetPath);
-  } catch { /* already removed or replaced */ }
+    if (parseOwner(readFileSync(targetPath, 'utf-8'))?.token === token) unlinkSync(targetPath);
+    abandonedTokens.delete(token);
+    return true;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT') { abandonedTokens.delete(token); return true; }
+    if (!abandonedTokens.has(token)) debug.log('session.lock', 'remove-failed', { path: targetPath, stage, code: code ?? String(err) }, { level: 'warn' });
+    abandonedTokens.add(token);
+    return false;
+  }
+}
+
+/** Finish a removal that failed earlier in this process: a session lock or a reclaim guard. Returns true iff the path became free. */
+function reclaimAbandoned(lockPath: string): boolean {
+  if (abandonedTokens.size === 0) return false;
+  let owner: ParsedOwner | null;
+  try { owner = parseOwner(readFileSync(lockPath, 'utf-8')); } catch { return false; }
+  if (!owner?.token || owner.pid !== process.pid || !abandonedTokens.has(owner.token)) return false;
+  return removeOwnedByToken(lockPath, owner.token, 'reclaim');
 }
 
 function cleanupStaleReclaimGuard(reclaimPath: string, uninitializedStaleMs: number): void {
@@ -289,8 +323,10 @@ function tryReclaimDeadLock(lockPath: string, uninitializedStaleMs: number): boo
   const reclaimPath = `${lockPath}.reclaim.${reclaimKey}`;
   const reclaimToken = randomUUID();
 
-  const guardStat = tryPublishExclusive(reclaimPath, reclaimToken);
-  if (!guardStat) {
+  // Our own guard whose removal failed earlier names a live pid too, so only its token can free it.
+  const guarded = tryPublishExclusive(reclaimPath, reclaimToken)
+    || (reclaimAbandoned(reclaimPath) && tryPublishExclusive(reclaimPath, reclaimToken));
+  if (!guarded) {
     cleanupStaleReclaimGuard(reclaimPath, uninitializedStaleMs);
     return false;
   }
@@ -319,10 +355,14 @@ function tryReclaimDeadLock(lockPath: string, uninitializedStaleMs: number): boo
       unlinkSync(lockPath);
       return true;
     } catch (err) {
-      return (err as NodeJS.ErrnoException).code === 'ENOENT';
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT') return true;
+      if (!refusedReclaims.has(reclaimPath)) debug.log('session.lock', 'remove-failed', { path: lockPath, stage: 'dead-holder', code: code ?? String(err) }, { level: 'warn' });
+      refusedReclaims.add(reclaimPath); // once per dead lock: the acquire loop retries every few ms
+      return false;
     }
   } finally {
-    releaseOwnedFile(reclaimPath, reclaimToken, guardStat);
+    releaseOwnedFile(reclaimPath, reclaimToken);
   }
 }
 
@@ -358,7 +398,7 @@ export function acquireSessionLock(
         existing.depth -= 1;
         if (existing.depth <= 0) {
           heldLocks.delete(key);
-          releaseOwnedFile(lockPath, existing.token, existing.stat);
+          releaseOwnedFile(lockPath, existing.token);
         }
       },
     };
@@ -376,9 +416,9 @@ export function acquireSessionLock(
 
   const myToken = randomUUID();
   for (;;) {
-    const acquiredStat = tryPublishExclusive(lockPath, myToken);
-    if (acquiredStat) {
-      const entry: InProcessEntry = { token: myToken, depth: 1, stat: acquiredStat };
+    const acquired = tryPublishExclusive(lockPath, myToken);
+    if (acquired) {
+      const entry: InProcessEntry = { token: myToken, depth: 1 };
       heldLocks.set(key, entry);
       let released = false;
       return {
@@ -389,13 +429,13 @@ export function acquireSessionLock(
           entry.depth -= 1;
           if (entry.depth <= 0) {
             heldLocks.delete(key);
-            releaseOwnedFile(lockPath, entry.token, entry.stat);
+            releaseOwnedFile(lockPath, entry.token);
           }
         },
       };
     }
 
-    const reclaimed = tryReclaimDeadLock(lockPath, uninitializedStaleMs);
+    const reclaimed = reclaimAbandoned(lockPath) || tryReclaimDeadLock(lockPath, uninitializedStaleMs);
     if (reclaimed && consecutiveReclaims < maxImmediateReclaims && (Date.now() < deadline || consecutiveReclaims === 0)) {
       consecutiveReclaims += 1;
       continue;

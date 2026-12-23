@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SEAT-AUTOPILOT-DEFAULT-OFF-PROOF": {
+      "expect": "green",
+      "greenSince": "GOAL-SEAT-AUTOPILOT-DEFAULT-OFF-PROOF",
+      "reason": "Fresh and legacy coordinator defaults are off, while explicit opt-in survives restart."
+    }
+  }
+}

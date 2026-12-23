@@ -41,3 +41,26 @@ edges:
   clock_skew_ms: 86400000
   # Each edge scenario gets this many fake-clock milliseconds more than node_timeout_ms when the axis is node-timeout.
   timeout_overshoot_ms: 1000
+
+grid:
+  capacity: 1
+  heartbeat_ttl_ms: 180000
+  notice_ms: 120000
+  # Device-level projections of the fleet spot-edge scenes. Fleet-specific
+  # checkpoint, relay, retirement and quota assertions stay in those scenes.
+  presets:
+    SPOT-EDGE-A: notice
+    SPOT-EDGE-B: reclaim
+    SPOT-EDGE-C: notice
+    SPOT-EDGE-D: notice
+    SPOT-EDGE-E: notice
+    SPOT-EDGE-F: reclaim
+    SPOT-EDGE-G: reclaim
+    SPOT-EDGE-H: reclaim
+    SPOT-EDGE-I: reclaim
+    SPOT-EDGE-J: reclaim
+    SPOT-EDGE-K: available
+    SPOT-EDGE-L: available
+    SPOT-EDGE-M: reclaim
+    SPOT-EDGE-N: down
+    SPOT-EDGE-O: reclaim

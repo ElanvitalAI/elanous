@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PUBLIC-TREE-IMPORT-BEFORE-LAND": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The landing ratchet checks the public tree and changed files and rejects a new desktop import."
+    }
+  }
+}

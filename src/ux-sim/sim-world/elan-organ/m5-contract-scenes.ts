@@ -4,11 +4,13 @@
 import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { parse } from 'yaml';
 import { simWorldScenarios as captain } from '../supervisors/m5-captain-reelect-on-host-loss.js';
 import { simWorldScenarios as brains } from '../supervisors/GOAL-SUBAGENT-BRAIN-BY-DIFFICULTY-PROOF.js';
 import { simWorldScenarios as repair } from '../supervisors/GOAL-ELAN-IMPLEMENTS-VIA-BODY-PROOF.js';
-import { loadElanImplementPolicy, type CellView } from '../../../kit/elan-implement/index.js';
+import { loadElanImplementPolicy, type CellView, type PrView } from '../../../kit/elan-implement/index.js';
 import { implementHome, runElanImplementTick, type BodyDoorPort, type ElanImplementWorld } from '../../../kit/elan-implement/live.js';
+import { emptyBoard, organTick, parseOrganSpec, type OrganFacts } from '../../../kit/elan-organ/index.js';
 import { simWorldFailure, type SimWorldScenario, type SimWorldScenarioContext } from '../types.js';
 
 async function runCases(ctx: SimWorldScenarioContext, cases: readonly SimWorldScenario[]) {
@@ -93,12 +95,137 @@ async function bodyHistory(ctx: SimWorldScenarioContext) {
   }
 }
 
+async function midrunCaptainHandoff(ctx: SimWorldScenarioContext) {
+  const world = parse(readFileSync(join(import.meta.dir, 'union-scale-out.facts.yaml'), 'utf8')) as {
+    startedAt: string; hosts: [string, string]; workers: { id: string; host: string }[];
+  };
+  const { spec, errors } = parseOrganSpec(readFileSync(join(import.meta.dir,
+    '../../../../graphs/loop-agents/_organs/land-repair/organ.yaml'), 'utf8'));
+  assert.ok(spec, errors.join(', '));
+  const [lostHost, survivorHost] = world.hosts;
+  const hosts: Record<string, 'up' | 'down'> = { [lostHost]: 'up', [survivorHost]: 'up' };
+  const pending = world.workers.slice(0, spec.form.unitsAtLeast).map(w => ({ id: w.id, since: world.startedAt }));
+  const facts: OrganFacts = {
+    pending,
+    hands: null,
+    members: { convener: 'up', doctor: 'up' },
+    hosts,
+    placement: { convener: lostHost, doctor: survivorHost, ...Object.fromEntries(world.workers.map(w => [w.id, w.host])) },
+  };
+  let assigned = 0;
+  let now = Date.parse(world.startedAt);
+  const formed = await organTick(spec, null, facts, emptyBoard(), new Date(now), {
+    assign: () => world.workers[assigned++]!.id,
+  });
+  assert.equal(formed.state.captain?.key, 'convener');
+  const survivorSlot = formed.state.slots.find(s => world.workers.some(w => w.id === s.body && w.host === survivorHost));
+  assert.ok(survivorSlot, 'expected a running slot on the surviving host');
+
+  // E1: While the union is actively running, hand off leadership on host loss without dual command or stopping surviving members.
+  now += 60_000;
+  hosts[lostHost] = 'down';
+  const handoff = await organTick(spec, formed.state, { ...facts, hosts }, formed.board, new Date(now));
+  assert.equal(handoff.state.captain?.key, survivorSlot.id);
+  assert.notEqual(handoff.state.captain?.key, 'convener');
+  assert.equal(handoff.state.stats.reelections, 1);
+  assert.deepEqual(handoff.moves.filter(m => m.kind === 'elect').map(m => m.by), [`repairer:${survivorSlot.id}`]);
+  assert.equal(handoff.moves.some(m => m.slot === survivorSlot.id && (m.kind === 'stop' || m.kind === 'kill' || m.kind === 'reap')), false);
+  const survivingAfter = handoff.state.slots.find(s => s.id === survivorSlot.id);
+  assert.equal(survivingAfter?.status, 'running');
+
+  // U1: Already-running members complete their units under the new captain with 1 reelection recorded.
+  now += 60_000;
+  const done = await organTick(spec, handoff.state, { ...facts, hosts, pending: [] }, handoff.board, new Date(now));
+  assert.equal(done.state.phase, 'dormant');
+  assert.equal(done.note?.reason, 'goal met — every unit done');
+  assert.equal(done.note?.reelections, 1);
+  assert.equal(done.note?.captains.at(-1), `repairer:${survivorSlot.id}`);
+  assert.deepEqual(done.note?.unitsLeft, []);
+  for (const unit of pending) {
+    assert.ok(done.note?.unitsDone.includes(unit.id), `expected running unit ${unit.id} to finish under new captain`);
+  }
+  ctx.recorder.event('captain.midrun-handoff', {
+    before: formed.state.captain, after: handoff.state.captain,
+    reelections: done.note?.reelections, unitsDone: done.note?.unitsDone,
+  });
+}
+
+async function capsuleNoCommitReletAndFail(ctx: SimWorldScenarioContext) {
+  const shipped = loadElanImplementPolicy();
+  const root = join(ctx.universeRoot, 'capsule-no-commit');
+  let now = Date.parse('2026-12-21T01:00:00Z');
+  const head0 = 'a'.repeat(40);
+  const cellId = 'LAND-REPAIR-48310';
+  const cell: CellView = {
+    id: cellId,
+    status: 'yellow',
+    updatedAt: new Date(now - shipped.unpulledMin * 60_000 - 1).toISOString(),
+  };
+  const endedRuns = new Set<string>();
+  const starts: string[] = [];
+  const capsuleDoor = (door: string): BodyDoorPort => ({
+    async start(t) {
+      starts.push(`${door}:${t.cell}${t.brain ? `:${t.brain}` : ''}`);
+      return { run: `${door}:${t.cell}:${starts.length}` };
+    },
+    async observe(l) {
+      return { state: endedRuns.has(l.run) ? 'ended' : 'working' };
+    },
+    async stop() {},
+  });
+  const world: ElanImplementWorld = {
+    now: () => new Date(now),
+    board: () => ({ version: '9.9.9', cells: [cell] }),
+    openPrs: () => new Map([[48310, { number: 48310, head: head0, branch: 'fix/48310', title: 'fixture 48310' } satisfies PrView]]),
+    commitsSince: () => 0,
+    weights: () => ({ claude: 0, agy: 20 }),
+    doors: {
+      'main-thread': {
+        async start() { return { refused: 'pool-empty: no idle hand' }; },
+        async observe() { return { state: 'ended' }; },
+        async stop() {},
+      },
+      'harness-child': capsuleDoor('harness-child'),
+      subagent: capsuleDoor('subagent'),
+    },
+  };
+  const step = async (mins: number) => {
+    now += mins * 60_000;
+    const r = await runElanImplementTick(root, 'DSP', world, shipped);
+    assert.notEqual(r.status, 'failed', r.lines.join(' / '));
+    assert.notEqual(r.status, 'unmeasured', r.lines.join(' / '));
+  };
+
+  // Tick 1: main-thread pool empty -> refused.
+  await step(0);
+  // Tick 2: capsule (harness-child) is leased.
+  await step(5);
+  // Tick 3: capsule ends with 0 commits -> recorded as 0-commit failure (relet-from) and re-leased to subagent.
+  endedRuns.add(`harness-child:${cellId}:1`);
+  await step(5);
+  // Tick 4: re-leased subagent also ends with 0 commits -> must not succeed (0 harvests, giveup with 0 commits).
+  endedRuns.add(`subagent:${cellId}:2`);
+  await step(5);
+
+  const ledger = readFileSync(join(implementHome(root, 'DSP'), 'ledger.jsonl'), 'utf8')
+    .trim().split('\n').filter(Boolean).map(l => JSON.parse(l) as Record<string, unknown>);
+  const relet = ledger.find(r => r.do === 'relet-from' && r.cell === cellId && r.body === 'harness-child');
+  assert.ok(relet && String(relet.why).includes('0 commits'), `expected capsule 0-commit relet-from, got ${JSON.stringify(ledger)}`);
+  assert.ok(starts.includes(`subagent:${cellId}:agy`), `expected re-lease to subagent, got ${JSON.stringify(starts)}`);
+  const harvests = ledger.filter(r => r.do === 'harvest' && r.cell === cellId);
+  assert.equal(harvests.length, 0, `re-leased 0-commit body must not harvest: ${JSON.stringify(harvests)}`);
+  const giveup = ledger.find(r => r.do === 'giveup' && r.cell === cellId);
+  assert.ok(giveup && String(giveup.why).includes('0 commits'), `expected giveup with 0 commits, got ${JSON.stringify(ledger)}`);
+  ctx.recorder.event('capsule.no-commit', { starts, relet, giveup, harvests: harvests.length });
+}
+
 const scenes: readonly SimWorldScenario[] = [
   {
     id: 'M5-CAPTAIN-HANDOFF-MIDRUN', title: 'One midrun captain handoff on host loss',
     async run(ctx) {
       // Unknown host, unreadable source, repeated loss and loss of every host are independent edges.
       await runCases(ctx, captain);
+      await midrunCaptainHandoff(ctx);
       return { ok: true };
     },
   },
@@ -115,6 +242,7 @@ const scenes: readonly SimWorldScenario[] = [
     async run(ctx) {
       // Empty hand pool, refused capsule, zero pace and concurrent ownership through the live graph.
       await runCases(ctx, repair);
+      await capsuleNoCommitReletAndFail(ctx);
       return { ok: true };
     },
   },

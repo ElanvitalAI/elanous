@@ -31,7 +31,8 @@ export interface ReviewFindingPathHeadCheck {
 /** Only file-shaped citations are checked; symbols such as `terminal.id` are not paths. */
 export function citedReviewPaths(finding: string): string[] {
   return [...new Set(fullCitedReviewSymbols(finding)
-    .map((symbol) => symbol.replace(/^\.\//, '').replace(/:\d+(?::\d+)?$/, ''))
+    // REVIEW-DELTA-SHOWS-CITED-FILES: `a.ts:19-23`, `a.ts:19, 40-44` and `a.ts §name` name the file a.ts too (reviewers write all of them).
+    .map((symbol) => symbol.replace(/^\.\//, '').replace(/\s+§.*$/s, '').replace(/:\d+(?:[-–~:]\d+)?(?:\s*,\s*\d+(?:[-–~]\d+)?)*$/, ''))
     .filter((symbol) => !symbol.startsWith('/')
       && !symbol.includes('\\')
       && !symbol.includes('://')

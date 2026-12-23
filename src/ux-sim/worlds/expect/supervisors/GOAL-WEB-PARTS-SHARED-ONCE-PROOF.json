@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/GOAL-WEB-PARTS-SHARED-ONCE-PROOF":{"expect":"green","greenSince":"2026-12-23","reason":"Every work folder shares one copy of the web app parts, though the web app has workspace packages of its own"}}}

@@ -1,10 +1,13 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { stageMeterHome, stageMeterLogPath } from '../../../kit/stage-meter/paths.js';
 import { decideSet } from '../../../kit/op-phase/index.js';
 import { appendRow, liveCaps, livePhasePolicy, standingTargets } from '../../../kit/op-phase/live.js';
 import { stageCapacityTick, stageFlowRead } from '../../../kit/stage-capacity/live.js';
-import { liveSelfBreachTick, selfBreachLogPath } from '../../../kit/elan-organ/self-breach-act.js';
+import { selfBreachLogPath } from '../../../kit/elan-organ/self-breach-act.js';
+import { runCoordinatorTickCli, type CoordinatorTickPorts } from '../../../loop-agent/tick-cli.js';
+import { createBody as createTrainManagerBody } from '../../../loop-agent/bodies/train-manager.js';
+import { fileAgentMemory } from '../../../loop-agent/memory.js';
 import { landOrderPinLever, liveOrderPinPorts } from '../../../kit/elan-organ/self-levers-train.js';
 import { readRuntimePins } from '../../../kit/lane-pins/index.js';
 import type { SimWorldScenario } from '../types.js';
@@ -40,10 +43,24 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         prs: () => [1, 2].map(number => ({ number, head: 'h' + number, base: 'main', state: 'OPEN' as const,
           draft: false, title: id, files: [id] })),
       });
-      const tick = () => liveSelfBreachTick(stateRoot, 'train-manager', now, () => ({ 'land-order-pin': pin }));
-      const { result: first, why } = tick();
-      const duplicate = tick().result;
-      if (!first || !duplicate) return { ok: false, diff: why ?? 'Missing train tick' };
+      const home = join(stateRoot, 'loop-agents', 'train-manager');
+      const ports: Partial<CoordinatorTickPorts> = {
+        stateRoot, now, selfBreachLevers: () => ({ 'land-order-pin': pin }),
+        agentPorts: async card => ({ memory: fileAgentMemory(stateRoot, card.id, card.supervisor), llm: null,
+          post: () => null, beat: () => {}, close: () => {} }),
+        loadBody: async (_id, env) => createTrainManagerBody(env, { readLedger: () => [], listPrs: async () => [], policy: () => null, post: () => null }),
+        nodeRunners: () => ({}), replacedTab: () => null, inboxPass: async () => null,
+        talkStore: () => null, flushSpeakers: async () => {}, staleSec: () => undefined,
+        mail: () => {}, print: () => {}, setExitCode: () => {},
+      };
+      const tick = async () => {
+        await runCoordinatorTickCli({ id: 'train-manager' }, ports);
+        const receipt = join(home, 'self-breach-last.json');
+        return existsSync(receipt) ? JSON.parse(readFileSync(receipt, 'utf8')).result : null;
+      };
+      const first = await tick();
+      const duplicate = await tick();
+      if (!first || !duplicate) return { ok: false, diff: 'Missing train tick' };
       const flow = first.flow;
       const pins = readRuntimePins(stateRoot, now.getTime());
       const journal = readFileSync(selfBreachLogPath(stateRoot, actor), 'utf8').trim().split('\n').map(line => JSON.parse(line));

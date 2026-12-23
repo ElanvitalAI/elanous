@@ -25,7 +25,6 @@ export async function runCase(recorder: Pick<SimWorldRecorder, 'event'>,
   let calls = 0;
   const records = new Map<string, { host: string; exit: number; lines: string[] }>();
   const dispatched = new Map<string, string>();
-  const prodRecords = new Map<string, string[]>();
   const states = new Set<string>();
   const mismatches: string[] = [];
   const port = createLiveSubagentOverflow({
@@ -41,11 +40,7 @@ export async function runCase(recorder: Pick<SimWorldRecorder, 'event'>,
       const shard = goal?.[1];
       const code = shard === 's1' ? 1 : 0;
       let lines: string[];
-      if (kind === 'prod') {
-        if (stdin !== null || command === REMOTE_UNIVERSE_COMMAND) mismatches.push('prod worker used an isolated launcher');
-        lines = ['boot kind=prod root=installed', 'credential-mirror inherited state=installed'];
-        prodRecords.set(`${host}/${shard}`, lines);
-      } else {
+      {
         // Read the launcher's own metadata, independently of the dispatched envelope.
         const tree = /BASE='([^']+)'; HEAD_SHA='([^']+)'; PHASH='([^']*)'/.exec(stdin ?? '');
         const identity = /ELANOUS_REMOTE_UNIVERSE=(\w+).*\n.*ELANOUS_UNIVERSE_CONFIG_ID='([^']+)'/.exec(stdin ?? '');
@@ -103,18 +98,12 @@ export async function runCase(recorder: Pick<SimWorldRecorder, 'event'>,
     mismatches.push('Shard counts, universe capture, or failed outcome differed');
   }
   for (const [task, host] of dispatched) {
-    if (kind === 'prod') {
-      const [boot, mirror] = prodRecords.get(`${host}/${task.split('#')[0]}`) ?? [];
-      if (!boot?.startsWith(`boot kind=${stamp.kind} root=`) ||
-        mirror !== `credential-mirror inherited state=${boot.split('root=')[1]}`) {
-        mismatches.push(`installed worker records differ for ${task}`);
-      }
-    } else {
+    {
       const record = records.get(task);
       const start = record?.lines[0];
       const prefix = `run kind=${stamp.kind} head=${stamp.headSha} base=${stamp.baseSha} patch=none config=${stamp.configDirId} state=`;
       const state = start?.slice(prefix.length);
-      if (!start?.startsWith(prefix) || !state?.startsWith(`${stamp.stateRootName}-${task.replace('#', '_')}-`) ||
+      if (!start?.startsWith(prefix) || !new RegExp(`^${stamp.stateRootName}-[0-9a-f]{16}-${task.replace('#', '_')}$`).test(state ?? '') ||
         record?.host !== host || record.exit !== (task.startsWith('s1#') ? 1 : 0) ||
         record.lines[1] !== `boot kind=${stamp.kind} root=${state} head=${stamp.headSha}` ||
         record.lines[2] !== `credential-mirror synced state=${state}`) mismatches.push(`record mismatch for ${task}`);

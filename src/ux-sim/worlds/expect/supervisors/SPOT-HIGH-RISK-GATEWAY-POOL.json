@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SPOT-HIGH-RISK-GATEWAY-POOL": {
+      "expect": "green",
+      "greenSince": "SPOT-HIGH-RISK-GATEWAY-POOL",
+      "reason": "External PR, customer-code, and untrusted-goal work routes to the high-risk gateway pool with zero tailnet, relay/GCS-only egress, IMDSv2 seat binding, and class-window cap."
+    }
+  }
+}

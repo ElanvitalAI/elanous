@@ -16,6 +16,8 @@ export interface AppBuildSupervisorDecision {
   readonly decision: 'correct' | 'failed';
   readonly outcome: string;
   readonly reasonCode: string;
+  /** The observed failure, retained when a verified correction exceeds its budget. */
+  readonly failureReasonCode?: string;
   readonly graphCorrection?: AppBuildCorrectionReceipt;
 }
 
@@ -98,7 +100,8 @@ export function consumeAppBuildSupervisorFailure(input: Pick<InProcessHandlerCon
     maxTotalVisits: budget.maxTotalVisits, nowMs: budget.nowMs,
     deadlineAtMs: budget.deadlineAtMs, requiresVisitorWrite: budget.requiresVisitorWrite,
   });
-  if (!selected.ok) return failed(selected.code);
+  if (!selected.ok) return selected.code === 'CORRECTION_BUDGET_EXHAUSTED'
+    ? { ...failed(selected.code), failureReasonCode: reasonCode } : failed(selected.code);
   const targetVisits = budget.nodeVisits[selected.receipt.targetNodeId] ?? 0;
   if (!Number.isSafeInteger(targetVisits) || targetVisits >= SUPERVISOR_TARGET_VISIT_LIMIT)
     return failed('TARGET_VISIT_LIMIT');

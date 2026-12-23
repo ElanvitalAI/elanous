@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-50404-5": {
+      "expect": "green",
+      "reason": "Advanced fed kpi cache missing office does not drop office rows or JSON office aggregate.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

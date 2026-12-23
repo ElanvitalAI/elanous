@@ -5,7 +5,8 @@ import { readJson, writeJsonAtomic } from '../../kit/homeostasis/ledger.js';
 import { loadTickBudgetPolicy } from '../../kit/loop-tick-budget/index.js';
 import { budget, tickTimeoutMs, withTickBudget } from '../../kit/tick-clock/index.js';
 
-type Progress = { timings: Record<string, number>; skipped: string[]; overruns: number; slowest?: string; decision?: unknown };
+type Progress = { timings: Record<string, number>; skipped: string[]; overruns: number; slowest?: string; decision?: unknown;
+  /** how many ticks in a row each step was skipped */ waited?: Record<string, number> };
 export function leadTick(root: string, now = Date.now) {
   const file = join(root, 'loop-agents/train-manager/last-tick.json');
   const progressFile = join(root, 'loop-agents/train-manager/lead-progress.json');
@@ -14,8 +15,11 @@ export function leadTick(root: string, now = Date.now) {
   const policy = loadTickBudgetPolicy('train-manager');
   const wall = budget('wall', { wall: tickTimeoutMs(policy.budgetMs) / 1000 }, { clock: now });
   const start = now();
-  const p: Progress = { timings: {}, skipped: [], overruns: prior?.overruns ?? 0 };
-  let resume = prior?.skipped.find(s => !['snapshot', 'ledger', 'judge-act'].includes(s));
+  const p: Progress = { timings: {}, skipped: [], overruns: prior?.overruns ?? 0, waited: { ...prior?.waited } };
+  // The step that waited longest goes first. On 12-23 one step took 346 seconds, stayed first as «not finished», and the check
+  // of main behind it was skipped 38 ticks in a row.
+  const waited = prior?.waited ?? {};
+  let resume = prior?.skipped.filter(s => !['snapshot', 'ledger', 'judge-act'].includes(s)).reduce<string | undefined>((a, b) => a !== undefined && (waited[a] ?? 0) >= (waited[b] ?? 0) ? a : b, undefined);
   const save = () => {
     writeJsonAtomic(progressFile, p);
     if (p.decision !== undefined) writeJsonAtomic(file, { at: new Date(now()).toISOString(), lead: p });
@@ -23,12 +27,12 @@ export function leadTick(root: string, now = Date.now) {
   return {
     async stage<T>(name: string, work: () => T | Promise<T>, required = false): Promise<T | undefined> {
       if (!required && (!wall.hasTime() || (resume && resume !== name))) {
-        p.skipped.push(name); save(); return;
+        p.skipped.push(name); p.waited![name] = (waited[name] ?? 0) + 1; save(); return;
       }
       if (resume === name) resume = undefined;
       const at = now();
       // Persist the in-flight stage as pending: a killed process retries it.
-      p.skipped.unshift(name); save();
+      p.skipped.unshift(name); p.waited![name] = 0; save();
       try {
         const result = await withTickBudget(wall, work);
         if (required || result != null || wall.hasTime()) p.skipped = p.skipped.filter(s => s !== name);

@@ -4,3 +4,6 @@ window_keys: 20
 window_ms: 60000
 p90_limit_ms: 1000
 retry_ms: 600000
+# A session the watchdog restarted more often than this in 24 h is not a slow moment: RUN-DOCTOR gets a second mail.
+# Source: 12-22/12-23, 13 hands on one server were restarted 33 to 83 times in 28 h; a healthy hand has 0 to 2.
+restarts_per_day_max: 10

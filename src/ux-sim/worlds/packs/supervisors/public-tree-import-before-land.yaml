@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: PUBLIC-TREE-IMPORT-BEFORE-LAND
+    module: src/ux-sim/sim-world/supervisors/public-tree-import-before-land.ts

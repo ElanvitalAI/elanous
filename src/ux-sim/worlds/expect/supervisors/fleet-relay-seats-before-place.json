@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FLEET-RELAY-SEATS-BEFORE-PLACE": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Eight occupied relay seats hold placement until a capsule finishes while native placement remains available."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-48229-4": {
+      "expect": "green",
+      "greenSince": "2026-12-23 COREFIX-48229",
+      "reason": "The real door rejects ambiguous heads and uses one canonical key for claims and landings."
+    }
+  }
+}

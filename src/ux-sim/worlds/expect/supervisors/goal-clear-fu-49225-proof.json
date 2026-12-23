@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CLEAR-FU-49225-PROOF": {
+      "expect": "green",
+      "reason": "One graph that throws is recorded on that graph; tickTriggers still fires the other graph.",
+      "greenSince": "2026-12-23"
+    },
+    "supervisors/CLEAR-FU-49225-PLACED-AGAIN": {
+      "expect": "green",
+      "reason": "Placed again after the first capsule failed, a second tick still isolates the one failure.",
+      "greenSince": "2026-12-23"
+    },
+    "supervisors/CLEAR-FU-49225-HARVEST-PR-OPEN": {
+      "expect": "green",
+      "reason": "The harvest receipt of an open PR records the other graph firing. A live fleet measurement is not imitated.",
+      "greenSince": "2026-12-23"
+    },
+    "supervisors/WATCH-SURVIVES-A-CLOSED-INCIDENT": {
+      "expect": "green",
+      "reason": "An incident another subject already closed closes only that case; watchHeal still works the other fault.",
+      "greenSince": "2026-12-23"
+    },
+    "supervisors/WATCH-SURVIVES-REPAIR-OFF": {
+      "expect": "green",
+      "reason": "With the repair door off, the open fault is not worked, so the repair-off row is red for that reason.",
+      "greenSince": "2026-12-23"
+    },
+    "supervisors/WATCH-SURVIVES-SYNTHETIC-LEDGER": {
+      "expect": "green",
+      "reason": "A synthetic ledger with one resolved and one open incident does not stop WATCH.",
+      "greenSince": "2026-12-23"
+    },
+    "supervisors/ONE-ITEM-NEVER-ENDS-THE-TICK": {
+      "expect": "green",
+      "reason": "repairSanity records the item that throws as failed and still writes the other item.",
+      "greenSince": "2026-12-23"
+    },
+    "supervisors/ONE-ITEM-REPAIR-OFF": {
+      "expect": "green",
+      "reason": "With repair off, the same two items do not both succeed.",
+      "greenSince": "2026-12-23"
+    },
+    "supervisors/ONE-ITEM-SYNTHETIC-LEDGER": {
+      "expect": "green",
+      "reason": "A synthetic pair from today's ledger shape is one failed item and one continued item.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

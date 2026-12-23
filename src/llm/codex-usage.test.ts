@@ -32,6 +32,19 @@ function usages(events: LLMStreamEvent[]) {
   return events.flatMap((ev) => ev.type === 'usage' ? [ev.usage] : []);
 }
 
+test('response.created reports the actual response model independently of its id', async () => {
+  let observed: string | undefined;
+  await withFakeFetchDevice([{
+    url: URL_, method: 'POST',
+    response: () => new Response(sse([{ type: 'response.created', response: { id: 'r1', model: 'answered-model' } }]), { status: 200 }),
+  }], async () => {
+    for await (const _ of streamCodexResponsesEvents(URL_, 'k', BODY, undefined, {
+      onResponseCreated: (_id, model) => { observed = model; },
+    })) { /* consume */ }
+  });
+  expect(observed).toBe('answered-model');
+});
+
 describe('codex usage — response.completed', () => {
   test('input/output/cacheRead/reasoning 을 0이 아닌 값으로 한 usage 이벤트에 낸다(캐시 적중분은 새 입력에서 뺀다)', async () => {
     const u = usages(await drive([

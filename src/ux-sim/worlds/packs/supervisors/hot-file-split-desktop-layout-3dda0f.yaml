@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: HOT-FILE-SPLIT-DESKTOP-LAYOUT-3DDA0F
+    module: src/ux-sim/sim-world/supervisors/hot-file-split-desktop-layout-3dda0f.ts

@@ -9,6 +9,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { moveCase, openCase, readCases } from '../case-ledger/index.js';
+import { recordFailure } from '../failure-inbox/index.js';
 import type { CaseTreatmentEvent } from './memory-ledger.js';
 import { checkTreatment, type TregOwnerSignal } from './treg.js';
 import type { AntigenSignature, Treatment } from './types.js';
@@ -177,6 +178,7 @@ export function runHostKillerPatrol(p: HostKillerPorts): HostKillerResult {
     };
     const opened = openCase(p.stateRoot, { domain: HOST_CASE_DOMAIN, id, subject: `t-killer ${p.host} pid ${k.pid}`, owner: killer.killer.owner, slaMin: 60, by: p.by, why: meta.reason!, meta }, p.now);
     if (opened) moveCase(p.stateRoot, HOST_CASE_DOMAIN, id, killed ? 'resolved' : 'escalated', { by: p.by, why: killed ? 'killed exact pid' : 'kill not confirmed' }, p.now);
+    if (!killed) recordFailure('Host immune treatment not confirmed', { kind: 'host', ref: p.host, by: p.by, signature: id, evidence: id }, p.stateRoot, nowMs, 'observe');
   }
   return { decision, killed: res.killed, skipped: null, census };
 }

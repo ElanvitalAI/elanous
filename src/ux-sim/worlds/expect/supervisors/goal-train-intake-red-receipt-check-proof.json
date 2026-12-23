@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-TRAIN-INTAKE-RED-RECEIPT-CHECK-PROOF": {
+      "expect": "red",
+      "reason": "GOAL-TRAIN-INTAKE-RED-RECEIPT-CHECK-PROOF: scaffolded by eln sim new — make the scene real, then flip to green (greenSince).",
+      "redReason": "scaffold: scene not implemented"
+    }
+  }
+}

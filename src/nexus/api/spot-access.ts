@@ -33,6 +33,20 @@ const whois: PeerWhois = async (ip, timeout) => {
   return JSON.parse(stdout);
 };
 
+/** Whether the socket belongs to an iPhone that a person logged in to the tailnet: read from the tailnet, never from the request.
+ *  A tagged server, a device shared from another tailnet, a proxied socket or a failed lookup is not one. */
+export async function loggedInIphone(peer?: string, lookup: PeerWhois = whois): Promise<boolean> {
+  if (!peer || !peers.check(peer, peer.includes(':') ? 'ipv6' : 'ipv4')) return false;
+  try {
+    const found = await lookup(peer.replace(/^::ffff:(?=\d+\.)/i, ''), (cached ??= loadPolicy()).timeout);
+    const node = (found as { Node?: { Tags?: unknown[]; User?: unknown; Sharer?: unknown; Hostinfo?: { OS?: unknown } } } | null)?.Node;
+    return typeof node?.User === 'number' && node.User > 0 && !node.Tags?.length && !node.Sharer && node.Hostinfo?.OS === 'iOS';
+  } catch {
+    debug.log('nexus.tailnet-auth', 'phone-unknown', {});
+    return false;
+  }
+}
+
 export async function spotAccess(req: Request, peer?: string, lookup = whois):
 Promise<'ordinary' | 'deny' | 'query' | 'remember'> {
   if (!peer || !peers.check(peer, peer.includes(':') ? 'ipv6' : 'ipv4')) return 'ordinary';

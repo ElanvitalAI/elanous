@@ -1,4 +1,4 @@
-// RTCU-DESKTOP-SCENARIO-SUITE (0.4.23 · P1) — the eight first-class desktop flows × every declared OS, run for every release
+// RTCU-DESKTOP-SCENARIO-SUITE (0.4.23 · P1) — the ten first-class desktop flows × every declared OS, run for every release
 // candidate, folded into ONE gate table.
 //
 // S: real-machine checks (win-scenario-runner · fanout) drive one scene at a time; the desktop's first-class flows (first run ·
@@ -24,7 +24,7 @@ import { elanousStateDir } from '../instance/cli-bin.js';
 const SUITE_FILE = resolve(import.meta.dir, '../../graphs/policies/desktop-scenarios/suite.yaml');
 const REPO_ROOT = resolve(import.meta.dir, '../..');
 export const DESKTOP_SCENARIO_LEDGER = 'desktop-scenario-receipts.jsonl';
-export const FLOW_IDS = ['first-run', 'login', 'chat-turn', 'right-browser', 'atelier-3d-card', 'auto-update', 'wsl', 'menu-two-level'] as const;
+export const FLOW_IDS = ['first-run', 'first-run-korean-name', 'press-icon-while-open', 'login', 'chat-turn', 'right-browser', 'atelier-3d-card', 'auto-update', 'wsl', 'menu-two-level'] as const;
 
 const ACTIONS = ['launch', 'wait', 'click', 'expect', 'absent', 'menu', 'vault_login'] as const;
 const FORBIDDEN_KEYS = ['text', 'password', 'username', 'secret', 'token', 'user'];
@@ -125,7 +125,7 @@ export function menuEntriesFor(os: string, doc: unknown): string[] {
 }
 
 /** The screen boundary: one declared step of (os, flow) → did it hold and what frame was left. `undefined` = no recording / driver for it. */
-export interface Screen { play(os: string, flow: string, step: SuiteStep): Promise<{ ok: boolean; frame: string } | undefined> }
+export interface Screen { play(os: string, flow: string, step: SuiteStep): Promise<{ ok: boolean; frame: string; menu?: string[] } | undefined> }
 /** The vault boundary: sign the test account in by reference — the credential never crosses into the scenario. */
 export interface Vault { inject(accountRef: string, os: string): Promise<boolean> }
 
@@ -176,9 +176,12 @@ async function runFlow(flow: SuiteFlow, os: string, deps: Machine, menu: string[
         if (!(await deps.vault.inject(step.accountRef!, os))) return { result: 'needs-human', done, failedStep: step.id, reason: 'vault injection failed', ...(lastFrame !== undefined ? { lastFrame } : {}) };
         // Keep the preceding screen frame. A vault reference is not a frame.
       } else if (step.do === 'menu') {
-        const missing = (step.present ?? []).filter(e => !menu.includes(e));
-        const extra = (step.absent ?? []).filter(e => menu.includes(e));
-        lastFrame = menu.join('\n');
+        const out = await deps.screen.play(os, flow.id, step);
+        if (!out || !Array.isArray(out.menu) || !out.menu.every(e => typeof e === 'string')) return { result: 'missing', done, failedStep: step.id, reason: 'no menu observation', ...(lastFrame !== undefined ? { lastFrame } : {}) };
+        lastFrame = out.frame;
+        if (!out.ok) return { result: 'fail', done, failedStep: step.id, lastFrame, reason: `step ${step.id} did not hold` };
+        const missing = (step.present ?? []).filter(e => !out.menu!.includes(e));
+        const extra = (step.absent ?? []).filter(e => out.menu!.includes(e));
         if (missing.length || extra.length) {
           return { result: 'fail', done, failedStep: step.id, lastFrame,
             reason: [...missing.map(e => `missing ${e}`), ...extra.map(e => `unexpected ${e}`)].join(' · ') };
@@ -251,7 +254,7 @@ export function gateTableCard(t: GateTable): string {
 type TestHost = Pick<import('../kit/resource-facts/types.js').HostFact,
   'host' | 'tags' | 'health' | 'registryHealth' | 'hq' | 'paid' | 'paidApproved'>;
 type Request = { cut: string; os: string; backend: string; flow: string; step: SuiteStep };
-type Exchange = (host: string, request: Request, timeout: number) => Promise<{ ok: boolean; frame: string } | undefined>;
+type Exchange = (host: string, request: Request, timeout: number) => Promise<{ ok: boolean; frame: string; menu?: string[] } | undefined>;
 
 // The opt-in host subsystem owns the UIA/AX session and local vault. Only JSON goes
 // over stdin, never a shell command or credential. Transport loss is missing evidence.
@@ -267,7 +270,7 @@ const exchange: Exchange = async (host, request, timeout) => {
         const reply = JSON.parse(stdout);
         if (reply.cut !== request.cut || reply.flow !== request.flow || reply.step !== request.step.id ||
             typeof reply.ok !== 'boolean' || typeof reply.frame !== 'string' || !reply.frame) return resolve(undefined);
-        resolve({ ok: reply.ok, frame: reply.frame });
+        resolve({ ok: reply.ok, frame: reply.frame, ...(Array.isArray(reply.menu) && reply.menu.every((item: unknown) => typeof item === 'string') ? { menu: reply.menu } : {}) });
       } catch { resolve(undefined); }
     });
     child.stdin?.on('error', () => resolve(undefined)).end(JSON.stringify(request) + '\n');

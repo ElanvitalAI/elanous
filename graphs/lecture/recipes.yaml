@@ -6,6 +6,7 @@ draft:
   timeout_ms: 300000
 confirm:
   approval: '{"kind":"lecture-outline"}'
+  irreversible: false # 내 노트를 만들 뿐이다 — 다시 만들거나 지울 수 있다
 render:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../scripts/lecture-note/node.ts" render'
   timeout_ms: 600000

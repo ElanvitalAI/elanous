@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "enterprise/SUBAGENT-WRITES-STAY-IN-CAPSULE": {
+      "expect": "green",
+      "greenSince": "0.4.24",
+      "reason": "Subagent capsule Bash confines writes to workspace + artifactsDir, blocks hook/config edits and --no-verify/core.hooksPath/GitHub API bypasses with workspace-requires-child-harness, and allows in-workspace tests and git."
+    }
+  }
+}

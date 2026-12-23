@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { carryProof } from '../../ux-sim/sim-world/supervisors/GOAL-TRAIN-CHEAP-CHECK-CARRY-ACROSS-MAIN-V2-PROOF.js';
 import type { LandDeps } from '../land-graph.js';
+import { OpsValueStore } from '../../kit/ops-values/store.js';
 import { livePorts, loadLandTrainPolicyFile } from './live.js';
 import { parseLandTrainPolicy } from './plan.js';
 
@@ -36,6 +37,11 @@ test('the live merge door keeps a GREEN across an unrelated main commit and refu
     run(origin, 'checkout', '-q', 'main');
     run(root, 'clone', '-q', origin, repo);
     writeFileSync(join(tools, 'op-direct-land-v2.sh'), 'exit 0\n');
+  // the system lands only what the operator opened: its share, the kinds and how many
+  {
+    const store = OpsValueStore.open(join(root, 'state'))!;
+    try { for (const [key, value] of [['system_share_pct', 100], ['system_lands.named', 'other'], ['system_lands.left', 9]] as const) store.set(`land-train.yaml#${key}`, value, 'OP', 'sim', null, new Date().toISOString()); } finally { store.close(); }
+  }
     const ports = livePorts(parseLandTrainPolicy(loadLandTrainPolicyFile()), {
       stateRoot: join(root, 'state'), seatState: root, tools, repo, ledgerFile: join(root, 'train.jsonl'), landLock: join(root, 'land.lock'),
       predictorFile: join(root, 'predictor.json'), knowhowFile: join(root, 'knowhow.md'),

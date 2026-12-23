@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FAIL-STRUCT-566FF15F62E7C63E0AF5-1807-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22 FAIL-STRUCT-566FF15F62E7C63E0AF5-1807",
+      "reason": "Three refreshes with no measured main-gate result file one unmeasured row and never a host-unavailable failure."
+    }
+  }
+}

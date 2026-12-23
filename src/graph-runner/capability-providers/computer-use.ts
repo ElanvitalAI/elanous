@@ -1,4 +1,6 @@
 import { ledgeredComputerUse, tokenUsage, type RunCostDeps, type TokenUsage } from '../../rtcu/run-cost-ledger.js';
+import { noteGraphScreen } from '../../rtcu/graph-screen-row.js';
+import { effectiveInstanceRoot } from '../../instance/resolve.js';
 import { openTaskCheckpoint } from '../../rtcu/task-checkpoint.js';
 import { createUnifiedRecipeProvider, type UnifiedRecipeHost } from './unified-recipe.js';
 import { createBrowserRecipeProvider, type BrowserRecipeHost } from './browser-recipe.js';
@@ -120,7 +122,7 @@ export function createComputerUseProvider(host?: ComputerUseHost | BrowserRecipe
 }
 
 function standardProvider(host?: ComputerUseHost): GraphCapabilityProvider {
-  return async ({ nodeInput, input, signal, graphId, runId, nodeId }) => {
+  return async ({ nodeInput, input, signal, graphId, runId, nodeId, stateRoot }) => {
     const startedAt = new Date().toISOString();
     const request = nodeInput ?? input;
     let execution: 'drive' | 'background' | undefined;
@@ -140,6 +142,7 @@ function standardProvider(host?: ComputerUseHost): GraphCapabilityProvider {
       const scenario = outcome === 'done' && !execution && record(request)
         ? authorComputerUseScenario({ graphId, runId, nodeId, targetApp: String(request.target_app).trim(), lines, frames })
         : undefined;
+      noteGraphScreen(stateRoot ?? host?.supervisor?.stateRoot ?? effectiveInstanceRoot(), runId, { status: outcome, part: nodeId });
       // A handled domain outcome must reach the graph's outcome map, including rejection.
       return { ok: true, outcome, result: { outcome, ...evidence, ...(scenario && { scenario }), ...(recipeIds.some(Boolean) && { recipeIds }) }, evidence };
     };
@@ -211,6 +214,7 @@ function standardProvider(host?: ComputerUseHost): GraphCapabilityProvider {
     let running = false;
     // The command being executed. Cleanup drains it first, so nothing is applied after stop and close.
     let inflight: Promise<unknown> | undefined;
+    let securityCard: Fields | undefined;
     // A stalled peer may ignore cancellation. Bound each wait, including stop.
     const wait = async <T>(operation: Promise<T>, signal = abort): Promise<T> => {
       let cancel!: () => void;
@@ -317,6 +321,10 @@ function standardProvider(host?: ComputerUseHost): GraphCapabilityProvider {
           checkpoint?.begin();
           inflight = bound.execute(next, abort);
           const outcome = await wait(inflight);
+          if (record(outcome) && outcome.recorded === true && outcome.reason === 'needs-human:security-module' && record(outcome.card)) {
+            securityCard = outcome.card;
+            return decision('needs-human', 'needs-human:security-module');
+          }
           if (!record(outcome) || outcome.ok !== true) return decision('failed', 'command failed');
           checkpoint?.acknowledge(cmd.line);
           layerCounts.screen++;
@@ -386,7 +394,8 @@ function standardProvider(host?: ComputerUseHost): GraphCapabilityProvider {
       ? decision('failed', '정리 미완') : result;
     try {
       const { card, clocks } = supervisor.close(settled.outcome, settled.verdict, reported);
-      return finish(settled.outcome, settled.stopReason, { ...(settled.verdict && { stop: settled.verdict.kind, card }), clocks });
+      return finish(settled.outcome, settled.stopReason, { ...(settled.verdict && { stop: settled.verdict.kind, card }),
+        ...(securityCard && { stop: 'security-module', card: securityCard }), clocks });
     } catch {
       return finish('failed', 'supervisor failed');
     }

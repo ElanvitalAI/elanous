@@ -1,4 +1,4 @@
-# RTCU-DESKTOP-SCENARIO-SUITE (0.4.23) — the eight first-class desktop flows × every declared OS, as deterministic scenarios.
+# RTCU-DESKTOP-SCENARIO-SUITE (0.4.23) — the ten first-class desktop flows × every declared OS, as deterministic scenarios.
 # Read by src/land-graph/desktop-scenario-suite.ts: every release candidate (cut sha) replays each flow on each OS and the
 # receipts fold into ONE gate table. Model 0 · screen = UIA (Windows) / AX (macOS) selectors replayed from a recording.
 #
@@ -29,6 +29,44 @@ flows:
       - { id: launch, do: launch, selector: "Elanous.app" }
       - { id: first-window, do: wait, selector: "AXWindow[title~='Elanous']" }
       - { id: no-wsl, do: absent, selector: "AXStaticText[value~='WSL']" }
+  # 0.4.24 stopped here on a customer's PC (12-23): the account folder C:\Users\홍길동 was written as «???» and the setup never ended.
+  # The machine needs a standard account whose name is Korean; without one this row is «missing», never a pass.
+  - id: first-run-korean-name
+    title: First run under a Korean account name — the setup reaches the account question and `eln` answers in a terminal
+    win32:
+      - { id: launch, do: launch, selector: "Elanous Setup (Korean account name)" }
+      - { id: account-question, do: wait, selector: "Text[name~='Do you have an Elanous account']" }
+      - { id: no-failed-step, do: absent, selector: "Text[name~='did not finish']" }
+      # One command, judged on its own exit code and its own output: a started terminal is not an answer.
+      - { id: eln-in-terminal, do: launch, selector: "Terminal: eln --version (Korean account name)" }
+      - { id: eln-answers, do: expect, selector: "Terminal[command='eln --version'][exit=0][output~='0.']" }
+    darwin:
+      - { id: launch, do: launch, selector: "Elanous.app (Korean home folder)" }
+      - { id: account-question, do: wait, selector: "AXStaticText[value~='Do you have an Elanous account']" }
+      - { id: no-failed-step, do: absent, selector: "AXStaticText[value~='did not finish']" }
+      # One command, judged on its own exit code and its own output: a started terminal is not an answer.
+      - { id: eln-in-terminal, do: launch, selector: "Terminal: eln --version (Korean home folder)" }
+      - { id: eln-answers, do: expect, selector: "Terminal[command='eln --version'][exit=0][output~='0.']" }
+  # 0.4.24 showed «win.show is not a function» here on Windows and on the Mac: the app was only ever started, never pressed again while open.
+  # Another window goes in front first, and that is checked: an app that was in front all along would pass without doing anything.
+  - id: press-icon-while-open
+    title: Press the icon while the app is open — it comes to the front and shows no error window
+    win32:
+      - { id: launch, do: launch, selector: "Elanous.exe" }
+      - { id: first-window, do: wait, selector: "Window[name~='Elanous']" }
+      - { id: other-window, do: launch, selector: "notepad.exe" }
+      - { id: other-in-front, do: expect, selector: "Window[name~='Notepad'][focused=true]" }
+      - { id: press-again, do: launch, selector: "Elanous.exe (already open)" }
+      - { id: in-front, do: expect, selector: "Window[name~='Elanous'][focused=true]" }
+      - { id: no-error, do: absent, selector: "Window[name='Error']" }
+    darwin:
+      - { id: launch, do: launch, selector: "Elanous.app" }
+      - { id: first-window, do: wait, selector: "AXWindow[title~='Elanous']" }
+      - { id: other-window, do: launch, selector: "TextEdit.app" }
+      - { id: other-in-front, do: expect, selector: "AXApplication[title='TextEdit'][focused=true]" }
+      - { id: press-again, do: launch, selector: "Elanous.app (already open)" }
+      - { id: in-front, do: expect, selector: "AXWindow[title~='Elanous'][focused=true]" }
+      - { id: no-error, do: absent, selector: "AXStaticText[value~='JavaScript error']" }
   - id: login
     title: Login — the test account signs in through the vault, nothing is typed on screen
     credential: vault

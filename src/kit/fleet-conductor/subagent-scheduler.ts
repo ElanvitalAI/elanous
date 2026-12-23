@@ -1,4 +1,5 @@
 // Observe tag/level cohorts; explain placement and retry; hand floor proposals to council only.
+import { nothingToDo } from './harvest-outcomes.js';
 import { failureHead } from '../../worker/last-answer.js';
 import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync } from 'node:fs';
 import { join, dirname } from 'node:path';
@@ -11,8 +12,10 @@ import { brainKey } from './account-pin.js';
 import { opsNumber } from '../ops-values/reader.js';
 import type { ConductorDeps, GoalRow, Ledger } from './graph-nodes.js';
 
-export interface SchedulerInput { isolationTags?: readonly string[]; verb?: string; expectedMinutes?: number; isolationLevel?: IsolationLevel }
-export interface PlacementReceipt { level: IsolationLevel; tags: string[]; memoryMb: number | null; hours?: number; escalated?: boolean }
+export interface SchedulerInput { isolationTags?: readonly string[]; verb?: string; expectedMinutes?: number;
+  /** Most memory a run of this goal was seen to hold without its type checks (MB). */ expectedRamMb?: number; isolationLevel?: IsolationLevel;
+  /** HARD-GOAL-SHARE: the cell's body carries a line `Difficulty: hard` */ difficulty?: 'hard' }
+export interface PlacementReceipt { hard?: true; level: IsolationLevel; tags: string[]; memoryMb: number | null; hours?: number; escalated?: boolean }
 export interface SchedulerUsage { diskGb: number; usedL3: boolean; adopted?: string }
 const policy = parse(readFileSync(new URL('../../../graphs/policies/capsule-isolation.yaml', import.meta.url), 'utf8'));
 const structure = policy.scheduler;
@@ -62,14 +65,35 @@ export function codeSubagentLoad(l: Ledger): { total: number; hosts: Map<string,
   return { total, hosts, brains };
 }
 export const codeSubagentsOut = (l: Ledger): number => codeSubagentLoad(l).total;
+/** HARD-GOAL-SHARE: whether the next code subagent should take a hard cell, and which one. Easy cells alone would only show that easy cells
+ *  work. The count is read from the batches themselves, so it survives a restart: `every - 1` ordinary code subagents since the last hard one. */
+export function hardTurn(l: Ledger, every: number, max: number, queue: readonly GoalRow[]): { due: boolean; goal?: GoalRow; why?: string } {
+  if (every <= 0 || max <= 0) return { due: false };
+  const code = Object.values(l.batches).filter(b => b.executionPath === 'subagent' && b.state !== 'refused' && b.state !== 'lost')
+    .sort((a, b) => a.at.localeCompare(b.at)).flatMap(b => b.goals.filter(id => b.scheduler?.[id]?.level === 'L2b').map(id => ({ id, b })));
+  const isHard = (x: (typeof code)[number]) => x.b.scheduler?.[x.id]?.hard === true;
+  let lastHard = -1;
+  for (let i = code.length - 1; i >= 0; i--) if (isHard(code[i]!)) { lastHard = i; break; }
+  if (code.length - 1 - lastHard < every - 1) return { due: false };
+  if (code.filter(x => isHard(x) && x.b.state === 'placed' && !x.b.finishedAt).length >= max) return { due: true, why: `${max} hard cells are already out` };
+  const goal = queue.find(g => g.difficulty === 'hard' && g.status === 'verified');
+  return goal ? { due: true, goal } : { due: true, why: 'no cell marked hard is ready' };
+}
 export function scheduled(d: ConductorDeps, g: GoalRow): PlacementReceipt {
   const read = isolationLedgerReader(root(d));
-  const tags = isolationTags({ isolationTags: g.isolationTags ?? (g.verb ? [`verb:${g.verb}`] : structure.kinds[g.kind] ?? []), files: g.files,
+  // A placement writes the tags it used on the row. A read-only verb kept from an older table is not the goal's own word: that is `verb`.
+  // Only that tag gives way to the kind's; any other tag on the row (a risk, a path) still counts.
+  const byKind: string[] = structure.kinds[g.kind] ?? [];
+  const stale = !g.verb && !!g.isolationLevel && byKind.includes('kind:code') && g.isolationTags?.includes('verb:verify');
+  const kept = stale ? [...byKind, ...g.isolationTags!.filter(t => t !== 'verb:verify')] : g.isolationTags;
+  const tags = isolationTags({ isolationTags: kept ?? (g.verb ? [`verb:${g.verb}`] : byKind), files: g.files,
     expectedMinutes: g.expectedMinutes, security4: securityRisk(g) }, read);
-  let level = resolveCapsuleIsolation(tags, read).level;
+  // A person who names a goal for a subagent has judged its size; what guards it (security, paths, host needs) still counts.
+  const asked = d.subagentAsked?.(g.id) === true;
+  let level = resolveCapsuleIsolation(asked ? tags.filter(t => t !== 'size:large') : tags, read).level;
   if (level === 'L2a') level = 'L2b';
   // Heavy exploration relaxes size only; path, security and host requirements remain hard floors.
-  if (!g.isolationLevel && tags.includes('verb:make') && tags.includes('size:large')) {
+  if (!asked && !g.isolationLevel && tags.includes('verb:make') && tags.includes('size:large')) {
     const eligible = resolveCapsuleIsolation(tags.filter(t => t !== 'size:large'), read).level;
     const history = schedulerHistory(d);
     const trials = Object.values(history.samples).filter(s => s.tags.includes('size:large') && s.body === 'subagent');
@@ -80,16 +104,19 @@ export function scheduled(d: ConductorDeps, g: GoalRow): PlacementReceipt {
   }
   // yield.subagent_share is the whole share of writing work given to subagents; heavy_share only relaxes size inside it. Reading and
   // deciding verbs own no writable folder and are not drawn. A goal that already failed in a subagent moves up one body.
-  if (tags.includes('verb:make') && (!inSubagentShare(g.id, d.policy.yield.subagentShare)
-    || (g.attempts > 0 && g.isolationLevel === 'L2b'))) level = 'L3';
-  if (level === 'L2b' && tags.includes('verb:make') && vagueBrief(g)) level = 'L3';
-  if (g.askRunId || g.missionAgent || g.triage || d.policy?.board.kinds.some(k => k.kind === g.kind && k.repairsPr)) level = 'L3';
+  const repairs = d.lightRepair?.(g.id) === true;   // read and found fit this tick: its pull request, not a draw, decides
+  if (tags.includes('verb:make') && (!(asked || repairs || d.hardGoal === g.id || (g.difficulty !== 'hard' && inSubagentShare(g.id, d.subagentFirst ? 1 : d.policy.yield.subagentShare)))
+    || (!repairs && g.attempts > 0 && g.isolationLevel === 'L2b'))) level = 'L3';
+  if (level === 'L2b' && tags.includes('verb:make') && !asked && !repairs && vagueBrief(g)) level = 'L3';
+  // A repair works on an open pull request: only one that this tick has read and found fit may start in a lighter body.
+  if (g.askRunId || g.missionAgent || g.triage || (d.policy?.board.kinds.some(k => k.kind === g.kind && k.repairsPr) && !repairs)) level = 'L3';
   if (g.isolationLevel && rank(g.isolationLevel) > rank(level)) level = g.isolationLevel;
+  if (d.childOnly?.(g.id)) level = 'L3';
   // The driver refuses a level above the ceiling; choosing the child harness here saves that launch and its escalation.
   if (!subagentCeilingAllows(level, read)) level = 'L3';
   // Every code subagent the count cap allows is already running: this goal takes a heavier body instead of waiting.
-  if (level === 'L2b' && d.codeSubagentRoom && d.codeSubagentRoom() <= 0) level = 'L3';
-  return { level, tags: [...new Set(tags)].sort(), memoryMb: null };
+  if (level === 'L2b' && !asked && d.codeSubagentRoom && d.codeSubagentRoom() <= 0) level = 'L3';
+  return { level, tags: [...new Set(tags)].sort(), memoryMb: null, ...(level === 'L2b' && g.difficulty === 'hard' ? { hard: true as const } : {}) };
 }
 /** May a code goal run as a subagent at all (the operating ceiling)? */
 export const subagentMayWrite = (d: ConductorDeps): boolean => subagentCeilingAllows('L2b', isolationLedgerReader(root(d)));
@@ -115,7 +142,7 @@ export const promotionOf = (g: GoalRow, from: string, to: string): NonNullable<G
   ({ from, to, reason: (g.summary ?? '').slice(0, structure.promotion.reason_chars) });
 export const promotedText = (g: Pick<GoalRow, 'promotion'>, text: string): string => !g.promotion ? text
   : `${structure.promotion.preface.trim().replaceAll('{from}', g.promotion.from)}\n${g.promotion.reason}\n\n${text}`;
-type Sample = PlacementReceipt & { body: string; brain: string; hours: number; usable: string | null; diskGbHours: number | null; usedL3: boolean | null };
+type Sample = PlacementReceipt & { body: string; brain: string; hours: number; usable: string | null; /** the pull request it opened, landed or not */ pr?: string | null; nothingToDo?: boolean; diskGbHours: number | null; usedL3: boolean | null };
 type History = { samples: Record<string, Sample>; proposals: string[] };
 function schedulerHistory(d: ConductorDeps): History {
   const path = join(d.dir, 'scheduler-ledger.json');
@@ -133,15 +160,15 @@ export function schedulerKpi(d: ConductorDeps, l: Ledger) {
       : g?.batch === b.id && g.greenReceipt ? `green:${g.greenReceipt}` : usage?.adopted ?? null);
     const hours = receipt.hours ?? Math.max(0, Date.parse(b.finishedAt) - Date.parse(b.at)) / 3_600_000;
     history.samples[`${b.id}/${id}`] = { ...receipt, body: b.executionPath ?? 'capsule', brain: JSON.stringify(b.brain ?? 'unknown'),
-      hours, usable, diskGbHours: usage ? usage.diskGb * hours : null, usedL3: usage?.usedL3 ?? null };
+      hours, usable, pr: pr?.[0] ?? null, nothingToDo: nothingToDo(b.outcomes?.find(o => o.goal === id)), diskGbHours: usage ? usage.diskGb * hours : null, usedL3: usage?.usedL3 ?? null };
   }
-  const rows: Record<string, { items: number; success: number; escalations: number; over: number; measuredL3: number; hours: number; memory: number; disk: number; missingDisk: number; missingMemory: number; lostMinutes: number }> = {};
+  const rows: Record<string, { items: number; success: number; /** opened a pull request · it is on main · ended with nothing to do */ toPr: number; landed: number; nothingToDo: number; escalations: number; over: number; measuredL3: number; hours: number; memory: number; disk: number; missingDisk: number; missingMemory: number; lostMinutes: number }> = {};
   const brains: Record<string, { success: number; lostMinutes: number }> = {};
   const seen = new Set<string>(); let subagentItems = 0; let subagentHours = 0; let hours = 0;
   for (const s of Object.values(history.samples)) {
-    const r = rows[JSON.stringify([s.tags, s.level])] ??= { items: 0, success: 0, escalations: 0, over: 0, measuredL3: 0, hours: 0, memory: 0, disk: 0, missingDisk: 0, missingMemory: 0, lostMinutes: 0 };
+    const r = rows[JSON.stringify([s.tags, s.level])] ??= { items: 0, success: 0, toPr: 0, landed: 0, nothingToDo: 0, escalations: 0, over: 0, measuredL3: 0, hours: 0, memory: 0, disk: 0, missingDisk: 0, missingMemory: 0, lostMinutes: 0 };
     const success = !!s.usable && !seen.has(s.usable); if (s.usable) seen.add(s.usable);
-    r.items++; r.success += Number(success); r.escalations += Number(!!s.escalated); r.hours += s.hours;
+    r.items++; r.success += Number(success); r.toPr += Number(!!s.pr || !!s.usable?.startsWith('pr:')); r.landed += Number(!!s.usable?.startsWith('pr:')); r.nothingToDo += Number(!!s.nothingToDo || !!s.usable?.startsWith('green:')); r.escalations += Number(!!s.escalated); r.hours += s.hours;
     r.missingMemory += Number(s.memoryMb === null); r.memory += (s.memoryMb ?? 0) / 1024 * s.hours;
     r.disk += s.diskGbHours ?? 0; r.missingDisk += Number(s.diskGbHours === null);
     r.measuredL3 += Number(s.level === 'L3' && s.usedL3 !== null); r.over += Number(s.level === 'L3' && s.usedL3 === false);

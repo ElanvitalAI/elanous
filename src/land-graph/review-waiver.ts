@@ -32,7 +32,7 @@ import { security4Hits } from '../judge-butler/done-when.js';
 import { dispositionKeyOf } from '../kit/receipt-identity/index.js';
 import { findingClaim, loadInterRoundPolicy, readSavedRounds, sameFinding, triageRound } from '../kit/review-loop/inter-round.js';
 import { repairOwnerHandlers, repairOwnerLine, type CoreRepair, type OwnerOutcome, type RepairOwnerPorts } from './review-reject-owner.js';
-import { contractTokens, hardBlocking, parseShortstat, recheckTargets, reviewerRowFor, triageFindings, triageRationale, triageRepairReasons, TRIAGE_AUTHOR, type ReviewerClassification, type ReviewTriagePolicy, type Triage, type TriageContract } from './review-finding-triage.js';
+import { contractTokens, hardBlocking, parseShortstat, reviewerRowFor, triageFindings, triageRationale, triageRepairReasons, TRIAGE_AUTHOR, type ReviewerClassification, type ReviewTriagePolicy, type Triage, type TriageContract } from './review-finding-triage.js';
 
 export const REVIEW_WAIVER_POLICY_FILE = resolve(import.meta.dir, '../../graphs/policies/review-waiver-delegation.yaml');
 export const REVIEW_WAIVER_GRAPH = resolve(import.meta.dir, '../../graphs/land/review-waiver.yaml');
@@ -539,7 +539,7 @@ export async function runSec4Check(i: Sec4CheckInput, rule: Sec4Rule, llmFor: Se
 }
 
 type CheckOutput = { verdicts?: unknown; reasons?: unknown; outcome?: unknown; choice?: unknown } | null;
-/** One run of an independent-check graph (the security-4 check · the triage recheck) inside the timeout: the run state, each node's
+/** One run of an independent-check graph (the security-4 check) inside the timeout: the run state, each node's
  *  last ok output by node id (`classify` = the LLM's answer · `decide` = the rule decision) and the model that answered · throws on
  *  a timeout or a runner error (the callers turn that into their fail-closed answer). */
 async function runCheckGraph(graphPath: string, input: unknown, ask: (prompt: string) => Promise<{ text: string; model: string }>, timeoutMs: number,
@@ -561,75 +561,6 @@ async function runCheckGraph(graphPath: string, input: unknown, ask: (prompt: st
   } finally { if (timer) clearTimeout(timer); }
 }
 
-export const REVIEW_TRIAGE_RECHECK_GRAPH = resolve(import.meta.dir, '../../graphs/land/review-triage-recheck.yaml');
-/** REVIEW-TRIAGE-DEFAULT-NOT-EDGE ① — the second judgment of the findings no triage rule decided. */
-export interface TriageRecheck {
-  /** One per finding of the FAIL, in review order: `edge` · `core` · null (not asked · fail-closed). */
-  readonly verdicts: readonly ('edge' | 'core' | null)[];
-  readonly reasons: readonly string[];
-  /** Why the answer was refused (fail-closed) · null = accepted. */
-  readonly refused: string | null;
-  readonly route: string | null; readonly model: string | null; readonly at: string;
-}
-export interface TriageRecheckInput {
-  readonly pr: number; readonly title: string; readonly files: readonly string[]; readonly reviewer: string;
-  readonly findings: readonly string[];
-  /** The indexes of `findings` asked about (recheckTargets) — the others stay null. */
-  readonly targets: readonly number[];
-  /** The brain route per reviewer family (review-finding-triage.yaml recheck.brain_by_reviewer_family). */
-  readonly routes: Readonly<Record<string, string>>;
-}
-
-/** ① Ask an independent brain (the recheck route for the reviewer's family · the security-4 check's family rules: an answer of another,
- *  allowed family only · its timeout) whether each target finding is `core` or `edge` (graphs/land/review-triage-recheck.yaml).
- *  Anything short of «one `edge` / `core` verdict per target with a reason, by an allowed independent family, inside the timeout»
- *  refuses the whole answer (every verdict null → the findings keep blocking). Never throws. */
-export async function runTriageRecheck(i: TriageRecheckInput, rule: Sec4Rule | null, llmFor: Sec4Llm | null,
-  o: { root: string; now: Date; graphPath?: string; runGraph?: RunReviewWaiverOptions['runGraph'] }): Promise<TriageRecheck> {
-  const at = o.now.toISOString();
-  const none = i.findings.map(() => null);
-  let route: string | null = null; let model: string | null = null;
-  const refuse = (why: string): TriageRecheck => ({ verdicts: none, reasons: [], refused: why, route, model, at });
-  if (!rule) return refuse('no independent brain policy (security4_rule)');
-  const reviewerFamily = modelFamily(i.reviewer, rule);
-  if (!reviewerFamily) return refuse(`reviewer family unknown (${i.reviewer || '?'})`);
-  route = i.routes[reviewerFamily] ?? null;
-  if (!route) return refuse(`no independent brain for reviewer family ${reviewerFamily}`);
-  const targets = [...new Set(i.targets)].filter(k => k >= 0 && k < i.findings.length).sort((a, b) => a - b);
-  if (!targets.length) return refuse('no finding to judge');
-  let llm: ReturnType<Sec4Llm> = null;
-  try { llm = llmFor ? llmFor(route) : null; } catch { llm = null; }
-  if (!llm) return refuse(`independent LLM unavailable (${route})`);
-  try {
-    const input = { pr: i.pr, title: i.title, files: i.files.slice(0, 40), findings: targets.map(k => i.findings[k]) };
-    const run = await runCheckGraph(o.graphPath ?? REVIEW_TRIAGE_RECHECK_GRAPH, input, llm, rule.check.timeoutMs, o);
-    model = run.model;
-    if (run.state.status !== 'done') return refuse(`recheck graph ended ${String(run.state.status)}`);
-    const path = Array.isArray(run.state.path) ? run.state.path : [];
-    if (!(path.at(-1) === 'done' && path.at(-2) === 'decide' && run.outputOf('decide')?.choice === 'ok')) return refuse('recheck graph did not record an answer');
-    const parsed = run.outputOf('classify');
-    if (!parsed || typeof parsed.verdicts !== 'string') return refuse('malformed answer (no verdicts)');
-    const fam = modelFamily(model, rule);
-    if (!model || !fam) return refuse(`answering model family unknown (${model ?? 'none'})`);
-    if (fam === reviewerFamily) return refuse(`answered by the reviewer's own family (${model})`);
-    if (rule.check.forbiddenFamilies.includes(fam)) return refuse(`answered by a forbidden family (${model})`);
-    // #46224 terra r2 #2: no empty item is dropped — «edge,,edge» for two findings is malformed, never two edges.
-    const words = parsed.verdicts.split(',').map(v => v.trim().toLowerCase());
-    const reasons = typeof parsed.reasons === 'string' ? parsed.reasons.split('||').map(r => cut(r, rule.check.reasonChars)) : [];
-    if (words.length !== targets.length) return refuse(`${words.length} verdicts for ${targets.length} findings`);
-    if (targets.some((_, n) => !reasons[n])) return refuse('a finding has no reason');
-    // #46224 terra r1 #2: one malformed verdict refuses the whole batch (never a partial answer).
-    const bad = words.findIndex(w => w !== 'edge' && w !== 'core');
-    if (bad >= 0) return refuse(`verdict ${bad + 1} is «${words[bad]}» (edge | core only)`);
-    const verdicts: ('edge' | 'core' | null)[] = [...none];
-    const why: string[] = i.findings.map(() => '');
-    targets.forEach((k, n) => { verdicts[k] = words[n] as 'edge' | 'core'; why[k] = reasons[n] ?? ''; });
-    return { verdicts, reasons: why, refused: null, route, model, at };
-  } catch (error) {
-    return refuse(`recheck failed: ${error instanceof Error ? error.message.slice(0, 120) : 'unknown'}`);
-  }
-}
-
 /** The reason of an auto-waiver: the rationale comment (linked) ⊕ every finding with OP's class ⊕ the delegation id. */
 export function composeAutoReason(o: { delegation: Delegation; rationale: RationaleFact; review: ReviewFact; classes: readonly (string | null)[] }, policy: ReviewWaiverPolicy): string {
   const label = (c: string | null) => (c ? policy.classes[c] ?? c : policy.unclassifiedLabel);
@@ -639,8 +570,6 @@ export function composeAutoReason(o: { delegation: Delegation; rationale: Ration
     ...o.review.mustFix.map((f, i) => `${i + 1}) [${label(o.classes[i] ?? null)}] ${f.replace(/\s+/g, ' ').slice(0, 200)}`),
   ].join('\n');
 }
-
-// ── AI reason ───────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 export const REVIEW_WAIVER_REASON_GRAPH = resolve(import.meta.dir, '../../graphs/land/review-waiver-reason.yaml');
 export type ReasonSource = 'ai' | 'custom' | 'template';
@@ -774,9 +703,6 @@ export interface ReviewWaiverPorts {
   readonly callLLM?: CallLlm | null;
   /** DELEGATION-SEC4-EDGE: the independent check's LLM per brain (security4_rule.check) · null / absent = none (doubt → card). */
   readonly sec4Llm?: Sec4Llm | null;
-  /** REVIEW-TRIAGE-DEFAULT-NOT-EDGE ①: the triage recheck's LLM per brain (the same security4_rule.check routes) · null / absent = none
-   *  (the unclassified findings keep blocking · fail-closed). */
-  readonly triageRecheckLlm?: Sec4Llm | null;
   /** OP 12-14 20:5x: «the same claim as an r1 core» word overlap (graphs/policies/review-r1-eval.yaml regression_overlap · the hand
    *  door's one value) · null / absent = no r1 comparison (a carried must stays core · the old rule). */
   r1ClaimOverlap?(): number | null;
@@ -833,8 +759,6 @@ interface RunState { triaged?: Record<string, string>; settled: Record<string, S
   lastSweepAt?: string;
   /** DELEGATION-SEC4-EDGE: the independent check per `pr:head:failAt` (reused for security4_rule.check.cache_min). */
   sec4Checks?: Record<string, Sec4Check>;
-  /** REVIEW-TRIAGE-DEFAULT-NOT-EDGE ①: the triage recheck per `pr:head:failAt` (same cache window). */
-  triageRechecks?: Record<string, TriageRecheck>;
   /** DELEGATION-SEC4-EDGE: OP notices not delivered yet (correlation id → notice) — retried every run until delivered. */
   sec4Notices?: Record<string, { pr: number; head: string; to: string; text: string }> }
 function readState(p: string): RunState {
@@ -850,7 +774,6 @@ function readState(p: string): RunState {
       ...(typeof j.lastSweepAt === 'string' ? { lastSweepAt: j.lastSweepAt } : {}),
       ...(isObj(j.priorityAt) ? { priorityAt: j.priorityAt as Record<string, string> } : {}),
       ...(isObj(j.sec4Checks) ? { sec4Checks: j.sec4Checks as Record<string, Sec4Check> } : {}),
-      ...(isObj(j.triageRechecks) ? { triageRechecks: j.triageRechecks as Record<string, TriageRecheck> } : {}),
       ...(isObj(j.sec4Notices) ? { sec4Notices: j.sec4Notices as RunState['sec4Notices'] & object } : {}) };
   } catch { return { settled: {}, mailed: {}, finished: {} }; }
 }
@@ -1096,22 +1019,6 @@ export function reviewWaiverHandlers(ports: ReviewWaiverPorts, policy: ReviewWai
     (state.sec4Checks ??= {})[key] = check; dirty = true;
     audit({ pr: c.pr.number, head: c.pr.head, actor: 'system', owner: policy.card.raisedBy, outcome: `sec4-check-${check.verdict}`, why: check.why, route: check.route, model: check.model, findings: check.findings, failAt: review.failAt });
     return check;
-  };
-  /** REVIEW-TRIAGE-DEFAULT-NOT-EDGE ①: the triage recheck of one FAIL — reused while younger than security4_rule.check.cache_min (a
-   *  refused answer is asked again after it) · audited `triage-recheck` with every verdict ⊕ reason. */
-  const triageRecheck = async (c: Candidate, review: ReviewFact, targets: readonly number[], routes: Readonly<Record<string, string>>): Promise<TriageRecheck> => {
-    const rule = policy.security4Rule ?? null;
-    const key = `${dkey(c.pr.number, c.pr.head)}:${review.failAt ?? FAIL_AT_UNKNOWN}`;
-    const hit = keyed(state.triageRechecks, c.pr.number, c.pr.head, review.failAt ?? FAIL_AT_UNKNOWN);
-    if (hit && rule && now.getTime() - Date.parse(hit.at) < rule.check.cacheMin * 60_000) return hit;
-    const r = await runTriageRecheck({ pr: c.pr.number, title: c.pr.title, files: c.pr.files ?? [], reviewer: review.reviewer, findings: review.mustFix, targets, routes },
-      rule, ports.triageRecheckLlm ?? null,
-      { root: join(ports.stateRoot, dirname(policy.statePath), 'review-triage-recheck-runs'), now, ...(ports.runGraph ? { runGraph: ports.runGraph } : {}) });
-    (state.triageRechecks ??= {})[key] = r; dirty = true;
-    audit({ pr: c.pr.number, head: c.pr.head, actor: 'system', owner: policy.card.raisedBy, outcome: r.refused ? 'triage-recheck-refused' : 'triage-recheck',
-      why: r.refused ?? `${r.verdicts.filter(v => v === 'edge').length} edge · ${r.verdicts.filter(v => v === 'core').length} core`, route: r.route, model: r.model,
-      findings: targets.map(k => ({ k, verdict: r.verdicts[k] ?? null, reason: r.reasons[k] ?? '' })), failAt: review.failAt });
-    return r;
   };
   /** DELEGATION-SEC4-EDGE: deliver the queued OP notices (this run's and any earlier failed ones) · each outcome is audited. */
   const flushNotices = (): void => {
@@ -1543,17 +1450,10 @@ export function reviewWaiverHandlers(ports: ReviewWaiverPorts, policy: ReviewWai
           const reviewer = (() => { try { return readReviewerClassification(ports.stateRoot, c.pr.number, c.failHead); } catch { return null; } })();
           const reviewerHead = c.failHead;
           triage = triageFindings({ findings: review.mustFix, size, contract, prior, r1, reviewer, reviewerHead }, triagePolicy);
-          // ① every blocking finding is one no rule decided → judged once more (cached per FAIL) · a refused answer keeps them blocking.
-          const targets = recheckTargets(triage.findings, triagePolicy);
-          let recheck: TriageRecheck | null = null;
-          if (targets.length) {
-            recheck = await triageRecheck(c, review, targets, triagePolicy.recheck.brainByReviewerFamily);
-            triage = triageFindings({ findings: review.mustFix, size, contract, prior, r1, recheck: recheck.verdicts, reviewer, reviewerHead }, triagePolicy);
-          }
           // A core defect on a PR that already failed an earlier round is split.
           if (triage.verdict === 'repair') {
             const failRounds = saved ? fails.length : 1;
-            triage = triageFindings({ findings: review.mustFix, size, failRounds, contract, prior, r1, recheck: recheck?.verdicts ?? null, reviewer, reviewerHead }, triagePolicy);
+            triage = triageFindings({ findings: review.mustFix, size, failRounds, contract, prior, r1, reviewer, reviewerHead }, triagePolicy);
           }
           const key = `${dkey(c.pr.number, c.pr.head)}:${review.failAt}`;
           if (keyed((state.triaged ??= {}), c.pr.number, c.pr.head, review.failAt) !== triage.summary) {

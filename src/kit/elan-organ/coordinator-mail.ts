@@ -24,6 +24,8 @@ export interface OrganMailPort {
   /** TC-ELAN-ACTS-ON-MAIL fleet-goal door: one yellow code cell through the cell door · the cell id, or null = the door refused. */
   /** `mail` = the source mail id · or a ledger ref string (TC-SUBCOORD-WATCH: a defect the organ measured, not a mail) */
   fileGoal?(cell: string, title: string, owner: string, mail: number | string, body: string, claim: string): string | null;
+  /** TC-TICK-FILES-A-CELL-ONCE: false = this tick has spent its filing time; the caller leaves the rest for the next tick. Absent = no limit. */
+  fileRoom?(): boolean;
   /** TC-ELAN-ACTS-ON-MAIL cos-card door: one forward to COS (a person's judgement) · true = posted. */
   cosCard?(from: string, body: string, ref: string): boolean;
   /** TC-ACT-DOORS: one stored mail by id (the mail-drain door reads the original before closing its cell) · null = gone */
@@ -49,6 +51,20 @@ function liveFileGoal(cell: string, title: string, owner: string, mail: number |
       '--body', `${body}\n\n— filed by the ${owner} organ mail intake from ${src} (graphs/policies/coordinator-organs.yaml mail_route · TC-ELAN-ACTS-ON-MAIL) · the fleet conductor authors the goal`]);
   } finally { rmSync(dir, { recursive: true, force: true }); }
   return cell;
+}
+/** TC-TICK-FILES-A-CELL-ONCE: on 12-23 four of twelve TC ticks died at their 600 s limit. Every tick filed the same three cells again: they
+ *  were on the board since 12-17, the door refuses an id it has, and a refusal read as «not filed yet». A cell that is on a board is filed.
+ *  One tick starts no new filing once it has spent `budgetMs` on filing. */
+export function onceFiler(d: { readonly onBoard: (cell: string) => boolean; readonly file: NonNullable<OrganMailPort['fileGoal']>; readonly budgetMs: number; readonly clock?: () => number }):
+  Required<Pick<OrganMailPort, 'fileGoal' | 'fileRoom'>> {
+  const clock = d.clock ?? (() => performance.now()); let spent = 0;
+  return {
+    fileRoom: () => spent < d.budgetMs,
+    fileGoal: (cell, ...rest) => {
+      const from = clock();
+      try { return d.onBoard(cell) ? cell : d.file(cell, ...rest); } finally { spent += clock() - from; }
+    },
+  };
 }
 /** A person stands behind this mail (crown · human origin · crown-delegated · relayed · decision/question from a non-machine sender · relay body mark) — such a
  *  mail never takes a machine lane and its cell is never drained (TC-ACT-DOORS uses the same test). */
@@ -104,7 +120,8 @@ export function liveOrganMail(storePath?: string): OrganMailPort {
         s.ackMessage(address, id, 'acked');
       });
     },
-    fileGoal: liveFileGoal,
+    ...onceFiler({ file: liveFileGoal, budgetMs: mailPolicy().route.goalCell.budgetSec * 1000, // not-policy: unit conversion
+      onBoard: cell => (require('../../release-loop/checklist.js') as typeof import('../../release-loop/checklist.js')).checklistHistory(cell).length > 0 }),
     cosCard: (from, body, ref) => { withStore(s => s.post({ from, to: 'COS', kind: 'question', body, refs: [ref] } as Parameters<typeof s.post>[0])); return true; },
     notify: (to, from, body, key) => {
       const { appendOnce } = require('../../msg/append-once.js') as typeof import('../../msg/append-once.js');
@@ -124,10 +141,14 @@ export interface MailPolicy {
     /** a body this matches is a person's ask relayed by a machine (crown id · forwarded-from) — never a machine lane */
     humanRelayBody: RegExp;
     goalGuidance: readonly { sender: string; bodyPattern: RegExp; text: string; dueFromSendMin?: number }[];
-    goalCell: { id: string; titleMaxChars: number; claimPrefix: string; argv: readonly string[]; contractArgv: readonly string[]; world: string; priority: string; kind: string; proofUniverse: string; proofCli: string; proofCommand: string; timeoutSec: number }; successionTail: readonly string[] };
+    goalCell: { id: string; titleMaxChars: number; claimPrefix: string; argv: readonly string[]; contractArgv: readonly string[]; world: string; priority: string; kind: string; proofUniverse: string; proofCli: string; proofCommand: string; timeoutSec: number; budgetSec: number }; successionTail: readonly string[] };
   slotUnboundCardTo: string;
 }
-export function mailPolicy(path = join(import.meta.dir, '../../../graphs/policies/coordinator-organs.yaml')): MailPolicy {
+const DEFAULT_MAIL_POLICY_PATH = join(import.meta.dir, '../../../graphs/policies/coordinator-organs.yaml');
+let mailPolicyCache: { policy: MailPolicy; at: number } | null = null;
+export function mailPolicy(path = DEFAULT_MAIL_POLICY_PATH): MailPolicy {
+  const nowMs = Date.now();
+  if (path === DEFAULT_MAIL_POLICY_PATH && mailPolicyCache && nowMs - mailPolicyCache.at < 60_000) return mailPolicyCache.policy;
   const { parse } = require('yaml') as typeof import('yaml');
   const doc = (parse(readFileSync(path, 'utf8')) ?? {}) as Record<string, unknown>;
   const n = (v: unknown, k: string): number => { if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) throw new Error(`coordinator-organs.yaml ${k}`); return v; };
@@ -187,7 +208,7 @@ export function mailPolicy(path = join(import.meta.dir, '../../../graphs/policie
   const tail = strs(r.succession_tail, 'mail_route.succession_tail');
   // refused when written: a route or the tail naming an address no body reads is a policy error, never a silent dead letter
   for (const a of [...routes.map(x => x.actor), ...tail, str(doc.slot_unbound_card_to, 'slot_unbound_card_to')]) if (noReader.includes(a.toUpperCase())) throw new Error(`coordinator-organs.yaml: ${a} is in mail_route.no_reader_actors`);
-  return {
+  const policy: MailPolicy = {
     perTick: n(doc.mail_per_tick, 'mail_per_tick'), dueMin: n(doc.mail_due_min, 'mail_due_min'),
     maxAgeMin: n(doc.mail_max_age_min, 'mail_max_age_min'), staleAckPerTick: n(doc.mail_stale_ack_per_tick, 'mail_stale_ack_per_tick'),
     route: {
@@ -204,11 +225,14 @@ export function mailPolicy(path = join(import.meta.dir, '../../../graphs/policie
         argv: strs(gc.argv, 'mail_route.goal_cell.argv'),
         contractArgv: strs(gc.contract_argv, 'mail_route.goal_cell.contract_argv'), world: str(gc.world, 'mail_route.goal_cell.world'), priority: str(gc.priority, 'mail_route.goal_cell.priority'),
         kind: str(gc.kind, 'mail_route.goal_cell.kind'), proofUniverse: str(gc.proof_universe, 'mail_route.goal_cell.proof_universe'),
-        proofCli: str(gc.proof_cli, 'mail_route.goal_cell.proof_cli'), proofCommand: str(gc.proof_command, 'mail_route.goal_cell.proof_command'), timeoutSec: n(gc.timeout_sec, 'mail_route.goal_cell.timeout_sec') },
+        proofCli: str(gc.proof_cli, 'mail_route.goal_cell.proof_cli'), proofCommand: str(gc.proof_command, 'mail_route.goal_cell.proof_command'), timeoutSec: n(gc.timeout_sec, 'mail_route.goal_cell.timeout_sec'),
+        budgetSec: n(gc.budget_sec, 'mail_route.goal_cell.budget_sec') },
       successionTail: tail,
     },
     slotUnboundCardTo: str(doc.slot_unbound_card_to, 'slot_unbound_card_to'),
   };
+  if (path === DEFAULT_MAIL_POLICY_PATH) mailPolicyCache = { policy, at: nowMs };
+  return policy;
 }
 /** The elan-ledger policy with the organ family's own succession tail (mail_route.succession_tail · no DIRECTOR). */
 export const organLedgerPolicy = (pol: MailPolicy = mailPolicy()): ElanLedgerPolicy => {
@@ -328,8 +352,10 @@ export function intakeOrganMail(spec: OrganSpec, agentId: string, stateRoot: str
   // reply-duty sender — the 3rd ask in the window was acked with no answer and the COS «미회신» watch fired on it every hour. A sender
   // the overdue watch holds to a reply (prescription-mail.yaml overdue.watch_senders · the same list the alarm reads) gets exactly one
   // answer per mail (`answered` ⊕ the store's organ-reply key keep it idempotent) · the cap still guards every other peer.
+  let left = 0;
   for (const mail of mails) {
     const route = routeOf(pol, mail.kind);
+    if (route.door === 'fleet-goal' && port.fileRoom && !port.fileRoom()) { left++; continue; } // unread and no row: not a failed try, the next tick files it
     const prefix = pol.route.goalCell.claimPrefix.replace('{mail}', () => String(mail.id)).replace('{sender}', () => mail.from);
     const body = mail.body.replace(/\s+/gu, ' ');
     const claim = `${prefix} ${body.trim()}`;
@@ -344,13 +370,14 @@ export function intakeOrganMail(spec: OrganSpec, agentId: string, stateRoot: str
       ? claim
       : `mail #${mail.id} from ${mail.from}: ${body.slice(0, 160)}`;
     const live = ownerOf(route.actor);
-    const row = rxRow({ id: `${spec.id}:mail#${mail.id}`, elan: address, kpi: 'organ_mail_unanswered',
+    const id = `${spec.id}:mail#${mail.id}`;
+    const prior = existing.get(id);
+    const row = rxRow({ id, elan: address, kpi: 'organ_mail_unanswered',
       symptom: live.why ? `${symptom} · [책임 승계] ${live.why}` : symptom,
       actor: live.owner, door: route.door,
-      due: new Date(due).toISOString(), verify: `probe:door-ran:${route.door}#mail${mail.id}`,
+      due: prior?.due ?? new Date(due).toISOString(), verify: `probe:door-ran:${route.door}#mail${mail.id}`,
       succession: [address] }, now, ledger);
     const extra = (receipt: boolean) => () => ({ organ: spec.id, unit: `mail#${mail.id}`, since: now.toISOString(), owner: live.owner, mail: mail.id, from: mail.from, ...(receipt ? { receipt } : {}) });
-    const prior = existing.get(row.id);
     // the row is written BEFORE the door runs (once per mail id): a crash between door and ack re-reads the mail next tick, finds
     // the row, and runs the door again only while that row is still open — a verified row never delegates twice
     if (!prior) appendRxOnce(p, [row], extra(false));
@@ -393,7 +420,7 @@ export function intakeOrganMail(spec: OrganSpec, agentId: string, stateRoot: str
     try { port.ack(address, mail.id, { seenRequired: true }); }
     catch { continue; } // the seen receipt failed: leave the mail unread — the next tick retries it (its row is already written)
   }
-  return { read: mails.length, rows, ...(stale ? { stale } : {}), ...(seen ? { seen } : {}), ...(Object.keys(routed).length ? { routed } : {}), ...(Object.keys(lanes).length ? { lanes } : {}) };
+  return { read: mails.length - left, rows, ...(stale ? { stale } : {}), ...(seen ? { seen } : {}), ...(Object.keys(routed).length ? { routed } : {}), ...(Object.keys(lanes).length ? { lanes } : {}) };
 }
 
 /** Live: one observation of this coordinator's organ with its writes (organ tick · prescription row · KPI file). */

@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: MAIN-RED-GH-GOVERNOR-HEAVY-READERS
+    module: src/ux-sim/sim-world/supervisors/MAIN-RED-GH-GOVERNOR-HEAVY-READERS.ts

@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/WIN-MEMBER-ENROLL-PATH": {
+      "expect": "green",
+      "greenSince": "2026-12-22 WIN-MEMBER-ENROLL-PATH",
+      "reason": "Registry writes and relay CLI stdin enroll two devices; real relay hello, heartbeat, review receipts, renewal and explicit revocation."
+    },
+    "supervisors/WIN-MEMBER-ENROLL-PATH-READINESS": {
+      "expect": "red",
+      "redReason": "onboarding-sender-ready",
+      "reason": "Known gap outside mission ownership: onboarding registry health does not stop sender-ready or relay review admission."
+    }
+  }
+}

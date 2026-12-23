@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: REPAIR-ENDS-AS-IT-DID
+    module: src/ux-sim/sim-world/fleet/REPAIR-ENDS-AS-IT-DID.ts

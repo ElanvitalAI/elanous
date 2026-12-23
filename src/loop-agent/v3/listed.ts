@@ -131,7 +131,17 @@ export function listedRow(c: CompiledAgent, stateRoot: string, fallbackSeat = 'O
   const firstSource = c.kpis.find(k => !!k.from)?.fromFile ?? TICK_FILE;
   const at = atOf(file(TICK_FILE)) ?? (firstSource !== TICK_FILE ? atOf(file(firstSource)) : null);
   const supervisor = supervisorSeat(c.supervisor, fallbackSeat, {}, c.address);
-  const readings = kpiReadings({ kpis: listedKpis(c, stateRoot, nowMs) }, file);
+  const maxAgeMin = c.policies.elan_kpi_max_age_min ?? 60;
+  const readings = kpiReadings({ kpis: listedKpis(c, stateRoot, nowMs) }, file).map(r => {
+    const k = c.kpis.find(k => k.name === r.name)!;
+    const source = file(k.fromFile ?? TICK_FILE);
+    const at = source && typeof source === 'object' ? (source as { at?: unknown }).at : undefined;
+    const timestamp = typeof at === 'string' ? Date.parse(at) : typeof at === 'number' ? at : NaN;
+    const age = (nowMs - timestamp) / 60_000;
+    return Number.isFinite(age) && age > maxAgeMin
+      ? { ...r, value: null, ok: null, line: `${kpiLine(spec(k), null)} (stale ${Math.round(age)}m)` }
+      : r;
+  });
   const sum = kpiSummary(readings);
   const entry = c.body.nodes.find(n => n.node_id === c.body.entry);
   // TC-SUPER-AGENT-TICK: no level set yet → agent.yaml levels.start (a shadow agent read «live» · the same rule as loop-view)

@@ -41,8 +41,14 @@ test('the open PRs get the hand-replay verdicts', () => {
 
 const round = (mustFix: string[], reviewer = 'terra', head = 'a'.repeat(40)) => ({ head, reviewer, verdict: mustFix.length ? 'fail' : 'pass', mustFix });
 
-test('round 1 has nothing to compare', () => {
-  expect(triageRound({ pr: 1, rounds: [round(['x'])] }, policy, now)).toBeNull();
+test('round 1 classifies core and edge without inventing a previous review', () => {
+  const t = triageRound({ pr: 1, rounds: [round(['parser returns the wrong value', 'retry after timeout opens two panes'])] }, policy, now)!;
+  expect(t.findings.map(f => f.class)).toEqual(['core', 'edge']);
+  expect(t.facts.new).toBe(2);
+  expect(t.facts.resolved).toBe(0);
+  expect(t.facts.repeated).toBe(0);
+  expect(t.facts.diffGrowth).toBeNull();
+  expect(t.facts.reviewerDrift).toBe(false);
 });
 
 test('E1: scope and edge findings split off and the PR lands core-only', () => {

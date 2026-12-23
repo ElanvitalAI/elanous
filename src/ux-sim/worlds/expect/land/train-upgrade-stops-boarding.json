@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/UPGRADE-STOPS-BOARDING-INTAKE": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Nothing is picked once the new worker is ready during the intake."
+    },
+    "land/UPGRADE-STOPS-BOARDING-PICK": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "No PR boards once the new worker is ready during the pick."
+    },
+    "land/UPGRADE-STOPS-BOARDING-NEVER": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Without a new version boarding is unchanged."
+    },
+    "land/UPGRADE-STOPS-BOARDING-UNREADABLE": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "An unreadable install link never stops the train."
+    }
+  }
+}

@@ -41,6 +41,15 @@ async function warmScene(root: string) {
   const inherited = await patched.spawn({ goal: 'Launcher-owned patched universe', owner: 'sim', params: { repo: checkout } }, policy, () => {});
   await patched.cleanup!(inherited.ref, policy);
   check(bodyHead === head, 'patched universe tried to fetch its private HEAD');
+  // CUT-BODY-GOES-ON: the next server gets the unfinished work as a park branch and starts on it.
+  git(checkout, ['commit', '-q', '--allow-empty', '-m', 'unfinished work']);
+  const work = git(checkout, ['rev-parse', 'HEAD']).trim(), park = `park/CELL-GOES-ON/${work.slice(0, 12)}`;
+  git(checkout, ['update-ref', `refs/heads/${park}`, work]); git(checkout, ['checkout', '-q', '--detach', head]);
+  const next = await driver.spawn({ goal: 'Go on', owner: 'sim', params: { repo: checkout, base: park } }, policy, () => {});
+  await driver.cleanup!(next.ref, policy);
+  check(bodyHead === work, 'the parked work did not go on');
+  const lost = await driver.spawn({ goal: 'Go on', owner: 'sim', params: { repo: checkout, base: 'park/CELL-GOES-ON/' + '0'.repeat(12) } }, policy, () => {}).then(() => '', String);
+  check(lost.includes('nothing named park/CELL-GOES-ON/'), 'a missing name is not told: ' + lost);
 }
 
 // FLEET-CANARY-HEAD-MISMATCH: HQ sends the install SHA as goal.base while main keeps landing (12-22 08:51, 9 landings).

@@ -55,6 +55,19 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const e = yamlWorld();
       const dry = await smartRefresh({ ...e.input, push: false, llm: async () => KEPT.replace('uv-win-x64.zip', 'undefined') });
       const afterDry = e.w.show('pr', 'graphs/policies/desktop-win.yaml');
+      // ⑥ #46943#2: `git show` failure when reading the head file in llmOwnChangeMoved fails closed (card · nothing pushed)
+      const f = yamlWorld();
+      let llmRan = false;
+      const showFail = await smartRefresh({
+        ...f.input,
+        llm: async () => { llmRan = true; return KEPT; },
+        gitFor: (cwd) => {
+          const g = gitAt(cwd);
+          return (args, opts) => (llmRan && args[0] === 'show' && args[1] === `${f.input.head}:graphs/policies/desktop-win.yaml`
+            ? { status: 128, stdout: '', stderr: 'sim: injected head show failure' } : g(args, opts));
+        },
+      });
+      const afterShowFail = f.w.show('pr', 'graphs/policies/desktop-win.yaml');
       const pr = PR_YAML.trimEnd();
       const checks = [
         // the move is refused before any push — by the revert guard or by the own-change check (both end in a card)
@@ -64,6 +77,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         { reason: '#40165 shape (both sides add the same test) was not pushed', got: both.result, want: 'merged' },
         { reason: 'an LLM merge that keeps the PR block in place was not pushed', got: [keep.result, afterKeep], want: ['merged', KEPT.trimEnd()] },
         { reason: 'dry run changed behaviour or pushed', got: [dry.result, afterDry], want: ['merged', pr] },
+        { reason: 'git show failure on head file pushed instead of failing closed', got: [showFail.result, 'card' in showFail && !!showFail.card, afterShowFail], want: ['conflict', true, pr] },
       ];
       for (const x of checks) ctx.recorder.event('done-when', { ...x, pass: JSON.stringify(x.got) === JSON.stringify(x.want) });
       const failed = checks.find((x) => JSON.stringify(x.got) !== JSON.stringify(x.want));

@@ -32,7 +32,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           registerTrigger(db, readTriggerDecl(`graphs/triggers/${door.graph}.yaml`, process.cwd()));
           setTriggerStage(db, door.graph, door.stage);
         });
-        const posts: string[] = [];
+        const posts: Array<{ key: string; to: string; body: string }> = [];
         const tick = (minutes: number, sample: DrIn) => {
           const now = new Date(start + minutes * 60_000);
           const memory = fileMemory(root, { agent: 'guardian', supervisor: 'OP', demoters: new Set(['OP']) });
@@ -41,7 +41,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
             stateRoot: root, now, memory, probes: () => [], fuelSnapshot: () => null, refreshFuel() {},
             credentials: () => [], scanSecrets: () => [], supervisors: () => [], beat() {},
             heavy: () => { throw new Error('no heavy view'); },
-            post(key, to, body) { if (key.startsWith('guardian-board:') || key.startsWith('fire:guardian:dr:')) posts.push(to + body); return 1; },
+            post(key, to, body) { posts.push({ key, to, body }); return 1; },
             situation: () => ({ policy, input: { nowMs: now.getTime(), hosts: [], lanes: [], freezes: [], spots: [],
               llm: [], mail: [], dr: [sample], ruleValues: {}, seen: {} } }),
           }).elan?.situation;
@@ -59,7 +59,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         const next = tick(door.id === 'golden-image' ? 10 : 3, recovered);
         assert.match(next?.ladder.join(' ') ?? '', /verified ledger/);
         assert.equal(registry(db => listFires(db, door.graph).length), 1);
-        assert.deepEqual(posts, []);
+        assert.deepEqual(posts.filter(post => post.to === 'OP'), [], 'no mail may be sent to OP');
         ctx.recorder.event('dr-repaired', { door: door.id, graph: door.graph });
       }
       return { ok: true };

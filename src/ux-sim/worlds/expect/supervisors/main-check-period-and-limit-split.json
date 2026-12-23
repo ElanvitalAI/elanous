@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MAIN-CHECK-PERIOD-AND-LIMIT-SPLIT": {
+      "expect": "green",
+      "reason": "Cadence and check timeout can be adjusted independently.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

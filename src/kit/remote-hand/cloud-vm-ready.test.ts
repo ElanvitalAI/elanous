@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
@@ -14,6 +14,7 @@ import {
   renderElsSystemdUnit,
   sanitizeCloudVmHost,
   sanitizeSourceTree,
+  sanitizeSourceTreeAsync,
   type CloudVmSanitizeDeps,
 } from './cloud-vm-ready.js';
 import { openRemoteHand, probeRemoteHostLayout, remoteHandCommand, remoteHandWrapper } from './index.js';
@@ -417,3 +418,89 @@ test('real source preparation clones, remeasures, repairs lock mismatch and refu
     expect(readFileSync(join(linked, 'bun.lock'), 'utf8')).toBe('second\n');
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 30_000);
+
+test('SPOT-X86-IMAGE-TREE: a clean image clone without the marker is taken over; anything that may be work, or cannot be read, is refused', () => {
+  const root = mkdtempSync(join(tmpdir(), 'image-tree-test-'));
+  const home = join(root, 'home'); const source = join(root, 'origin'); const bin = join(home, '.bun', 'bin');
+  const env = { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}`, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_COUNT: '0' };
+  const git = (cwd: string, ...args: string[]) => {
+    const r = spawnSync('git', ['-c', 'user.email=test@example.invalid', '-c', 'user.name=Test', ...args], { cwd, env, encoding: 'utf8' });
+    if (r.status !== 0) throw new Error(r.stderr);
+  };
+  try {
+    mkdirSync(source); mkdirSync(bin, { recursive: true });
+    writeFileSync(join(bin, 'uname'), '#!/bin/sh\necho Linux\n', { mode: 0o755 });
+    writeFileSync(join(bin, 'bun'), '#!/bin/sh\nmkdir -p node_modules/.bin node_modules/node-pty\necho "module.exports = {}" > node_modules/node-pty/index.js\necho "#!/bin/sh" > node_modules/.bin/tsc\nchmod +x node_modules/.bin/tsc\n', { mode: 0o755 });
+    git(source, 'init', '-b', 'main');
+    writeFileSync(join(source, 'bun.lock'), 'lock\n'); writeFileSync(join(source, '.gitignore'), 'node_modules/\n');
+    git(source, 'add', '.'); git(source, 'commit', '-m', 'in the image');
+    const policy = { checkout: 'tree', origin: `file://${source}`, maxBehindMinutes: 60, lockFile: 'bun.lock', installStamp: 'node_modules/.stamp' };
+    const run = (_host: string, script: string, args: readonly string[]) => {
+      const r = spawnSync('bash', ['-s', '--', ...args], { input: script, env, encoding: 'utf8' });
+      return { status: r.status, stdout: r.stdout, stderr: r.stderr };
+    };
+    const tree = join(home, 'tree'); const marker = join(tree, '.git', 'elanous-source-tree-managed');
+    const image = () => { rmSync(tree, { recursive: true, force: true }); git(home, 'clone', '-q', '--depth', '1', policy.origin, tree); };
+    const prepare = () => sanitizeSourceTree('spot-test', 'linux', policy, run);
+
+    image(); // shallow, like the real image, and main has moved on since it was baked
+    const old = new Date(Date.now() - 3 * 86_400_000).toISOString();
+    writeFileSync(join(source, 'landed.txt'), 'landed\n'); git(source, 'add', '.');
+    expect(spawnSync('git', ['-c', 'user.email=test@example.invalid', '-c', 'user.name=Test', 'commit', '-m', 'landed later'], { cwd: source, env: { ...env, GIT_AUTHOR_DATE: old, GIT_COMMITTER_DATE: old } }).status).toBe(0);
+    expect(prepare()).toMatchObject({ ok: true, remediated: true });
+    expect(existsSync(marker)).toBe(true);
+    expect(existsSync(join(tree, 'landed.txt'))).toBe(true);
+
+    const refused: [string, () => void][] = [
+      ['changes', () => writeFileSync(join(tree, 'bun.lock'), 'local work\n')],
+      ['changes', () => writeFileSync(join(tree, 'new-file.txt'), 'untracked\n')],
+      ['changes', () => writeFileSync(join(tree, '.git', 'index'), 'unreadable')],
+      ['hidden', () => { git(tree, 'update-index', '--assume-unchanged', 'bun.lock'); writeFileSync(join(tree, 'bun.lock'), 'hidden work\n'); }],
+      ['hidden', () => { git(tree, 'update-index', '--skip-worktree', 'bun.lock'); writeFileSync(join(tree, 'bun.lock'), 'hidden work\n'); }],
+      ['origin', () => git(tree, 'remote', 'set-url', 'origin', join(root, 'elsewhere'))],
+      ['origin', () => git(tree, 'remote', 'remove', 'origin')],
+      ['commits', () => git(tree, 'commit', '--allow-empty', '-m', 'not on main')],
+      ['commits', () => { git(tree, 'switch', '-q', '-c', 'work'); git(tree, 'commit', '--allow-empty', '-m', 'on a branch'); git(tree, 'switch', '-q', 'main'); }],
+      ['stash', () => { writeFileSync(join(tree, 'bun.lock'), 'put aside\n'); git(tree, 'stash'); }],
+      ['worktrees', () => git(tree, 'worktree', 'add', '-q', '--detach', join(home, 'linked'), 'HEAD')],
+    ];
+    for (const [why, change] of refused) {
+      image(); change();
+      expect(prepare()).toMatchObject({ ok: false, remediated: false, detail: `unmanaged-or-worktree: ${why}` });
+      expect(existsSync(marker)).toBe(false);
+    }
+    // The baked tree ignores a path that main tracks by now: the local file is kept, not written over.
+    writeFileSync(join(source, '.gitignore'), 'node_modules/\nlocal.env\n'); git(source, 'commit', '-qam', 'ignore local.env');
+    image(); writeFileSync(join(tree, 'local.env'), 'mine\n');
+    writeFileSync(join(source, 'local.env'), 'from main\n'); git(source, 'add', '-f', 'local.env'); git(source, 'commit', '-qm', 'track local.env');
+    expect(prepare()).toMatchObject({ ok: false, remediated: false, detail: 'unmanaged-or-worktree: ignored-file' });
+    expect(readFileSync(join(tree, 'local.env'), 'utf8')).toBe('mine\n');
+    expect(existsSync(marker)).toBe(false);
+
+    // Main starts to track it after the takeover: the later checkout keeps the local file too.
+    git(source, 'rm', '-q', 'local.env'); git(source, 'commit', '-qm', 'drop local.env');
+    image(); writeFileSync(join(tree, 'local.env'), 'mine\n'); writeFileSync(marker, '');
+    git(source, 'revert', '--no-edit', 'HEAD');
+    expect(prepare()).toMatchObject({ ok: false, remediated: false, detail: expect.stringMatching(/^checkout-refused: .*local\.env/) });
+    expect(readFileSync(join(tree, 'local.env'), 'utf8')).toBe('mine\n');
+
+    image(); renameSync(source, `${source}-gone`); // main cannot be read
+    expect(prepare()).toMatchObject({ ok: false, remediated: false, detail: expect.stringMatching(/^unmanaged-or-worktree: fetch: .+/) });
+    expect(existsSync(marker)).toBe(false);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}, 60_000);
+
+test('machines prepared in one process do not wait for each other: the source check runs beside them', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'source-beside-')), path = process.env.PATH;
+  try {
+    writeFileSync(join(dir, 'ssh'), '#!/bin/bash\ncat > /dev/null\nsleep 1\n[[ $* != *spot-broken* ]] || { echo lock-mismatch; exit 7; }\necho source-tree-fresh\n', { mode: 0o755 });
+    process.env.PATH = `${dir}:${path}`;
+    let ticks = 0; const clock = setInterval(() => { ticks++; }, 50), began = performance.now();
+    const [one, two, broken] = await Promise.all([sanitizeSourceTreeAsync('spot-one', 'linux'), sanitizeSourceTreeAsync('spot-two', 'linux'), sanitizeSourceTreeAsync('spot-broken', 'darwin')]);
+    clearInterval(clock);
+    expect([one, two, broken]).toEqual([expect.objectContaining({ ok: true, remediated: false, detail: 'source-tree-fresh' }),
+      expect.objectContaining({ ok: true }), expect.objectContaining({ ok: false, detail: 'lock-mismatch' })]);
+    expect(performance.now() - began).toBeLessThan(2_500);
+    expect(ticks).toBeGreaterThan(5);
+  } finally { process.env.PATH = path; rmSync(dir, { recursive: true, force: true }); }
+});

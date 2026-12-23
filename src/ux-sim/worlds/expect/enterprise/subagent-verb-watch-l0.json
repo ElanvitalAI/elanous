@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "enterprise/SUBAGENT-VERB-WATCH-L0": {
+      "expect": "green",
+      "reason": "SUBAGENT-VERB-WATCH-L0: L0 subagent watch verb runs with no workspace, reads ledgers only, produces 1 run ID, 1 receipt identical in shape to other bodies, 1 watch row, 0 write-tool calls, refuses file writes as 1-line over-reach without failing, and rotates per pace on brain quota exhaustion with the same run ID.",
+      "greenSince": "0.4.24"
+    }
+  }
+}

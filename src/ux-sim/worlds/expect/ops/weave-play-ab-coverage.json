@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/WEAVE-PLAY-AB-COVERAGE": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Partial evidence: the real SimKit A/B graph refuses mismatched seed coverage; the Weave Play adapter remains to be implemented."
+    }
+  }
+}

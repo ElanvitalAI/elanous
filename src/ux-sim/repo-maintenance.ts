@@ -60,6 +60,9 @@ export function simRepoMaintenance(options: { updateRefNoop?: boolean } = {}): R
     if (args[0] === 'for-each-ref') {
       return { status: 0, stdout: refs.map((ref) => `${ref.name}\t${ref.oid}`).join('\n'), stderr: '' };
     }
+    if (args[0] === 'worktree' && args[1] === 'list') {
+      return { status: 0, stdout: `worktree ${root}\nHEAD ${oid('d')}\nbranch refs/heads/live-run\n`, stderr: '' };
+    }
     if (args[0] === 'count-objects') return { status: 0, stdout: `packs: ${packs}`, stderr: '' };
     if (args.includes('fetch')) { fakeBoundary.push('origin-fetch-dry-run'); return { status: 0, stdout: '', stderr: '' }; }
     if (args[0] === 'update-ref' && input) {

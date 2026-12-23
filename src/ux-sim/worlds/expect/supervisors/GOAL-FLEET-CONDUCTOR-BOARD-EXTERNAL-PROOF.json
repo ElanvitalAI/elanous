@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FLEET-CONDUCTOR-BOARD-EXTERNAL-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-19",
+      "reason": "Board placement and named external work remain available."
+    }
+  }
+}

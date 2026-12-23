@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/JUDGE-TICK-NO-IDLE-GAP": {
+      "expect": "green",
+      "greenSince": "JUDGE-TICK-NO-IDLE-GAP",
+      "reason": "One pending wake follows a held tick without multiplying the burst."
+    }
+  }
+}

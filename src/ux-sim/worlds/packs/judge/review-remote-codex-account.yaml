@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: REVIEW-REMOTE-CODEX-ACCOUNT
+    module: src/ux-sim/sim-world/judge/review-remote-codex-account.ts

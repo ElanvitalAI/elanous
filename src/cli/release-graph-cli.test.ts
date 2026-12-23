@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { Command } from 'commander';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { archiveRehearsal, registerReleaseGraphCommands } from './release-graph-cli.js';
 import { runSimWorlds } from '../ux-sim/sim-world/kernel.js';
-import { listRuns, type Mode } from '../release-loop/release-graph-exec.js';
+import { createRun, listRuns, loadRun, saveRun, stepsFor, type Mode } from '../release-loop/release-graph-exec.js';
+import { stageSlotsSnapshotPath } from '../kit/stage-slots/live.js';
 
 let root: string;
 let lines: string[];
@@ -172,3 +173,39 @@ test('tick --json reports a missing live schedule without a run', async () => {
   await program.parseAsync(['release', 'graph', 'tick', '--json'], { from: 'user' });
   expect(lines.map(line => JSON.parse(line))).toEqual([{ outcome: 'red', ok: false, scheduleOutcome: 'red', runs: [] }]);
 });
+
+// COREFIX-51885: the real tick with one release slot. 0.4.25 is cut but not finished; 0.4.26 waits to begin.
+for (const [name, failed, extra, keepsSlot] of [
+  ['the Windows signing left no valid receipt: nothing can start, the next release gets the slot', 'desktop-win-sign', { invalidDesktopReceipt: true }, false],
+  ['the roster step failed and only `go` was marked by hand: publish cannot start, the next release gets the slot', 'roster', {}, false],
+  ['the Mac build failed but Windows can still be signed: the slot is kept', 'desktop-build', { deferredMacFailure: { reason: 'scene' } }, true],
+  ['nothing failed and the publish time is still to come: the slot is kept', '', {}, true],
+] as const) test('one release slot · ' + name, async () => {
+  const now = new Date('2026-12-23T05:00:00.000Z'), at = (h: number) => new Date(+now + h * 3_600_000).toISOString();
+  const old = createRun(root, { version: '0.4.25', quick: true, clock: { rehearsalAt: at(-6), cutAt: at(-2), publishAt: at(1) } }, new Date(at(-7)));
+  createRun(root, { version: '0.4.26', quick: true, clock: { rehearsalAt: at(-1), cutAt: at(3), publishAt: at(5) } }, new Date(at(-1)));
+  const steps = stepsFor(old), from = failed || 'publish';
+  expect(steps.map(s => s.id)).toContain(from);
+  // Everything that does not stand behind the failed step (or behind the publish that is not due yet) is done.
+  const open = new Set<string>([from]);
+  for (const s of steps) if (s.needs.some(n => open.has(n))) open.add(s.id);
+  if (failed === 'roster') open.delete('go');
+  for (const s of steps) old.steps[s.id] = { status: s.id === failed ? 'failed' : open.has(s.id) ? 'pending' : 'done', ...(s.id === failed ? extra : {}) } as never;
+  saveRun(root, old);
+  mkdirSync(dirname(stageSlotsSnapshotPath(root)), { recursive: true });
+  writeFileSync(stageSlotsSnapshotPath(root), JSON.stringify({ at: now.toISOString(), stages: { release: { cap: 1, hostOrder: [], why: 'scene' } } }));
+  const started: string[] = [];
+  const program = new Command().exitOverride();
+  registerReleaseGraphCommands(program.command('release'), {
+    stateRoot: root, graphConfig: () => ({ mode: 'live', version: '0.4.26' }), schedule: () => null, heartbeat: () => {},
+    exec: () => ({ now: () => now, ledgerRoot: root, mode: () => 'live', detect: async () => null, post: () => 'msg#0', alive: () => true,
+      start: (step: { id: string }, _cmd: string, log: string) => { started.push(`${log.includes('0.4.26') ? '0.4.26' : '0.4.25'} ${step.id}`); return 4242; } }),
+  });
+  await program.parseAsync(['release', 'graph', 'tick', '--json'], { from: 'user' });
+  const out = JSON.parse(lines.at(-1)!) as { runs: { version: string }[] };
+  expect(out.runs.map(r => r.version).sort()).toEqual(keepsSlot ? ['0.4.25'] : ['0.4.25', '0.4.26']);
+  expect(started.some(s => s.startsWith('0.4.26'))).toBe(!keepsSlot);
+  // What the slot believed is what the tick did: a run without work starts nothing, and it stays open for its repair.
+  if (!keepsSlot) expect(started.filter(s => s.startsWith('0.4.25'))).toEqual([]);
+  if (failed === 'desktop-win-sign') expect(loadRun(root, '0.4.25')!.done ?? false).toBe(false);
+}, 60_000);

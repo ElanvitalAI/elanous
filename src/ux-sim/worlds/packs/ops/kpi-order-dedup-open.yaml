@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: KPI-ORDER-DEDUP-OPEN
+    module: src/ux-sim/sim-world/ops/kpi-order-dedup-open.ts

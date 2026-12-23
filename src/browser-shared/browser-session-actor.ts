@@ -9,8 +9,8 @@ import { nextNode } from '../graph-runner/runner-routing.js';
 import {
   drainControlInbox, enqueueControlMemo, enqueueSoftStop, resolveControlInboxDir, type ControlInboxOptions,
 } from '../harness/control-inbox.js';
-import { readResourceLedger, resourceLedgerPath } from '../resource-ledger/resource-ledger.js';
-import { foldWorld } from '../resource-ledger/world-registry.js';
+import { resourceLedgerPath } from '../resource-ledger/resource-ledger.js';
+import { readWorldView } from '../resource-ledger/room-view.js';
 import { callingSeat, localWorldHost } from '../resource-ledger/world-register.js';
 import { actorStateQuietly, loadActorContractPolicy, registerActorQuietly, releaseActorQuietly } from '../worker/actor-register.js';
 
@@ -301,7 +301,7 @@ export class BrowserSessionActor {
   }
 
   hasLiveRow(): boolean {
-    return foldWorld(readResourceLedger(this.ledger), new Date()).actors
+    return readWorldView(this.ledger, new Date()).actors
       .some(row => row.id === this.id && row.declaredState !== 'off');
   }
 

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -7,8 +8,11 @@ import {
   buildReviewContextPack,
   deadExportWarningLines,
   renderReviewContextPack,
+  sharedPrFacts,
   spawnReviewContextPackGh,
 } from './review-context-pack';
+import { ghGovernorPolicyPath, liveGhGovernorPolicy } from '../kit/gh-governor/index';
+import { localGitLatestPath, snapshotPath } from '../kit/gh-governor/open-pr-snapshot';
 
 /**
  * 무대: fake-bin fake gh — PATH 위의 `gh` 를 가짜 실행 파일로 바꾼다.
@@ -68,13 +72,6 @@ function makeStage(): Stage {
     'set -u',
     'if [ -n "${FAKE_GH_FAIL_ALL:-}" ]; then echo "gh: not authenticated" >&2; exit 1; fi',
     'case "$*" in',
-    '  *"pr list"*)',
-    '    if [ -n "${FAKE_GH_FAIL_OVERLAP:-}" ]; then echo "gh: rate limited" >&2; exit 1; fi',
-    '    case "$*" in',
-    '      *merged*) cat "${FAKE_GH_DIR:-/nonexistent}/merged.json" ;;',
-    '      *) cat "${FAKE_GH_DIR:-/nonexistent}/open.json" ;;',
-    '    esac',
-    '    ;;',
     '  *"pr view"*) cat "${FAKE_GH_DIR:-/nonexistent}/view.json" ;;',
     '  *) echo "fake gh: unexpected args: $*" >&2; exit 2 ;;',
     'esac',
@@ -124,6 +121,11 @@ function pack() {
     files: [TARGET_FILE],
     rootDir: stage.root,
     gh: spawnReviewContextPackGh(),
+    shared: () => {
+      if (process.env.FAKE_GH_FAIL_OVERLAP) return { open: { why: 'rate limited' }, landed: { why: 'no main' } };
+      const read = (name: string) => JSON.parse(readFileSync(join(stage.fakeDir, name), 'utf8'));
+      return { open: { rows: read('open.json'), missing: 0, at: 'T1' }, landed: { rows: read('merged.json'), at: 'T2' } };
+    },
   });
 }
 
@@ -145,7 +147,76 @@ describe('REVIEW-CONTEXT-PACK', () => {
     ]);
   });
 
-  it('gh pr list 실패 → ④ 겹침 갈래만 미측정, 나머지 갈래는 계속된다', () => {
+  it('본부 사본이 있으면 겹침은 GitHub 목록 없이 나오고, 사본이 낡았거나 없으면 하나만 묻는다', async () => {
+    const now = Date.now(), policy = liveGhGovernorPolicy(ghGovernorPolicyPath())!, target = { slug: 'acme/widget' };
+    const repo = join(stage.root, 'repo'); mkdirSync(repo);
+    const git = (...args: string[]) => {
+      const r = spawnSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { encoding: 'utf8', env: { ...process.env, GIT_COMMITTER_DATE: when, GIT_AUTHOR_DATE: when } });
+      if (r.status !== 0) throw new Error(r.stderr); return r.stdout.trim();
+    };
+    let when = new Date(now - 48 * 3_600_000).toISOString();
+    git('init', '-q', '-b', 'main'); git('remote', 'add', 'origin', 'https://github.com/acme/widget.git');
+    git('commit', '-q', '--allow-empty', '-m', '이틀 전 착지 (#90)');
+    when = new Date(now - 3 * 3_600_000).toISOString();
+    git('commit', '-q', '--allow-empty', '-m', '로컬 main 의 착지 (#98)'); git('commit', '-q', '--allow-empty', '-m', '번호 없는 커밋');
+    mkdirSync(join(stage.root, 'gh-governor'), { recursive: true });
+    const copy = (ageMs: number) => writeFileSync(snapshotPath(stage.root, target), JSON.stringify({ v: 1, slug: target.slug, fetchedAt: now - ageMs, by: 1,
+      prs: [{ number: 42, headRefOid: 'a'.repeat(40), title: '자기 자신', files: [{ path: TARGET_FILE }] }, { number: 71, headRefOid: 'b'.repeat(40), title: '사본의 겹침 PR', files: [{ path: TARGET_FILE }] }],
+      skipped: [{ number: 72, head: 'c'.repeat(40), why: 'files-unreadable' }] }));
+    const main = (ageMs: number) => writeFileSync(localGitLatestPath(stage.root, target), JSON.stringify({ v: 1, slug: target.slug, repo, mainRef: 'refs/heads/main', mainSha: git('rev-parse', 'HEAD'),
+      prRefPrefix: 'refs/remotes/origin/pr', prHeads: {}, lastOkAt: now - ageMs, lastTryAt: now - ageMs, lastError: null }));
+    const asked: string[] = [];
+    const lines = () => {
+      asked.length = 0;
+      const real = spawnReviewContextPackGh();
+      const built = buildReviewContextPack({ pr: '42', prTitle: 't', prBody: 'b', files: [TARGET_FILE], rootDir: stage.root,
+        gh: (args) => { asked.push(args.join(' ')); return real(args); },
+        shared: () => sharedPrFacts(repo, () => ({ ok: false, exitCode: 1, stdout: '', stderr: 'HTTP 502' }), { stateRoot: stage.root, now: () => now, policy, sleep: () => {} }) });
+      return built.branches.find((branch) => branch.id === 'overlap')!.lines.join('\n');
+    };
+    copy(60_000); main(60_000);
+    const local = lines();
+    expect(asked.filter((a) => a.startsWith('pr list'))).toEqual([]);
+    expect(local).toContain('#71 사본의 겹침 PR'); expect(local).not.toContain('#42'); expect(local).toContain('1건은 파일 목록을 읽지 못해');
+    expect(local).toContain('main 착지 #98 로컬 main 의 착지 (3.0h 전 main)'); expect(local).not.toContain('#90');
+    const at = new Date(now - 60_000).toISOString();
+    expect(local).toContain(`열린 PR 사본 ${at} · 로컬 main ${at}`);
+
+    // 낡은 사본: 리뷰 셋이 함께 와도 잠금을 쥔 하나만 묻고, 그 답이 모두의 사본이 된다
+    const script = join(stage.root, 'reader.ts'), log = join(stage.root, 'asked.log');
+    writeFileSync(script, `import { appendFileSync } from 'node:fs';
+      import { sharedPrFacts } from ${JSON.stringify(join(import.meta.dir, 'review-context-pack.ts'))};
+      import { ghGovernorPolicyPath, liveGhGovernorPolicy } from ${JSON.stringify(join(import.meta.dir, '../kit/gh-governor/index.ts'))};
+      const facts = sharedPrFacts(${JSON.stringify(repo)}, (args) => {
+        const list = args[1] === 'list'; appendFileSync(${JSON.stringify(log)}, args.slice(0, 2).join(' ') + '\\n');
+        if (list) Bun.sleepSync(1500); // 출처: 이 시험 — 나머지 둘이 그동안 함께 온다
+        return { ok: true, exitCode: 0, stderr: '', stdout: JSON.stringify(list ? [{ number: 73, headRefOid: 'd'.repeat(40), changedFiles: 1, title: '새 사본의 PR', state: 'OPEN' }]
+          : { data: { repository: { p73: { headRefOid: 'd'.repeat(40), changedFiles: 1, files: { nodes: [{ path: 'x.ts' }], pageInfo: { hasNextPage: false } } } } } }) };
+      }, { stateRoot: ${JSON.stringify(stage.root)}, now: Date.now, policy: liveGhGovernorPolicy(ghGovernorPolicyPath())! });
+      console.log(JSON.stringify('rows' in facts.open ? facts.open.rows.map(r => r.number) : facts.open));`);
+    copy(policy.snapshot.staleMaxSec * 1000);
+    const readers = [1, 2, 3].map(() => Bun.spawn([process.execPath, script], { stdout: 'pipe', stderr: 'inherit' }));
+    const said = await Promise.all(readers.map(async (r) => (await new Response(r.stdout).text()).trim()));
+    expect(said).toEqual(['[73]', '[73]', '[73]']);
+    expect(readFileSync(log, 'utf8').split('\n').filter((line) => line === 'pr list').length).toBe(1);
+
+    // 물을 수도 없으면 그쪽만 «미측정» 이고 GitHub 목록으로 새지 않는다
+    copy(policy.snapshot.staleMaxSec * 1000);
+    const halfBlind = lines();
+    expect(halfBlind).toContain('#98 로컬 main 의 착지'); expect(halfBlind).toContain('열린 PR 사본 미측정: gh pr list');
+    expect(asked.filter((a) => a.startsWith('pr list'))).toEqual([]);
+    copy(60_000); rmSync(localGitLatestPath(stage.root, target));
+    expect(lines()).toContain('로컬 main 미측정: 동기화된 로컬 main 이 없다');
+    expect(asked.filter((a) => a.startsWith('pr list'))).toEqual([]);
+
+    // 사본 장치가 없는 서버: 열린 PR 은 «미측정», 착지는 이 저장소가 받은 main 이 답하고 아무것도 묻지 않는다
+    const noAsk = () => { throw new Error('asked GitHub'); };
+    expect(sharedPrFacts(repo, noAsk, null)).toEqual({ open: { why: '이 호스트에 본부 사본이 없다' }, landed: { why: '동기화된 로컬 main 이 없다' } });
+    git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+    expect(sharedPrFacts(repo, noAsk, null).landed).toMatchObject({ rows: [{ number: 98, title: '로컬 main 의 착지' }], at: new Date(Math.floor((now - 3 * 3_600_000) / 1000) * 1000).toISOString() });
+  }, 30_000);
+
+  it('두 사본을 모두 못 읽으면 ④ 겹침 갈래만 미측정이고 근거 줄은 남는다', () => {
     process.env.FAKE_GH_FAIL_OVERLAP = '1';
     const built = pack();
     const byId = new Map(built.branches.map((branch) => [branch.id, branch]));
@@ -155,17 +226,17 @@ describe('REVIEW-CONTEXT-PACK', () => {
     expect(byId.get('decisions')?.status).toBe('measured');
     expect(byId.get('release')?.status).toBe('measured');
     expect(byId.get('must-fix')?.status).toBe('measured');
-    expect(built.text).toContain('미측정: gh: rate limited');
+    expect(built.text).toContain('겹침의 근거 시각: 열린 PR 사본 미측정: rate limited · 로컬 main 미측정: no main');
     expect(built.text).toContain('칸 경계:');
     expect(built.text).toContain('결정:');
   });
 
-  it('gh 전면 실패 → gh 를 쓰는 갈래(①④)만 미측정, 문서·must-fix 갈래는 남는다', () => {
+  it('gh 전면 실패 → gh 를 쓰는 갈래(①)만 미측정, 겹침·문서·must-fix 갈래는 남는다', () => {
     process.env.FAKE_GH_FAIL_ALL = '1';
     const built = pack();
     const byId = new Map(built.branches.map((branch) => [branch.id, branch]));
     expect(byId.get('cell')?.status).toBe('unmeasured');
-    expect(byId.get('overlap')?.status).toBe('unmeasured');
+    expect(byId.get('overlap')?.status).toBe('measured');
     expect(byId.get('decisions')?.status).toBe('measured');
     expect(byId.get('release')?.status).toBe('measured');
     expect(byId.get('must-fix')?.status).toBe('measured');
@@ -245,7 +316,8 @@ describe('REVIEW-CONTEXT-PACK', () => {
     expect(built.text.length).toBeGreaterThan(0);
     expect(built.text).toContain('must-fix:');
     const byId = new Map(built.branches.map((branch) => [branch.id, branch]));
-    expect(byId.get('overlap')?.status).toBe('unmeasured');
+    expect(byId.get('cell')?.status).toBe('unmeasured');
+    expect(byId.get('overlap')?.status).toBe('measured');
   });
 });
 

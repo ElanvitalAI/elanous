@@ -45,7 +45,7 @@ export function landDesk(store: DeskStore, kinds: JobKinds, nowMs: () => number 
   return {
     ...(health ? { health() {
       const now = nowMs(); const stale = health.staleMin * 60_000; // not-policy: minutes → ms
-      const waiting = store.list().filter((j) => j.kind === LAND_RUN_KIND && j.by === LAND_DESK_BY && j.status === 'queued' && now - Date.parse(j.queuedAt) >= stale);
+      const waiting = store.open().filter((j) => j.kind === LAND_RUN_KIND && j.by === LAND_DESK_BY && j.status === 'queued' && now - Date.parse(j.queuedAt) >= stale);
       if (!waiting.length) return null;
       const last = health.lastDispatchMs();
       if (last !== null && now - last < stale) return null; // the desk runs (it may be holding them · RECOVERY) — not down
@@ -60,7 +60,7 @@ export function landDesk(store: DeskStore, kinds: JobKinds, nowMs: () => number 
       return { key: r.job.key, reused: r.reused, terminal: TERMINAL.has(r.job.status) };
     },
     open() {
-      return store.list().filter((j) => j.kind === LAND_RUN_KIND && j.by === LAND_DESK_BY && !TERMINAL.has(j.status))
+      return store.open().filter((j) => j.kind === LAND_RUN_KIND && j.by === LAND_DESK_BY && !TERMINAL.has(j.status))
         .map((j) => ({ key: j.key, pr: Number(params(j).pr), head: params(j).head ?? '' }));
     },
     collect() {

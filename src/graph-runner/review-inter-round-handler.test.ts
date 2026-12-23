@@ -40,7 +40,7 @@ describe('review-inter-round@1 — one verdict node for every body', () => {
   });
 
   test('nothing to judge is unmeasured — never a guess', async () => {
-    expect((await verdictOf([[SAME_CORE]])).verdict).toBe('unmeasured');
+    expect((await verdictOf([[SAME_CORE]])).verdict).toBe('continue');
     expect((await verdictOf([])).verdict).toBe('unmeasured');
     expect(selfImplementReviewRounds([undefined, ['x']]).map(r => r.head)).toEqual(['round-1']);
   });

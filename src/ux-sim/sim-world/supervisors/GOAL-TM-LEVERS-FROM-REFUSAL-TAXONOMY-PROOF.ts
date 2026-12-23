@@ -54,7 +54,7 @@ const hours = [
     expected: [
       ['review-required', null, 'REVIEW-LOOP', '211,212,213'],
       ['train.car-left:held', null, 'TC', '801,802,803'],
-      ['review-wait', null, 'TC', '901,902,903'],
+      ['review-wait', null, 'REVIEW-LOOP', '901,902,903'],
       ['stale-head', null, 'GATE-DESK', '111,112,113'],
       ['gate-red', null, 'REVIEW-LOOP', '311'],
     ],

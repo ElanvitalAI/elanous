@@ -21,6 +21,23 @@ export interface SupplyPorts {
   writeSurvey?(result: unknown): void;
 }
 
+/** Invalid or missing remote output is not an empty successful measurement. */
+export function parseRemoteProbe(line: string | undefined): ReturnType<SupplyPorts['probeRemote']> {
+  try {
+    const j = JSON.parse(line ?? '') as { rows?: unknown } | null;
+    if (!j || !Array.isArray(j.rows) || !j.rows.every((row: unknown) => {
+      if (!row || typeof row !== 'object') return false;
+      const r = row as Record<string, unknown>;
+      return typeof r.provider === 'string' && r.provider.length > 0
+        && (typeof r.signedIn === 'boolean' || r.signedIn === null)
+        && (r.ping === 'ok' || r.ping === 'fail' || r.ping === 'skipped')
+        && (typeof r.detail === 'string' || r.detail === null)
+        && (r.login === undefined || r.login === null || typeof r.login === 'string');
+    })) return { error: 'invalid rows in eln brain probe response' };
+    return { rows: j.rows as never };
+  } catch { return { error: 'no JSON from eln brain probe' }; }
+}
+
 /** BODY-SIGNIN-PROBE (pure): the probe hosts minus the ones the tailnet reports offline (unknown presence keeps its turn). */
 export function reachableProbeHosts(hosts: readonly string[], presence: (host: string) => 'online' | 'offline' | 'unknown'): string[] {
   return hosts.filter(h => { try { return presence(h) !== 'offline'; } catch { return true; } });
@@ -35,18 +52,26 @@ export async function runBrainSupplyNode(action: string, inputs: Readonly<Record
   if (action === 'probe-hosts') {
     const out: Record<string, unknown> = {};
     let failed = 0;
+    let writeFailed = 0;
     for (const h of ports.hosts().filter(x => x !== ports.host)) {
-      const r = ports.probeRemote(h, ping);
+      let r: ReturnType<SupplyPorts['probeRemote']>;
+      try { r = ports.probeRemote(h, ping); }
+      catch (error) { r = { error: error instanceof Error ? error.message : String(error) }; }
       if ('error' in r) { out[h] = { error: r.error }; failed += 1; continue; }
+      const errors: string[] = [];
       for (const row of r.rows) {
-        if (row.signedIn !== null) ports.door.signin(h, row.provider, row.signedIn, 'brain-door.probe-hosts', undefined, row.login);
+        if (row.signedIn !== null) {
+          const error = ports.door.signin(h, row.provider, row.signedIn, 'brain-door.probe-hosts', undefined, row.login);
+          if (error) errors.push(error);
+        }
         if (row.ping === 'ok') ports.door.report({ host: h, candidate: { id: `probe:${row.provider}`, provider: row.provider }, result: { ok: true }, consumer: 'brain-door.probe-hosts' });
         if (row.ping === 'fail') ports.door.report({ host: h, candidate: { id: `probe:${row.provider}`, provider: row.provider }, result: { ok: false, error: row.detail ?? 'probe failed' }, consumer: 'brain-door.probe-hosts' });
       }
-      out[h] = { rows: r.rows };
+      if (errors.length) { writeFailed += 1; out[h] = { rows: r.rows, error: errors.join('; ') }; }
+      else out[h] = { rows: r.rows };
     }
-    // an unreachable host is the pulse's to judge (host-availability) — the brain probe reports it, never fails the run on it
-    return { ok: true, outcome: failed ? 'partial' : 'ok', result: { hosts: out, unreachable: failed } };
+    // An unreachable host is the pulse's to judge; a ledger write failure is distinct from host reachability.
+    return { ok: true, outcome: failed || writeFailed ? 'partial' : 'ok', result: { hosts: out, unreachable: failed, ...(writeFailed ? { writeFailed } : {}) } };
   }
   if (action === 'survey') {
     const { policy, errors } = ports.door.policy();
@@ -103,7 +128,8 @@ export function liveSupplyPorts(): SupplyPorts {
       const r = execOnHost({ host, command: `eln brain probe --json${ping ? '' : ' --no-ping'}`, kind: 'probe', allowUnroutedHost: true, timeoutMs: sec * 1000 });
       if (r.status !== 'ok') return { error: `${r.status}${r.reason ? `: ${r.reason}` : ''}` };
       const line = r.stdout.trim().split('\n').reverse().find(l => l.startsWith('{'));
-      try { const j = JSON.parse(line ?? '') as { rows?: unknown }; return { rows: Array.isArray(j.rows) ? j.rows as never : [] }; } catch { return { error: 'no JSON from eln brain probe' }; }
+      return parseRemoteProbe(line);
+
     },
   };
   /* eslint-enable @typescript-eslint/no-require-imports */

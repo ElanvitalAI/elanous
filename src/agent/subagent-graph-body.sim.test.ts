@@ -2,10 +2,13 @@
 // subagent (AgentRegistry.spawn → runAgent) with a fake brain: a structured task runs its body as the subagent-body graph
 // (work · route decision · verify) and leaves a graph run; a plain question keeps the tool loop and leaves none.
 // The isolated state root comes from the test preload (test/preload-isolation.ts). Expectations are literals.
+import { mkdirSync, renameSync } from 'node:fs';
 import { describe, expect, test } from 'bun:test';
 import { AgentRegistry } from './registry.js';
 import type { LLMProvider, LLMStreamEvent } from '../llm.js';
+import { graphRunEventLedgerPath } from '../graph-runner/graph-run-event-ledger.js';
 import { listGraphRuns } from '../graph-runner/runner.js';
+import { getTestStateRoot } from '../nexus/paths.js';
 
 function fakeBrain(rounds: LLMStreamEvent[][]): LLMProvider {
   let call = 0;
@@ -54,5 +57,30 @@ describe('SUBAGENT-GRAPH-BODY — an eln subagent runs a structured task as a gr
     const { task } = await spawn('What does src/f1.ts export?', [say('It exports f1.')]);
     expect([task.state, task.result]).toEqual(['done', 'It exports f1.']);
     expect(bodyRuns().length).toBe(before);
+  });
+
+  test('ledger write failure during tool batch surfaces graph body error and EISDIR in task.result', async () => {
+    let edits = 0;
+    const { task, events } = new AgentRegistry().spawn({
+      definition: { name: 'implementer', systemPrompt: 'Implement the cell.', tools: ['Edit'] },
+      prompt: '1. edit f1\n2. edit f2\n3. summarize',
+      tools: [{ name: 'Edit', description: 'edit a file', parameters: { type: 'object' } }],
+      dispatchTool: async () => {
+        edits++;
+        if (edits === 1) {
+          const run = bodyRuns().find((r) => (r.input as { task?: string } | undefined)?.task === task.id)!;
+          const ledgerPath = graphRunEventLedgerPath(getTestStateRoot() ?? process.env.ELANOUS_STATE_DIR!, run.graphId, run.runId);
+          renameSync(ledgerPath, `${ledgerPath}.backup`);
+          mkdirSync(ledgerPath);
+        }
+        return 'ok';
+      },
+      provider: fakeBrain([edit(1), say('Edited f1, still working on it.'), edit(2), say('All done.')]),
+    });
+    for await (const _ of events) { /* drain */ }
+    expect(edits).toBe(1);
+    expect(task.state).toBe('done');
+    expect(task.result).toContain('graph body error:');
+    expect(task.result).toContain('EISDIR');
   });
 });

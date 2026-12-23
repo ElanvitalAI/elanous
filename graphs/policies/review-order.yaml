@@ -1,0 +1,6 @@
+# REVIEW-LOOP-SEES-EVERY-OPEN-PR — which open PRs nobody asked about are reviewed first.
+# Reader: src/loop-agent/v3/review-loop-kind.ts (proactiveGreenWaits). The order is: PRs that change what a customer installs or
+# opens (below), then the roster rank, then P0 / P1 / P2, then the oldest. An age alone never puts a PR in front of these.
+version: 1
+customer_prefixes: [apps/, native/, release/, src/platform/, src/browser-shared/, src/browser-companion/, src/browser-world/]
+customer_suffixes: [.ps1]

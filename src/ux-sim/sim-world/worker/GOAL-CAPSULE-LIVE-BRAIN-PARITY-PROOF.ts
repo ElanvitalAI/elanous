@@ -1,6 +1,6 @@
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { loadMix } from '../../../kit/resource-facts/llm-mix.js';
 import { resolveBrain } from '../../../kit/brain-supply/live.js';
 import { accountPinFor, capsuleLaunchEnv, loadFleetConductorPolicy } from '../../../kit/fleet-conductor/graph-nodes.js';
@@ -60,20 +60,34 @@ async function scene(id: string) {
     const facts = { book: new Map(), usage: [], caps: {}, defaultCapPct: 100, pace: {} };
     const door = { policy: () => loadBrainDoorPolicy(), candidatesFor: () => chain, signin: () => {},
       ask: (a: Omit<BrainAsk, 'nowMs'>) => brainFor({ ...a, nowMs: Date.now() }, facts, loadBrainDoorPolicy().policy!) } as unknown as Parameters<typeof missionBrainFor>[0];
+    const probeHome = mkdtempSync(join(tmpdir(), 'capsule-probe-'));
+    mkdirSync(join(probeHome, '.elanous'));
+    mkdirSync(join(probeHome, '.cache'));
+    writeFileSync(join(probeHome, '.cache', 'zai_api_key'), 'synthetic-key');
+    mkdirSync(join(probeHome, 'bin'));
+    const binEntry = resolve(import.meta.dir, '../../../../bin/elanous.mjs');
+    writeFileSync(join(probeHome, 'bin', 'eln'), `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(binEntry)} "$@"\n`, { mode: 0o755 });
     const worker = (script: string) => {
       const model = /ELANOUS_LLM_MODEL='([^']+)'/.exec(script)![1]!;
       attempts.push(model);
       check(script.includes('eln brain probe --capsule'), 'Selection must invoke worker capability entry');
-      return JSON.stringify({ ready: model === keyed.model });
+      const res = Bun.spawnSync(['sh', '-e', '-c', script], {
+        env: { PATH: `${join(probeHome, 'bin')}:${process.env.PATH}`, HOME: probeHome, NODE_ENV: 'production',
+          ELANOUS_KEY_CACHE_DIR: join(probeHome, '.cache'), ELANOUS_LLM_MODE: 'real' },
+        stdout: 'pipe', stderr: 'pipe',
+      });
+      return res.exitCode === 0 ? res.stdout.toString() : null;
     };
-    const brain = missionBrainFor(door, { backends: [], hqHost: 'hq', probe: () => 'not asked', relay: () => ({ why: 'none' }),
-      ready: (host, c) => capsuleReady({ host, route: c.id, path: '' }, worker) }, { host: 'hand-a', native: true, relay: false, capsule: true });
-    const pin = accountPinFor(false, policy.placement.account, () => ({ verdict: 'refused', provider: null, account: null, model: null, why: 'sim' }), undefined, brain);
-    check(capsuleRouteProbe({}, true, '', () => '{"ready":true}') === false, 'A missing mission login marker must refuse an account pin');
-    check(capsuleRouteProbe({}, false, '', () => '{"ready":false}') === false, 'A failed worker probe must refuse the route');
-    check(capsuleRouteProbe({}, false, '', () => null) === null, 'No answer is no readiness');
-    check(attempts.length === 2 && pin.env?.ELANOUS_LLM_MODEL === keyed.model, 'Unavailable first route must fall to next fit');
-    check((await boot(capsuleLaunchEnv(policy, pin, false))).mode === 'real', 'Fallback must boot live');
+    try {
+      const brain = missionBrainFor(door, { backends: [], hqHost: 'hq', probe: () => 'not asked', relay: () => ({ why: 'none' }),
+        ready: (host, c) => capsuleReady({ host, route: c.id, path: '' }, worker) }, { host: 'hand-a', native: true, relay: false, capsule: true });
+      const pin = accountPinFor(false, policy.placement.account, () => ({ verdict: 'refused', provider: null, account: null, model: null, why: 'sim' }), undefined, brain);
+      check(capsuleRouteProbe({}, true, '', () => '{"ready":true}') === false, 'A missing mission login marker must refuse an account pin');
+      check(capsuleRouteProbe({}, false, '', () => '{"ready":false}') === false, 'A failed worker probe must refuse the route');
+      check(capsuleRouteProbe({}, false, '', () => null) === null, 'No answer is no readiness');
+      check(attempts.length === 2 && pin.env?.ELANOUS_LLM_MODEL === keyed.model, 'Unavailable first route must fall to next fit');
+      check((await boot(capsuleLaunchEnv(policy, pin, false))).mode === 'real', 'Fallback must boot live');
+    } finally { rmSync(probeHome, { recursive: true, force: true }); }
     return;
   }
   const env = capsuleLaunchEnv(policy, { account: null, why: 'synthetic brain receipt',

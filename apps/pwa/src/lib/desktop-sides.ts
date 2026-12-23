@@ -8,9 +8,9 @@
 // The wire to the desktop main is the existing «[desktop-mode-panel] …» console line (apps/desktop/src/right-panel.ts):
 // `hidden` = the side panel leaves the screen · `<x>,<y>,<w>,<h>` = dock it there (Terminal mode) · `reset` = its own place
 // (Chat mode). An older main ignores `hidden` (its side panel stays — nothing is lost).
-// Pure rules; the memory key is graphs/policies/desktop-layout.yaml `modes.sides_storage_key` (one entry per mode).
+// Pure rules; the memory key is graphs/policies/desktop-modes.yaml `modes.sides_storage_key` (one entry per mode).
 import { parse } from 'yaml';
-import layoutPack from '../../../../graphs/policies/desktop-layout.yaml';
+import layoutPack from '../../../../graphs/policies/desktop-modes.yaml';
 import type { DesktopSpace } from './desktop-space';
 
 export type DesktopSide = 'left' | 'right';

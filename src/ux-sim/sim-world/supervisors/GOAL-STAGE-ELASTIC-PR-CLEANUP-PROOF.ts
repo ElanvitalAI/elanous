@@ -11,7 +11,7 @@ import type { SimWorldScenario } from '../types.js';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'GOAL-STAGE-ELASTIC-PR-CLEANUP-PROOF',
-  title: 'Fleet PR cleanup closes two landed IDs, hands off stale RED and repairs only the dirty head',
+  title: 'Fleet PR cleanup closes the landed ID git proves, keeps a scene-name-only PR, hands off stale RED and repairs only the dirty head',
   async run(ctx) {
     const root = ctx.universeRoot;
     const now = new Date('2026-12-21T12:00:00Z');
@@ -42,7 +42,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         route(command) {
           assert(command.includes('1:SCENE-AUTHOR-ABC'));
           return { status: 'ok', exitCode: 0, host: ctx.universeRoot, stdout: prs.map(({ number: n }) =>
-            ['F', n, head(n), head(0), 1, '-', 0, 0, Number(n === 4),
+            ['F', n, head(n), head(0), 1, '-', Number(n === 1), 0, Number(n === 4),
               n === 1 ? 'cell SCENE-AUTHOR-ABC' : n === 2 ? 'scene fleet/ALREADY-REGISTERED' : ''].join('\t')).join('\n') };
         },
         jobPorts: { door(argv) {
@@ -52,14 +52,16 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       }, src);
     assert.equal((await triageCountOnce(deps, policy, src)).outcome, 'idle');
     ctx.recorder.event('cleanup', { ledger: r.ledger, closed, calls });
-    assert.deepEqual(closed.map(([n]) => n), [1, 2]);
+    // TRIAGE-CLOSE-NEEDS-GIT-PROOF: PR 2 only names a scene main already registers — no git proof, so it stays open
+    assert.deepEqual(closed.map(([n]) => n), [1]);
     assert.match(closed[0]![1], /Already on main: cell SCENE-AUTHOR-ABC/);
-    assert.match(closed[1]![1], /Already on main: scene fleet\/ALREADY-REGISTERED/);
     assert(closed.every(([, why]) => !/[\r\n]/.test(why)));
     assert.equal(readUnreadCount('RECOVERY', join(root, 'msg/messages.db')), 1);
     assert.deepEqual(calls.map(c => c.slice(0, 6)), [['land', 'repair', 'one', '4', '--head', head(4)]]);
-    assert.deepEqual(r.ledger.map(l => [l.cls, l.state]), [['dup-close', 'closed'], ['dup-close', 'closed'],
-      ['recovery', 'launched'], ['repair', 'launched'], ['keep', 'kept']]);
+    const rows = r.ledger.map(l => [l.cls, l.state]);
+    assert.deepEqual(rows[0], ['dup-close', 'closed']);
+    assert(!['dup-close', 'close'].includes(String(rows[1]![0])), 'PR 2 must not be closed: ' + JSON.stringify(rows[1]));
+    assert.deepEqual(rows.slice(2), [['recovery', 'launched'], ['repair', 'launched'], ['keep', 'kept']]);
     return { ok: true };
   },
 }];

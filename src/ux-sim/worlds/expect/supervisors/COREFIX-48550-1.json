@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-48550-1": {
+      "expect": "green",
+      "greenSince": "2026-12-23 COREFIX-48550",
+      "reason": "A missing ephemeral peer must not turn spot failures into an HQ outage."
+    }
+  }
+}

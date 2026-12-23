@@ -229,11 +229,12 @@ function installationPaths(pathApi: typeof posix | typeof win32, env: ShellEnv, 
 /** Shared by packaging, the Electron daemon host and the mingit-sh candidate. */
 export function bundledGitPolicy(value: unknown = gitPack) {
   const raw = record(value, 'bundled-git');
-  const { version, url, source, sha256, dir, git_rel, sh_rel, prefer_system_git } = raw;
+  const { version, url, source, sha256, dir, git_rel, sh_rel, prefer_system_git, rename_tries, rename_wait_ms } = raw;
   const root = record(record(policy, 'shell-profiles')['mingit-sh'], 'mingit-sh').root;
   const executable = (v: unknown): v is string =>
     token(v) && /^(?:[\w-]+\\)+[\w-]+\.exe$/i.test(v);
-  if (!token(version) || !/^\d+(?:\.\d+)+$/.test(version)
+  const count = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) > 0;
+  if (!token(version) || !/^\d+(?:\.\d+)+$/.test(version) || !count(rename_tries) || !count(rename_wait_ms)
     || !token(url) || !url.includes('{version}') || new URL(url).protocol !== 'https:'
     || !token(source) || new URL(source).protocol !== 'https:'
     || !token(sha256) || !/^[a-f0-9]{64}$/.test(sha256)
@@ -241,7 +242,7 @@ export function bundledGitPolicy(value: unknown = gitPack) {
     || typeof prefer_system_git !== 'boolean' || !token(root) || !/^ELANOUS_[A-Z_]+$/.test(root)) {
     throw new InvalidShellProfilesPolicy('bundled-git');
   }
-  return { version, url: url.replace('{version}', version), source, sha256, dir, git_rel, sh_rel, prefer_system_git, root };
+  return { version, url: url.replace('{version}', version), source, sha256, dir, git_rel, sh_rel, prefer_system_git, rename_tries, rename_wait_ms, root };
 }
 
 function shellLookup(deps: ShellAdapterDeps) {
@@ -358,7 +359,7 @@ export function userShell(deps: ShellAdapterDeps = {}, mode?: 'webterm'): UserSh
     const policy = shellPolicy(deps.readShellProfiles);
     const env = deps.env ?? process.env;
     // Keep the historical SHELL or /bin/bash choice even when PATH shadows bash.
-    const path = env.SHELL || policy.profiles.bash.locations?.[0]?.path;
+    const path = shellLookup(deps).selected(deps.shellPath, true)?.path || env.SHELL || policy.profiles.bash.locations?.[0]?.path;
     if (!path) throw new InvalidShellProfilesPolicy('profiles.bash.locations');
     const kind = SHELL_KINDS.find(k => policy.profiles[k].executable === posix.basename(path)) ?? 'other';
     return { path, kind, args: webtermShellArgs(path, platform) };

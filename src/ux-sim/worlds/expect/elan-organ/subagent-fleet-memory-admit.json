@@ -1,6 +1,11 @@
 {
   "schema": 1,
   "entries": {
+    "elan-organ/SUBAGENT-FLEET-MEMORY-ADMIT-REPAIR": {
+      "expect": "green",
+      "reason": "Real fleet launch and tick use alternative bodies and reflected host memory.",
+      "greenSince": "2026-12-21 SUBAGENT-FLEET-MEMORY-ADMIT-REPAIR"
+    },
     "elan-organ/GOAL-SUBAGENT-FLEET-MEMORY-ADMIT-PROOF": {
       "expect": "green",
       "reason": "Synthetic RSS facts at FleetPool.launch/tick; measured admission, lowest-level eviction, conservative fallback.",

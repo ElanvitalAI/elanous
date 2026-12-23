@@ -506,6 +506,12 @@ test('six allowlisted actual failure codes select only their declared correction
   expect(decisionFor('site-scenario-local', 'VISITOR_WRITE_UNAUTHORIZED').outcome).toBe('visitor-policy');
 });
 
+test('limit receipt retains the observed scenario failure without claiming correction', () => {
+  expect(decisionFor('site-scenario-local', 'VISITOR_WRITE_UNAUTHORIZED', { graphCorrection: {
+    ...directBudget, correctionCount: 2 } })).toEqual({ decision: 'failed', outcome: 'failed',
+      reasonCode: 'CORRECTION_BUDGET_EXHAUSTED', failureReasonCode: 'VISITOR_WRITE_UNAUTHORIZED' });
+});
+
 test('owner, run identity, replay, cap and security failures refuse correction', () => {
   expect(decisionFor('files', 'FILE_OUTPUT_INVALID', { verifiedOwnerId: undefined }).decision).toBe('failed');
   expect(decisionFor('files', 'FILE_OUTPUT_INVALID', { runId: 'other-run' }).decision).toBe('failed');

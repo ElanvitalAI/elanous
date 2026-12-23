@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-624814BF296047E50629-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23 FU-MAIN-624814BF296047E50629",
+      "reason": "ops/FU-MAIN-624814BF296047E50629 (#49884, updated by #52142 / COREFIX-49884) keeps unverified recovery failures unresolved when the original failure report and current execution are missing; and FU-MAIN-624814BF296047E50629 is re-placed after its first capsule aborted and harvested with PR #49884 open."
+    }
+  }
+}

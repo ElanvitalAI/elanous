@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-C3C34A9E242FB161521B-PROOF": {
+      "expect": "green",
+      "reason": "cliVersionLine keeps the checkout revision last and may insert a KST build stamp.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

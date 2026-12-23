@@ -30,6 +30,7 @@ rates:
   train_success:  { min: 0.3,  max: 1,  default: 0.8 }   # 착지 PR ÷ 열차에 오른(take) PR
   review_pass:    { min: 0.2,  max: 1,  default: 0.5 }   # 통과 판정(pass_verdicts) ÷ 리뷰 결과
   pregate_green:  { min: 0.2,  max: 1,  default: 0.6 }   # rc 0 ÷ 끝난 작성자 pregate(인프라 실패 제외)
+  pr_lands:       { min: 0.3,  max: 1,  default: 0.85 }  # 끝내 착지한 PR ÷ 끝난 PR(착지 ⊕ 닫힘) · Source: 12-22 07:00~12-23 07:00 착지 1,089 · 닫힘 145
   hand_pr_cycle_h: { min: 0.25, max: 8, default: 1.5 }   # 손 1개가 PR 하나(pregate 제출)를 내는 시간 = 평균 일하는 손 ÷ 제출/h
   claimable_per_working_hand: 2                          # 대표 12-18 «칸 공급(claimable) ≥ 일하는 손 × 2» — 비율 규칙(측정값 아님)
   # claimable 목표의 소비 기준 상한(12-18 겹침 시험 구멍 ⑧: 손실을 곱한 역산이 claimable 목표를 ~110 까지 부풀려 S2·S4 에서도 supply 를
@@ -40,14 +41,40 @@ rates:
 sources:
   output_timeout_ms: 10000  # Per history source, within the five-minute meter tick
   facts_tail_bytes: 8000000      # fed-state/facts.jsonl · bounded work-event history
-  desk_tail_bytes: 8000000       # <stateRoot>/gate-desk/events.jsonl
-  review_tail_bytes: 3000000     # <stateRoot>/stage-ledger/review.jsonl
+  # 12-23 실측: 배치 행이 94% 라 8 MB = 40분 → 끝난 pregate 0건으로 읽혀 «미측정» · 리뷰 3 MB = 1시간 40분 → 전환율이 기본값. 덮을 때까지만 늘려 읽는다.
+  desk_tail_bytes: 150000000     # <stateRoot>/gate-desk/events.jsonl (상한)
+  review_tail_bytes: 20000000    # <stateRoot>/stage-ledger/review.jsonl
   train_tail_bytes: 4000000      # <stateRoot>/land-graph/train.jsonl
   pregate_kind: pregate-light
   # 작성자(손) 제출이 아닌 pregate 요청자 — 옛 PR 영수 공급(rehome) · 판정 재의뢰는 «구현 산출» 이 아니다
   not_author_requesters: [land-graph-rehome, JUDGE-BUTLER]
   pass_verdicts: [pass, warn]    # 리뷰 결과 중 열차로 가는 판정(warn = 엣지만 · must 없음)
   max_snapshot_age_min: 30       # situation.json · 연방 스냅샷이 이보다 오래면 미측정
+  # STAGE-NUMBERS-MATCH-REALITY: every landing needs a green check, so a check ledger with fewer greens than this share of the landings saw only part
+  partial_below_landed: 0.5
+  hands_unseen_max_share: 0.5    # 스냅샷이 못 본 손이 이 몫을 넘으면 «못 잼» · 이하면 본 손으로 판단하고 못 본 수를 함께 적는다 (DIRECTOR 12-23)
+
+# 기다리는 일이 «왜» 기다리나 → 그 까닭을 치울 수 있는 자리(단계 주인과 다를 때가 많다). 12-20~22 회의 39번의 표는 숫자만 되풀이했고 회의가 적은
+# 까닭은 사실과 맞지 않았다. 세는 곳 = src/kit/stage-capacity/causes.ts · 주인 = domain 의 A(liaison-map) · author = 그 PR 작성자 · unknown = 기록이 없다.
+wait_causes:
+  no-server:      { label: 검사를 받을 서버가 없음, domain: 파이프라인 공급 }
+  check-queued:   { label: 검사가 차례를 기다림, domain: pregate }
+  check-running:  { label: 검사가 도는 중, domain: pregate }
+  check-lost:     { label: 검사가 결과 없이 끝남, domain: pregate }
+  not-reboarded:  { label: 검사는 통과했는데 다시 태우지 않음, domain: 착지 }
+  conflict:       { label: main 과 충돌, domain: 착지 }
+  merge-lock:     { label: 병합 잠금 만료, domain: 착지 }
+  check-red:      { label: 검사가 PR 의 잘못을 찾음, author: true }
+  review-failed:  { label: 리뷰 불합격, author: true }
+  review-passed:  { label: 리뷰가 그 뒤 통과했는데 다시 태우지 않음, domain: 착지 }
+  new-head:       { label: 새 head 를 열차가 아직 읽지 않음, domain: 착지 }
+  review-pending: { label: 리뷰가 아직 없음, domain: 리뷰 }
+  review-unclear: { label: 리뷰는 끝났는데 판정에 안 실림, domain: 판정 }
+  held:           { label: 사람이나 발행이 붙잡음, domain: 행정 }
+  no-proof:       { label: 증명 장면이나 시험이 없음, domain: 배정 }
+  proof-red:      { label: 증명 장면이 빨강, author: true }
+  no-record:      { label: 기록이 없어 모름, unknown: true }
+  other:          { label: 분류 안 됨, unknown: true }
 
 # 단계 순서(앞 → 뒤 · 대표 12-18 «구현 → pregate → 리뷰 → 열차» ⊕ 공급·손 두 재고 단계). target = 역산 식의 이름(코드 한 곳 · index.ts).
 # queue = 그 단계 앞 대기열(가장 앞 빨강 판정의 둘째 조건 · 12-18 구멍 ⑧): supply = 노는 손(살아 있는 손 − 일하는 손) · hands = claimable ·
@@ -58,6 +85,7 @@ sources:
 board:
   room_load_limit: 1
   rail_installs_per_hour: 1
+  rail_open_max_min: 120   # an install that began earlier and never ended is a lost row, not a queue (12-23: 71 of 73)
   doors: { supply: brd-ready-refill, hands: dsp-reassign, impl: assigner-relaunch, review: reviewer-swap, pregate: gate-room-request, judge: yellow-green-sign, train: land-repair-lane, land: land-repair-lane, rail-install: rail-now }
 
 stages:
@@ -149,4 +177,7 @@ council:
   also_domains: [연락]               # OP
   agenda: [stage_table, every_red_order_or_reason, front_red, organ_kpis, capacity_requests]
   due_min: 120                  # 회의 Rx 의 기한 = 다음 회의(검증 창)
-  table_max_age_min: 15         # 의사 표가 이보다 오래면 회의가 직접 다시 잰다
+  table_max_age_min: 15         # 의사 표가 이보다 오래면 새 표가 아니다
+  # COUNCIL-MEETS-ON-WHAT-IT-HAS: a meeting uses the last table with its age written on the board. Measuring again inside the meeting took
+  # longer than the meeting has (12-23 10:09: 90 s). A table older than this makes the meeting's decision «cannot tell»: nobody scores it.
+  table_last_resort_min: 90

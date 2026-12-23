@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GRID-CAPTAIN-ASKS-A-READER": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "What the captain could not see is read by a brain of another company; its yes is counted apart."
+    }
+  }
+}

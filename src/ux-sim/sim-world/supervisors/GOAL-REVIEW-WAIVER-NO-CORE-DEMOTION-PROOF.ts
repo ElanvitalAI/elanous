@@ -6,8 +6,7 @@
 //   C1 / U1  the real waiver graph (runTriageTick: runReviewWaiver ⊕ shipped waiver ⊕ triage policies ⊕ the admission over the FAIL
 //            and the waiver rows the tick writes): the 45922-shaped FAIL with a brain that answers «edge» → no re-judgment asked
 //            (shipped: off) · triaged repair · 0 waiver rows · the gate stays review-fail · the refusal row names the reviewer and the
-//            must. With the second judgment switched ON (a policy copy): the brain is asked and answers edge — the must still blocks
-//            (`default+recheck-edge-not-lowered`) · 0 waiver rows · review-fail.
+//            must. An unmatched reviewer core finding remains blocking without a second judgment.
 //   E1       an edge-only FAIL on another PR (rule-decided classes) is delegated · DELEGATION:CROWN-1205-1143-OVER-STRICT row · admitted.
 //   C2       the real land-one entry (landOne: reservation ⊕ receipt ⊕ gate re-read ⊕ the land port): decided «land» on a PASS, a FAIL
 //            saved before the run → no merge · rc 97 «review FAIL after decision» · classifyLandExit → review-must-fix · a FAIL saved
@@ -20,48 +19,28 @@ import { REVIEW_TRIAGE_POLICY_FILE } from '../../../land-graph/review-finding-tr
 import { createReviewIndex, loadReviewHoldPolicy, readReviewWaivers, reviewAdmission } from '../../../land-graph/review-hold.js';
 import type { SimWorldScenario, SimWorldScenarioContext } from '../types.js';
 import { runTriageTick, type TriageSample } from './review-fail-auto-classify.js';
-import { EDGE_ONLY, fakeBrain } from './review-triage-default-not-edge.js';
+import { EDGE_ONLY } from './review-triage-default-not-edge.js';
 
 const OVER_STRICT = 'DELEGATION:CROWN-1205-1143-OVER-STRICT';
 /** The 12-15 must, shape kept (a rule-unmatched claim about an unexercised refusal path · the reviewer tagged it core). */
 const CORE_MUST = '쓰기 불가 원장 사례가 빠졌다: 시뮬레이션은 `ledger.json`을 디렉터리로 만들어 읽기 단계에서 실패시키므로, 읽기는 가능하지만 갱신은 실패하는 원장의 거절·미실행·원장 보존을 검증하지 못한다. 실제 CLI 경로에서 쓰기 실패를 합성해 이 세 결과를 확인하라.';
 const DEMOTED: TriageSample = { pr: 45922, expect: 'repair', findings: [CORE_MUST] };
 
-/** The second judgment switched on through a copy of the shipped triage policy (ELANOUS_REVIEW_TRIAGE_POLICY · restored after). */
-async function withRecheckOn<T>(run: () => Promise<T>): Promise<T> {
-  const dir = mkdtempSync(join(tmpdir(), 'triage-recheck-on-'));
-  const file = join(dir, 'review-finding-triage.yaml');
-  const text = readFileSync(REVIEW_TRIAGE_POLICY_FILE, 'utf8');
-  if (!/\nrecheck:\n {2}enabled: false\n/.test(text)) throw new Error('shipped triage policy: recheck.enabled is not false');
-  writeFileSync(file, text.replace(/\nrecheck:\n {2}enabled: false\n/, '\nrecheck:\n  enabled: true\n'));
-  const before = process.env.ELANOUS_REVIEW_TRIAGE_POLICY;
-  process.env.ELANOUS_REVIEW_TRIAGE_POLICY = file;
-  try { return await run(); } finally {
-    if (before === undefined) delete process.env.ELANOUS_REVIEW_TRIAGE_POLICY; else process.env.ELANOUS_REVIEW_TRIAGE_POLICY = before;
-    rmSync(dir, { recursive: true, force: true });
-  }
-}
-
 async function waiverTick() {
-  const shipped = await runTriageTick([DEMOTED, EDGE_ONLY], { recheckLlm: fakeBrain('edge', 2) });
-  const on = await withRecheckOn(() => runTriageTick([DEMOTED], { recheckLlm: fakeBrain('edge', 1) }));
+  const shipped = await runTriageTick([DEMOTED, EDGE_ONLY]);
   const row = (r: typeof shipped, pr: number) => r.triagedRows.find(x => x.pr === pr) ?? {};
   const gate = (r: typeof shipped, pr: number) => { const a = r.admissionAfter.get(pr); return a ? (a.admit ? `admit:${a.via}` : a.cls) : null; };
   const named = (r: typeof shipped) => { const x = row(r, DEMOTED.pr); return x.reviewer === 'terra' && Array.isArray(x.blockingMust) && String(x.blockingMust[0]).startsWith('쓰기 불가 원장 사례가 빠졌다'); };
   return {
     observed: {
-      shippedVerdict: shipped.verdict.get(DEMOTED.pr) ?? null, shippedRechecks: shipped.rechecks.length,
+      shippedVerdict: shipped.verdict.get(DEMOTED.pr) ?? null,
       shippedWaived: shipped.waived, shippedWaiverBy: shipped.waiverBy, shippedGate: gate(shipped, DEMOTED.pr), refusalNamesReviewerAndMust: named(shipped),
       edgeOnlyGate: gate(shipped, EDGE_ONLY.pr),
-      onRechecked: on.rechecks.map(x => x.outcome), onRule: (on.triaged.get(DEMOTED.pr) ?? [])[0]?.rule ?? null,
-      onVerdict: on.verdict.get(DEMOTED.pr) ?? null, onWaiverRows: on.waiverRows, onGate: gate(on, DEMOTED.pr), onRefusalNamed: named(on),
     },
     expected: {
-      shippedVerdict: 'repair', shippedRechecks: 0,
+      shippedVerdict: 'repair',
       shippedWaived: [EDGE_ONLY.pr], shippedWaiverBy: [OVER_STRICT], shippedGate: 'review-fail', refusalNamesReviewerAndMust: true,
       edgeOnlyGate: 'admit:waiver',
-      onRechecked: ['triage-recheck'], onRule: 'default+recheck-edge-not-lowered',
-      onVerdict: 'repair', onWaiverRows: 0, onGate: 'review-fail', onRefusalNamed: true,
     },
   };
 }

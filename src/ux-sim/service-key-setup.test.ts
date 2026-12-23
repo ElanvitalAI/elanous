@@ -10,6 +10,7 @@ import { importServiceKeys, runFirstRunProviderSetup } from '../cli/setup-keys.j
 import { formatCodexDeviceLoginFailure, runCodexDeviceLoginWait } from '../cli/codex-device-login-wait.js';
 import type { UserConfig } from '../user-config/types.js';
 import { setUserConfigOverlay } from '../user-config.js';
+import { getElanousConfigDirOverride, resetElanousConfigDir, setElanousConfigDir } from '../elanous-config-dir.js';
 import { withSimClock } from './fake-clock.js';
 import {
   createFakeCodexDeviceOAuth,
@@ -19,9 +20,12 @@ import {
 
 const originalXdgConfigHome = process.env.XDG_CONFIG_HOME;
 const isolatedRoots: string[] = [];
+// 선택된 설정 디렉토리가 XDG 보다 앞선다(authStorePath) — 시험마다 새 뿌리를 설정 디렉토리로 걸어야 auth.json 이 안 샌다.
+const originalConfigDir = getElanousConfigDirOverride();
 beforeEach(() => setUserConfigOverlay((config) => ({ ...config, llm: { ...config.llm, codexTokenOwnerHost: 'mshq' }, hq: { ...config.hq, hostName: 'mshq' } })));
 afterEach(() => {
   setUserConfigOverlay(null);
+  if (originalConfigDir === undefined) resetElanousConfigDir(); else setElanousConfigDir(originalConfigDir);
   if (originalXdgConfigHome === undefined) delete process.env.XDG_CONFIG_HOME;
   else process.env.XDG_CONFIG_HOME = originalXdgConfigHome;
   for (const root of isolatedRoots.splice(0)) rmSync(root, { recursive: true, force: true });
@@ -31,6 +35,7 @@ function useIsolatedAuthStore(): string {
   const root = mkdtempSync(join(tmpdir(), 'ux-fake-codex-oauth-'));
   isolatedRoots.push(root);
   process.env.XDG_CONFIG_HOME = root;
+  setElanousConfigDir(root);
   return root;
 }
 
@@ -382,7 +387,7 @@ test('fake device OAuth completes production login and refreshes an expired acce
     'fake-initial-access-token', 'fake-initial-refresh-token',
     'fake-refreshed-access-token', 'fake-rotated-refresh-token',
   ]) expect(visible).not.toContain(secret);
-  const persisted = readFileSync(join(root, 'elanous', 'auth.json'), 'utf8');
+  const persisted = readFileSync(join(root, 'auth.json'), 'utf8');
   expect(persisted).not.toContain('fake-authorization-code');
   expect(persisted).not.toContain('fake-code-verifier');
 });

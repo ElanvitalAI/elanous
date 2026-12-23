@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FAILURE-WITH-A-REPAIR-KEEPS-IT": {
+      "expect": "green",
+      "greenSince": "2026-12-23 FAILURE-WITH-A-REPAIR-KEEPS-IT",
+      "reason": "A body failure that already has a repair is not also handed to its captain"
+    }
+  }
+}

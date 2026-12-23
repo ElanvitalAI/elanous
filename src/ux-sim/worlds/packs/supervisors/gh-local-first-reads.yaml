@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GH-LOCAL-FIRST-READS
+    module: src/ux-sim/sim-world/supervisors/gh-local-first-reads.ts

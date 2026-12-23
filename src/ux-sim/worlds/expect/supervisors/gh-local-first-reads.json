@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GH-LOCAL-FIRST-READS": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Unseen heads are read from local git before querying file APIs. Other cell requirements remain open."
+    }
+  }
+}

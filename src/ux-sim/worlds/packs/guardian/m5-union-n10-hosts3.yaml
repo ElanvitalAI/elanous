@@ -1,0 +1,5 @@
+schema: 1
+world: guardian
+scenarios:
+  - id: M5-UNION-N10-HOSTS3
+    module: src/ux-sim/sim-world/guardian/m5-union-n10-hosts3.ts

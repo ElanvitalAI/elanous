@@ -1,4 +1,0 @@
-schema: 1
-world: supervisors
-scenarios:
-  - { id: GOAL-BROWSER-DEMO-TO-RECIPE-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-BROWSER-DEMO-TO-RECIPE-PROOF.ts, packages: [apps/desktop] }

@@ -1,0 +1,6 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: DESIGN-CANVAS-LIVE-ROUNDTRIP
+    module: src/ux-sim/sim-world/desktop/design-canvas-live-roundtrip.ts
+    packages: [apps/pwa]

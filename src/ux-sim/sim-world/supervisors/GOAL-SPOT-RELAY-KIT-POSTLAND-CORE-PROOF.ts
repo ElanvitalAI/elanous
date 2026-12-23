@@ -64,7 +64,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       ledger.batches.probe = { host: first.host, id: 'probe', at: request.at, proofRequest: request.at,
         account: null, goals: [id], state: 'harvested' };
       save();
+      // Ready before the image had its proof: it waited on that alone, so the same round lets it in.
+      const waiter = w.deps().newHost!(offer), early = w.fleet();
+      early.workers.push({ ...w.fleet().workers[0]!, host: waiter, handHeld: `no fleet capsule PASS yet on image ${offer.imageFamily} (spot-workers hand-proof)` });
+      saveFleet(w.deps(), early);
       await nodeFacts(w.deps());
+      if (!hands().includes(waiter)) return fail('a spot that was ready before the proof stayed without hand');
       if (!hands().includes(first.host) || readHandProof(w.deps(), offer.imageFamily)?.envelopes[0]?.pr !== 42) return fail('proof did not promote');
 
       const fleet = w.fleet();
@@ -85,14 +90,25 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       if (checks() !== 1) return fail('repeated check inside backoff');
       w.tick(wait);
       await nodeFacts(w.deps());
-      if (!held('missing-url') || !row().handHeld?.includes('HTTP 503') || checks() !== 2) return fail('outage was not held');
+      if (!held('unreachable') || !row().handHeld?.includes('HTTP 503') || checks() !== 2) return fail('outage was not held');
       if (ctx.seed % 2) ledger.goals[key]!.status = 'done';
       save();
       answering = true;
       w.tick(wait);
       await nodeFacts(w.deps());
       await nodeFacts(w.deps());
-      if (!row().roles?.includes('hand') || row().handHeld || hands().length !== 2 || checks() !== 3) return fail('peer did not recover exactly once');
+      if (!row().roles?.includes('hand') || row().handHeld || hands().length !== 3 || checks() !== 3) return fail('peer did not recover exactly once');
+      // 12-23 43c7fb74: HQ refuses the reclaim test signal of a machine no cloud takes back. A fixed server still gets hand, a spot does not.
+      relay.notice = async () => ({ ok: false, detail: 'exit 1' });
+      const got = async (market: 'on-demand' | 'spot') => {
+        const now = w.fleet(), host = w.deps().newHost!(offer);
+        now.workers.push({ ...first, host, market, fixed: market !== 'spot', state: 'onboarding', roles: [] }); saveFleet(w.deps(), now);
+        await nodeOnboard(w.deps(), host);
+        return { hand: hands().includes(host), held: w.fleet().workers.find(x => x.host === host)!.handHeld ?? null };
+      };
+      const fixed = await got('on-demand'), spot = await got('spot');
+      ctx.recorder.event('reclaim-notice', { fixed, spot });
+      if (!fixed.hand || fixed.held || spot.hand || !spot.held?.startsWith('relay: no-notice')) return fail('reclaim notice: ' + JSON.stringify({ fixed, spot }));
       return { ok: true };
     } finally { w.restoreEnv(); }
   },

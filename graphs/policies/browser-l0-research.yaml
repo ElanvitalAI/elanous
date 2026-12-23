@@ -1,0 +1,3 @@
+# L0 research may only observe through the existing browser door.
+# The reader intersects this with implemented read verbs; writes cannot be enabled here.
+verbs: [read, open, state, snapshot]

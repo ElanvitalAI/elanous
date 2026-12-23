@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SPOT-CEILING-COUNTS-SPOTS": {
+      "expect": "green",
+      "greenSince": "SPOT-CEILING-COUNTS-SPOTS",
+      "reason": "Fixed servers at the ceiling do not prevent a bounded standing spot launch."
+    }
+  }
+}

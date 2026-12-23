@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: SCREEN-STEP-IN-GRAPH-LEAVES-A-ROW
+    module: src/ux-sim/sim-world/desktop/screen-step-in-graph-leaves-a-row.ts

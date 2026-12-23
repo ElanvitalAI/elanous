@@ -1,0 +1,7 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: RELEASE-PREGATE-HOST-SAME-LIST
+    module: src/ux-sim/sim-world/supervisors/release-pregate-host-same-list.ts
+  - id: GOAL-LAND-REPAIR-51534-PROOF
+    module: src/ux-sim/sim-world/supervisors/release-pregate-host-same-list.ts

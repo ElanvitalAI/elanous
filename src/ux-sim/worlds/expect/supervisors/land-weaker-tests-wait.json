@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-WEAKER-TESTS-WAIT": {
+      "expect": "green",
+      "greenSince": "LAND-WEAKER-TESTS-WAIT",
+      "reason": "Weaker test changes wait for a named ruling on the exact head; unreadable diffs wait."
+    },
+    "supervisors/GOAL-LAND-REPAIR-51572-PROOF": {
+      "expect": "green",
+      "greenSince": "GOAL-LAND-REPAIR-51572-PROOF",
+      "reason": "The live gate holds moved skips and unknown diffs, releases exact-head rulings, and excludes product code."
+    }
+  }
+}

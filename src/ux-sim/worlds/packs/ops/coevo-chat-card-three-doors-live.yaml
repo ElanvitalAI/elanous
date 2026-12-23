@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: COEVO-CHAT-CARD-THREE-DOORS-LIVE
+    module: src/ux-sim/sim-world/ops/coevo-chat-card-three-doors-live.ts

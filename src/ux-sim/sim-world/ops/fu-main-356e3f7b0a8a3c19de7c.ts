@@ -80,7 +80,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       }
 
       // U1: the conductor harvests the cell while its PR is open, and closes it from the green measurement with no new PR.
-      nodeHarvest({ ...deps, ports: { ...fleet, readMission: () => ({ status: 'done',
+      nodeHarvest({ ...deps, ports: { ...fleet, readMission: () => ({ status: 'done', testedGreen: true,
         summary: 'CHILD_RESULT ' + CELL + ' pr=none test-green ' + MAIN_SHA + ' 1 pass 0 fail' }) } });
       await sweepFailures(root, at + 2);
       const closed = failures(root)[0];

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESIGN-CHECK-PANEL-FU": {
+      "expect": "green",
+      "reason": "The board check measures nested layers and explains missing data in the page language.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

@@ -91,10 +91,12 @@ test('an unreadable child universe holds the launch and the line says «못 읽�
 
 test('a tick in a child universe honors the production launch freeze', async () => {
   const dir = root(), prod = root(), launches: string[][] = [];
-  enableLandingFreeze({ reason: 'prod hold', holdLaunches: true }, prod);
+  // 06d5bb8f43 (#52165) gives an unspecified freeze a policy-defined expiry.
+  const freeze = enableLandingFreeze({ reason: 'prod hold', holdLaunches: true }, prod);
+  expect(freeze.until).not.toBeNull();
   const d = { ...deps(dir, launches, () => ({ processes: [], childUniverses: { roots: [], unreadable: [] } })), prodFreezeRoot: prod };
   const row = await addHarnessQueue({ seat: 'UX', say: 'frozen' }, d);
-  expect(await tickHarnessQueue(d, row.id)).toMatchObject({ outcome: 'waiting', reason: '동결 — prod hold' });
+  expect(await tickHarnessQueue(d, row.id)).toMatchObject({ outcome: 'waiting', reason: `동결 — prod hold · ~${freeze.until}` });
   expect(launches).toHaveLength(0);
 });
 

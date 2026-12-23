@@ -3,3 +3,4 @@ world: supervisors
 scenarios:
   - id: GOAL-RTCU-LAYER-BADGE-ON-CARD-PROOF
     module: src/ux-sim/sim-world/supervisors/GOAL-RTCU-LAYER-BADGE-ON-CARD-PROOF.ts
+    packages: [apps/pwa]

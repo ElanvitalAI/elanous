@@ -11,6 +11,7 @@ import { cpSync, existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from
 import { spawnSync } from 'node:child_process';
 import { win32 } from 'node:path';
 import { bundledGitPolicy } from './default-shell.js';
+import { tarPlace } from './tar-place.js';
 import { ensureWinUserPathDir } from './win-node-install.js';
 
 export type WinUserGitSource = 'system' | 'elanous' | 'bundled' | 'download';
@@ -43,7 +44,14 @@ export interface WinUserGitDeps {
   pin?: { url: string; sha256: string };
   /** Download attempts (1 retry by default). */
   attempts?: number;
+  /** Pause between rename tries. */
+  wait?: (ms: number) => Promise<void>;
 }
+
+// Windows holds a folder for a moment after an exe inside it was written or ran (Defender scan · closing handles): the rename
+// answers EPERM/EACCES/EBUSY. How long it is tried again, and the measurement behind it: graphs/policies/bundled-git.yaml.
+const HELD = new Set(['EPERM', 'EACCES', 'EBUSY', 'ENOTEMPTY']);
+const codeOf = (error: unknown): string => String((error as NodeJS.ErrnoException | null)?.code ?? 'unknown');
 
 const GIT_REL = 'cmd\\git.exe';
 
@@ -66,8 +74,19 @@ export async function ensureWinUserGit(deps: WinUserGitDeps): Promise<WinUserGit
   const root = winUserGitRoot(env);
   if (!root) return { ok: false, action: 'failed', detail: 'Missing Windows profile folder (LOCALAPPDATA)' };
   const ensurePath = deps.ensurePath ?? ((dir: string) => ensureWinUserPathDir(dir, { env }));
-  const remove = deps.remove ?? ((p: string) => rmSync(p, { recursive: true, force: true }));
+  const remove = deps.remove ?? ((p: string) => rmSync(p, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   const move = deps.move ?? renameSync;
+  const retry = bundledGitPolicy();
+  // Windows frees the fresh folder by itself (measured 0.1–2.9 s); nothing tells us when, so ask again after a pause.
+  const wait = deps.wait ?? ((ms: number) => new Promise<void>(done => { setTimeout(done, ms); }));
+  const moveWhenFree = async (from: string, to: string): Promise<void> => {
+    for (let tries = 1; ; tries += 1) {
+      try { move(from, to); return; } catch (error) {
+        if (tries >= retry.rename_tries || !HELD.has(codeOf(error))) throw error;
+      }
+      await wait(retry.rename_wait_ms);
+    }
+  };
   const mkdir = deps.mkdir ?? ((p: string) => { mkdirSync(p, { recursive: true }); });
 
   // 1) A git the person (or IT) installed stays theirs — never the app's own bundled copy that the desktop puts on PATH.
@@ -86,10 +105,10 @@ export async function ensureWinUserGit(deps: WinUserGitDeps): Promise<WinUserGit
 
   // Stage next to the target, then swap in — a half copy never becomes the git apps find.
   const stage = `${root}.new`;
-  const swapIn = (source: WinUserGitSource): WinUserGitResult | null => {
+  const swapIn = async (source: WinUserGitSource): Promise<WinUserGitResult | null> => {
     if (!smoke(win32.join(stage, GIT_REL))) return null;
     remove(root);
-    move(stage, root);
+    await moveWhenFree(stage, root);
     return publish(source, 'installed');
   };
   // 3) Offline: the MinGit inside this app.
@@ -98,20 +117,23 @@ export async function ensureWinUserGit(deps: WinUserGitDeps): Promise<WinUserGit
     try {
       mkdir(win32.dirname(root));
       (deps.copyDir ?? ((from, to) => cpSync(from, to, { recursive: true })))(bundled, stage);
-      const done = swapIn('bundled');
+      const done = await swapIn('bundled');
       if (done) return done;
-    } catch { /* fall through to the download */ }
-    remove(stage);
+    } catch { /* fall through to the download, which clears the stage first */ }
   }
   // 4) The pinned MinGit archive (SHA-256 from policy), one retry.
   const git = deps.pin ?? bundledGitPolicy();
   const system32 = env.SystemRoot ?? env.SYSTEMROOT;
-  const extract = deps.extract ?? ((archive: string, into: string) => !!system32
-    && spawnSync(win32.join(system32, 'System32', 'tar.exe'), ['-xf', archive, '-C', into], { stdio: 'ignore', timeout: 300_000, windowsHide: true }).status === 0);
+  const extract = deps.extract ?? ((archive: string, into: string) => {
+    if (!system32) return false;
+    const place = tarPlace(archive, into);
+    try { return spawnSync(win32.join(system32, 'System32', 'tar.exe'), ['-xf', place.archive], { cwd: place.cwd, stdio: 'ignore', timeout: 300_000, windowsHide: true }).status === 0; }
+    finally { place.done(); }
+  });
   let detail = 'MinGit download failed';
   for (let attempt = 1; attempt <= (deps.attempts ?? 2); attempt += 1) {
-    remove(stage);
     try {
+      remove(stage);
       const response = await (deps.fetchArchive ?? fetch)(git.url);
       if (!response.ok || (response.url && new URL(response.url).protocol !== 'https:')) { detail = 'MinGit download failed'; continue; }
       const bytes = new Uint8Array(await response.arrayBuffer());
@@ -121,13 +143,13 @@ export async function ensureWinUserGit(deps: WinUserGitDeps): Promise<WinUserGit
       (deps.writeFile ?? writeFileSync)(archive, bytes); // ps1-encoding: not-ps1 MinGit zip archive bytes
       if (!extract(archive, stage)) { detail = 'MinGit extraction failed'; continue; }
       remove(archive);
-      const done = swapIn('download');
+      const done = await swapIn('download');
       if (done) return done;
       detail = 'MinGit extracted but git did not answer';
-    } catch {
-      detail = 'MinGit download or installation failed';
+    } catch (error) {
+      detail = `MinGit download or installation failed (${codeOf(error)})`;
     }
   }
-  remove(stage);
+  try { remove(stage); } catch { /* a held stage folder is cleared by the next run */ }
   return { ok: false, action: 'failed', detail };
 }

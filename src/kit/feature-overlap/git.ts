@@ -81,7 +81,8 @@ export function parseMergeTree(run: GitRun): string[] | null {
   const parts = run.out.split('\0');
   const names: string[] = [];
   for (const p of parts.slice(1)) { if (!p) break; names.push(p); }
-  return [...new Set(names)].sort();
+  // git also exits 1 when it does not hold one of the two commits, and then names no path: that is not a clean merge
+  return names.length ? [...new Set(names)].sort() : null;
 }
 
 export function mergeTreeConflicts(git: GitRunner, repo: string, a: string, b: string, timeoutMs: number): string[] | null {

@@ -1,9 +1,0 @@
-schema: 1
-world: browser
-scenarios:
-  - id: GOAL-BROWSER-DOWNLOAD-TO-ORG-SHARE-PROOF
-    module: src/ux-sim/sim-world/browser/download-to-org-share.ts
-  - id: BROWSER-DOWNLOAD-SMARTSCREEN
-    module: src/ux-sim/sim-world/browser/download-to-org-share.ts
-  - id: BROWSER-DOWNLOAD-HASH-MISMATCH
-    module: src/ux-sim/sim-world/browser/download-to-org-share.ts

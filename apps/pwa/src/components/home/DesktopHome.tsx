@@ -78,6 +78,9 @@ export function DesktopHome() {
   pickedRef.current = picked;
   const activeRef = useRef<{ id: string; atMs: number } | null>(null);
   const loadSeq = useRef(0);
+  const appliedLoadSeq = useRef(0);
+  const minValidLoadSeq = useRef(0);
+  const latestOpenRef = useRef<string | null | undefined>(undefined);
   const load = useCallback(async () => {
     const seq = ++loadSeq.current;
     setNow(Date.now());
@@ -87,13 +90,17 @@ export function DesktopHome() {
       client.fetchJson<{ sessions?: { id: string; projectId?: string; updatedAt: string }[] }>('/v1/sessions/store'),
       client.fetchJson<{ projectId: string | null; at: string | null }>('/v1/desktop/active-project'),
     ]);
+    if (seq <= minValidLoadSeq.current) return;
     const active = act.status === 'fulfilled' && act.value.projectId && act.value.at && Number.isFinite(Date.parse(act.value.at)) ? { id: act.value.projectId, atMs: Date.parse(act.value.at) } : null;
-    activeRef.current = active;
     const projectList = proj.status === 'fulfilled' && Array.isArray(proj.value.projects) ? proj.value.projects : [];
     const sessionList = store.status === 'fulfilled' ? (store.value.sessions ?? []).map((s) => ({ id: s.id, ...(s.projectId ? { projectId: s.projectId } : {}), updatedAt: s.updatedAt })) : [];
     const open = routeHint(projectList, sessionList, pickedRef.current, Date.now(), HOME.routeRecentMs, active).projectId;
+    latestOpenRef.current = open;
     const home = await client.fetchJson<HomeWithGraphUsage>(homePath(open)).then((value) => ({ ok: true as const, value }), (reason: unknown) => ({ ok: false as const, reason }));
-    if (seq !== loadSeq.current) return; // a newer read superseded this one
+    if (seq <= minValidLoadSeq.current || seq < appliedLoadSeq.current) return; // invalidated by destination change or a newer completed read
+    if (latestOpenRef.current !== undefined && open !== latestOpenRef.current) return; // superseded by a newer read for a different destination
+    appliedLoadSeq.current = seq;
+    activeRef.current = active;
     if (home.ok) { setBody(home.value); setLoadError(null); } else { setBody(null); setLoadError(String(home.reason)); }
     setUsage(use.status === 'fulfilled' && use.value.ok !== false ? use.value.rows ?? [] : null);
     if (proj.status === 'fulfilled') setProjects(projectList);
@@ -131,7 +138,9 @@ export function DesktopHome() {
 
   useEffect(() => { if (doctorState === 'recovered') void load(); }, [doctorState, load]);
 
-  const health = useMemo(() => healthStrip(doctorState === 'healthy' ? body : null, usage, HOME.lowSubscriptionPercent), [body, usage, doctorState]);
+  const health = useMemo(() => !body && loadError === null && doctorState === 'healthy'
+    ? [{ id: 'daemon', label: 'Loading Elanous…', status: 'idle' as const }]
+    : healthStrip(doctorState === 'healthy' ? body : null, usage, HOME.lowSubscriptionPercent), [body, usage, doctorState, loadError]);
   const working = body ? workingNow(body) : [];
   const hint = routeHint(projects, sessions, picked, now, HOME.routeRecentMs, activeRef.current);
 
@@ -221,7 +230,10 @@ export function DesktopHome() {
         <div data-elanous-home-route className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
           <span>Goes to</span>
           <select aria-label="Destination" value={picked === undefined ? (hint.projectId ?? '') : (picked ?? '')}
-            onChange={(event) => setPicked(event.target.value === '' ? null : event.target.value)}
+            onChange={(event) => {
+              minValidLoadSeq.current = loadSeq.current;
+              setPicked(event.target.value === '' ? null : event.target.value);
+            }}
             className="rounded border border-border bg-background px-1.5 py-0.5 text-xs text-foreground">
             <option value="">Chat</option>
             {picked != null && !projects.some((project) => project.id === picked) && <option value={picked} disabled>Unavailable project</option>}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GATE-BODY-END-TO-VERDICT": {
+      "expect": "green",
+      "reason": "Real desk tick measures verdict wait and advances each held cause.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

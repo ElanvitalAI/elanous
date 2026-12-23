@@ -25,3 +25,8 @@ gateway:
     derp_map: https://controlplane.tailscale.com/derpmap/default
     derp_regions: [tok, sin, hkg]
     gcs: [storage.googleapis.com]
+    # SPOT-DIRECT-TO-HQ: true lets tailscaled on a tailnet spot send UDP to HQ's own public address, and to no other, so the tailnet goes straight
+    # to HQ. The guardian writes the address on each running spot, changes it when HQ's moves, and takes it back when this is false.
+    hq_direct: false
+    # Which spots, while it is true: `all`, or spot names with commas between. A spot that is not named has the address taken back.
+    hq_direct_spots: all

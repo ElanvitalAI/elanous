@@ -38,14 +38,18 @@ export function memoryLevel(env: PoolEnvelope): MemoryLevel {
 
 /** Per-level incremental RSS, never the entire shared parent's RSS attributed to every child.
  * Missing/stale/invalid measurements use the YAML reservation. Missing host capacity refuses admission. */
-export function subagentMemory(body: BodyFact, env: PoolEnvelope, heldMb: number, policy: FleetPoolPolicy, now: number): MemoryAdmission {
+export function subagentMemory(body: BodyFact, env: PoolEnvelope, heldMb: number, policy: FleetPoolPolicy, now: number, baselineFreeMb?: number): MemoryAdmission {
   const level = memoryLevel(env);
   const p = policy.subagentMemory;
   const sample = body.rssByLevel?.[level];
   const measuredRssMb = sample && Number.isFinite(sample.rssMb) && sample.rssMb > 0
     && Number.isFinite(sample.at) && now >= sample.at && now - sample.at <= p.sampleMaxAgeMs ? sample.rssMb : null;
   const reservedRssMb = Math.max(policy.bodies['in-process'].rssMb, measuredRssMb ?? p.missingRssMb[level]);
-  const capacity = [body.ramTotalMb === undefined ? undefined : body.ramTotalMb - policy.osReserveMb, body.ramFreeMb]
+  // Credit at most the reservations already visible as a decline from the host's pre-launch free baseline.
+  const free = body.ramFreeMb;
+  const accountedFree = free === undefined || baselineFreeMb === undefined ? free
+    : free + Math.min(heldMb, Math.max(0, baselineFreeMb - free));
+  const capacity = [body.ramTotalMb === undefined ? undefined : body.ramTotalMb - policy.osReserveMb, accountedFree]
     .filter((v): v is number => v !== undefined);
   const budgetMb = capacity.length && capacity.every(v => Number.isFinite(v) && v >= 0)
     ? Math.min(...capacity) * (1 - p.headroomRatio) : 0;

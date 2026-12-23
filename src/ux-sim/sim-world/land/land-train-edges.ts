@@ -171,13 +171,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
   },
   {
     id: 'LAND-TRAIN-EDGE-HOST-DIES',
-    title: 'the check host dies mid-run (ssh drop rc 255 · tsc no slot rc 2): unmeasured → every car back to the queue, no culprit',
+    title: 'the check host dies mid-run (ssh drop rc 255 · tsc no slot rc 2): no result on two hosts → every car lands and is named not measured, no culprit',
     run: (ctx) => everySeed(ctx, 'host-dies', async (seed) => {
       const w = world();
       const p = ports(w, { seed, check: () => ({ ratchet: { rc: 255, out: 'ssh: connect to host sim port 22: Connection reset by peer' }, tsc: { rc: 2, out: 'TSC_PREFLIGHT result=unmeasured reason=no-free-slot' }, isolation: ISO_OK }) });
       const res = await runOnce(ctx, seed, [21, 22].map((n) => car(n, [`src/hd${n}.ts`])), p);
-      return res.culprits.length === 0 && w.lands.length === 0 && sameSet(res.sentBack.map((s) => s.pr), [21, 22]) ? null
-        : JSON.stringify({ culprits: res.culprits, sentBack: res.sentBack });
+      return res.culprits.length === 0 && res.sentBack.length === 0 && sameSet(w.lands, [21, 22]) ? null
+        : JSON.stringify({ culprits: res.culprits, sentBack: res.sentBack, lands: w.lands });
     }),
   },
   {

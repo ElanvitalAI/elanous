@@ -206,7 +206,7 @@ export type ExtMessage =
   | WorldAsk;
 
 /** ELANOUS-BROWSER-WORLD-BRIDGE — the side panel calls Elanous back (src/browser-world/bridge.ts runs it in the hub). */
-export const WORLD_OPS = ['verbs', 'page', 'run', 'decide', 'steps', 'promote'] as const;
+export const WORLD_OPS = ['verbs', 'page', 'run', 'decide', 'steps', 'promote', 'save-step', 'recipes'] as const;
 export type WorldOp = (typeof WORLD_OPS)[number];
 export interface WorldAsk {
   type: 'world';

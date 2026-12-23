@@ -200,6 +200,8 @@ export interface RowBase { readonly v: 1; readonly id: string; readonly type: st
 export interface Budgets { readonly or_usd_day?: number; readonly vm_krw_month?: number; readonly hands_usd_day?: number }
 export interface DesiredRow extends RowBase {
   readonly type: 'desired'; readonly phase: string; readonly targets: PhaseTargets; readonly budgets: Budgets;
+  /** Target keys explicitly decided by this set; an empty request resets both to standing. Absent on legacy rows. */
+  readonly targetKeys?: readonly (keyof PhaseTargets)[];
   readonly until: string | null; readonly expiresAt: string | null;
   /** Explicit human override. The reason is the required why on this row. */
   readonly shortenedFrom?: { readonly id: string; readonly until: string | null };
@@ -268,7 +270,23 @@ export interface ResourcePlanRow extends RowBase {
   readonly simCaps?: Readonly<Record<string, Readonly<Record<string, Readonly<Record<string, number>>>>>>;
 }
 export interface SignatureRow extends RowBase { readonly type: 'signature'; readonly of: string; readonly decision: 'approved' | 'refused' }
-export type PhaseRow = DesiredRow | RefusalRow | ExpiryWarningRow | ExpiredRow | ObservedRow | CapacityRow | CalibrationRow | ProposalRow | JobRow | ResourcePlanRow | SignatureRow | IncidentRow | PhaseRequestRow | ResolvedRow | OpCardRow | EscalationRow | VerifyRow;
+export interface StandingRow extends RowBase {
+  readonly type: 'standing'; readonly targets: PhaseTargets; readonly until: null; readonly expiresAt: null;
+}
+
+function positive(n: number): boolean { return Number.isFinite(n) && n > 0; }
+
+/** Only an explicit standing decision survives every phase window. */
+export function ledgerStanding(rows: readonly PhaseRow[], policy: PhasePolicy): PhaseTargets | null {
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const r = rows[i]!;
+    if (r.type === 'standing' && r.by === policy.decider && typeof r.why === 'string' && r.why.trim()
+      && r.until === null && r.expiresAt === null && r.targets && positive(r.targets.landsPerHour) && positive(r.targets.greensPerHour)) return r.targets;
+  }
+  return null;
+}
+
+export type PhaseRow = StandingRow | DesiredRow | RefusalRow | ExpiryWarningRow | ExpiredRow | ObservedRow | CapacityRow | CalibrationRow | ProposalRow | JobRow | ResourcePlanRow | SignatureRow | IncidentRow | PhaseRequestRow | ResolvedRow | OpCardRow | EscalationRow | VerifyRow | import('./goal-brief.js').GoalRow;
 
 /** The newest resource plan GUARDIAN signed (approved) · its age · null = none. */
 export function signedResourcePlan(rows: readonly PhaseRow[]): ResourcePlanRow | null {
@@ -345,10 +363,12 @@ export function activePhase(rows: readonly PhaseRow[], policy: PhasePolicy, stan
       if (r.by === policy.decider && r.decision === 'approved' && !expired.has(r.id) && (r.until === null || Date.parse(r.until) > now)) { decided = r; break; }
     }
   }
-  if (open) return { recovery: open.recovery ?? null, phase: open.phase, targets: decided?.targets ?? open.targets, budgets: open.budgets, until: open.until, by: open.by, why: open.why, desiredId: open.id, fast: policy.phases[open.phase]?.fast ?? false, knobs: open.knobs ?? {}, toExpire };
+  const decidedTargets = decided && open && !policy.phases[open.phase]?.targets
+    ? deciderTargets(rows.slice(0, rows.indexOf(decided) + 1), policy) : decided?.targets;
+  if (open) return { recovery: open.recovery ?? null, phase: open.phase, targets: decidedTargets ?? open.targets, budgets: open.budgets, until: open.until, by: open.by, why: open.why, desiredId: open.id, fast: policy.phases[open.phase]?.fast ?? false, knobs: open.knobs ?? {}, toExpire };
 
   const def = policy.phases[policy.defaultPhase]!;
-  return { phase: def.name, targets: def.targets ?? standing, budgets: {}, until: null, by: 'policy', why: def.why, desiredId: null, fast: def.fast, knobs: {},
+  return { phase: def.name, targets: def.targets ?? ledgerStanding(rows, policy) ?? standing, budgets: {}, until: null, by: 'policy', why: def.why, desiredId: null, fast: def.fast, knobs: {},
     toExpire };
 }
 
@@ -395,6 +415,17 @@ export function overlayPolicies(base: Readonly<Record<string, number>>, sub: Pha
 // ── set: validate a request against the phase table and the human budget caps ────────────────────────────────────────────
 
 export interface SetRequest { readonly phase: string; readonly land?: number; readonly green?: number; readonly budgets: Budgets; readonly untilMs?: number | null; readonly by: string; readonly why: string }
+export function decideStanding(req: SetRequest, policy: PhasePolicy, base: PhaseTargets, now: Date): StandingRow {
+  if (req.by !== policy.decider) throw new Error(`Only ${policy.decider} can set standing targets`);
+  if (!req.why.trim()) throw new Error('Standing targets require a reason');
+  if (req.untilMs != null || Object.keys(req.budgets).length) throw new Error('Standing targets cannot expire or set budgets');
+  if (req.land === undefined && req.green === undefined) throw new Error('Specify --land or --green');
+  const targets = { landsPerHour: req.land ?? base.landsPerHour, greensPerHour: req.green ?? base.greensPerHour };
+  if (!positive(targets.landsPerHour) || !positive(targets.greensPerHour)) throw new Error('Standing targets must be positive');
+  const at = now.toISOString();
+  return { v: 1, type: 'standing', id: rowId('standing', at), at, by: req.by, why: req.why, targets, until: null, expiresAt: null };
+}
+
 export type SetResult = { readonly ok: true; readonly row: DesiredRow; readonly clamped: boolean } | { readonly ok: false; readonly row: RefusalRow | null; readonly error: string };
 
 /** Turn a request into a desired row, or a refusal row (budget over a human cap) · an unknown phase / missing why = error, no row. */
@@ -405,18 +436,30 @@ export type SetResult = { readonly ok: true; readonly row: DesiredRow; readonly 
  *  until 08:28Z) and GUARDIAN's hourly re-open with the standing copy made the target in force swing 30 ↔ 50, and every organ (stage
  *  table · TRAIN-MANAGER · TC prescriptions) swung with it. A phase with its own targets (SURGE · MAINT …) is never carried. */
 export function deciderTargets(rows: readonly PhaseRow[], policy: PhasePolicy): PhaseTargets | null {
+  const persistent = ledgerStanding(rows, policy);
+  if (persistent) return persistent; // Legacy carry only until OP records a standing decision.
+  let latest: PhaseTargets | null = null;
+  const found: Partial<Record<keyof PhaseTargets, number>> = {};
   for (let i = rows.length - 1; i >= 0; i--) {
     const r = rows[i]!;
     if (r.type !== 'desired' || r.by !== policy.decider || r.decision !== 'approved') continue;
     const def = policy.phases[r.phase];
-    if (!def || def.targets) continue;
-    return r.targets;
+    if (!def || def.targets || !r.targets) continue;
+    latest ??= r.targets;
+    for (const key of ['landsPerHour', 'greensPerHour'] as const) {
+      const value = r.targets[key];
+      // A row from before `targetKeys` counts whole. Reading its standing-valued number as «only copied» walked past the CEO's 50 lands/h
+      // (= the standing number) to a 13 adopted from a calibration two days earlier, and every organ worked to 13 (12-23).
+      const named = r.targetKeys?.includes(key) ?? true;
+      if (found[key] === undefined && named && typeof value === 'number' && Number.isFinite(value)) found[key] = value;
+    }
+    if (found.landsPerHour !== undefined && found.greensPerHour !== undefined) break;
   }
-  return null;
+  return latest ? { landsPerHour: found.landsPerHour ?? latest.landsPerHour, greensPerHour: found.greensPerHour ?? latest.greensPerHour } : null;
 }
 
-/** `carry` = deciderTargets(rows) — used for a writer other than the decider that names no number of its own (PHASE-TARGET-CARRY);
- *  the decider's own set without --land/--green still takes the standing numbers (it is the decision). */
+/** `carry` = deciderTargets(rows) — automatic writers carry the decision, and partial decider sets preserve omitted keys.
+ *  The decider's own set without --land/--green resets to standing (it is the decision). */
 export function decideSet(req: SetRequest, policy: PhasePolicy, standing: PhaseTargets, caps: Readonly<Record<string, { value: number | null; source: string }>>, now: Date, carry: PhaseTargets | null = null): SetResult {
   const def = policy.phases[req.phase];
   if (!def) return { ok: false, row: null, error: `국면 ${req.phase} 없음 — ${Object.keys(policy.phases).join(' · ')}` };
@@ -432,7 +475,10 @@ export function decideSet(req: SetRequest, policy: PhasePolicy, standing: PhaseT
   }
   if (breaches.length) return { ok: false, error: `예산 상한 초과 — ${breaches.map(b => `${b.key} ${b.asked} > ${Number.isNaN(b.cap) ? '상한 모름' : b.cap} (${b.source})`).join(' · ')}`,
     row: { v: 1, id: rowId('refusal', at), type: 'refusal', at, by: 'GUARDIAN', why: req.why, decision: 'refused', request: { phase: req.phase, land: req.land, green: req.green, budgets: req.budgets, by: req.by }, breaches } };
-  const base = def.targets ?? (carry && req.by !== policy.decider ? carry : standing);
+  // A partial decision changes only named keys; an entirely empty decision is
+  // the decider's explicit reset to standing.
+  const partialDecision = req.by === policy.decider && (req.land !== undefined || req.green !== undefined);
+  const base = def.targets ?? (carry && (req.by !== policy.decider || partialDecision) ? carry : standing);
   const targets = { landsPerHour: req.land ?? base.landsPerHour, greensPerHour: req.green ?? base.greensPerHour };
   let until: string | null = null; let clamped = false;
   if (def.maxUntilH > 0) {
@@ -442,7 +488,10 @@ export function decideSet(req: SetRequest, policy: PhasePolicy, standing: PhaseT
     until = new Date(Math.min(want, max)).toISOString();
     if (Date.parse(until) <= now.getTime()) return { ok: false, row: null, error: `--until ${new Date(want).toISOString()} 이 이미 지났다` };
   }
-  return { ok: true, clamped, row: { v: 1, id: rowId('desired', at), type: 'desired', at, by: req.by, why: req.why, phase: def.name, targets, budgets: req.budgets, until, expiresAt: until, decision: 'approved' } };
+  const targetKeys: (keyof PhaseTargets)[] = req.land === undefined && req.green === undefined
+    ? ['landsPerHour', 'greensPerHour']
+    : [...(req.land === undefined ? [] : ['landsPerHour' as const]), ...(req.green === undefined ? [] : ['greensPerHour' as const])];
+  return { ok: true, clamped, row: { v: 1, id: rowId('desired', at), type: 'desired', at, by: req.by, why: req.why, phase: def.name, targets, targetKeys, budgets: req.budgets, until, expiresAt: until, decision: 'approved' } };
 }
 
 /** `22:00` (local today · tomorrow when passed) · `90m` · `2h` · ISO → epoch ms · null = unreadable. */

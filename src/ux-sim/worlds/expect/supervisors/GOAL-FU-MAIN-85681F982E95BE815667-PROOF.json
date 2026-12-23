@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-85681F982E95BE815667-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23 FU-MAIN-85681F982E95BE815667",
+      "reason": "PR #51748 renamed the judge copy (REVIEW-ROUTE-ENGINE-ARGS-JUDGE) and ops copy (ATELIER-PSD-EXPORT-OPS) so contract-proof-owner.test.ts sees at most one pack owner per contract proof ref; and FU-MAIN-85681F982E95BE815667 is re-placed after its first capsule aborted and harvested with PR #51748 open."
+    }
+  }
+}

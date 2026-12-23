@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CRED-RECIPES-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Synthetic desktop events enter the actual MCP credential recipe runtime; issuance, legacy capability, lost handoff, denied capture and wrong receipt have literal expectations. Mutation: disable the recipe entry by replacing its runtime implementation with a failure; the same scene must fail."
+    }
+  }
+}

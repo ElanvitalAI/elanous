@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: SOLAR-ONBOARDING-OPENROUTER
+    module: src/ux-sim/sim-world/supervisors/SOLAR-ONBOARDING-OPENROUTER.ts

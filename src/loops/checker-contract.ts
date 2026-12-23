@@ -3,6 +3,8 @@ export type LoopScope = 'graph-only' | 'registry';
 
 export interface CheckEntry {
   id: string;
+  scheduleName?: string;
+  intervalSchedule?: boolean;
   owner?: string;
   ownerSource?: 'header' | 'config' | 'seat' | 'seat-arg' | 'default';
   evidence?: 'log-mtime' | 'registry';

@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FAIL-INBOX-FLOOD-GUARD-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "300 source failures yield one informational summary and at most the ledger batch cap, oldest first across ticks."
+    },
+    "supervisors/GOAL-FAIL-INBOX-FLOOD-GUARD-PROOF-RETIRED-EDGE": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "World-ledger retirement excludes historical failed hands and decommissioned hosts at source."
+    },
+    "supervisors/GOAL-FAIL-INBOX-FLOOD-GUARD-PROOF-REPEAT-EDGE": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Five changed diagnostics for one subject fold before rate limiting; new PR heads and expired windows stay distinct."
+    },
+    "supervisors/GOAL-FAIL-INBOX-FLOOD-GUARD-PROOF-RATE-EDGE": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Submitter and kind caps apply across their other axis; capacity returns at the window boundary."
+    }
+  }
+}

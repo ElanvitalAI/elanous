@@ -23,10 +23,13 @@
 import './birth-env.js';
 import { homedir, tmpdir } from 'node:os';
 import { join, sep } from 'node:path';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { GIT_LOCATION_ENV_KEYS } from '../scripts/lib/deterministic-env.js';
+import { watchTestMemory } from '../scripts/lib/test-memory.js';
+import { removeAtEnd } from './remove-at-end.js';
 import { logPreloadEvent } from './preload-debug.js';
 import { normRoot, prodInstanceRoot, TEST_USER_HOME_ENV, TEST_USER_HOME_PID_ENV } from '../src/instance/resolve.js';
+import { evaluateHqTestDoor } from '../scripts/lib/hq-test-door.js';
 
 // ⛔ ENV-PREFIX-SCRUB (R4 · 10-16) — the runner's Pod identity, the cluster's service env and the harness markers are
 // ambient «who/where am I» signals, not test inputs. A name list leaked whenever a new name appeared (gate Pod:
@@ -42,11 +45,28 @@ if (temp === prodInstanceRoot() || temp.startsWith(prodInstanceRoot() + sep)) {
   const base = join(import.meta.dir, '..', '.elanous-test');
   mkdirSync(base, { recursive: true });
   const scratch = mkdtempSync(join(base, 'tmp-'));
-  process.on('exit', () => rmSync(scratch, { recursive: true, force: true }));
+  removeAtEnd(scratch);
+  // The checkout root package.json sets "type": "module"; shadow it here so extensionless
+  // #!/usr/bin/env node test shims using require() behave the same as under /tmp.
+  writeFileSync(join(scratch, 'package.json'), '{}\n');
   process.env.TMPDIR = scratch;
 }
 
 const pendingEvents: Array<[string, unknown]> = [];
+
+const hqDoor = evaluateHqTestDoor({ kind: 'bun-test', argv: process.argv.slice(1), cwd: process.cwd(), env: process.env });
+if (!hqDoor.allow) {
+  process.stderr.write(`${hqDoor.message}\n`);
+  process.exit(hqDoor.exitCode);
+}
+if (hqDoor.reason !== null) {
+  process.stderr.write(`[hq-test-door] remote test execution unavailable (${hqDoor.reason}); running locally on headquarters host ${hqDoor.host}\n`);
+  pendingEvents.push(['hq-test-door-remote-unavailable', { host: hqDoor.host, reason: hqDoor.reason, candidates: hqDoor.candidates }]);
+}
+
+// A test that grows without end takes its host down; the watcher lives outside this process (scripts/lib/test-memory.ts).
+// A watcher that cannot measure is said once and the run goes on: one broken tool must not turn every test of a host red.
+try { watchTestMemory(process.pid); } catch (error) { console.error('WARNING: nobody watches the memory of this test run (scripts/lib/test-memory.ts): ' + String(error)); }
 
 const SCRUBBED_ENV_PREFIXES = ['ELANOUS_POD_', 'KUBERNETES_', 'ELANOUS_HARNESS_'] as const;
 const scrubbedKeys = Object.keys(process.env).filter((key) => SCRUBBED_ENV_PREFIXES.some((prefix) => key.startsWith(prefix)));
@@ -76,9 +96,7 @@ if (!inheritedCodexHome || normRoot(inheritedCodexHome) === normRoot(join(homedi
   const isolatedCodex = join(tmpdir(), `elanous-test-codex-home-${process.pid}`);
   mkdirSync(isolatedCodex, { recursive: true });
   process.env.CODEX_HOME = isolatedCodex;
-  process.on('exit', () => {
-    try { rmSync(isolatedCodex, { recursive: true, force: true }); } catch { /* fail-soft */ }
-  });
+  removeAtEnd(isolatedCodex);
 }
 
 // TEST-ISOLATION-HOLES (12-03): other CLIs' logins (~/.grok · ~/.claude · ~/.gemini) are read from the user home.
@@ -88,9 +106,9 @@ const isolatedUserHome = join(tmpdir(), `elanous-test-user-home-${process.pid}`)
 mkdirSync(isolatedUserHome, { recursive: true });
 process.env[TEST_USER_HOME_ENV] = isolatedUserHome;
 process.env[TEST_USER_HOME_PID_ENV] = String(process.pid);
-process.on('exit', () => {
-  try { rmSync(isolatedUserHome, { recursive: true, force: true }); } catch { /* fail-soft */ }
-});
+removeAtEnd(isolatedUserHome);
+// src/domains/elanous-data-dir.ts makes this one when a test takes the state folder away.
+removeAtEnd(join(tmpdir(), `elanous-test-conatus-${process.pid}`));
 
 delete process.env.ELANOUS_LLM_PROVIDER;
 delete process.env.ELANOUS_LLM_MODEL;
@@ -148,9 +166,7 @@ if (inheritedHarnessRun || inheritedOperatingRoot || !inheritedStateDir) {
   // 우리가 생성한 경우에만 프로세스 종료 시 정리 — CI 장기 러너 누적 방지(전역 preload라
   // 영향 넓음). fail-soft: 정리 실패가 테스트를 깨지 않게 try/catch. 하니스 정체성을
   // 물려받은 시험은 부모 상태를 덮어쓰지 않고 새 디렉터리를 정리한다.
-  process.on('exit', () => {
-    try { rmSync(isolated, { recursive: true, force: true }); } catch { /* fail-soft */ }
-  });
+  removeAtEnd(isolated);
 }
 
 // 실행 루프 관문(dispatchTask · #21964) — `runDevPipeline` 의 기본 관문은 예산·기억 조회를 실제로 돌려

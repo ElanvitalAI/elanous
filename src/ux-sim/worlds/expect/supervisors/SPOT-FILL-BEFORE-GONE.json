@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SPOT-FILL-BEFORE-GONE": {
+      "expect": "green",
+      "greenSince": "2026-12-23 SPOT-FILL-BEFORE-GONE",
+      "reason": "While checks wait and a machine may be launched, a spot whose time is over ends after the launch and no later than idle_min; with nothing wanted it ends at once, and a failed launch is still cleaned up first."
+    }
+  }
+}

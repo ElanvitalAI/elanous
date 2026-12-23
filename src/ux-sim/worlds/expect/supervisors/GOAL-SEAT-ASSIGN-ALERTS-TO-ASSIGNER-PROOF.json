@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SEAT-ASSIGN-ALERTS-TO-ASSIGNER-PROOF": {
+      "expect": "green",
+      "greenSince": "SEAT-ASSIGN-ALERTS-TO-ASSIGNER",
+      "reason": "C1: SEAT-ASSIGN carries real assigner (DSP) and COS unreplied alerts go to assigner, never OP; E1: manual OP seat assign still alerts OP and repeated alerts for the same hand fold to 1 row per assigner per 30m; U1: 3 unacked DSP assigns fold into 1 row to DSP (0 to OP) and DSP reassigns on its next tick."
+    }
+  }
+}

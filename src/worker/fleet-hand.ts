@@ -4,11 +4,16 @@
 // idle — the mailbox) · steer = `send` (typed now) · collect = `read` (screen tail) · stop = `close`. The registry row is the
 // one els writes for the pane (worker-<pane> · ELS-WORKER-LEDGER-LIVE) — the fleet adopts it, so a hand tab is one row
 // whether a person, OP or a supervisor opened it.
+import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { resolve } from 'node:path';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { resolve, join } from 'node:path';
 import { createHandMissionCapabilityRegistry, type HandMissionCapabilityOptions } from '../graph-runner/capability-providers/hand-mission.js';
 import type { GraphRunOptions } from '../graph-runner/runner-types.js';
+import { childHarnessArgv, childHarnessEndLine, parseChildHarnessTurn, type ChildHarnessContinueResult } from './child-harness-continue.js';
+import { createChildHarnessFleetDriver, realChildHarnessHost, type CapsuleBodyInput, type ChildHarnessDriverOptions, type ChildHarnessHost } from './fleet-child-harness.js';
 import { fleetOrganWorkdir, type FleetOrganWorkdir } from './fleet-organ-workdir.js';
+import type { ResidenceReceipt } from './residence.js';
 import { withContractEln } from './workdir-contract.js';
 import type { ElsResult } from '../els/core.js';
 import type { ElsRequest } from '../els/server.js';
@@ -16,7 +21,7 @@ import type { WorkerRow } from '../nexus/worker-registry/types.js';
 import { fillRuntimeArgv, type FleetDriver, type FleetDriverCollect, type FleetDriverPolicy } from './fleet.js';
 import { buildWorkerBrief, resolveBriefPolicy } from './worker-brief.js';
 
-export type HandElsRequest = Extract<ElsRequest, { readonly op: 'new' | 'do' | 'send' | 'read' | 'close' }>;
+export type HandElsRequest = Extract<ElsRequest, { readonly op: 'new' | 'do' | 'send' | 'read' | 'status' | 'close' }>;
 /** One els request → its answer. Production: the els socket (elsSocketRequester) · test universe: an in-process core. */
 export type HandElsRequester = (request: HandElsRequest) => Promise<Pick<ElsResult, 'exitCode' | 'message'>>;
 
@@ -218,5 +223,192 @@ export function elsSocketRequester(socketPath?: string): HandElsRequester {
   return async (request) => {
     const [{ requestEls }, { elsSocketPath }] = await Promise.all([import('../els/client.js'), import('../els/server.js')]);
     return requestEls(socketPath ?? elsSocketPath(), request);
+  };
+}
+
+/** Fleet-only els workspace used on Mac; never a workspace/tab a person uses. */
+export const FLEET_HAND_WORKSPACE = 'FLEET';
+
+export interface HandSlicePorts {
+  readonly els?: HandElsRequester;
+  readonly platform?: NodeJS.Platform;
+  readonly pollMs?: number;
+  readonly fleetWorkspace?: string;
+  /** Headless resident runner used on spots and fixed servers without a screen. */
+  readonly runResident?: (body: CapsuleBodyInput, argv: readonly string[]) => Promise<{ readonly exitCode: number; readonly out: string; readonly pid?: number }>;
+}
+
+const waitMs = (ms: number, signal: AbortSignal): Promise<void> => new Promise((done) => {
+  if (signal.aborted) return done();
+  // a cancellable pause between hand-slice polls: abort clears the timer and ends the wait early
+  const timer = setTimeout(() => { signal.removeEventListener('abort', onAbort); done(); }, ms);
+  const onAbort = () => { clearTimeout(timer); done(); };
+  signal.addEventListener('abort', onAbort, { once: true });
+});
+
+/** Union-member hand driver: shares the child-harness capsule lifecycle (worktree, push check, salvage, cleanup).
+ *  On Mac it opens a new fleet-only els tab and always closes it; on spot/fixed servers it runs a screenless resident process. */
+export function createHandSliceFleetDriver(
+  host: ChildHarnessHost = realChildHarnessHost,
+  options: Omit<ChildHarnessDriverOptions, 'runBody'> = {},
+  ports: HandSlicePorts = {},
+): FleetDriver {
+  const isMac = (ports.platform ?? process.platform) === 'darwin';
+  const fleetWs = ports.fleetWorkspace ?? FLEET_HAND_WORKSPACE;
+  const els = ports.els ?? elsSocketRequester();
+  const pollMs = ports.pollMs ?? 1_000;
+  const workers = new Map<string, number>();
+  const residences = new Map<string, ResidenceReceipt>();
+  const openPanes = new Map<string, Set<string>>();
+
+  const execResident = (body: CapsuleBodyInput, argv: readonly string[]): Promise<{ readonly exitCode: number; readonly out: string; readonly pid?: number }> => {
+    if (ports.runResident) return ports.runResident(body, argv);
+    const [command, ...args] = argv;
+    return new Promise((resolvePromise) => {
+      const child = execFile(command!, args, {
+        cwd: body.cwd, env: body.workdir.env as NodeJS.ProcessEnv, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, signal: body.signal,
+      }, (error, stdout, stderr) => {
+        const code = error && typeof (error as { code?: unknown }).code === 'number' ? (error as { code: number }).code : error ? 1 : 0;
+        resolvePromise({ exitCode: code, out: stdout || stderr || '', ...(child.pid ? { pid: child.pid } : {}) });
+      });
+      if (child.pid) workers.set(body.workdir.body!.id, child.pid);
+    });
+  };
+
+  const runBody = async (body: CapsuleBodyInput): Promise<ChildHarnessContinueResult> => {
+    const { id: self, scratchDir, artifactsDir } = body.workdir.body!;
+    const [cmd, ...head] = body.workdir.eln.argv;
+    let turns = 0;
+    let sessionId: string | null = body.repair?.sessionId ?? null;
+    let lastTurn: ReturnType<typeof parseChildHarnessTurn> | null = null;
+
+    const runMacTab = async (promptText: string): Promise<ReturnType<typeof parseChildHarnessTurn>> => {
+      const turnNo = ++turns;
+      const promptFile = join(scratchDir, `hand-turn-${turnNo}.md`);
+      const outFile = join(scratchDir, `hand-turn-${turnNo}.out.json`);
+      writeFileSync(promptFile, promptText);
+      const tabCommand = withContractEln(body.workdir, childHarnessArgv([cmd!, ...head, 'agent', '--json', '--prompt-file', promptFile, '--out', outFile], promptText, sessionId));
+      const opened = await ask(els, { op: 'new', ws: fleetWs, cwd: body.cwd, workdir: body.workdir, command: tabCommand, title: `fleet-hand-${self}` });
+      let pane = '';
+      try { pane = text((JSON.parse(opened) as { pane?: unknown }).pane) ?? ''; } catch { pane = ''; }
+      if (!pane) throw new Error(`hand tab did not open a pane: ${opened.slice(0, 200)}`);
+      const panes = openPanes.get(self) ?? new Set<string>();
+      panes.add(pane);
+      openPanes.set(self, panes);
+      residences.set(self, { kind: 'hand-tab', id: pane });
+      try {
+        await ask(els, { op: 'do', pane, text: promptText, from: 'fleet-hand' });
+        let exitCode: number | null = null;
+        for (;;) {
+          if (body.signal.aborted) break;
+          const st = await els({ op: 'status', pane }).catch(() => null);
+          if (st?.exitCode === 0) {
+            try {
+              const parsed = JSON.parse(st.message) as { pid?: unknown; state?: unknown; exitCode?: unknown };
+              if (typeof parsed.pid === 'number' && parsed.pid > 0) workers.set(self, parsed.pid);
+              if (typeof parsed.exitCode === 'number') exitCode = parsed.exitCode;
+              if (parsed.state === 'idle' || parsed.state === 'exited' || parsed.state === 'done') break;
+            } catch { /* non-json status */ }
+          }
+          if (existsSync(outFile)) break;
+          await waitMs(pollMs, body.signal);
+        }
+        const rawOut = existsSync(outFile) ? readFileSync(outFile, 'utf8') : await ask(els, { op: 'read', pane });
+        return parseChildHarnessTurn(rawOut, exitCode);
+      } finally {
+        await els({ op: 'close', pane }).catch(() => undefined);
+        panes.delete(pane);
+        if (panes.size === 0) openPanes.delete(self);
+      }
+    };
+
+    const runHeadlessResident = async (promptText: string): Promise<ReturnType<typeof parseChildHarnessTurn>> => {
+      turns += 1;
+      const argv = withContractEln(body.workdir, childHarnessArgv([cmd!, ...head, 'agent', '--json', '{goal}'], promptText, sessionId));
+      const ran = await execResident(body, argv);
+      if (ran.pid && ran.pid > 0) {
+        workers.set(self, ran.pid);
+        residences.set(self, { kind: 'resident', id: `resident:${ran.pid}` });
+      } else {
+        residences.set(self, { kind: 'resident', id: `resident:${self}` });
+      }
+      return parseChildHarnessTurn(ran.out, ran.exitCode);
+    };
+
+    const askTurn = (promptText: string) => (isMac ? runMacTab(promptText) : runHeadlessResident(promptText));
+    const initialPrompt = body.repair?.feedback
+      ?? `${body.goal}\n\nELANOUS_ELAN_ARTIFACTS is the folder ${artifactsDir}. End with one line: CHILD_HARNESS_END done <what you did>, or CHILD_HARNESS_END blocked <reason>.`;
+
+    lastTurn = await askTurn(initialPrompt);
+    sessionId = lastTurn.sessionId ?? sessionId;
+    let gap: string | null = null;
+    for (;;) {
+      const said = lastTurn.reply;
+      if (body.signal.aborted || childHarnessEndLine(said)?.state === 'blocked') break;
+      if (lastTurn.exitCode !== null && lastTurn.exitCode !== 0) break;
+      gap = await body.unfinished?.(said) ?? null;
+      if (!gap || turns > (body.continues ?? 0)) break;
+      lastTurn = await askTurn(`The work is not delivered yet: ${gap}\nYour changes are still in ${body.cwd}. Finish what is missing, then end your turn.`);
+      sessionId = lastTurn.sessionId ?? sessionId;
+    }
+
+    const said = lastTurn.reply;
+    const blocked = childHarnessEndLine(said)?.state === 'blocked';
+    const failedExit = lastTurn.exitCode !== null && lastTurn.exitCode !== 0;
+    const ok = !failedExit && !gap && !blocked && !body.signal.aborted && Boolean(said.trim());
+    return {
+      state: ok ? 'done' : 'blocked',
+      turns,
+      sessionId,
+      ...(lastTurn.answeredBy ? { brains: [lastTurn.answeredBy] } : {}),
+      reply: said,
+      reason: ok ? `hand ${isMac ? 'tab' : 'resident'} completed` : `hand ${isMac ? 'tab' : 'resident'}: ${gap ?? (blocked ? said : said || 'failed')}`.slice(0, 400),
+    };
+  };
+
+  const capsule = createChildHarnessFleetDriver(host, { ...options, runBody });
+  return {
+    ...capsule,
+    id: 'hand',
+    async spawn(input, _driverPolicy, emit, fleetPolicy, onPid) {
+      const requestedWs = text(input.params?.ws);
+      if (requestedWs && requestedWs !== fleetWs) {
+        throw new Error(`hand slice never uses a person's workspace (${requestedWs}); only fleet workspace ${fleetWs} is allowed`);
+      }
+      const shared = fleetPolicy?.drivers['child-harness'];
+      if (!shared) throw new Error('A hand body requires the shared child-harness lifecycle policy');
+      return capsule.spawn(input, shared, emit, fleetPolicy, onPid);
+    },
+    async collect(ref, policy, state) {
+      const got = await capsule.collect(ref, policy, state);
+      const pid = workers.get(ref);
+      return got.result?.code && pid ? { ...got, result: { ...got.result, pid } } : got;
+    },
+    async stop(ref, reason) {
+      const panes = openPanes.get(ref);
+      if (panes) {
+        for (const pane of [...panes]) {
+          await els({ op: 'close', pane }).catch(() => undefined);
+          panes.delete(pane);
+        }
+        openPanes.delete(ref);
+      }
+      return capsule.stop(ref, reason);
+    },
+    async cleanup(ref, policy) {
+      const panes = openPanes.get(ref);
+      if (panes) {
+        for (const pane of [...panes]) {
+          const closed = await els({ op: 'close', pane }).catch(() => undefined);
+          if (closed?.exitCode === 0) panes.delete(pane);
+        }
+        if (panes.size === 0) openPanes.delete(ref);
+      }
+      const report = (await capsule.cleanup?.(ref, policy)) ?? { salvaged: [], removed: [], left: [] };
+      const tabLeft = [...(openPanes.get(ref) ?? [])].map((pane) => ({ path: `els:${pane}`, reason: 'hand tab could not be closed' }));
+      return tabLeft.length ? { ...report, left: [...report.left, ...tabLeft] } : report;
+    },
+    residence: (ref) => residences.get(ref) ?? null,
+    rss: async (ref) => { const pid = workers.get(ref); return pid ? host.rssBytes(pid) : null; },
   };
 }

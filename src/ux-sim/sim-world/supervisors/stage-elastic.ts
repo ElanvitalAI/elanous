@@ -290,7 +290,7 @@ async function reclaim(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOu
   pressure.tick();
   const measured = pressure.land();
   const demand: StageSlots = { stages: { land: { cap: measured.cap, blocked: measured.blocked, kpi: { waitPerSlot: measured.kpi.waitPerSlot } } } };
-  const world = spotWorld(ctx.universeRoot, { stageSlots: () => demand });
+  const world = spotWorld(ctx.universeRoot, { firstTries: 14, stageSlots: () => demand });
   try {
     world.setPressure(true);
     await world.walk('guardian-spot-workers');

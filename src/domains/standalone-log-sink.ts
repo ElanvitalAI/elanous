@@ -35,7 +35,7 @@ export async function registerStandaloneLogSink(
     const offStore = storeMod.registerLogStoreSink(
       (s) => dbgMod.debug.registerSink(opts.wrapSink ? opts.wrapSink(s) : s),
       surface,
-      logsCfg.retention,
+      storeMod.LOG_RETENTION_DEFAULTS,
       drainChunkSize !== undefined ? { drainChunkSize } : {},
     );
     if (!offStore) return false;

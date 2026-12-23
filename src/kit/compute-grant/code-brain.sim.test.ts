@@ -3,7 +3,7 @@
 // mode and the first chat goes · the same code typed again on the same device keeps its one seat. A fake OpenRouter (provisioning ⊕ a
 // chat that accepts only live keys), the real relay ⊕ store, a fake vault, the real ai-connect.yaml key rows and the real setup check.
 // No shadow mode: these scenes, then the Windows 11 rerun.
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, setSystemTime, test } from 'bun:test';
 import { mkdtempSync, readFileSync, renameSync, mkdirSync, rmdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -14,7 +14,7 @@ import { checkSetupStatus, readNexusSetupMode } from '../../nexus/setup-status.j
 import { hydrateEnvFromVault, liveVaultKeyDeps, nexusBrainBoot } from '../../nexus/boot-vault-keys.js';
 import { buildUserConfig } from '../../user-config.js';
 import type { UserConfig } from '../../user-config/types.js';
-import { decideProviderForConfig, getProviderForConfig } from '../../llm.js';
+import { decideProviderForConfig, getProviderForConfig, getProviderForConfigAsync } from '../../llm.js';
 import { resolveUsableLlm } from '../../llm/usable-llm.js';
 import { healBrainRoute, pointBrainAt, type BrainRouteDeps } from '../../onboarding/brain-route.js';
 import { detectConnections, keyIdMatches, loadAiConnectPolicy } from '../../onboarding/ai-connect.js';
@@ -23,8 +23,9 @@ import { applyClassBrain, brainStatePath, undoClassBrain, type BrainSetupDeps } 
 import { adoptOnDevice, redeemOnDevice, releaseClassSeat } from './cli.js';
 import { readSeats, redeemCode } from './client.js';
 import { openRouterKeysClient } from './llm-keys.js';
-import { endOfDay, parseGrantPolicy, parseMoney } from './policy.js';
+import { endOfDay, loadGrantPolicy, parseGrantPolicy, parseMoney, type GrantPolicy } from './policy.js';
 import { makeGrantRelay } from './relay.js';
+import { makeLlmRelay } from './llm-relay.js';
 import { GrantStore } from './store.js';
 
 const MGMT = 'sk-or-v1-MGMTBRAINSIM0123456789abcdefSECRET';
@@ -47,6 +48,9 @@ function fakeOpenRouter() {
   const keys: Array<{ hash: string; name: string; key: string; limit: number; disabled: boolean }> = [];
   let n = 0;
   const fetch = async (url: string, init: RequestInit): Promise<Response> => {
+    if (url.endsWith('/v1/chat/completions') && chat(new Headers(init.headers).get('authorization')?.slice('Bearer '.length)) === 'ok') {
+      return new Response('data: {"choices":[{"delta":{"content":"connected"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n', { headers: { 'content-type': 'text/event-stream' } });
+    }
     if (new Headers(init.headers).get('authorization') !== `Bearer ${MGMT}`) return new Response('{}', { status: 401 });
     const u = new URL(url);
     if (u.pathname === '/api/v1/workspaces') return Response.json({ data: [{ id: 'ws-default', slug: 'default' }] });
@@ -74,13 +78,17 @@ function fakeVault() {
 }
 
 // 출처: the fixture's own size — 2 seats is the smallest code where «a second device takes the last seat» and «then it is full» both show
-function world(seats = 2) {
+function world(seats = 2, relayDelivery = false) {
   const or = fakeOpenRouter();
   const store = new GrantStore(':memory:', () => new Date(Date.parse('2027-01-04T01:00:00Z')));
   const client = openRouterKeysClient(MGMT, { apiBase: API, fetch: or.fetch });
-  const relay = makeGrantRelay({ store, policy: () => policy, adapters: {}, keyFor: async () => MGMT, peer: () => 'peer', record: () => {}, now: () => Date.parse('2027-01-04T01:00:00Z'), llmKeysFor: async () => client });
+  const activePolicy: GrantPolicy = relayDelivery ? loadGrantPolicy() : policy;
+  const provider = relayDelivery ? 'openrouter-relay' : 'openrouter';
+  const now = () => Date.parse('2027-01-04T01:00:00Z');
+  const llmRelay = makeLlmRelay({ store, policy: () => activePolicy, llmKeysFor: async () => client, record: () => {}, fetch: or.fetch, now });
+  const relay = makeGrantRelay({ store, policy: () => activePolicy, adapters: {}, keyFor: async () => MGMT, peer: () => 'peer', record: () => {}, now, llmKeysFor: async () => client, llm: llmRelay });
   const fetchRelay = async (url: string, init?: RequestInit) => relay.handle(new Request(url, init));
-  const grant = store.createGrant({ label: 'Sample class credit', provider: 'openrouter', secretRef: 'openrouter-mgmt-sample', budgetMicros: parseMoney('$100', 1400), perSeatMicros: parseMoney('$2', 1400), expiresAt: endOfDay('2027-01-04', 540), allow: ['llm-key'], runsPerHour: 0, concurrent: 0, validFrom: null, keyPrefix: null });
+  const grant = store.createGrant({ label: 'Sample class credit', provider, secretRef: 'openrouter-mgmt-sample', budgetMicros: parseMoney('$100', 1400), perSeatMicros: parseMoney('$2', 1400), expiresAt: endOfDay('2027-01-04', 540), allow: ['llm-key'], runsPerHour: 0, concurrent: 0, validFrom: null, keyPrefix: null });
   const code = store.share(grant.id, seats, null).code;
   const dir = mkdtempSync(join(tmpdir(), 'code-brain-sim-'));
   const seatsPath = (side: string) => join(dir, side, 'compute-grant', 'seats.json');
@@ -90,22 +98,23 @@ function world(seats = 2) {
 }
 
 /** The daemon booting after the code: env ⊳ key cache (an empty temp dir here) ⊳ the vault (ai-connect.yaml key rows). */
-async function bootDaemon(vault: Map<string, string>, cfgProvider: 'auto' | 'openrouter', vaultGet = async (id: string) => vault.get(id)) {
+async function bootDaemon(vault: Map<string, string>, cfgProvider: 'auto' | 'openrouter' | 'openai-codex', vaultGet = async (id: string) => vault.get(id)) {
   const names = (await liveVaultKeyDeps()).names();
   const filled = await hydrateEnvFromVault({ names: () => names, vaultGet }, process.env);
   _resetKeyCacheForTests();
   const cfg = buildUserConfig();
-  cfg.llm = { ...cfg.llm, provider: cfgProvider, apiKey: '' };
+  cfg.llm = { ...cfg.llm, provider: cfgProvider, model: undefined, apiKey: '' };
   const check = () => checkSetupStatus({ cfg, pwaBuilt: true, codexOAuthAvailable: () => false, resolveGrokCredential: (() => null) as never, exists: () => false });
   // the supervisor started it in setup mode (no brain at the first boot) — the flag is still in its environment
   return { filled, cfg, setup: readNexusSetupMode({ ELANOUS_NEXUS_SETUP_MODE: '1' }, check) };
 }
 
-const KEEP = ['ELANOUS_KEY_CACHE_DIR', 'OPENROUTER_API_KEY', 'XAI_API_KEY', 'GROK_API_KEY', 'ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'GEMINI_API_KEY', 'ZAI_API_KEY', 'OPENGATEWAY_API_KEY', OR_ENV];
+const KEEP = ['ELANOUS_GRANT_RELAY_LOCAL', 'ELANOUS_STATE_DIR', 'ELANOUS_LLM_MODE', 'ELANOUS_KEY_CACHE_DIR', 'OPENROUTER_API_KEY', 'XAI_API_KEY', 'GROK_API_KEY', 'ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'GEMINI_API_KEY', 'ZAI_API_KEY', 'OPENGATEWAY_API_KEY', OR_ENV];
 let saved: Record<string, string | undefined> = {};
 beforeEach(() => {
   saved = Object.fromEntries(KEEP.map((k) => [k, process.env[k]]));
   for (const k of KEEP) delete process.env[k];
+  process.env.ELANOUS_STATE_DIR = mkdtempSync(join(tmpdir(), 'code-brain-instance-'));
   process.env.ELANOUS_KEY_CACHE_DIR = mkdtempSync(join(tmpdir(), 'code-brain-cache-')); // no host key cache in these scenes
   _resetKeyCacheForTests();
 });
@@ -173,6 +182,46 @@ describe('DESKTOP-WIN-CODE-BRAIN-WSL — a code connects the Elanous brain where
     expect(v2.m.get(OR_ENV)).toBeDefined();
     expect((await undoClassBrain(w.grant.id, b2)).removed).toBe(true);
     expect(v2.m.has(OR_ENV)).toBe(false);
+  });
+
+  test('relay-delivery seat connects the brain on adoption', async () => {
+    const w = world(2, true);
+    const original = globalThis.fetch;
+    process.env.ELANOUS_STATE_DIR = join(w.dir, 'wsl');
+    process.env.ELANOUS_LLM_MODE = 'real';
+    setSystemTime(new Date('2027-01-04T01:00:00Z'));
+    try {
+      const brain = w.brain('wsl');
+      expect((await bootDaemon(brain.m, 'auto')).setup.setupMode).toBe(true);
+      let given: Parameters<NonNullable<Parameters<typeof redeemCode>[1]['onLlm']>>[0] | undefined;
+      const redeemed = await redeemCode(w.code, { relay: RELAY, install: 'relay-desktop-install-0001', name: 'Desktop', seatsPath: w.seatsPath('desktop'), fetch: w.fetchRelay,
+        onLlm: async (llm) => { given = llm; return { ok: true }; } });
+      expect(redeemed).toMatchObject({ ok: true });
+      const seat = readSeats(w.seatsPath('desktop'))[0]!;
+      expect(given).toMatchObject({ via: 'relay' });
+      expect(given!.key).toBe(seat.token);
+      const adopted = await adoptOnDevice(JSON.stringify({ seat, llm: given }), { seatsPath: w.seatsPath('wsl'), brain });
+      expect(adopted.brain?.ok).toBe(true);
+      const boot = await bootDaemon(brain.m, 'auto');
+      expect(boot.setup).toEqual({ setupMode: false, setupMissing: [] });
+      const calls: string[][] = [];
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const req = new Request(input, init);
+        calls.push([req.url, req.headers.get('authorization') ?? '']);
+        return w.relay.handle(req);
+      }) as typeof fetch;
+      const firstRun = await bootDaemon(brain.m, 'openai-codex');
+      expect(firstRun.setup.setupMode).toBe(false);
+      expect(getProviderForConfig(firstRun.cfg).defaultModel).toBe(given!.model);
+      const runtime = await getProviderForConfigAsync(boot.cfg);
+      let answer = '';
+      for await (const chunk of runtime.chat([{ role: 'user', content: 'hello' }], {})) answer += chunk;
+      expect(calls).toEqual([[`${RELAY}/llm/openai/v1/chat/completions`, `Bearer ${seat.token}`]]);
+      expect(answer).toBe('connected');
+    } finally {
+      globalThis.fetch = original;
+      setSystemTime();
+    }
   });
 
   test('a relay-delivered code (seat token) is said in words — the brain is not pointed at it', async () => {

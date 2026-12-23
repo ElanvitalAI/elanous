@@ -62,6 +62,10 @@ export interface ClosedPrReader {
   (pr: number): boolean;
   /** Closed per a live read now (the cache is not consulted) — gate for writes. */
   readonly confirm: (pr: number) => boolean;
+  /** Positively MERGED: per cache (forever) or one budgeted live read, shared with the closed check · unknown = false. */
+  readonly merged: (pr: number) => boolean;
+  /** What is known without a read (open snapshot · this pull's answers · the cache) · unknown = only GitHub can tell. */
+  readonly known: (pr: number) => 'merged' | 'closed' | 'neither' | 'unknown';
 }
 
 export function closedPrReader(d: ClosedPrReaderDeps): ClosedPrReader {
@@ -92,22 +96,28 @@ export function closedPrReader(d: ClosedPrReaderDeps): ClosedPrReader {
     return null;
   };
   const gone = (pr: number): boolean => { try { return d.openKnown() && !d.isOpen(pr); } catch { return false; } };
-  const read = ((pr: number): boolean => {
-    if (memo.has(pr)) return memo.get(pr)!;
-    let closed = false;
-    try {
-      if (gone(pr)) {
-        cache ??= readCache(d.cachePath);
-        const row = cache[String(pr)];
-        if (row?.state === 'MERGED') closed = false;
-        else if (row?.state === 'CLOSED' && d.now() - row.at < d.closedTtlMs) closed = true;
-        else closed = live(pr) === 'CLOSED';
-      }
-    } catch { closed = false; }
-    memo.set(pr, closed);
-    return closed;
-  }) as ClosedPrReader;
-  (read as { confirm: (pr: number) => boolean }).confirm = (pr: number): boolean => {
+  const mergedMemo = new Map<number, boolean>();
+  const cached = (pr: number): Row['state'] | null => {
+    cache ??= readCache(d.cachePath);
+    const row = cache[String(pr)];
+    return row?.state === 'MERGED' || (row?.state === 'CLOSED' && d.now() - row.at < d.closedTtlMs) ? row.state : null;
+  };
+  const look = (pr: number): void => {
+    let state: string | null = null;
+    try { if (gone(pr)) state = cached(pr) ?? live(pr); } catch { state = null; }
+    memo.set(pr, state === 'CLOSED');
+    mergedMemo.set(pr, state === 'MERGED');
+  };
+  const read = ((pr: number): boolean => { if (!memo.has(pr)) look(pr); return memo.get(pr)!; }) as ClosedPrReader;
+  const doors = read as { confirm: ClosedPrReader['confirm']; merged: ClosedPrReader['merged']; known: ClosedPrReader['known'] };
+  doors.known = (pr) => {
+    if (memo.has(pr)) return memo.get(pr) ? 'closed' : mergedMemo.get(pr) ? 'merged' : 'neither';
+    if (!gone(pr)) return 'neither';
+    const state = cached(pr);
+    return state === 'MERGED' ? 'merged' : state === 'CLOSED' ? 'closed' : 'unknown';
+  };
+  doors.merged = (pr) => { if (!mergedMemo.has(pr)) look(pr); return mergedMemo.get(pr)!; };
+  doors.confirm = (pr) => {
     if (confirmed.has(pr)) return confirmed.get(pr)!; // one live read per PR per pull
     let ok = false;
     try { ok = gone(pr) && live(pr) === 'CLOSED'; } catch { ok = false; }

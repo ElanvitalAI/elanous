@@ -28,6 +28,11 @@ enabled: true
 # (OP traffic.json reviewOverCapAllow ⊕ --over-cap-reason).
 round_cap: 5
 
+# REVIEW-SPLIT-FIRST-WHEN-MANY (12-22): first-round cores above `split_first_cores` advise «나눠서 다시 내라» on the first line to
+# the author and group the findings by shared meaning (`split_first_overlap` word overlap or same triage rule) — advisory only.
+split_first_cores: 4
+split_first_overlap: 0.25
+
 # Class (graphs/policies/review-finding-triage.yaml) → what the r1 evaluation does with the finding.
 #   fix       = an r1 core: fixed in this PR — the only thing later rounds check
 #   scene     = a valid edge: proved outside the review rounds (synthetic event in the test · ops universe, or a sim world scene);

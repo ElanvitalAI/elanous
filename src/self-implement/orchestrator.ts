@@ -251,6 +251,7 @@ function onePrChecklistLine(body: string): string {
   });
 }
 import { renderRoundSummaryCard, type RoundSummaryEntry } from './round-summary-card.js';
+import { redAgain, redTests, returnsLine } from './red-again.js';
 import { computeFlexSignals } from './flex-signals.js';
 import { resolveAdaptiveMaxReworkDecision, resolveEscalateTier, resolveEscalateTarget, buildReworkFeature, failIndicator, isRepeatedUnverifiedOnlyGateFailure, unverifiedRepeatKey, appendReworkHistory, truncateReworkHistoryByItem, applyReworkBudgetDecision, parseContractConflictRelaxation, parseReworkBudgetDecision, resolveReworkBudgetCarry, stripReworkBudgetHeaders, countConsecutiveMustFixIds, mergeReworkNotes, resolveReworkKind, decideReviewRound, type ReviewRoundDecision, type ReworkPlanRevision, type ReworkNotePart } from './rework-policy.js';
 import type { SupervisionReworkSource } from './supervision-vocabulary.js';
@@ -5653,6 +5654,7 @@ async function runSelfImplementInner(
   const failCounts: number[] = [];
   // 직전 gate 실패 라운드의 미검증 집합(정렬 키). 통과하면 비운다 — «연속» 반복만 센다.
   let lastGateUnverifiedKey: string | undefined;
+  const gateReds: (readonly string[] | null)[] = [];
   const reworkHistory: string[] = [];
   const roundSummaryEntries: RoundSummaryEntry[] = [];
   const supervisorDecisionHistory: Array<{ round: number; verdict: ReworkBudgetVerdict; reason: string }> = [];
@@ -8314,6 +8316,7 @@ async function runSelfImplementInner(
       ? `gate 미실행 — 이 그래프(${graphTemplate.graphId})는 gate 노드를 갖지 않는다`
       : gate.passed ? 'gate 통과' : `gate 실패(라운드 ${round})`);
     if (gate.passed || gate.deferredToLand) lastGateUnverifiedKey = undefined;
+    if (runsGate) gateReds.push(redTests(gate));
     if (opts.goalFile && gate.deferredToLand) {
       observe('goal-slot-fill-unmeasured', { runId, round, gateExecuted: false, reason: 'run-stage-gate-deferred' });
     }
@@ -8431,6 +8434,16 @@ async function runSelfImplementInner(
         failedIds: gate.baselineFailures?.map(formatGateFailedId),
         filesTouched: gateRouteFiles,
       });
+      // Only the fleet has another brain to give the work to. Elsewhere the budget of rounds decides, as before.
+      const again = (process.env.ELANOUS_LOOP_NAME ?? '').startsWith('fleet-capsule:') ? redAgain(gateReds) : null;
+      if (again) {
+        finalizeSupervisorDeliveries('gate-red-again');
+        const reason = `gave up with work left: red again after a repair: «${again.replace(/\s+/g, ' ').slice(0, 120)}»`;
+        observe('gate-red-again', { round, test: again, returns: roundSummaryEntries.length }, { level: 'warn' });
+        progress('gate-failed', `중단 — 고친 시험이 다시 깨짐 · 여기까지를 저장하고 다른 두뇌가 이어받음 (${again.slice(0, 120)})`);
+        const pr = await preserveBlockedArtifacts({ stage: 'gate-failed', reason, gate, salvageStatusExpected: false });
+        return finishIteration({ ok: false, stage: 'gate-failed', node: 'rework', ...resolveRunOutcome({ termination: 'abandoned' }), sessionId, worktreePath: wt.path, branch: wt.branch, gate, quotaExhaustionAssessment: quotaExhaustionAssessmentForRun(), ...(pr ? { prUrl: pr.url, prNumber: pr.number } : {}), detail: `${reason}\n${returnsLine(roundSummaryEntries)}` });
+      }
       round++;
       return 'rework';
       }

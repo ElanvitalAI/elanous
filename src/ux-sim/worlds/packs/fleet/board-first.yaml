@@ -1,0 +1,13 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: NAMED-CELLS-ARE-READ
+    module: src/ux-sim/sim-world/fleet/board-first.ts
+  - id: BOARD-FIRST-HALF
+    module: src/ux-sim/sim-world/fleet/board-first.ts
+  - id: BOARD-FIRST-OTHERS-USE-IT
+    module: src/ux-sim/sim-world/fleet/board-first.ts
+  - id: BOARD-FIRST-ENDED
+    module: src/ux-sim/sim-world/fleet/board-first.ts
+  - id: BOARD-FIRST-REPAIRS-KEEP-THEIR-PLACE
+    module: src/ux-sim/sim-world/fleet/board-first.ts

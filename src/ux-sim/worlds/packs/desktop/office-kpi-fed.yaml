@@ -1,0 +1,9 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: GOAL-OFFICE-KPI-FED-PROOF
+    module: src/ux-sim/sim-world/desktop/goal-office-kpi-fed-proof.ts
+  - id: OFFICE-KPI-FED-EMPTY-WINDOW
+    module: src/ux-sim/sim-world/desktop/goal-office-kpi-fed-proof.ts
+  - id: OFFICE-KPI-FED-CLOCK-SKEW
+    module: src/ux-sim/sim-world/desktop/goal-office-kpi-fed-proof.ts

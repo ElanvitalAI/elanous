@@ -122,11 +122,11 @@ test('queue freeze holds launches only when requested, then releases queued rows
   enableLandingFreeze({ reason: 'landings only' }, dir, clock);
   expect(await tickHarnessQueue(deps)).toMatchObject({ outcome: 'launched', item: { id: tc.id } });
   enableLandingFreeze({ reason: 'operator hold', holdLaunches: true }, dir, clock);
-  const reason = '동결 — operator hold';
+  const reason = expect.stringContaining('동결 — operator hold');
   expect(await tickHarnessQueue(deps, ux.id)).toMatchObject({ outcome: 'waiting', item: { id: ux.id, waitingReason: reason }, reason });
   expect(listHarnessQueue(deps).find(row => row.id === ux.id)).toMatchObject({ status: 'queued', waitingReason: reason });
   expect(launches).toHaveLength(1);
-  expect(events.some(row => row.event === 'waiting' && row.data.id === ux.id && row.data.reason === reason)).toBe(true);
+  expect(events.some(row => row.event === 'waiting' && row.data.id === ux.id && String(row.data.reason).startsWith('동결 — operator hold'))).toBe(true);
   disableLandingFreeze(dir);
   expect(await tickHarnessQueue(deps)).toMatchObject({ outcome: 'launched', item: { id: ux.id } });
   const mk = await addHarnessQueue({ seat: 'MK', say: 'MK after expiry' }, deps);
@@ -137,7 +137,7 @@ test('queue freeze holds launches only when requested, then releases queued rows
   expect(launches).toHaveLength(3);
 });
 
-test('queue freeze held tick never invokes launch or lease, and unreadable freeze data fails closed', async () => {
+test('queue freeze held tick never invokes launch or lease, and unreadable freeze data holds nothing', async () => {
   const dir = root(), launches: string[][] = [];
   const deps = fixture(dir, launches);
   await addHarnessQueue({ seat: 'TC', say: 'first' }, deps);
@@ -150,13 +150,12 @@ test('queue freeze held tick never invokes launch or lease, and unreadable freez
     const result = await tickHarnessQueue({ ...deps, pool: () => { throw Error('lease should not run'); },
       launch: async () => { throw Error('launcher should not run'); } });
     expect(result).toMatchObject({ outcome: 'waiting', reason: expect.stringContaining('emergency') });
-    expect(held).toEqual([{ reason: 'emergency', until: null, queued: 1, phase: 'tick-start' }]);
+    expect(held).toEqual([{ reason: 'emergency', until: expect.any(String), queued: 1, phase: 'tick-start' }]);
     expect(launches).toHaveLength(0);
     const data = JSON.parse(readFileSync(landingFreezePath(dir), 'utf8'));
     writeFileSync(landingFreezePath(dir), JSON.stringify({ ...data, holdLaunches: 'true' }));
-    expect(await tickHarnessQueue(deps)).toMatchObject({ outcome: 'waiting', reason: '동결 상태 읽기 실패' });
-    expect(launches).toHaveLength(0);
-    expect(held.at(-1)).toEqual({ reason: '동결 상태 읽기 실패', until: null, queued: 1, phase: 'tick-start' });
+    expect(await tickHarnessQueue(deps)).toMatchObject({ outcome: 'launched' });
+    expect(held).toHaveLength(1);
   } finally { (debug as { log: typeof debug.log }).log = original; }
 });
 
@@ -166,9 +165,9 @@ test('queue freeze turned on mid-tick (after the tick-start check, during the po
     pool: () => { enableLandingFreeze({ reason: 'late hold', holdLaunches: true }, dir); return { running: 0, pending: 0, reserved: 0, limit: 2 }; } };
   const item = await addHarnessQueue({ seat: 'MK', say: 'late' }, deps);
   const result = await tickHarnessQueue(deps);
-  expect(result).toMatchObject({ outcome: 'waiting', item: { id: item.id }, reason: '동결 — late hold' });
+  expect(result).toMatchObject({ outcome: 'waiting', item: { id: item.id }, reason: expect.stringContaining('동결 — late hold') });
   expect(launches).toHaveLength(0);
-  expect(listHarnessQueue(deps).find((row) => row.id === item.id)).toMatchObject({ status: 'queued', waitingReason: '동결 — late hold' });
+  expect(listHarnessQueue(deps).find((row) => row.id === item.id)).toMatchObject({ status: 'queued', waitingReason: expect.stringContaining('동결 — late hold') });
 });
 
 /** QUEUE-BURST fixture: a fake clock the injected sleep advances, so the 30 s stagger is real in logic and zero in wall time. */

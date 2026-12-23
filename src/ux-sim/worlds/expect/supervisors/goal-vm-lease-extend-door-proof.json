@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-VM-LEASE-EXTEND-DOOR-PROOF": {
+      "expect": "green",
+      "reason": "The VM extension CLI accepts a resource group and defers cleanup.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

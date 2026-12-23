@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FAIL-STRUCT-0CC46467BCE1C4E24B0E-28-PROOF": {
+      "expect": "green",
+      "greenSince": "#50568",
+      "reason": "Moved green tips do not cause false stale failures; overdue and same-head stale tips still alert, and refresh rechecks a moved tip."
+    }
+  }
+}

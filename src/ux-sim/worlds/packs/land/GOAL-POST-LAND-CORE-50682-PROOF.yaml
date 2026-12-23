@@ -1,0 +1,6 @@
+schema: 1
+world: land
+scenarios:
+  - id: GOAL-POST-LAND-CORE-50682-PROOF
+    module: src/ux-sim/sim-world/land/GOAL-POST-LAND-CORE-50682-PROOF.ts
+    tools: [git]

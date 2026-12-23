@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-SPOT-GATE-MIRROR-PUSH-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-SPOT-GATE-MIRROR-PUSH-PROOF.ts }

@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/BACKUP-T2-WAITS-FOR-LOCK": {
+      "expect": "green",
+      "reason": "T2 waits for the live copy lock or reports the wait limit",
+      "greenSince": "0.4.25"
+    },
+    "supervisors/GOAL-LAND-REPAIR-51573-PROOF": {
+      "expect": "green",
+      "reason": "Stopped recovery owners retain exclusive access until they resume or exit",
+      "greenSince": "0.4.25"
+    }
+  }
+}

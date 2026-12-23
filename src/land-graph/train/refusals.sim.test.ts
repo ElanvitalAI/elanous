@@ -52,6 +52,49 @@ describe('codes — structured fields only', () => {
     expect(codeOf({ event: 'decision', action: 'wait', cls: 'focused-unreadable', why: 'focused raw unreadable · host-unavailable gcp3 (not in hosts.pregate)' }, T))
       .toEqual({ code: 'host-unavailable', host: 'gcp3' });
     expect(codeOf({ event: 'train.stack-retarget-failed' }, T)).toBeNull();
+    // A flattened intake skip carries the queue reason on cls. The audit treats overlap as a wait.
+    expect(codeOf({ event: 'train.intake-skip', cls: 'overlap', why: 'train composition: overlap' }, T)).toEqual({ code: 'overlap', host: null });
+    expect(codeOf({ event: 'train.intake-skip', why: 'state MERGED' }, T)).toBeNull();
+    expect(codeOf({ event: 'train.intake-skip', why: 'state CLOSED' }, T)).toBeNull();
+    expect(codeOf({ event: 'train.intake-skip', why: 'draft' }, T)).toEqual({ code: 'draft', host: null });
+  });
+  test('state MERGED and state CLOSED in train.intake-skip are not unclassified refusals', () => {
+    const skipped = Array.from({ length: 24 }, (_, i) => ({
+      pr: 48920 + (i % 6),
+      why: i % 5 === 0 ? 'state CLOSED' : 'state MERGED',
+    }));
+    const envelope: Row = { at: new Date(T0 - MIN).toISOString(), event: 'train.intake-skip', skipped };
+    const s = sup([envelope], [], T0);
+    expect(s.now.total).toBe(0);
+    expect(s.now.top).toEqual([]);
+    expect(s.acts).toEqual([]);
+  });
+  test('an overlap defer is a train-queue wait, not an unclassified refusal', () => {
+    const skipped = Array.from({ length: 23 }, (_, i) => ({ pr: 48873 + (i % 8), reason: 'overlap', why: 'train composition: overlap' }));
+    const envelope: Row = { at: new Date(T0 - MIN).toISOString(), event: 'train.intake-skip', skipped };
+    const s = sup([envelope], [], T0);
+    expect(s.now.total).toBe(0);
+    expect(s.now.top.map(x => x.code)).not.toContain('overlap');
+    expect(s.now.top.map(x => x.code)).not.toContain('train.intake-skip');
+    expect(s.acts.filter(a => a.category === 'unclassified-refusal')).toEqual([]);
+    expect(s.now.waits.some(w => w.id === 'train-queue' && w.count === 8)).toBe(true);
+  });
+  test('state MERGED/CLOSED and un-reasoned intake-skip rows never collapse into unclassified-refusal train.intake-skip', () => {
+    const envelope: Row = {
+      at: new Date(T0 - MIN).toISOString(),
+      event: 'train.intake-skip',
+      skipped: [
+        ...Array.from({ length: 25 }, (_, i) => ({ pr: 49000 + (i % 12), why: 'state MERGED' })),
+        { pr: 49100, why: 'state CLOSED' },
+        { pr: 49101, why: 'draft' },
+        { pr: 49102, why: 'no same-head GREEN receipt @abcd1234', lane: 'receipt' },
+      ],
+    };
+    const s = sup([envelope], [], T0);
+    expect(s.now.top.map(x => x.code)).not.toContain('train.intake-skip');
+    expect(s.acts.filter(a => a.category === 'unclassified-refusal')).toEqual([]);
+    expect(s.now.top.map(x => [x.code, x.count])).toEqual([['no-receipt', 1]]);
+    expect(s.now.waits.some(w => w.id === 'draft' && w.count === 1)).toBe(true);
   });
 });
 

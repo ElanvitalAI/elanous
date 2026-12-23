@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/KPI-ORDER-DEDUP-OPEN": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "KPI-ORDER-DEDUP-OPEN: OP CEO ticks update an open KPI breach order in-thread instead of creating a new order every 30 min"
+    }
+  }
+}

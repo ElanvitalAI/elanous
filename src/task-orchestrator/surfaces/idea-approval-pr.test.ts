@@ -67,7 +67,7 @@ describe('intake idea PR approval', () => {
       if (args[1] === 'view') return JSON.stringify({ body: '아이디어: ledger:1\n\n## 승인 요약\n불완전', isDraft: true, labels: [] });
       throw new Error('must not promote incomplete summary');
     };
-    expect(finalize({ ...input, gh })).rejects.toThrow('PR approval summary incomplete');
+    await expect(finalize({ ...input, gh })).rejects.toThrow('PR approval summary incomplete');
     expect(calls).toEqual([['pr', 'view', input.prUrl, '--json', 'body,isDraft,labels']]);
   });
 
@@ -139,7 +139,7 @@ describe('intake idea PR approval', () => {
       });
       throw new Error('must not promote');
     };
-    expect(finalize({ task, prUrl: 'https://github.com/example/repo/pull/123', ok: true, gh })).rejects.toThrow('PR approval summary incomplete');
+    await expect(finalize({ task, prUrl: 'https://github.com/example/repo/pull/123', ok: true, gh })).rejects.toThrow('PR approval summary incomplete');
     expect(calls).toHaveLength(1);
   });
 
@@ -153,7 +153,7 @@ describe('intake idea PR approval', () => {
       });
       throw new Error('must not promote');
     };
-    expect(finalize({ task, prUrl: 'https://github.com/example/repo/pull/123', ok: true, gh })).rejects.toThrow('PR approval summary incomplete');
+    await expect(finalize({ task, prUrl: 'https://github.com/example/repo/pull/123', ok: true, gh })).rejects.toThrow('PR approval summary incomplete');
     expect(calls).toHaveLength(1);
   });
 
@@ -166,7 +166,7 @@ describe('intake idea PR approval', () => {
       if (args[1] === 'view') return JSON.stringify({ body: `아이디어: ledger:1\n\n${previous}\n\n원래 본문`, isDraft: true, labels: [] });
       throw new Error('must not promote');
     };
-    expect(finalize({ task, prUrl: 'https://github.com/example/repo/pull/123', ok: true, gh })).rejects.toThrow('PR approval summary incomplete');
+    await expect(finalize({ task, prUrl: 'https://github.com/example/repo/pull/123', ok: true, gh })).rejects.toThrow('PR approval summary incomplete');
     expect(calls).toHaveLength(1);
   });
 
@@ -180,7 +180,7 @@ describe('intake idea PR approval', () => {
       });
       throw new Error('must not promote');
     };
-    expect(finalize({ task, prUrl: 'https://github.com/example/repo/pull/123', ok: true, gh })).rejects.toThrow('PR approval summary incomplete');
+    await expect(finalize({ task, prUrl: 'https://github.com/example/repo/pull/123', ok: true, gh })).rejects.toThrow('PR approval summary incomplete');
     expect(calls).toHaveLength(1);
   });
 
@@ -194,7 +194,7 @@ describe('intake idea PR approval', () => {
       });
       throw new Error('stale body edit failed');
     };
-    expect(finalize({ task, runId: 'current-run', prUrl: 'https://github.com/example/repo/pull/123', ok: true, gh })).rejects.toThrow('stale body edit failed');
+    await expect(finalize({ task, runId: 'current-run', prUrl: 'https://github.com/example/repo/pull/123', ok: true, gh })).rejects.toThrow('stale body edit failed');
     expect(calls.map((args) => args.slice(0, 2).join(' '))).toEqual(['pr view', 'pr edit']);
     expect(calls[1]).toContain('--body');
   });
@@ -216,7 +216,7 @@ describe('intake idea PR approval', () => {
       if (args[1] === 'view') return JSON.stringify({ body: '원래 본문', isDraft: true, labels: [] });
       throw new Error('body edit failed');
     };
-    expect(finalize({ task, runId: 'run-1', prUrl: 'https://github.com/example/repo/pull/123', ok: true, gh })).rejects.toThrow('body edit failed');
+    await expect(finalize({ task, runId: 'run-1', prUrl: 'https://github.com/example/repo/pull/123', ok: true, gh })).rejects.toThrow('body edit failed');
     expect(calls).toHaveLength(2);
     expect(calls[1]?.includes('--body')).toBe(true);
   });

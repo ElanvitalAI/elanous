@@ -1,0 +1,7 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: REPAIR-GOALS-GO-TO-SUBAGENTS
+    module: src/ux-sim/sim-world/fleet/repair-goals-go-to-subagents.ts
+  - id: REPAIR-FACTS-READ-ONCE
+    module: src/ux-sim/sim-world/fleet/repair-goals-go-to-subagents.ts

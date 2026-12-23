@@ -36,6 +36,7 @@ import { applySandbox, SandboxUnavailableError } from './sandbox.js';
 import { getSessionCwd } from '../session/working-dir.js';
 import { runtimeProcessIdentity } from '../els/seat-runtime.js';
 import { shellChildEnv } from '../shell-runner/child-env.js';
+import { withoutBareCodex } from '../oauth/bare-codex-home.js';
 import { classifyDestructive, type GuardianFinding } from '../ask-user-question/guardian.js';
 import { detectSandboxFailure } from './escalation-prompt.js';
 import {
@@ -260,51 +261,54 @@ export async function runShell(req: ShellRequest, priorHumanApproval = false): P
     } catch { return withG(denied(key)); }
     if (!approval) return withG(req.signal?.aborted ? aborted(key) : denied(key));
   }
-  const child = spawnSafely(sandboxedCommand, cwd, req.env, req.envPolicy,
-    approval ? { approval, publicKeyPem: publicKeyPem!, callerSeat: callerSeat!, sessionId: sessionId!, executablePath: originalExecutable, signal: req.signal } : undefined);
-  if (child instanceof Error) {
-    const result: ShellResult = {
-      exitCode: null, stdout: '', stderr: '',
-      elapsedMs: Date.now() - started,
-      approvalKey: key,
-      outcome: 'spawn-error', truncated: false,
-      spawnError: child.message,
-      sandboxed, sandboxTool,
-    };
+  const execSpawn = async (): Promise<ShellResult> => {
+    const child = spawnSafely(sandboxedCommand, cwd, req.env, req.envPolicy,
+      approval ? { approval, publicKeyPem: publicKeyPem!, callerSeat: callerSeat!, sessionId: sessionId!, executablePath: originalExecutable, signal: req.signal } : undefined);
+    if (child instanceof Error) {
+      const result: ShellResult = {
+        exitCode: null, stdout: '', stderr: '',
+        elapsedMs: Date.now() - started,
+        approvalKey: key,
+        outcome: 'spawn-error', truncated: false,
+        spawnError: child.message,
+        sandboxed, sandboxTool,
+      };
+      recordAudit({
+        type: 'run',
+        ts: new Date().toISOString(),
+        approvalKey: key, command: req.command, cwd,
+        outcome: result.outcome, exitCode: result.exitCode,
+        elapsedMs: result.elapsedMs, truncated: result.truncated,
+      });
+      return withG(result);
+    }
+
+    try { req.onSpawn?.(); } catch { /* the capsule clock is advisory */ }
+    const result = await collectOutput(child, started, key, timeoutMs, maxOutput, req.signal, sandboxed, sandboxTool);
+    // AU6 — flag sandbox-rejection when the kernel blocked the op.
+    // Heuristic; false positives are OK because the LLM is instructed
+    // to ask the user before re-running without the sandbox.
+    if (detectSandboxFailure({
+      sandboxed: result.sandboxed,
+      exitCode: result.exitCode,
+      stderr: result.stderr,
+    })) {
+      result.sandboxFailure = true;
+    }
     recordAudit({
       type: 'run',
       ts: new Date().toISOString(),
-      approvalKey: key, command: req.command, cwd,
-      outcome: result.outcome, exitCode: result.exitCode,
-      elapsedMs: result.elapsedMs, truncated: result.truncated,
+      approvalKey: key,
+      command: req.command,
+      cwd,
+      outcome: result.outcome,
+      exitCode: result.exitCode,
+      elapsedMs: result.elapsedMs,
+      truncated: result.truncated,
     });
     return withG(result);
-  }
-
-  try { req.onSpawn?.(); } catch { /* the capsule clock is advisory */ }
-  const result = await collectOutput(child, started, key, timeoutMs, maxOutput, req.signal, sandboxed, sandboxTool);
-  // AU6 — flag sandbox-rejection when the kernel blocked the op.
-  // Heuristic; false positives are OK because the LLM is instructed
-  // to ask the user before re-running without the sandbox.
-  if (detectSandboxFailure({
-    sandboxed: result.sandboxed,
-    exitCode: result.exitCode,
-    stderr: result.stderr,
-  })) {
-    result.sandboxFailure = true;
-  }
-  recordAudit({
-    type: 'run',
-    ts: new Date().toISOString(),
-    approvalKey: key,
-    command: req.command,
-    cwd,
-    outcome: result.outcome,
-    exitCode: result.exitCode,
-    elapsedMs: result.elapsedMs,
-    truncated: result.truncated,
-  });
-  return withG(result);
+  };
+  return req.withSpawnSlot ? req.withSpawnSlot(execSpawn) : execSpawn();
 }
 
 async function resolveApproval(
@@ -393,9 +397,9 @@ function spawnSafely(
   try {
     const childEnv = envPolicy === 'exact'
       ? { ...(env ?? {}) }
-      : envPolicy === 'allowlist'
+      : withoutBareCodex<Record<string, string | undefined>>(envPolicy === 'allowlist'
         ? shellChildEnv(process.env, env)
-        : { ...process.env, ...(env ?? {}) };
+        : { ...process.env, ...(env ?? {}) });
     // The child claims this live runtime, not a possibly inherited stale claim.
     const runtime = runtimeProcessIdentity(process.pid);
     if (runtime) childEnv.ELN_SEAT_RUNTIME = JSON.stringify({ pid: runtime.pid, start: runtime.start });

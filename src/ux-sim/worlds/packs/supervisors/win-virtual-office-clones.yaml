@@ -1,0 +1,11 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: WIN-VIRTUAL-OFFICE-CLONES
+    module: src/ux-sim/sim-world/supervisors/win-virtual-office-clones.ts
+  - id: WIN-OFFICE-LOW-RAM
+    module: src/ux-sim/sim-world/supervisors/win-virtual-office-clones.ts
+  - id: WIN-OFFICE-HOST-LOSS
+    module: src/ux-sim/sim-world/supervisors/win-virtual-office-clones.ts
+  - id: WIN-OFFICE-DOCTOR-TIMEOUT
+    module: src/ux-sim/sim-world/supervisors/win-virtual-office-clones.ts

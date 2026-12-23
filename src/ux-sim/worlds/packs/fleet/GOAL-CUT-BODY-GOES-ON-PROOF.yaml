@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: GOAL-CUT-BODY-GOES-ON-PROOF
+    module: src/ux-sim/sim-world/fleet/GOAL-CUT-BODY-GOES-ON-PROOF.ts

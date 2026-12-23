@@ -137,6 +137,11 @@ export function harvestVerdict(i: { readonly ahead: number; readonly inMain: Mis
 }
 
 const SHA40 = /^[0-9a-f]{40}$/;
+
+/** Include first-parent merge changes: conflict resolutions may contain unique mission work. */
+export function missionCommitLogArgs(base: string, head: string): string[] {
+  return ['log', '-p', '--diff-merges=first-parent', '--no-color', '--no-ext-diff', `${base}..${head}`];
+}
 /** Rule 3: the raw git answers of one landing read → MissionInMain, every answer shape-checked first (a malformed answer is an error —
  *  never «landed», never «not landed»; the harvest reads again next tick). Every patch-id is `git patch-id --verbatim` (whitespace
  *  kept · `--stable` and `git cherry` strip it and would call a whitespace-different change landed).

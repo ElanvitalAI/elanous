@@ -1,0 +1,23 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: GOAL-COUNT-FAILURE-CAUSES-PROOF
+    module: src/ux-sim/sim-world/fleet/GOAL-COUNT-FAILURE-CAUSES-PROOF.ts
+  - id: GOAL-COUNT-FAILURE-CAUSES-PROOF-UNNAMED-IS-TOLD
+    module: src/ux-sim/sim-world/fleet/GOAL-COUNT-FAILURE-CAUSES-PROOF.ts
+  - id: GOAL-COUNT-FAILURE-CAUSES-PROOF-LETTER-LOST
+    module: src/ux-sim/sim-world/fleet/GOAL-COUNT-FAILURE-CAUSES-PROOF.ts
+  - id: GOAL-COUNT-FAILURE-CAUSES-PROOF-ON-ITS-WAY
+    module: src/ux-sim/sim-world/fleet/GOAL-COUNT-FAILURE-CAUSES-PROOF.ts
+  - id: GOAL-COUNT-FAILURE-CAUSES-PROOF-PUBLISHED
+    module: src/ux-sim/sim-world/fleet/GOAL-COUNT-FAILURE-CAUSES-PROOF.ts
+  - id: GOAL-COUNT-FAILURE-CAUSES-PROOF-REFUSED-FOR-GOOD
+    module: src/ux-sim/sim-world/fleet/GOAL-COUNT-FAILURE-CAUSES-PROOF.ts
+  - id: GOAL-COUNT-FAILURE-CAUSES-PROOF-NOTHING-TO-PUBLISH
+    module: src/ux-sim/sim-world/fleet/GOAL-COUNT-FAILURE-CAUSES-PROOF.ts
+  - id: GOAL-COUNT-FAILURE-CAUSES-PROOF-SPLIT-AT-HQ
+    module: src/ux-sim/sim-world/fleet/GOAL-COUNT-FAILURE-CAUSES-PROOF.ts
+  - id: GOAL-COUNT-FAILURE-CAUSES-PROOF-WORDS-BEFORE-CLASS
+    module: src/ux-sim/sim-world/fleet/GOAL-COUNT-FAILURE-CAUSES-PROOF.ts
+  - id: GOAL-COUNT-FAILURE-CAUSES-PROOF-REFILL-TELLS
+    module: src/ux-sim/sim-world/fleet/GOAL-COUNT-FAILURE-CAUSES-PROOF.ts

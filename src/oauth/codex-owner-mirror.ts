@@ -94,15 +94,24 @@ export function derivedCodexOwnerStorePath(): string | undefined {
       || (!realExecutionChild && (process.env.ELANOUS_REMOTE_CODEX_ACCESS_ONLY === '1' || hasExplicitCodexTestRoot(stateRoot)))
       || process.env.CODEX_HOME?.trim() || process.env.ELANOUS_REMOTE_CODEX_MIRROR_PATH?.trim()
       || !isIsolatedCodexChild()) return undefined;
+  return installedRootOwnsCodex() ? join(prodInstanceRoot(), 'auth.json') : undefined;
+}
+
+/** Does the machine itself own the codex logins: this process's config says so, or (an isolated child) the installed one does. */
+export function hostOwnsCodexLogins(): boolean {
+  return isCodexTokenOwnerHost() || (isIsolatedCodexChild() && installedRootOwnsCodex());
+}
+
+function installedRootOwnsCodex(): boolean {
   const root = prodInstanceRoot();
   // The capsule config can omit the owner or inherit another host's identity.
   const config = readUserConfigObject(join(root, 'config.json'));
   const llm = config?.llm as { codexTokenOwnerHost?: unknown } | undefined;
   const hq = config?.hq as { hostName?: unknown } | undefined;
-  if (typeof llm?.codexTokenOwnerHost !== 'string') return undefined;
+  if (typeof llm?.codexTokenOwnerHost !== 'string') return false;
   const ownerConfig = { llm: { codexTokenOwnerHost: llm.codexTokenOwnerHost },
     hq: { hostName: typeof hq?.hostName === 'string' ? hq.hostName : undefined } };
-  return isCodexTokenOwnerHost(ownerConfig) ? join(root, 'auth.json') : undefined;
+  return isCodexTokenOwnerHost(ownerConfig);
 }
 
 export function codexOwnerMirrorAuthPath(): string {

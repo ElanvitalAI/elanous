@@ -26,7 +26,7 @@ export const simWorldScenarios: SimWorldScenario[] = [{
     }, now, planOptions);
 
     // Start at the publication boundary with receipts for work already completed before publication.
-    for (const step of ['prepare', 'go', 'notes-public']) {
+    for (const step of ['cut', 'cut-push', 'notes', 'roster', 'prepare', 'go', 'notes-public']) {
       markDone(root, version, step, 'sim-maintenance', 'synthetic prerequisite receipt', now, planOptions);
     }
     let publication: { pid: number; receipt: string } | undefined;

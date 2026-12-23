@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { runSimWorldPackInProcess } from '../kernel.js';
@@ -20,3 +20,10 @@ test('Windows child harness: literal paths, orphan abort, missing private runtim
     }
   } finally { rmSync(runDir, { recursive: true, force: true }); }
 }, 30_000);
+
+test('the Windows supervisor reads its request as UTF-8, not in the console code page', () => {
+  // A Korean PC (code page 949) turned a Korean folder name into another path and the capsule never started.
+  const script = readFileSync(resolve(import.meta.dir, '../../../platform/child-harness-job.ps1'), 'utf8');
+  expect(script).not.toMatch(/\[Console\]::In\./);
+  expect(script).toContain('[Console]::OpenStandardInput(), [Text.UTF8Encoding]');
+});

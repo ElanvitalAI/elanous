@@ -868,7 +868,7 @@ export function reviewSlotsFrom(snapshot: unknown, now: number, maxAgeMin: numbe
   const s = snapshot as Partial<StageSlotsSnapshot> | null;
   const at = typeof s?.at === 'string' ? Date.parse(s.at) : NaN;
   const st = s?.stages?.review as Partial<StageSlotsSnapshotReview> | undefined;
-  if (!Number.isFinite(at) || now - at > maxAgeMin * MIN || now < at - MIN || !st || typeof st.cap !== 'number' || !Number.isFinite(st.cap) || st.cap < 1) return null;
+  if (!Number.isFinite(at) || now - at > maxAgeMin * MIN || now < at || !st || typeof st.cap !== 'number' || !Number.isFinite(st.cap) || st.cap < 1) return null;
   return { cap: Math.floor(st.cap), why: typeof st.why === 'string' ? st.why : '' };
 }
 

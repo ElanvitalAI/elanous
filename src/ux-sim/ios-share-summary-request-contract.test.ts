@@ -383,7 +383,7 @@ describe('iOS share summary request contract simulation', () => {
       expect((await api(post('member-b', 31)))?.status).toBe(201);
       const reopened = createShareSummaryRequestApi({ ...options, events: createJsonlMemberEventStore(eventsRoot) });
       expect((await reopened(post('member-a', 32)))?.status).toBe(429);
-      expect((await reopened(post('member-a', 32)))?.json()).resolves.toMatchObject({ error: 'summary-rate-limit' });
+      await expect((await reopened(post('member-a', 32)))?.json()).resolves.toMatchObject({ error: 'summary-rate-limit' });
       clock = new Date('2026-11-13T01:00:01.000Z');
       expect((await reopened(post('member-a', 32)))?.status).toBe(201);
       expect((await createJsonlMemberEventStore(eventsRoot).query({ memberId: 'member-a', type: 'scrap.summary.requested' }))).toHaveLength(31);

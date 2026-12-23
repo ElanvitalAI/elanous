@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ONE-51713-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23 COREFIX-51713",
+      "reason": "DSP hand-steward preserves a folded COS unanswered-assign alert until every cell in it has been unclaimed, so remaining cells are retried on the next tick when only part of the batch succeeds."
+    }
+  }
+}

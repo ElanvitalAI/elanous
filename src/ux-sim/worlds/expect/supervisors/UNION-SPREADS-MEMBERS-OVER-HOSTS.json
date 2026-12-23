@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/UNION-SPREADS-MEMBERS-OVER-HOSTS": {
+      "expect": "green",
+      "reason": "UNION-SPREADS-MEMBERS-OVER-HOSTS: the members of a union go to different hosts while more than one has room.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

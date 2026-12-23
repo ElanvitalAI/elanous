@@ -233,7 +233,9 @@ export interface StartRatePolicy {
   /** SUPERVISOR-RESERVE-RESHAPE (set from supervisor_reserve.mode: partition): the reserve's starts stop at supervisorMax too, so the
    *  reserve-first pass order can no longer take the whole minute (12-10→11: 15,317 «max − supervisor_max reached» ordinary defers). */
   partition?: boolean;
-  shed?: { load1PerCore: number; max: number };
+  shed?: { load1PerCore: number; max: number;
+    /** SHED-KEEPS-ITS-ORDER: while the brake is on these go first and may use any free start; what checks and counts comes behind them. */
+    first?: readonly string[] };
   /** TRIGGER-ORDINARY-SHARE-STARVATION (policy: start_rate.ordinary_aging · absent = the old order — inputs first, then oldest). */
   aging?: OrdinaryAging;
   /** First attempts that can use the reserve or spare start capacity without taking supervisor open-run slots. */
@@ -388,7 +390,8 @@ export function startRateGate(policy: StartRatePolicy, load: { load1: number | n
         const own = supervisor ? (priority ? p : nonPriority) : n - Math.min(r, carve);
         const cap = supervisor ? (priority ? keep : carve - keep) : max - carve;
         // Legacy partitions allow the reserve after an aging override. Grouped starts must also fit the total.
-        if (own < cap && (!policy.groups || n < max)) return null;
+        // SHED-KEEPS-ITS-ORDER: so must every start while the listed graphs go first, or their starts come on top of the brake's total.
+        if (own < cap && ((!policy.groups && !(shedding && policy.shed!.first?.length)) || n < max)) return null;
         deferred++;
         const what = supervisor
           ? (keep ? `supervisor_max=${carve} − priority_reserve ${keep}` : `supervisor_max=${carve} (reserve share)`)
@@ -522,7 +525,9 @@ function parseStartRate(raw: unknown): StartRatePolicy | undefined {
   const perCore = typeof sh.load1_per_core === 'number' && Number.isFinite(sh.load1_per_core) && sh.load1_per_core > 0 ? sh.load1_per_core : fail('shed.load1_per_core', 'a positive number');
   const shedPerMin = int(sh.max, 'shed.max');
   if (shedPerMin > max) fail('shed.max', `≤ start_rate.max (${max})`);
-  return { windowSec, max, ...carve, shed: { load1PerCore: perCore, max: shedPerMin }, ...withAging, ...capacityReserve, ...priorityReserve, ...groups };
+  const first = sh.first;
+  if (first !== undefined && (!Array.isArray(first) || !first.every(id => typeof id === 'string' && id.trim()))) fail('shed.first', 'a list of graph ids');
+  return { windowSec, max, ...carve, shed: { load1PerCore: perCore, max: shedPerMin, ...(Array.isArray(first) ? { first: first as string[] } : {}) }, ...withAging, ...capacityReserve, ...priorityReserve, ...groups };
 }
 
 function parseGroupBudget(raw: unknown, ordinaryShare: number): GroupBudget | undefined {
@@ -978,8 +983,8 @@ export function launchAlive(pid: number | null, pidStartedAt: string | null, sta
  * Detached child `eln loop trigger run-launch <runId> --state-root <dir>` from the pinned package (its bin and cwd), never awaited.
  * The child is its own process group leader, so a timeout stops the run and its cmd children as one group.
  */
-export async function spawnRunLaunch(pinned: string, stateRoot: string, runId: string): Promise<LaunchedProcess> {
-  return spawnTick(pinned, stateRoot, ['run-launch', runId]);
+export async function spawnRunLaunch(pinned: string, stateRoot: string, runId: string, ownGroup?: string): Promise<LaunchedProcess> {
+  return spawnTick(pinned, stateRoot, ['run-launch', runId], ownGroup);
 }
 
 export interface StopLaunchContext {
@@ -1153,7 +1158,7 @@ export async function runLaunchChild(
         runId: id,
         quiet: true,
         ...(signal ? { signal } : {}),
-        deps: { root: stateRoot, callLLM },
+        deps: { root: stateRoot, startedBy: 'trigger', callLLM },
       });
       try {
         const { triggerDeclDefaults } = await import('./trigger-registry.js');

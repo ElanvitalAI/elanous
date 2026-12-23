@@ -19,9 +19,9 @@ const EXPECTED: Record<string, [number, number, number, number, number, number, 
   'M-enterprise': [186, 131, 112, 182, 3, 1, 'form-organ', true],
   'M-offline-brain': [157, 109, 83, 116, 3, 1, 'form-organ', true],
   'M-no-github-token': [181, 129, 107, 176, 3, 1, 'form-organ', true],
-  'M-flaky-net': [195, 137, 102, 144, 3, 1, 'form-organ', true],
-  'M-low-mem': [157, 109, 112, 120, 3, 1, 'stay-single', false],
-  'M-unknown-fact': [181, 129, 107, 176, 3, 1, 'form-organ', true],
+  'M-flaky-net': [207, 149, 108, 156, 3, 1, 'form-organ', true],
+  'M-low-mem': [157, 109, 118, 132, 3, 1, 'stay-single', false],
+  'M-unknown-fact': [158, 110, 84, 119, 3, 1, 'form-organ', true],
   'M-real-elan-sibling-climb': [33, 25, 37, 30, 1, 1, 'stay-single', false],
   'M-real-elan-transient-retry': [33, 25, 37, 30, 1, 1, 'stay-single', false],
   'M-hidden-overlap': [97, 73, 72, 107, 3, 2, 'form-organ', false],
@@ -44,7 +44,9 @@ test('the A/B numbers per mission (literal) — the KPI «organ better than sing
 test('what the body did by itself, inside the harness graph (autopsy routes · asks the world answered once)', () => {
   const t = Object.fromEntries(rows.map(r => [r.mission, r]));
   expect(t['M-flaky-net']!.single.autopsies).toEqual(['si → recover', 'si → recover', 'land → land-repair', 'land → land-repair', 'land → land-repair', 'land → land-repair']);
-  expect(t['M-unknown-fact']!.single.autopsies[0]).toBe('si → needs-human');
+  // Missing locations are signalled before body entry; the world answers before any si attempt.
+  expect([t['M-unknown-fact']!.single.asks, t['M-unknown-fact']!.organ.asks]).toEqual([1, 3]);
+  expect(t['M-unknown-fact']!.single.autopsies).toEqual(['land → land-repair', 'land → land-repair', 'land → land-repair', 'land → land-repair']);
   expect([t['M-enterprise']!.single.asks, t['M-enterprise']!.organ.asks]).toEqual([1, 3]);
   expect([t['M-no-github-token']!.single.asks, t['M-no-github-token']!.organ.asks]).toEqual([1, 3]);
 });
@@ -60,7 +62,7 @@ test('the escalation rule follows the measurement: justified = parallel only · 
   expect([formed.length, formed.filter(r => r.organBetter).length]).toEqual([9, 8]);
   expect(rows.find(r => r.mission === 'M-fed')!.escalation.parts).toEqual([['41876', '41877'], ['41878'], ['41879']]);
   expect(rows.find(r => r.mission === 'M-real-elan-sibling-climb')!.escalation.path).toBe('no-trigger');
-  expect(abTable(rows).split('\n').at(-1)).toBe('| **sum** | 12 | done 12 · hf 12 · 1727m · 1194c · f43 | done 12 · hf 12 · 1036m · 1429c · f55 | | formed 9 | organ better 8/12 |');
+  expect(abTable(rows).split('\n').at(-1)).toBe('| **sum** | 12 | done 12 · hf 12 · 1716m · 1187c · f43 | done 12 · hf 12 · 1025m · 1396c · f53 | | formed 9 | organ better 8/12 |');
 });
 
 test('ELAN-SINGLE-VS-ORGAN passes through the kernel on both engines', async () => {

@@ -26,6 +26,7 @@ nodes:
   - { node_id: resume, kind: gate, recipe: none, max_visits: 12, subscribes: [{ event: goal.refused, action: wake }] }
   - { node_id: land, kind: git, recipe: 'handler:flow-land', max_visits: 12 }
   - { node_id: confirm, kind: observe, recipe: 'handler:flow-confirm', max_visits: 1 }
+  - { node_id: cleanup, kind: observe, recipe: 'handler:flow-cleanup', max_visits: 1 }
   - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
   - { node_id: shadow, kind: gate, recipe: none, max_visits: 1 }
   - { node_id: person, kind: gate, recipe: none, max_visits: 1 }
@@ -39,4 +40,5 @@ edges:
   - { from: decide, on: outcome, map: { repair: resume, person: person, fail: failed } }
   - { from: resume, to: merge-state }
   - { from: land, on: outcome, map: { landed: confirm, shadow: shadow, red: person, moved: merge-state, fail: failed } }
-  - { from: confirm, on: outcome, map: { ok: done, red: person, fail: failed } }
+  - { from: confirm, on: outcome, map: { ok: cleanup, red: person, fail: failed } }
+  - { from: cleanup, on: outcome, map: { ok: done, fail: person, error: person } }

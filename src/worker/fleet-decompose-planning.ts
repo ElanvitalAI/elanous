@@ -1,6 +1,7 @@
 import { contractFromGoal } from '../kit/goal-contract/index.js';
 import type { InProcessHandler } from '../graph-runner/in-process-registry.js';
 import { cellPart, decomposePrompt, legacySubcellContract, parseCellText, scoutCandidates, parsePlanText, sizeGoal, verifyPlan } from './fleet-decompose.js';
+import { productFiles } from './fleet-decompose-policy.js';
 import { errText, goalOf, planOf, resultOf, sizeOf, type FleetDecomposePorts } from './fleet-decompose-context.js';
 
 export function createDecomposePlanningHandlers(ports: FleetDecomposePorts) {
@@ -12,7 +13,8 @@ export function createDecomposePlanningHandlers(ports: FleetDecomposePorts) {
       const goal = goalOf(ctx);
       const parsed = parseCellText(goal.goal, policy);
       const files = [...new Set([...(goal.files ?? []), ...parsed.namedFiles])].filter((f) => ports.fileExists(f));
-      const radius = goal.parent ? 0 : new Set([...files, ...ports.radiusOf(files)]).size;
+      const product = productFiles(policy, files);
+      const radius = goal.parent ? 0 : new Set(productFiles(policy, [...product, ...ports.radiusOf(product)])).size;
       const verdict = sizeGoal({ goal, parsed, files, radiusFiles: radius, pastFailures: goal.parent ? 0 : Math.max(ports.pastFailures(goal.cellId ?? goal.id), goal.pastFailures ?? 0) }, policy);
       return { ok: true, outcome: 'sized', result: verdict, evidence: { handler: 'fleet-decompose-size', reasons: verdict.reasons } };
     } catch (e) {

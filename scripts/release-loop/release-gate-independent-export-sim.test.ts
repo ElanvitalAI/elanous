@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { runGraph, type GraphRunOptions } from '../../src/graph-runner/runner.js';
+import { decideGraphApproval, runGraph, type GraphRunOptions } from '../../src/graph-runner/runner.js';
 import { resumeReleaseRun } from './resume-release.js';
 
 test('RELEASE-GATE-INDEPENDENT-OF-EXPORT sim: export failure runs the gate, then blocks prepare and publish at the join', async () => {
@@ -68,10 +68,14 @@ test('RELEASE-GATE-INDEPENDENT-OF-EXPORT sim: export failure runs the gate, then
     // Non-failed sibling branches stay invalid resume targets; the command checkout is only read during preflight.
     await expect(resumeReleaseRun({ runId: state.runId, from: 'checklist-gate', commandRoot: process.cwd() }, resumeDeps))
       .rejects.toThrow('--from checklist-gate is not a node on the saved path');
-    const resumed = await resumeReleaseRun({ runId: state.runId, from: 'export-check', commandRoot: process.cwd() }, resumeDeps);
+    const awaiting = await resumeReleaseRun({ runId: state.runId, from: 'export-check', commandRoot: process.cwd() }, resumeDeps);
     expect(resumedAt).toContain('export-check');
     expect(resumedAt).not.toContain('gate');
-    expect(resumed.state.resume?.from).toBe('traffic-gate-passed');
+    expect(awaiting.state.resume?.from).toBe('traffic-gate-passed');
+    // WIN-AUTO-UPDATE-CHAIN-1218 (#46899): the release graph ends with an owner approval for the signed Windows upload.
+    expect(awaiting.state.pending?.nodeId).toBe('approve-win-signed-upload');
+    decideGraphApproval(awaiting.state.graphId, awaiting.state.runId, 'approved', 'OP', root);
+    const resumed = { state: await runGraph(graphPath, { resumeRunId: state.runId, deps: { root, runBash } }) };
     expect(resumed.state.status).toBe('done');
   } finally {
     rmSync(root, { recursive: true, force: true });

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-TRAIN-LANE-DOUBLE-CLAIM-SCENE-RED-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21 TRAIN-LANE-DOUBLE-CLAIM-SCENE-RED",
+      "reason": "At the real entry points (tickLand live mode, resolveCars) a PR boarded on an in-flight train waits with zero landing rows and zero land calls while served-back and unboarded PRs land, a graph-claimed PR is skipped by the train while an unclaimed PR is boarded, and a no-train control lands all three — the exclusion itself is what holds the boarded PR back."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/UNMEASURED-DOES-NOT-HOLD": {
+      "expect": "green",
+      "greenSince": "2026-12-23 UNMEASURED-DOES-NOT-HOLD",
+      "reason": "All land/UNMEASURED-DOES-NOT-HOLD-* scenarios pass: unmeasured checks do not hold the train, main-red holds, second host runs, and ledger switch works."
+    }
+  }
+}

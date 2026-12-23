@@ -93,7 +93,10 @@ export function importPublicPatch(patch: string, root: string, apply = false, au
   const config = loadExportConfig(root);
   const tracked = trackedFiles(root);
   const pieces = splitPatch(patch);
-  const selected = new Set(selectExportFiles([...tracked, ...pieces.map((p) => p.publicPath)], config));
+  const selected = new Set([
+    ...selectExportFiles(tracked, config, root),
+    ...selectExportFiles(pieces.map((p) => p.publicPath).filter((path) => !tracked.includes(path)), config),
+  ]);
   const staging = mkdtempSync(join(tmpdir(), 'public-import-'));
   const files: ImportFile[] = [];
   const eligible: string[] = [];

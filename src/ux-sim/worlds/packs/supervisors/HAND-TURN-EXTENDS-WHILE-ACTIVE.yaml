@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: HAND-TURN-EXTENDS-WHILE-ACTIVE, module: src/ux-sim/sim-world/supervisors/HAND-TURN-EXTENDS-WHILE-ACTIVE.ts }

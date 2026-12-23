@@ -13,9 +13,12 @@
 //
 // Three faces: observe = one audit row (<state>/elan/organs/op/landing-audit.jsonl) with top · first · verify · acts (rc) /
 //   judgement basis = the window rows ⊕ the policy ⊕ receiver liveness / repair & hand-off = acts on owner rows ⊕ succession.
+import { parseTold, type Told, type ToldPolicy } from './told.js';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
+import { ENDED_ELSEWHERE } from '../../land-graph/train/ended-prs.js';
+import { NO_ANSWER, NOT_MINE, parseDoorStop, undelivered, type Door, type DoorStop } from './doors.js';
 import { parseWaits, waitOf, type WaitDoor, type WaitPolicy } from './waits.js';
 
 export const POLICY_PATH = join(import.meta.dir, '../../../graphs/policies/op-landing-audit.yaml');
@@ -29,11 +32,16 @@ export interface ClassRule {
   /** REPAIR-LANE-STOP-AFTER-N: an «정리 대기» class (e.g. needs-rebuild — the author rebuilds or closes) is counted on the row's
    *  `aside` list, never in the top N: a backlog of given-up heads must not rank first and hide the class that can still be healed. */
   readonly aside?: boolean;
+  /** PRs acted on in one audit (default acts_per_class_max) */
+  readonly acts_max?: number;
+  /** CHECK-RED-REACHES-REPAIR: the act is a door that does the work, not a request to the owner. It runs even when the succession has
+   *  reached escalate_to, where a request would have no reader. */
+  readonly door_act?: boolean;
 }
 export interface Receiver { readonly agent: string; readonly tick_file: string; readonly fresh_min: number; readonly consumes_prescriptions?: boolean }
 export interface AuditPolicy {
   readonly window_min: number; readonly top_n: number; readonly cleared_ratio: number; readonly acts_per_class_max: number;
-  readonly act_timeout_ms: number; readonly tail_bytes: number; readonly from: string; readonly escalate_to: string; readonly stand_in: string;
+  readonly act_timeout_ms: number; readonly acts_budget_ms: number; readonly door_fail_escalate_after?: number; readonly tail_bytes: number; readonly from: string; readonly escalate_to: string; readonly stand_in: string;
   readonly receivers: Readonly<Record<string, Receiver>>;
   readonly classes: readonly ClassRule[];
   readonly acts: Readonly<Record<string, readonly string[]>>;
@@ -41,6 +49,9 @@ export interface AuditPolicy {
   readonly not_candidates?: NotCandidates;
   /** LANDING-WAITS-NOT-REFUSALS: rows that are a line at a door (absent = none). */
   readonly waits?: WaitPolicy;
+  readonly door_stop: DoorStop;
+  /** PR-FIX-MAIL-REACHES-REPAIR: absent = not counted */
+  readonly told?: ToldPolicy;
 }
 export interface NotCandidates {
   readonly row_text: readonly string[]; readonly draft_why: readonly string[];
@@ -63,9 +74,11 @@ export function loadAuditPolicy(path = POLICY_PATH): AuditPolicy {
   if (!acts.succession) throw new Error('op-landing-audit: acts.succession required');
   return {
     window_min: num('window_min'), top_n: num('top_n'), cleared_ratio: num('cleared_ratio'), acts_per_class_max: num('acts_per_class_max'),
-    act_timeout_ms: num('act_timeout_ms'), tail_bytes: num('tail_bytes'), from: str('from'), escalate_to: str('escalate_to'), stand_in: str('stand_in'),
-    receivers: (d.receivers ?? {}) as Record<string, Receiver>, classes, acts,
-    ...(d.not_candidates ? { not_candidates: notCandidatesOf(d.not_candidates) } : {}), ...(waits ? { waits } : {}),
+    act_timeout_ms: num('act_timeout_ms'), acts_budget_ms: num('acts_budget_ms'),
+    ...(d.door_fail_escalate_after !== undefined ? { door_fail_escalate_after: num('door_fail_escalate_after') } : {}),
+    tail_bytes: num('tail_bytes'), from: str('from'), escalate_to: str('escalate_to'), stand_in: str('stand_in'),
+    receivers: (d.receivers ?? {}) as Record<string, Receiver>, classes, acts, door_stop: parseDoorStop(d.door_stop),
+    ...(d.not_candidates ? { not_candidates: notCandidatesOf(d.not_candidates) } : {}), ...(waits ? { waits } : {}), ...(d.told ? { told: parseTold(d.told) } : {}),
   };
 }
 
@@ -200,13 +213,13 @@ export function trainAttribution(train: readonly Raw[]): (commit: string, detail
   };
 }
 
-/** PRs some ledger row acted on after `sinceMs` (not a refusal: parked · hold · refuse/skip) — a prescription's owner consumed it. */
+/** PRs some ledger row acted on after `sinceMs` (not a refusal: parked · hold · refuse/skip · not the train's note that it ended elsewhere) — a prescription's owner consumed it. */
 export function actedPrsSince(train: readonly Raw[], ledger: readonly Raw[], sinceMs: number): Set<number> {
   const out = new Set<number>();
   for (const r of [...train, ...ledger]) {
     const t = Date.parse(String(r.at ?? ''));
     if (!(t > sinceMs) || typeof r.pr !== 'number' || r.synthetic) continue;
-    if (r.event === 'train.parked' || r.event === 'train.hold' || (r.event === 'decision' && (r.action === 'refuse' || r.action === 'skip'))) continue;
+    if (r.event === 'train.parked' || r.event === 'train.hold' || (r.event === 'decision' && (r.action === 'refuse' || r.action === 'skip')) || (r.event === 'train.unpark-drop' && r.why === ENDED_ELSEWHERE)) continue;
     out.add(r.pr);
   }
   return out;
@@ -240,8 +253,33 @@ export interface ObservedReceiver {
 }
 export interface ActRow {
   readonly class: string; readonly act: string; readonly pr: number | null; readonly head: string | null; readonly host: string | null;
-  readonly owner: string; readonly argv: readonly string[]; rc?: number | null; out?: string;
+  readonly owner: string; readonly argv: readonly string[]; rc?: number | null; out?: string; ms?: number; result?: 'done' | '처방 못 함';
 }
+
+/** An act is `done` only when rc === 0; null or non-zero is `처방 못 함`. */
+export const actResultOf = (rc: number | null | undefined): 'done' | '처방 못 함' => (rc === 0 ? 'done' : '처방 못 함');
+
+/** Doors that hit >= threshold consecutive failures during currentActs (carrying over trailing streaks from prev; rc === 0 resets). */
+export function consecutiveDoorFailures(prev: readonly AuditRow[], currentActs: readonly ActRow[], threshold: number): Array<{ act: string; count: number; lastOut?: string }> {
+  if (!(threshold > 0)) return [];
+  const streak = new Map<string, number>();
+  for (const p of prev) {
+    for (const a of p.acts) streak.set(a.act, a.rc === 0 ? 0 : (streak.get(a.act) ?? 0) + 1);
+  }
+  const hit = new Map<string, { count: number; lastOut?: string }>();
+  for (const a of currentActs) {
+    if (a.rc === 0) { streak.set(a.act, 0); continue; }
+    const count = (streak.get(a.act) ?? 0) + 1;
+    streak.set(a.act, count);
+    if (count >= threshold) {
+      const prevHit = hit.get(a.act);
+      if (!prevHit || count >= prevHit.count) hit.set(a.act, { count, ...(a.out || prevHit?.lastOut ? { lastOut: a.out || prevHit?.lastOut } : {}) });
+    }
+  }
+  return [...hit.entries()].map(([act, v]) => ({ act, ...v }));
+}
+/** What the repair lane did with one PR@head an earlier audit asked for · no-answer = no row on that head in time. */
+export interface RepairResult { readonly pr: number; readonly head: string; readonly asked_at: string; readonly result: string; readonly why: string }
 export interface SuccessionRow { readonly class: string; readonly from: string; readonly to: string; readonly why: string; readonly argv: readonly string[]; rc?: number | null }
 export interface AuditRow {
   readonly pipeline?: Pick<import('../stage-capacity/index.js').StageTable, 'at' | 'stages'> | null;
@@ -267,9 +305,16 @@ export interface AuditRow {
   readonly consumed?: { readonly owner: string; readonly class: string; readonly consumed: boolean; readonly why: string } | null;
   /** notices recorded on the organ ledger (the organ captain reads its own row — no self-mail) */
   readonly notices?: readonly { readonly to: string; readonly why: string }[];
+  readonly results?: readonly RepairResult[];
+  /** the doors that failed the last audits, by act and cause (doors.ts) */
+  readonly doors?: readonly Door[];
+  /** the PRs the repair owner was told about and what became of them (told.ts) · null = not measured */
+  readonly told?: Told | null;
   readonly acts: readonly ActRow[];
   readonly succession: readonly SuccessionRow[];
   readonly escalate: { readonly to: string; readonly why: string } | null;
+  /** operating values that end within the hour or ended in the last one (OPS-EXPIRY-ASKS) · absent = none */
+  readonly ops_expiry?: readonly import('../ops-values/expiry-notice.js').ExpiryLine[] | { readonly error: string };
 }
 
 export interface AuditInput {
@@ -277,6 +322,8 @@ export interface AuditInput {
   readonly excluded?: Partial<Record<ExcludedWhy, number>>;
   readonly waits?: readonly WaitDoor[];
   readonly prev: readonly AuditRow[];
+  /** what this audit read about earlier repair requests (earlier audits' answers are on their rows) */
+  readonly results?: readonly RepairResult[];
   readonly nowMs: number;
   readonly policy: AuditPolicy;
   /** liaison-map `up` of an address (null at the top). */
@@ -336,7 +383,7 @@ export function auditLanding(i: AuditInput): AuditRow {
   const handoffs: SuccessionRow[] = [];
   if (last?.first && i.actedPrs && last.first.owner && last.first.owner !== p.escalate_to && p.receivers[last.first.owner] && state(last.first.owner) === 'up') {
     const o = last.first.owner;
-    const mine = last.acts.filter(a => a.owner === o && a.pr !== null && a.act !== 'wait-notice');
+    const mine = last.acts.filter(a => a.owner === o && a.pr !== null && a.act !== 'wait-notice' && a.rc !== NOT_MINE);
     const delivered = mine.filter(a => a.rc === 0);
     const took = delivered.filter(a => i.actedPrs!.has(a.pr!));
     const ok = mine.length === 0 || took.length > 0;
@@ -384,11 +431,13 @@ export function auditLanding(i: AuditInput): AuditRow {
   }
   succession.push(...handoffs);
 
-  // an act already done (rc 0) is never repeated: same class · act · PR · head (no same-head re-gate) — a host act once per host
+  // an act already done (rc 0) or answered «not mine» is never repeated; a full inbox and a repair the lane never answered are not done: same class · act · PR · head (no same-head re-gate) — a host act once per host
   const actKey = (cls: string, act: string, pr: number | null, head: string | null, host: string | null): string =>
     (host && pr === null ? `${cls}|${act}|host|${host}` : `${cls}|${act}|${pr}|${head ?? ''}|${host ?? ''}`);
   const acted = new Set<string>();
-  for (const a of i.prev) for (const x of a.acts) if (x.rc === 0) acted.add(actKey(x.class, x.act, x.pr, x.head, x.host));
+  const unanswered = new Set([...i.prev.flatMap(a => a.results ?? []), ...i.results ?? []].filter(r => r.result === NO_ANSWER).map(r => `${r.pr}@${r.head}@${r.asked_at}`));
+  // 3 of «repair one» = the PR is in repair already. 3 of «goal repair» = a goal is in line now, and the next audit asks again.
+  for (const a of i.prev) for (const x of a.acts) if ((x.rc === NOT_MINE && x.act !== 'repair-goal') || (x.rc === 0 && !undelivered(x) && !(x.act === 'repair-one' && unanswered.has(`${x.pr}@${x.head}@${a.at}`)))) acted.add(actKey(x.class, x.act, x.pr, x.head, x.host));
   const acts: ActRow[] = [];
   let first: AuditRow['first'] = null;
   let escalate: AuditRow['escalate'] = null;
@@ -409,13 +458,13 @@ export function auditLanding(i: AuditInput): AuditRow {
     }
     if (owner === p.escalate_to) {
       if (n === 0) escalate = { to: p.escalate_to, why: `${t.id} stayed first through the succession (${t.count} in ${p.window_min}m)` };
-      continue; // the think layer decides — no mechanical act on its behalf
+      if (!rule.door_act) continue; // the think layer decides — no mechanical act on its behalf
     }
     const rows = counts.get(t.id)!.rows;
     const seen = new Set<string>();
     let done = 0;
     for (const r of rows) {
-      if (done >= p.acts_per_class_max) break;
+      if (done >= (rule.acts_max ?? p.acts_per_class_max)) break;
       const key = r.shardRed ? `host|${r.host}` : `${r.pr}|${r.head ?? ''}|${r.host ?? ''}`; // one quarantine per host
       if (seen.has(key)) continue;
       seen.add(key);
@@ -425,7 +474,7 @@ export function auditLanding(i: AuditInput): AuditRow {
         if ((act.includes('host') && !r.host) || (act !== 'owner-request' && act !== 'quarantine-request' && r.pr === null)) continue;
         const actOwner = owner;
         const v = { pr: String(r.pr ?? ''), head: r.head ?? '', head12: (r.head ?? '').slice(0, 12), owner: actOwner, from: p.from, host: r.host ?? '',
-          class: t.id, body: `${t.count}× in ${p.window_min}m · ${t.prs.length} PR · ${r.text.slice(0, 160)}` };
+          class: t.id, text: r.text.slice(0, 400) || t.id, body: `${t.count}× in ${p.window_min}m · ${t.prs.length} PR · ${r.text.slice(0, 160)}` };
         acts.push({ class: t.id, act, pr: r.pr, head: r.head, host: r.host, owner: actOwner, argv: fill(p.acts[act]!, v) });
         any = true;
       }
@@ -436,7 +485,7 @@ export function auditLanding(i: AuditInput): AuditRow {
   // the next audit goes one step up its chain (each step once), so an unanswered line neither repeats one mail nor stays silent.
   for (const w of i.waits ?? []) {
     if (!w.over) continue;
-    const told = i.prev.flatMap(a => a.acts).filter(a => a.act === 'wait-notice' && a.class === w.id && a.pr === w.oldest.pr && a.head === w.oldest.head && a.rc === 0);
+    const told = i.prev.flatMap(a => a.acts).filter(a => a.act === 'wait-notice' && a.class === w.id && a.pr === w.oldest.pr && a.head === w.oldest.head && a.rc === 0 && !undelivered(a));
     if (told.some(a => a.owner === p.escalate_to)) continue;
     const { owner } = liveOwner(w.id, w.owner, told.length);
     const body = `${w.count} waiting · ${w.over} over ${w.target_min} min · oldest #${w.oldest.pr}${w.oldest.head ? ` @${w.oldest.head}` : ''} ${w.oldest.min} min`;

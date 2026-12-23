@@ -94,7 +94,8 @@ export function topBlockerLinesOf(s: Pick<FedSnapshot, 'at' | 'top' | 'topKpi'> 
   if (!s?.top) return [];
   const age = (now.getTime() - Date.parse(s.top.at)) / 60_000;
   if (!Number.isFinite(age)) return ['🎯 Top blocker: unknown (invalid snapshot time — eln fed snapshot)'];
-  if (age > staleMin) return [`🎯 Top blocker: unknown (stale snapshot, ${Math.round(age)}m old — eln fed snapshot)`];
+  // An old picture still says what it saw and when, never what to do first: «unknown» said less than what was known (12-23, HQ-TICKS-FIT-THEIR-TIME).
+  if (age > staleMin) return [`🎯 Top blocker: not measured now (stale snapshot, ${Math.round(age)}m old — eln fed snapshot) · it read ${s.top.route === 'none' ? 'none' : `${s.top.kind} ×${s.top.count} · owner ${s.top.owner}`}`];
   return [topBlockerLine(s.top, tzOffsetMin), ...(s.topKpi ? [topBlockerKpiLine(s.topKpi)] : [])];
 }
 
@@ -102,7 +103,13 @@ export function topBlockerLinesOf(s: Pick<FedSnapshot, 'at' | 'top' | 'topKpi'> 
 export function savedTopBlockerLines(opts: { now?: Date; dir?: string; policyText?: string } = {}): string[] {
   const now = opts.now ?? new Date();
   const policy = parseTopBlockerPolicy(opts.policyText ?? readPolicyText());
-  return topBlockerLinesOf(readLatestSnapshot(opts.dir), now, policy.snapshotStaleMin);
+  const dir = opts.dir ?? snapshotDir(), saved = readLatestSnapshot(dir);
+  const lines = topBlockerLinesOf(saved, now, policy.snapshotStaleMin);
+  // The snapshot comes every 30 minutes and counts for 20, so «not measured» was the normal state for a third of every hour (12-23). The
+  // stage table is written every 5 minutes: while the snapshot is old, its bottleneck is what this line says, with its own time.
+  const old = saved?.top && !(now.getTime() - Date.parse(saved.top.at) <= policy.snapshotStaleMin * MINUTE_MS);
+  const board = old ? (require('../kit/stage-capacity/live.js') as typeof import('../kit/stage-capacity/live.js')).pipelineBoard(join(dir, '../..'), now.getTime()) : null;
+  return board ? [`🎯 Top blocker (stage table ${Math.max(0, Math.round((now.getTime() - Date.parse(board.at)) / MINUTE_MS))}m old): ${board.verdict.line}`, ...lines] : lines;
 }
 
 function readPolicyText(): string {

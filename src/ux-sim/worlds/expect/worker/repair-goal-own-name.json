@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "worker/REPAIR-GOAL-OWN-NAME": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "REPAIR-GOAL-OWN-NAME: a repair cell that took over the original cell's contract passes the conductor's verify under its own id with the original claims and proofs, so does a numbered piece of a split goal, and a refusal cause seen on two goals opens one incident to TC that closes when the cause is gone."
+    }
+  }
+}

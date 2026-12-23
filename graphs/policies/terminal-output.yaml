@@ -1,0 +1,2 @@
+# TERMINAL-OUTPUT-BATCH — how a shell's output is sent to the app. Reader: src/web-terminal/output-batch.ts.
+batch_ms: 5   # output that follows within this time travels together; output after a pause goes at once (a typed key)

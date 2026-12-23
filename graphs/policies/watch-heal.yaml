@@ -1,18 +1,41 @@
-# WATCH orders; existing owners act. No receipt substitutes for a fresh signal.
+# WATCH frees what is stuck, opens the repair, and measures the same signal again. No receipt substitutes for a fresh signal.
+# A recipe is a ladder. `wake:<loop>` runs the loop that owns the stage now. `value:<key>:<to>:<hours>h` moves one operating value for that
+# long, not above hq_load_max (a wake: not above wake_load_max, and not more than wakes_at_once still running or waiting to start). Both open the repair cell of the cause. `owner-repair` is a letter: never the only step of a line.
 wait_min: 5
 failed_rungs: 2
 heal_stale_min: 10
 window_min: 60
+again_min: 20          # a signal still standing this long after the last step: the ladder starts again
+cause_window_h: 24
+urgent_after: 2        # the second time in cause_window_h: the repair is P0
+repair_due_h: 4
+hq_load_max: 70        # load1 of HQ
+# WATCH-WAKES-UNDER-LOAD: on 12-23 HQ stood at load 75-98 all morning, so the watch refused its own first step when it was needed most.
+wake_load_max: 110
+wakes_at_once: 2
 sender: FED-AUDITOR
 lead: OP
 fallback_owner: RUN-DOCTOR
 heal_tick: loop-agents/heal/last-tick.json
 recipes:
   Organ tick stale: { owner: GUARDIAN, actions: [restart-tick, hand-duty-to-deputy] }
-  Main RED: { owner: RUN-DOCTOR, actions: [recovery, owner-repair] }
-  Main status stale: { owner: RUN-DOCTOR, actions: [recovery, owner-repair] }
-  Train stalled: { owner: RUN-DOCTOR, actions: [recovery, owner-repair] }
-  Landing rate below target: { owner: TRAIN-MANAGER, actions: [owner-repair] }
-  Gate capacity low: { owner: GUARDIAN, actions: [capacity-review], approval: true }
-  Fleet placement below target: { owner: HEAL, actions: [recovery, owner-repair] }
-  Fleet canary below target: { owner: RUN-DOCTOR, actions: [recovery, owner-repair] }
+  PR triage does not finish: { owner: RECOVERY, actions: ['wake:pr-triage', owner-repair] }
+  Loop windows folded: { owner: GUARDIAN, actions: ['value:tick-spawn.yaml#max_children:8:2h', owner-repair] }
+  Main RED: { owner: RUN-DOCTOR, actions: ['wake:train-manager-agent', owner-repair] }
+  Main status stale: { owner: RUN-DOCTOR, actions: ['wake:four-hour-clear-sweep', recovery] }
+  Train wakes nobody: { owner: TRAIN-MANAGER, actions: ['wake:train-manager-agent', owner-repair] }
+  Train stalled: { owner: TRAIN-MANAGER, actions: ['wake:land-graph', 'wake:train-manager-agent'] }
+  Landing rate below target: { owner: TRAIN-MANAGER, actions: ['wake:land-graph', owner-repair] }
+  Unmeasured train checks: { owner: GATE-DESK, actions: ['wake:gate-desk-agent', owner-repair] }
+  Host environment suspected: { owner: GUARDIAN, actions: ['wake:host-readiness', owner-repair] }
+  Gate capacity low: { owner: GUARDIAN, actions: ['wake:guardian-spot-workers', owner-repair] }
+  PR inventory below target: { owner: TC, actions: ['wake:fleet-refill', owner-repair] }
+  Open PR growth: { owner: TC, actions: ['wake:landing-repair', owner-repair] }
+  Stale cells awaiting dispatch: { owner: FLEET-LEAD, actions: ['wake:fleet-refill', owner-repair] }
+  Fleet placement below target: { owner: HEAL, actions: ['wake:fleet-refill', recovery] }
+  Fleet wave paused: { owner: RUN-DOCTOR, actions: ['wake:fleet-conductor', owner-repair] }
+  Main log unreadable: { owner: RUN-DOCTOR, actions: ['wake:fleet-conductor', owner-repair] }
+  Fleet canary below target: { owner: RUN-DOCTOR, actions: ['wake:run-doctor-agent', owner-repair] }
+  Landing freeze unreadable: { owner: RUN-DOCTOR, actions: ['wake:train-manager-agent', owner-repair] }
+  Batch requeue: { owner: TRAIN-MANAGER, actions: ['wake:train-manager-agent', owner-repair] }
+  Receipt regate spike: { owner: GATE-DESK, actions: ['wake:pregate-receipt-collect', owner-repair] }

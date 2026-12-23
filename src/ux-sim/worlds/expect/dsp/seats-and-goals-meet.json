@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "dsp/SEATS-AND-GOALS-MEET": {
+      "expect": "green",
+      "reason": "Minutes with free fleet seats next to waiting goals are measured, and the largest hold gets one step.",
+      "greenSince": "2026-12-23 SEATS-AND-GOALS-MEET"
+    }
+  }
+}

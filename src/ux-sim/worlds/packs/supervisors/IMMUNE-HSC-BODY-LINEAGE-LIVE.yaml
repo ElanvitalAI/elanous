@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: IMMUNE-HSC-BODY-LINEAGE-LIVE, module: src/ux-sim/sim-world/supervisors/IMMUNE-HSC-BODY-LINEAGE-LIVE.ts }

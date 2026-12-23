@@ -439,7 +439,7 @@ function binaryMessage(data: unknown): Uint8Array | undefined {
   return undefined;
 }
 
-function clientPrefixed(clientId: number, payload: Uint8Array): Uint8Array {
+function clientPrefixed(clientId: number, payload: Uint8Array): Uint8Array<ArrayBuffer> {
   const frame = new Uint8Array(CLIENT_ID_BYTES + payload.length);
   new DataView(frame.buffer).setUint32(0, clientId, false);
   frame.set(payload, CLIENT_ID_BYTES);

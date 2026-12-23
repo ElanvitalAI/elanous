@@ -11,6 +11,7 @@ export async function proveBrowserParity(root: string, edge?: 'host-loss' | 'mis
   const site = 'https://parity.invalid';
   const pinned = [
     { verb: 'open', args: { url: site } },
+    ...['close_tab', 'back', 'forward', 'reload', 'tabs', 'downloads'].map(verb => ({ verb, args: {} })),
     ...['state', 'snapshot', 'screenshot', 'print_pdf'].map(verb => ({ verb, args: {} })),
     { verb: 'recipe', args: { recipe: '{}', runId: 'synthetic-run', actorId: 'synthetic-actor' } },
     { verb: 'credential_recipe', args: { name: 'synthetic-recipe' } },

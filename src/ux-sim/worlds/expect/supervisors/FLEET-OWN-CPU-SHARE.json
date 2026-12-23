@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FLEET-OWN-CPU-SHARE": {
+      "expect": "green",
+      "reason": "The rounds of the fleet (refill, ship, conductor) and the doctor each run in a launchd job of their own, and start the ordinary way once when launchd refuses.",
+      "greenSince": "FLEET-OWN-CPU-SHARE"
+    }
+  }
+}

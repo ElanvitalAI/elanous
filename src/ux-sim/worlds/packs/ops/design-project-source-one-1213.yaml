@@ -1,5 +1,0 @@
-schema: 1
-world: ops
-scenarios:
-  - id: DESIGN-PROJECT-SOURCE-ONE-1213
-    module: src/ux-sim/sim-world/ops/design-project-source-one-1213.ts

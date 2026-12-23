@@ -1,5 +1,5 @@
 import { signRecipeBody } from '../browser-shared/recipe-signing.js';
-import { readRecipe } from '../browser-shared/recipe.js';
+import { OLD_RECIPE_GUIDE, isOldRecipe, readRecipe } from '../browser-shared/recipe.js';
 import { randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -19,25 +19,69 @@ export type Revision = {
   revision: number; steps: Step[]; diff?: { step: number; before: Step; after: Step };
 };
 export interface DemoDeps {
-  root: string;
-  signingKey: string;
+  root?: string;
+  signingKey?: string;
   bindings?: () => unknown;
   shareFetch?: (request: Request) => Promise<Response>;
+  fleetHosts?: () => Promise<readonly string[]> | readonly string[];
+  sendHost?: (host: string, tool: string, args: Record<string, unknown>) => Promise<Record<string, unknown>>;
 }
 function check(value: unknown, message: string): asserts value {
   if (!value) throw new Error(message);
 }
 
-export async function browserDemo(action: string, name: string, options: { instance?: string; step?: string; revision?: string; companionTab?: string; sheet?: boolean; org?: string; digest?: string }, deps?: DemoDeps) {
+function preflightSheet(fields: Step[], sheet: boolean | undefined, bindings?: () => unknown): Record<string, string>[] {
+  const input = fields.length || sheet ? (bindings ?? (() => JSON.parse(readFileSync(0, 'utf8'))))() : {};
+  const rows: unknown[] = sheet && Array.isArray(input) ? input : [input];
+  check(!sheet || (Array.isArray(input) && input.length > 0), 'Supply a nonempty JSON array of sheet rows on stdin.');
+  // Preflight the whole sheet: an invalid later row must not cause a partial batch.
+  for (const [index, row] of rows.entries()) {
+    check(row && typeof row === 'object' && !Array.isArray(row) && fields.every(s => Object.hasOwn(row, s.target) &&
+      typeof (row as Record<string, unknown>)[s.target] === 'string'),
+      `Supply all field bindings as strings in row ${index + 1}.`);
+  }
+  return rows as Record<string, string>[];
+}
+
+async function executeRecipeRow(
+  steps: Step[],
+  origin: string,
+  row: Record<string, string>,
+  send: (tool: 'desktop_browser_click' | 'desktop_browser_type', args: Record<string, unknown>) => Promise<Record<string, unknown>>,
+  onStep: () => void,
+  contextLabel: string,
+  companionTab?: string,
+) {
+  for (const [i, step] of steps.entries()) {
+    const args = { selector: `[data-el="${step.target}"]`, recipeOrigin: origin };
+    const result = step.verb === 'click' ? await send('desktop_browser_click', args)
+      : await send('desktop_browser_type', { ...args, text: row[step.target], clear: true });
+    const detail = typeof result.error === 'string' && result.error ? result.error : null;
+    const guidance = companionTab !== undefined
+      ? `Reopen ${origin} and share tab ${companionTab} («Share this tab») in the Elanous side panel before retrying.`
+      : 'Review the tab and any pending confirmation before retrying.';
+    const sep = detail ? (/[.!?]$/.test(detail) ? ' ' : '. ') : ' ';
+    check(result.ok && !result.confirmation && !result.handoff && webOrigin(result.url) === origin &&
+      (step.verb === 'click' ? result.clicked : result.into) === args.selector,
+      `Stopped at ${contextLabel}, step ${i + 1}${detail ? `: ${detail}` : '.'}${sep}${guidance}`);
+    onStep();
+  }
+}
+
+export async function browserDemo(action: string, name: string, options: { instance?: string; step?: string; revision?: string; companionTab?: string; sheet?: boolean; fleet?: boolean; org?: string; digest?: string }, deps?: DemoDeps) {
   check(['record', 'repeat', 'correct', 'diff', 'share', 'import'].includes(action) && /^[A-Za-z][\w-]*$/.test(name), 'Choose record, repeat, correct, diff, share or import and a recipe name.');
   check(!options.sheet || action === 'repeat', '--sheet is only available for repeat.');
+  check(!options.fleet || (action === 'repeat' && options.sheet), '--fleet is only available for repeat --sheet.');
+  check(!options.fleet || (options.instance === undefined && options.companionTab === undefined),
+    '--fleet cannot be combined with --instance or --companion-tab.');
   const dir = join(deps?.root ?? getElanousConfigDir(), 'recipes', 'web');
   const path = join(dir, name + '.json');
+  const previous = existsSync(path) ? readFileSync(path, 'utf8') : null;
+  const history: { body: Revision; sig: string }[] = previous === null ? [] : JSON.parse(previous);
+  check(!isOldRecipe(history) && !(Array.isArray(history) && history.some(row => isOldRecipe(row?.body ?? row))), OLD_RECIPE_GUIDE);
   const key = deps?.signingKey ?? await recipeSigningKey(action === 'record' || action === 'import');
   check(key, 'Recipe signing key unavailable.');
   const sign = (body: Revision) => signRecipeBody(body, key);
-  const previous = existsSync(path) ? readFileSync(path, 'utf8') : null;
-  const history: { body: Revision; sig: string }[] = previous === null ? [] : JSON.parse(previous);
   check(Array.isArray(history) && history.every(({ body, sig }, i) =>
     readRecipe(body, 'web') && body.name === name && body.revision === i + 1 && sig === sign(body)), 'Invalid recipe history or signature.');
   const base = history.at(-1)?.body;
@@ -75,43 +119,82 @@ export async function browserDemo(action: string, name: string, options: { insta
   let before = base?.steps[index];
   if (action === 'correct' && options.step !== undefined) check(before, 'Choose a valid one-based --step to replace.');
 
+  if (base && action === 'repeat' && options.fleet) {
+    const fields = base.steps.filter(s => s.verb === 'type');
+    const rows = preflightSheet(fields, true, deps?.bindings);
+    const hosts = [...new Set((await deps?.fleetHosts?.()) ?? [])];
+    check(hosts.length > 0 && deps?.sendHost, 'No eligible browser fleet hosts available.');
+    const sendHost = deps.sendHost;
+    const batchId = randomUUID();
+    type FleetReceipt = { runId: string; row: number; host: string; revision: number; completed: number; status: string };
+    const receipts: (FleetReceipt | undefined)[] = new Array(rows.length);
+    let next = 0;
+    let aborted = false;
+    await Promise.all(hosts.map(async host => {
+      while (!aborted) {
+        const index = next++;
+        if (index >= rows.length) break;
+        const receipt: FleetReceipt = { runId: `${batchId}:${index + 1}`, row: index + 1, host, revision: base.revision, completed: 0, status: 'failed' };
+        const send = (tool: string, args: Record<string, unknown>) => sendHost(host, tool, args);
+        try {
+          let state = await send('desktop_browser_state', { webDemo: true });
+          if (state.ok && webOrigin(state.url) !== base.origin) {
+            const opened = await send('desktop_browser_open', { url: base.origin });
+            check(opened.ok, `Host ${host} failed to open recipe origin at row ${index + 1}.`);
+            state = await send('desktop_browser_state', { webDemo: true });
+          }
+          check(state.ok && state.webDemoSupported && webOrigin(state.url) === base.origin && !state.loading &&
+            (state.readiness as { ready?: boolean } | undefined)?.ready !== false,
+            `Host ${host} is not ready for ${base.origin} at row ${index + 1}.`);
+          await executeRecipeRow(base.steps, base.origin, rows[index]!, send, () => { receipt.completed++; }, `row ${index + 1} on ${host}`);
+          receipt.status = 'ok';
+        } catch {
+          aborted = true;
+        } finally {
+          receipts[index] = receipt;
+        }
+      }
+    }));
+    const attempted = receipts.filter((r): r is FleetReceipt => r !== undefined);
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const runsPath = join(dir, name + '.runs.jsonl');
+    const release = acquireLockSync(runsPath + '.lock', { breakDeadHolder: true });
+    try {
+      appendFileSync(runsPath, attempted.map(r => JSON.stringify(r) + '\n').join(''), { mode: 0o600 });
+    } finally {
+      release();
+    }
+    for (const receipt of attempted) debug.log('browser.demo', 'sheet-row', receipt);
+    const failed = attempted.filter(r => r.status !== 'ok');
+    check(failed.length === 0, `Fleet batch ${batchId} failed on ${failed.length} row(s): ${failed.map(r => `row ${r.row} (${r.host})`).join(', ')}.`);
+    return { revision: base.revision, completed: base.steps.length, batchId, hosts: [...new Set(attempted.map(r => r.host))], receipts: attempted };
+  }
+
   check(options.companionTab === undefined || (action === 'repeat' && options.instance === undefined),
     'Use --companion-tab only for repeat, without --instance.');
   const send = options.companionTab === undefined ? bindRecipeBridge(options.instance)
     : bindCompanionRecipe(Number(options.companionTab));
-  const state = await send('desktop_browser_state', { webDemo: true });
+  const state = await send('desktop_browser_state', { webDemo: true, ...(base ? { origin: base.origin } : {}) });
   if ((state.readiness as { ready?: boolean } | undefined)?.ready === false) {
     debug.log('browser.demo', 'companion-not-ready', state.readiness as Record<string, unknown>);
     throw new Error(JSON.stringify(state.readiness));
   }
   const origin = webOrigin(state.url);
   check(state.ok && state.webDemoSupported && origin && !state.loading && (!base || base.origin === origin),
-    'Open the recipe site in the selected available browser tab.');
+    typeof state.error === 'string' && state.error
+      ? state.error
+      : options.companionTab !== undefined && base
+        ? `Reopen ${base.origin} and share tab ${options.companionTab} («Share this tab») in the Elanous side panel, then retry.`
+        : 'Open the recipe site in the selected available browser tab.');
   if (base && action === 'repeat') {
     const fields = base.steps.filter(s => s.verb === 'type');
-    const input = fields.length || options.sheet ? (deps?.bindings ?? (() => JSON.parse(readFileSync(0, 'utf8'))))() : {};
-    const rows: unknown[] = options.sheet && Array.isArray(input) ? input : [input];
-    check(!options.sheet || (Array.isArray(input) && input.length > 0), 'Supply a nonempty JSON array of sheet rows on stdin.');
-    // Preflight the whole sheet: an invalid later row must not cause a partial batch.
-    for (const [index, row] of rows.entries()) {
-      check(row && typeof row === 'object' && !Array.isArray(row) && fields.every(s => Object.hasOwn(row, s.target) &&
-        typeof (row as Record<string, unknown>)[s.target] === 'string'),
-        `Supply all field bindings as strings in row ${index + 1}.`);
-    }
+    const rows = preflightSheet(fields, options.sheet, deps?.bindings);
     const batchId = randomUUID();
     const receipts: { runId: string; row: number; revision: number; completed: number; status: string }[] = [];
     for (const [index, row] of rows.entries()) {
       const receipt = { runId: `${batchId}:${index + 1}`, row: index + 1, revision: base.revision, completed: 0, status: 'failed' };
       try {
-        for (const [i, step] of base.steps.entries()) {
-          const args = { selector: `[data-el="${step.target}"]`, recipeOrigin: origin };
-          const result = step.verb === 'click' ? await send('desktop_browser_click', args)
-            : await send('desktop_browser_type', { ...args, text: (row as Record<string, string>)[step.target], clear: true });
-          check(result.ok && !result.confirmation && !result.handoff && webOrigin(result.url) === origin &&
-            (step.verb === 'click' ? result.clicked : result.into) === args.selector,
-            `Stopped at row ${index + 1}, step ${i + 1}. Review the tab and any pending confirmation before retrying.`);
-          receipt.completed++;
-        }
+        await executeRecipeRow(base.steps, origin, row, send, () => { receipt.completed++; }, `row ${index + 1}`, options.companionTab);
         receipt.status = 'ok';
       } finally {
         // Never persist cell values. A failed row is recorded and later rows are not attempted.

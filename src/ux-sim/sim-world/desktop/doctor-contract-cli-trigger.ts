@@ -39,7 +39,7 @@ function door(root: string) {
 const CLI = JSON.stringify(join(import.meta.dir, '../../../cli/doctor-cli.ts'));
 const TAKER = `import { takeDoctorContractLock } from ${JSON.stringify(join(import.meta.dir, '../../../cli/doctor-contract-kick.ts'))};
 import { registerDoctorCommand } from ${CLI};
-import { Command } from 'commander';
+import { Command } from ${JSON.stringify(import.meta.resolve('commander'))};
 import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 const [dir, mode, go] = process.argv.slice(2);

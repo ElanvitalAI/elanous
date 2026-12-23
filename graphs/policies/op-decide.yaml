@@ -65,6 +65,8 @@ per_tick_max: 5
 # hq-overload:worktrees → OP's own lever: remove a seat worktree only when every condition holds (the 12-18 hand sweep's rules):
 #   clean (git status --porcelain empty) · unused (newest mtime of the dir and its git HEAD/index older than unused_min) · no process
 #   has its cwd inside · not the seat's primary checkout · the branch is kept (git worktree remove, never -f, never branch -D)
+# WORKTREE-SWEEP-LANDED (12-22): also the branch is on main, or its PR is closed at exactly this commit with no open PR beside it, and no
+# ignored file but rebuildable ones is in the tree. Unused for a day, not six hours: agents come back to a tree the next morning.
 # OP-CEO-TICK-TIMEOUT-1218: the sweep runs inside op-ceo-tick-run (recipes.yaml timeout 180 s) — 12-18 04:46 KST onward every tick died
 # at 180 s with no row: reading 114 OP worktrees one by one (3 git calls each) took 45 s at load 55, then up to 20 `eln git worktree
 # remove` doors (60 s bound each) ran past the timeout, so the row · the ledger · the next tick's retry never landed.
@@ -79,19 +81,20 @@ ledger_ranges:
   per_tick_max: [1, 5]
   worktree_sweep.enabled: [0, 1]
   worktree_sweep.per_tick_max: [1, 20]
-  worktree_sweep.unused_min: [360, 10080]
+  worktree_sweep.unused_min: [1440, 10080]
   worktree_sweep.read_budget_sec: [1, 30]
   worktree_sweep.act_budget_sec: [1, 60]
   worktree_sweep.remove_min_sec: [20, 60]
   tick.budget_sec: [2, 150]
   tick.min_call_sec: [2, 60]
+  tick.read_keep_min: [15, 120]
   card_repeat_min: [60, 1440]
   cover_retry_max: [1, 3]
   digest.every_min: [15, 1440]
   digest.max_rows: [1, 20]
 worktree_sweep:
   enabled: 1
-  unused_min: 360
+  unused_min: 1440
   per_tick_max: 20
   read_budget_sec: 30
   act_budget_sec: 60
@@ -106,6 +109,9 @@ tick:
   # CEO-ORDER-CARRY: fact reads stop this long before the deadline, so the orders and the sweep always get a turn (12-22 13:31 the reads
   # took all 150 s: two orders were never posted and the sweep could not look). source: act_budget_sec 60 is the longest act step.
   act_reserve_sec: 60
+  # LAST-READING-WITH-ITS-AGE: a figure that could not be read answers with its last value for this long (three ticks), and the row says
+  # its age. 12-23 07:46-08:16 `fed kpi` was cut at load 67 three ticks running and OP decided with nothing in hand.
+  read_keep_min: 45
 # «선 수습 · 후 보고»: one digest mail per every_min with the decisions since the last one (none since → no mail)
 digest:
   every_min: 60

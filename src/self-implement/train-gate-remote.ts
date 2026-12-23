@@ -9,6 +9,7 @@ import { getDefaultLogStore } from '../mss/logging/log-store.js';
 import { join } from 'node:path';
 import { SPAWN_SYNC_MAX_BUFFER } from '../util/spawn-sync-output.js';
 import { saveGateReceipt, type GateReceipt } from './gate-receipt-registry.js';
+import { stepWasKilled } from '../kit/gate-desk/index.js';
 import {
   placementRemoteHosts, gateRemoteHostCap, realGateRemoteRunner, resolveGateRemoteSettings, runOnRemote,
   type GateRemoteRunner, type GateRemoteSettings, type RemoteRunOutcome,
@@ -170,7 +171,9 @@ export async function runTrainGateOnHost(input: TrainGateInput, runner: GateRemo
     if (now() >= deadline) break;
   }
   const result: TrainGateResult = outcome.kind === 'ran'
-    ? { outcome: outcome.rc === 0 ? 'pass' : 'fail', host, ms: outcome.ms, rc: outcome.rc }
+    ? (stepWasKilled({ exit: outcome.rc })
+      ? { outcome: 'unmeasured', host, ms: outcome.ms, rc: outcome.rc, reason: `killed (exit ${outcome.rc})` }
+      : { outcome: outcome.rc === 0 ? 'pass' : 'fail', host, ms: outcome.ms, rc: outcome.rc })
     : { outcome: 'unmeasured', host, reason: outcome.kind === 'busy' ? `host-busy (occupied ${outcome.occupied ?? 'unknown'}/${hostCap}, held for ${settings.slotWaitSeconds}s)` : outcome.reason };
   const entry: TrainGateObservation = {
     host, commit: input.commit, baseSha: input.baseSha, outcome: result.outcome,

@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-ELAN-TRAIN-MANAGER-CLEAR-48063-E09BB690C181-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-ELAN-TRAIN-MANAGER-CLEAR-48063-E09BB690C181-PROOF.ts

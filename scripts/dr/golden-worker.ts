@@ -1,11 +1,15 @@
 // Controller side only. The guest receives a shell script, never the controller's credentials.
 import { copyFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { parse } from 'yaml';
+import { serverBunPolicy } from '../../src/kit/server-bun/index.js';
 import { loadReadinessPolicy, probeScript, judgeReadiness, parseProbe } from '../../src/kit/host-readiness/index.js';
 import { laneBlocks, loadReadinessContract } from '../../src/kit/host-readiness/contract.js';
 import { loadCloudVmHandReadyPolicy, loadSourceTreePolicy } from '../../src/kit/remote-hand/cloud-vm-ready.js';
 import { DEFAULT_HQ_REPO_SEGMENTS, DEFAULT_SEAT_STATE_SEGMENTS } from '../../src/kit/resource-facts/defaults.js';
 import { loadSpotPolicy } from '../../src/res-graphs/spot-workers.js';
+import { loadHandSpawnPolicy } from '../../src/kit/hand-spawn/policy.js';
+import { STATIC_TOOLS, staticToolBinDir } from '../../src/cli/doctor-static-tools.js';
 
 const policy = loadReadinessPolicy();
 const source = loadSourceTreePolicy();
@@ -24,6 +28,66 @@ export function compilerSetup(packages: readonly string[] = loadCloudVmHandReady
   return `if ! { command -v make && command -v g++ && command -v python3; } >/dev/null; then sudo -n apt-get update -qq; sudo -n DEBIAN_FRONTEND=noninteractive apt-get install -y ${packages.map(quote).join(' ')}; fi`;
 }
 
+/** Retire only the known image copy, after a current replacement is available. */
+export function workerCodexSetup() {
+  const minimum = loadHandSpawnPolicy().codex.pinVersion;
+  const baked = STATIC_TOOLS.codex.version;
+  if (!/^\d+\.\d+\.\d+$/.test(minimum) || !/^\d+\.\d+\.\d+$/.test(baked)) throw Error('Invalid Codex policy version');
+  return [
+    `minimum=${quote(minimum)}; baked=${quote(baked)}`,
+    `if [ -n "\${ELANOUS_INSTALL_PREFIX:-}" ]; then bin="${staticToolBinDir({ ELANOUS_INSTALL_PREFIX: '$ELANOUS_INSTALL_PREFIX' }, '$HOME')}"`,
+    `elif [ -n "\${XDG_DATA_HOME:-}" ]; then bin="${staticToolBinDir({ XDG_DATA_HOME: '$XDG_DATA_HOME' }, '$HOME')}"`,
+    `else bin="${staticToolBinDir({}, '$HOME')}"; fi`,
+    'old="$bin/codex"',
+    // Exclude only the image directory from the lookup; preserve the rest of the caller's PATH.
+    'other=$(printf "%s" "$PATH" | tr ":" "\n" | while IFS= read -r dir; do if [ -n "$dir" ] && [ "$dir" != "$bin" ]; then printf "%s:" "$dir"; fi; done)',
+    'version() { local output; output=$("$1" --version 2>/dev/null) || return 1; [[ "$output" =~ ^codex-cli\\ ([0-9]+\\.[0-9]+\\.[0-9]+)$ ]] || return 1; printf "%s\\n" "${BASH_REMATCH[1]}"; }',
+    'enough() { [ -n "$1" ] && [ "$(printf "%s\n%s\n" "$minimum" "$1" | sort -V | head -n 1)" = "$minimum" ]; }',
+    'image_version=$(version "$old" || true); if ! enough "$image_version"; then',
+    'other=${other%:}; candidate=$(PATH="$other" command -v codex || true); current=""',
+    '[ -z "$candidate" ] || current=$(version "$candidate")',
+    'if ! enough "$current"; then bun install -g "@openai/codex@$minimum"; candidate="$HOME/.bun/bin/codex"; current=$(version "$candidate"); enough "$current" || { echo "Codex install did not produce the required version" >&2; exit 1; }; fi',
+    // Preserve an unknown or independently installed executable and refuse to claim success.
+    'if [ -e "$old" ] || [ -L "$old" ]; then',
+    '  if oldversion=$(version "$old"); then',
+    '    if [ "$oldversion" = "$baked" ]; then',
+    '      backup="$old.image-$baked"; [ -e "$backup" ] || ln "$old" "$backup" || [ -e "$backup" ] || [ ! -e "$old" ] || exit 1',
+    '      if cmp -s "$old" "$backup"; then rm -f "$old"; elif [ -e "$old" ]; then echo "Codex backup differs" >&2; exit 1; fi',
+    '    else enough "$oldversion" || { echo "Unrecognised Codex in Elanous bin: $oldversion" >&2; exit 1; }; fi',
+    '  elif [ -e "$old" ] || [ -L "$old" ]; then echo "Cannot measure image Codex" >&2; exit 1; fi',
+    'fi',
+    'fi',
+    'hash -r',
+    'selected=$(command -v codex); actual=$(version "$selected"); enough "$actual" || { echo "PATH Codex is below the required version" >&2; exit 1; }',
+  ].join('\n');
+}
+
+/** Only in the image, never on a machine at work: the scene tools, the servers' Bun, and one installed version (12-23: the image carried 60). */
+export function builderSetup(p = parse(readFileSync(join(import.meta.dir, '../../graphs/policies/guardian-daily-golden.yaml'), 'utf8')) as { golden_roles: { role: string; scene_tools?: { playwright: string; pwsh: Pinned; typst: Pinned } }[] }) {
+  const t = p.golden_roles.find(r => r.role === 'hq')?.scene_tools;
+  if (!t || !/^\d+\.\d+\.\d+$/.test(t.playwright) || [t.pwsh, t.typst].some(x => !/^\d+\.\d+\.\d+$/.test(x.version) || !/^[0-9a-f]{64}$/.test(x.sha256))) throw Error('Incomplete scene_tools in guardian-daily-golden.yaml');
+  const get = (url: string, sum: string, file: string) => `curl -fsSL --max-time 300 -o "$T/${file}" ${quote(url)}; echo "${sum}  $T/${file}" | sha256sum -c --quiet -`;
+  return [
+    'T=$(mktemp -d)',
+    get(`https://github.com/PowerShell/PowerShell/releases/download/v${t.pwsh.version}/powershell-${t.pwsh.version}-linux-x64.tar.gz`, t.pwsh.sha256, 'pwsh.tgz'),
+    'sudo -n mkdir -p /opt/pwsh; sudo -n tar -xzf "$T/pwsh.tgz" -C /opt/pwsh; sudo -n chmod 755 /opt/pwsh/pwsh; sudo -n ln -sfn /opt/pwsh/pwsh /usr/local/bin/pwsh',
+    get(`https://github.com/typst/typst/releases/download/v${t.typst.version}/typst-x86_64-unknown-linux-musl.tar.xz`, t.typst.sha256, 'typst.txz'),
+    'tar -xJf "$T/typst.txz" -C "$T"; sudo -n install -m 755 "$T/typst-x86_64-unknown-linux-musl/typst" /usr/local/bin/typst',
+    `npx --yes playwright@${t.playwright} install --with-deps chromium`,
+    'chrome=$(find "$HOME/.cache/ms-playwright" -type f -name chrome -path "*chromium-*" | head -n 1); test -x "$chrome"; sudo -n ln -sfn "$chrome" /usr/local/bin/chromium',
+    // Asked for by video and desktop scenes (12-23). The desktop has no lockfile, and none may be written into the checkout.
+    'sudo -n DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ffmpeg',
+    '(cd "$S/apps/pwa" && bun install --frozen-lockfile); (cd "$S/apps/desktop" && bun install --no-save --ignore-scripts); test -z "$(git -C "$S" status --porcelain)"',
+    'pwsh -NoLogo -NoProfile -Command exit; typst --version >/dev/null; chromium --version; ffmpeg -version >/dev/null; ffprobe -version >/dev/null',
+    'I="$HOME/.local/share/elanous"; live=$(readlink -f "$I/current"); case "$live" in "$I"/versions/*) ;; *) echo "Unknown install layout: $live" >&2; exit 1;; esac',
+    `(cd "$live/node_modules/elanous" && bun src/kit/server-bun/index.ts); test "$("$HOME/.bun/bin/bun" --version)" = ${quote(serverBunPolicy().version)}`,
+    'find "$I/versions" -mindepth 1 -maxdepth 1 ! -path "$live" -exec rm -rf {} +; eln --version',
+    'rm -rf "$T" "$HOME/.bun/install/cache" "$HOME/.npm"',
+    'echo "IMAGE-TOOLS ok"',
+  ].join('\n');
+}
+interface Pinned { version: string; sha256: string }
+
 export function workerSetup(staged: string) {
   const ranges = JSON.parse(readFileSync(join(import.meta.dir, '../../package.json'), 'utf8')).elanousOptionalIntegrations;
   const packages = policy.native.map(m => quote(ranges[m] ? m + '@' + ranges[m] : m));
@@ -31,14 +95,15 @@ export function workerSetup(staged: string) {
     'set -eo pipefail', 'cd "$HOME"', 'export PATH="$HOME/.bun/bin:$HOME/.local/bin:$PATH"',
     ...tools.map(f => `install -Dm755 <(printf %s ${readFileSync(join(staged, f)).toString('base64')} | base64 -d) "$HOME/${f}"`),
     'if ! command -v gh >/dev/null; then sudo -n apt-get update -qq; sudo -n apt-get install -y gh; fi',
-    'command -v codex >/dev/null || { mkdir -p "$HOME/.local"; bun install -g @openai/codex; }',
+    workerCodexSetup(),
     `[ -z "$GOLDEN_BUILDER" ] && [ -n "$(git config --global user.name)" ] || git config --global user.name ${quote(identity!.name)}`,
     `[ -z "$GOLDEN_BUILDER" ] && [ -n "$(git config --global user.email)" ] || git config --global user.email ${quote(identity!.email)}`,
     compilerSetup(),
     `M="$HOME/${mirror}"; S="$HOME/${source.checkout}"; A="$HOME/${ready}"`,
     'mkdir -p "$(dirname "$M")" "$(dirname "$S")" "$(dirname "$A")"',
     `[ -d "$M" ] || git clone --bare ${source.origin} "$M"`,
-    'full(){ if [ "$(git -C "$1" rev-parse --is-shallow-repository)" = true ]; then git -C "$1" fetch --unshallow origin main; fi; }',
+    // A line in .git/shallow whose commit is gone makes `fetch --unshallow` stop (12-23: every x86 spot).
+    'full(){ if [ "$(git -C "$1" rev-parse --is-shallow-repository)" = true ]; then f=$(git -C "$1" rev-parse --path-format=absolute --git-path shallow); while read -r c; do git -C "$1" cat-file -e "$c" 2>/dev/null && echo "$c" || true; done < "$f" > "$f.kept"; if [ -s "$f.kept" ]; then mv "$f.kept" "$f"; git -C "$1" fetch --unshallow origin main; else rm "$f.kept" "$f"; git -C "$1" fetch origin main; fi; fi; }',
     'full "$M"',
     'test -d "$HOME/mirror/elanous-agent.git" || git clone -q --bare "$M" "$HOME/mirror/elanous-agent.git"',
     'test "$(git -C "$M" rev-parse --is-shallow-repository)" = false',
@@ -61,6 +126,9 @@ export function workerSetup(staged: string) {
     '  (cd apps/pwa && bun install --frozen-lockfile)',
     '  bun bin/elanous.mjs nexus build',
     '  ELANOUS_ACTOR=GUARDIAN ELANOUS_INSTALL_INTERACTIVE=1 ELANOUS_INSTALL_ANSWER=y ELANOUS_INSTALL_SETUP_EXEC=/usr/bin/true eln self-update --from "$S" --dev',
+    'fi',
+    'if [ -n "${GOLDEN_BUILDER:-}" ]; then',
+    builderSetup(),
     'fi',
   ].join('\n');
 }

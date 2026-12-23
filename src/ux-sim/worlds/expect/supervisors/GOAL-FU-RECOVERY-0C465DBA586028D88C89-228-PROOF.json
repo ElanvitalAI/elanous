@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-0C465DBA586028D88C89-228-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22 FU-RECOVERY-0C465DBA586028D88C89-228",
+      "reason": "A host-environment capsule failure is placed again on a second host and the fleet conductor harvests the recovery with its PR open, preserving the original failure evidence."
+    }
+  }
+}

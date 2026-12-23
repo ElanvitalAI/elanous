@@ -11,6 +11,8 @@ import { createDevProxyRuntimeRef } from './admin-dev-proxy.js';
 import { ExecRequestStore } from '../../exec-requests/store.js';
 import { ExecRequestRunner } from '../../exec-requests/runner.js';
 import { handleExecRequests } from './exec-requests.js';
+import { loggedInIphone } from './spot-access.js';
+import { surfaceRows } from '../../rtcu/run-surfaces.js';
 import type { GraphRunState } from '../../graph-runner/runner.js';
 
 const roots: string[] = [];
@@ -127,4 +129,47 @@ test('HTTP owner contract: 202 planning, recent list, detail results, bearer-onl
   expect((await call('/v1/graphs', 'GET', undefined, 'none'))?.status).toBe(401);
   expect((await call('/v1/graphs'))?.status).toBe(200);
   expect((await call('/v1/health', 'GET', undefined, 'none'))?.status).toBe(200);
+});
+
+const iphone = { Node: { User: 7, Hostinfo: { OS: 'iOS' } } };
+test.each([
+  ['a logged-in iPhone says watch', { from: 'watch' }, '100.64.0.9', async () => iphone, 'watch'],
+  ['the same over an IPv4-mapped socket', { from: 'watch' }, '::ffff:100.64.0.9', async () => iphone, 'watch'],
+  ['the iPhone says nothing', {}, '100.64.0.9', async () => iphone, 'phone'],
+  ['another value', { from: 'desktop' }, '100.64.0.9', async () => iphone, 'phone'],
+  ['a Mac says watch', { from: 'watch' }, '100.64.0.9', async () => ({ Node: { User: 7, Hostinfo: { OS: 'macOS' } } }), 'phone'],
+  ['a tagged server says watch', { from: 'watch' }, '100.64.0.9', async () => ({ Node: { ...iphone.Node, Tags: ['tag:x'] } }), 'phone'],
+  ['a shared device says watch', { from: 'watch' }, '100.64.0.9', async () => ({ Node: { ...iphone.Node, Sharer: 8 } }), 'phone'],
+  ['the lookup fails', { from: 'watch' }, '100.64.0.9', async () => { throw new Error('no tailnet'); }, 'phone'],
+  ['through a local proxy', { from: 'watch' }, '127.0.0.1', async () => iphone, 'phone'],
+] as const)('where a request was said: %s', async (_name, extra, peer, lookup, expected) => {
+  const root = mkdtempSync(join(tmpdir(), 'exec-from-'));
+  try {
+    const store = new ExecRequestStore(root);
+    const runner = new ExecRequestRunner({ store, root, graphs: async () => [], plan: async () => [] });
+    const response = await handleExecRequests(new Request('http://localhost/v1/exec-requests', { method: 'POST', body: JSON.stringify({ text: 'Status', ...extra }) }),
+      runner, root, root, () => loggedInIphone(peer, lookup));
+    const { id } = await response.json() as { id: string };
+    expect(store.get(id)?.from).toBe(expected);
+    expect(surfaceRows(root, id).map(row => [row.surface, row.what])).toEqual(expected === 'watch' ? [['watch', 'asked']] : []);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('the real route takes the device from its own socket, and a wrong token never gets that far', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'exec-from-route-'));
+  try {
+    const store = new ExecRequestStore(root), asked: string[] = [];
+    const runner = new ExecRequestRunner({ store, root, graphs: async () => [], plan: async () => [] });
+    const state = createNexusState({ nexusVersion: 'test', phase: 'test' }), bus = new NexusEventBus();
+    state.bus = bus;
+    const say = (token: string) => routeRequest(new Request('http://localhost/v1/exec-requests', { method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'x-forwarded-for': '100.64.0.1' }, body: JSON.stringify({ text: 'Status', from: 'watch' }) }),
+      { state, registry: new TabRegistry(state), eventBus: bus, metaApi: { bearerToken: 'owner-token', noAuth: false }, execRequests: runner,
+        peerWhois: async (ip: string) => { asked.push(ip); return iphone; } } as never,
+      { requestIP: () => ({ address: '100.64.0.9' }) } as never, null, createDevProxyRuntimeRef());
+    expect((await say('wrong'))?.status).toBe(401);
+    expect(store.list()).toEqual([]);
+    expect((await say('owner-token'))?.status).toBe(202);
+    expect([[...new Set(asked)], store.list().map(item => item.from)]).toEqual([['100.64.0.9'], ['watch']]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

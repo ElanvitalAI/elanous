@@ -34,7 +34,7 @@ export function verbBodyMatrixScenario(
     save(graphId, 'a-new', late, [answer]);
     save(graphId, 'z-old', early, [answer]);
     save(graphId, 'preview', late, [answer], true);
-    save(graphId, 'capsule', early, [{ result: true }]);
+    save(graphId, 'capsule', early, [{ result: true, evidence: {} }]);
     const hand = (childRunId: string) => ({ evidence: {
       verb: 'watch', body: { kind: 'hand-tab', id: 'pane' }, runtime, childRunId,
       actualBrain: brain, reason: 'verified-child-receipt',
@@ -43,7 +43,9 @@ export function verbBodyMatrixScenario(
       ['a-new', 'z-old', 'a-new', 'preview', 'absent'].map(hand));
     const { dirs } = loadElanWorkdirPolicy();
     const artifactsDir = join(root, dirs.runs, 'scene', 'bodies', 'child', dirs.artifacts);
-    writeVerbUnitReceipt({ stateRoot: root, artifactsDir, bodyId: 'child', graphId, graphRunId: 'capsule', verb: 'watch' });
+    if (!writeVerbUnitReceipt({ stateRoot: root, artifactsDir, bodyId: 'child', graphId, graphRunId: 'capsule', verb: 'watch' })) {
+      throw new Error('valid child watch receipt was not written');
+    }
     writeFileSync(join(artifactsDir, 'verb.verify.json'), '{');
 
     let stdout = '';

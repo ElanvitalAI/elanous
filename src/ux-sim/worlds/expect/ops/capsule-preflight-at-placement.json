@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/CAPSULE-PREFLIGHT-AT-PLACEMENT": {
+      "expect": "green",
+      "reason": "Placement filters unknown workers and re-cards lint failures. Worker refusals cost no attempt or capsule goal.",
+      "greenSince": "2026-12-22 CAPSULE-PREFLIGHT-AT-PLACEMENT"
+    }
+  }
+}

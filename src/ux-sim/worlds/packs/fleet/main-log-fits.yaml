@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: MAIN-LOG-FITS
+    module: src/ux-sim/sim-world/fleet/main-log-fits.ts

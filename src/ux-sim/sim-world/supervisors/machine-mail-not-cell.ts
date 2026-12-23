@@ -19,6 +19,7 @@ const MAILS = [
   // CROWN-BYPASS (#47079 r1 m1): a person behind a machine sender id keeps the ordinary route
   { id: 18, from: 'GUARDIAN', kind: 'request', at, crownDirective: 'crown-1217-0300', body: 'TC 슈퍼 엘란 완성체를 1순위로' },
   { id: 19, from: 'LAND-GRAPH', kind: 'request', at, body: 'forwarded-from: OP — #47070 착지 뒤 TC apex 두뇌 관측 한 줄' },
+  // a machine's own «decision» is its event as well (TC-MAIL-CELL-GEN-STOP): only a person mark makes it a request
   { id: 20, from: 'RUN-DOCTOR', kind: 'request', at, intent: 'decision', body: 'HAND-07 재배정 결정 필요' },
   // the live store defaults needsAck true on every request — a plain machine alert with it stays a lane event (#47079 r1c)
   { id: 25, from: 'LAND-GRAPH', kind: 'request', at, needsAck: true, intent: 'request', body: '[land-graph incident] pr-46600-tsc changed-tsc=1' },
@@ -27,6 +28,9 @@ const MAILS = [
   { id: 23, from: 'RUN-DOCTOR', kind: 'request', at, body: '[forwarded from HAND-03] 손 정지 사유 판정 부탁' },
   { id: 24, from: 'JUDGE-BUTLER', kind: 'request', at, delegatedByCrown: true, body: '[읽는 몸 없는 TC-OLD → 주인 TC] 판정 기준 재확인' },
   { id: 21, from: 'GRAPH-TRIGGER', kind: 'request', at, body: '[graph-trigger exception] tc-super-agent window 2026-12-16T16:30:00.000Z (live) failed 2/2 attempts' },
+  // the failure inbox escalates a failure that already has its cell · a person's word on the same failure still files
+  { id: 26, from: 'RECOVERY', kind: 'request', at, needsAck: true, intent: 'request', refs: ['failure:BA99-681:Escalate'], body: 'Escalate failure BA99-681. Inspect with eln fail show BA99-681 and close with evidence.' },
+  { id: 27, from: 'RECOVERY', kind: 'request', at, crownDirective: 'crown-1223-0640', refs: ['failure:BA99-681:Escalate'], body: 'BA99-681 을 오늘 안에 고쳐 주세요' },
 ];
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
@@ -49,11 +53,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const second = intakeOrganMail(organ, convenerOf(organ).agent!, ctx.universeRoot, new Date('2026-12-16T16:55:00.000Z'), port);
     const third = intakeOrganMail(organ, convenerOf(organ).agent!, ctx.universeRoot, new Date('2026-12-16T17:05:00.000Z'), port);
     const rows = readRx(prescriptionsPath(ctx.universeRoot, organ.id)).map(r => r.id);
-    const want = { goals: ['TC-MAIL-13', 'TC-MAIL-17', 'TC-MAIL-18', 'TC-MAIL-19', 'TC-MAIL-20', 'TC-MAIL-22', 'TC-MAIL-23', 'TC-MAIL-24'],
-      replies: ['BRD', 'GUARDIAN', 'GUARDIAN', 'JUDGE-BUTLER', 'LAND-GRAPH', 'RUN-DOCTOR', 'RUN-DOCTOR', 'UX'],
-      seen: [11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25],
-      rows: ['tc:mail#13', 'tc:mail#17', 'tc:mail#18', 'tc:mail#19', 'tc:mail#20', 'tc:mail#22', 'tc:mail#23', 'tc:mail#24'],
-      lanes: { 'TRAIN-MANAGER': 2, 'trigger-owner': 2, 'cell-owner': 1, 'RUN-DOCTOR': 1, GUARDIAN: 1 }, laneLog: [11, 12, 14, 15, 16, 21, 25], secondRead: 0 };
+    const want = { goals: ['TC-MAIL-13', 'TC-MAIL-17', 'TC-MAIL-18', 'TC-MAIL-19', 'TC-MAIL-22', 'TC-MAIL-23', 'TC-MAIL-24', 'TC-MAIL-27'],
+      replies: ['BRD', 'GUARDIAN', 'GUARDIAN', 'JUDGE-BUTLER', 'LAND-GRAPH', 'RECOVERY', 'RUN-DOCTOR', 'UX'],
+      seen: [11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27],
+      rows: ['tc:mail#13', 'tc:mail#17', 'tc:mail#18', 'tc:mail#19', 'tc:mail#22', 'tc:mail#23', 'tc:mail#24', 'tc:mail#27'],
+      lanes: { 'TRAIN-MANAGER': 2, 'trigger-owner': 2, 'cell-owner': 1, 'RUN-DOCTOR': 3, GUARDIAN: 1 }, laneLog: [11, 12, 14, 15, 16, 20, 21, 25, 26], secondRead: 0 };
     const { existsSync, readFileSync } = await import('node:fs');
     const { dirname, join } = await import('node:path');
     const logPath = join(dirname(prescriptionsPath(ctx.universeRoot, organ.id)), 'machine-lane.jsonl');

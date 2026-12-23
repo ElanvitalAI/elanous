@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-HOLD-RELEASED-BY-ITS-CAUSE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23 HOLD-RELEASED-BY-ITS-CAUSE",
+      "reason": "A host the machine lifecycle closed (disk cap, handover) is not reopened by the idle-capacity ready probe; the lifecycle opens it when the disk has room and closes it again if someone reopened it early."
+    }
+  }
+}

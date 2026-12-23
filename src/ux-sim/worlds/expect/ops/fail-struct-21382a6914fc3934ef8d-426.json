@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FAIL-STRUCT-21382A6914FC3934EF8D-426": {
+      "expect": "green",
+      "reason": "Train composition size defers are classified as train-queue waits rather than unclassified refusals in both managerLedgerTick and runAudit.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

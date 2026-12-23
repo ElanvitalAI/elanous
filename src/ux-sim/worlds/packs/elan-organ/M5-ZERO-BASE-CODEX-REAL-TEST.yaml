@@ -1,0 +1,5 @@
+schema: 1
+world: elan-organ
+scenarios:
+  - id: M5-ZERO-BASE-CODEX-REAL-TEST
+    module: src/ux-sim/sim-world/elan-organ/M5-ZERO-BASE-CODEX-REAL-TEST.ts

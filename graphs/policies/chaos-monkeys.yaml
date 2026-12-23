@@ -231,12 +231,11 @@ monkeys:
     antigen: doctor.disk-full
     family: doctor-monkey
     stage: 1
-    title: "손 호스트 디스크가 가득 찬다(남은 200MB) → 수호자가 격리하고 정리한다"
+    title: "Guardian routes away from a full disk until a fresh probe confirms recovery"
     door: guardian-pulse
-    inject: { host: host-x, disk_free_mb: 200, relief_on: [route-away, quarantine, sanitize] }
+    inject: { host: host-x, disk_free_mb: 200, spare: host-y, recovered_mb: 50000, relief_on: [route-away] }
     expect: { detect_by: [GUARDIAN], heal_by: [GUARDIAN] }
     mttr_budget_min: 20
-    gap: "수호자 맥박이 probe.diskFreeMb 를 화재 사건으로 읽지 않는다(디스크 200MB 에도 사건 0) — host-baseline 디스크 항목 → fire comp 필요"
     universes: [sim]
     live: { allowed: false, reversible: true }
   - id: doctor.mirror-zero-bytes

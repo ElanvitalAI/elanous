@@ -1,0 +1,5 @@
+schema: 1
+world: elan-organ
+scenarios:
+  - id: M5-ELAN-RESULT-COUNT-KPI
+    module: src/ux-sim/sim-world/elan-organ/M5-ELAN-RESULT-COUNT-KPI.ts

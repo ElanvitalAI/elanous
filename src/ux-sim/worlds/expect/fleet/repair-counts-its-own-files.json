@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/REPAIR-COUNTS-ITS-OWN-FILES-MERGE": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Main's own changes to a security file came in with a merge: pushed; the body's own change of it: refused."
+    },
+    "fleet/REPAIR-COUNTS-ITS-OWN-FILES-MAIN-TEST": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Main changed a test twice around the merge: pushed; the repair emptied the test: refused."
+    },
+    "fleet/REPAIR-COUNTS-ITS-OWN-FILES-RECEIPT": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The goal carries the failing names and the end of the log, no secret, at most about 12 KB."
+    },
+    "fleet/REPAIR-COUNTS-ITS-OWN-FILES-HOST": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A gate that failed on its own server is asked again and makes no repair goal."
+    },
+    "fleet/REPAIR-COUNTS-ITS-OWN-FILES-ASKED-AGAIN": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "After an installation a refused repair is asked about once: pushed when nothing is lost any more, else refused and left."
+    }
+  }
+}

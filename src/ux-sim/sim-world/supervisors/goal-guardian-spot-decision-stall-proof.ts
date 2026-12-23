@@ -47,7 +47,7 @@ export async function runDecisionStallProof(universeRoot: string, mutateWake = f
           equal(wakeSpotWorkers(root, answer.responses, now), null, 'wake deduplicated');
           const paths: string[][] = [];
           await tickTriggers(db, { ...opts, now: () => now, runGraph: async (decl, _, runId) => { equal(decl.graphId, graph); paths.push(await w.walk(graph)); return { status: 'done', runId }; } });
-          deepStrictEqual(paths, [['facts', 'guard', 'launch', 'join', 'onboard', 'report', 'done']]);
+          deepStrictEqual(paths, [['facts', 'guard', 'launch', 'report', 'done', 'prepare', 'done']]);
           equal(w.calls.filter(x => x.startsWith('launch:')).length, 1);
           const launches = w.events().filter(e => e.kind === 'launch');
           equal(launches.length, 1);

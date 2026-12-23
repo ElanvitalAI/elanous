@@ -1,5 +1,0 @@
-schema: 1
-world: desktop
-scenarios:
-  - id: DESKTOP-BROWSER-AGENT-CURSOR
-    module: src/ux-sim/sim-world/desktop/desktop-browser-agent-cursor.ts

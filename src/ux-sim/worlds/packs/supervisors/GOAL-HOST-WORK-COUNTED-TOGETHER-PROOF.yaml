@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-HOST-WORK-COUNTED-TOGETHER-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-HOST-WORK-COUNTED-TOGETHER-PROOF.ts }

@@ -7,6 +7,12 @@ wall_min:                    # how long one node waits for its door before a per
   repair: 90
   land: 180
   confirm: 60                # main is measured after each landing; this is how long that may take
+# The fleet's refill starts the runs every fleet-conductor.yaml refill.room_sec; the review-waiver tick starts the runs.
+runs_at_once: 0              # open PRs of fleet bodies taken on to main without a command: gates, repair bodies, then the wait for the train (0 = none · ops-value)
+runs: { branches: [fleet/, capsule/] }   # whose PRs: the branch prefixes the fleet's bodies push
+# A gate that no server could measure this many times on one head passes, with that said in its row (대표 12-23: a type check never holds
+# work). Only for what main measures again after the landing. Tests, conflicts and the review are never passed unmeasured.
+unmeasured_passes: { types: 2 }
 max_repairs: 3               # per PR, over every run: a second run does not get a fresh count
 # the code a door's answer starts with → repair (ARG appends one body) · merge (ARG appends a smart merge) · wait · seats (ask for
 # capacity by the limit's name, then wait) · person. A code that is not listed goes to a person.

@@ -29,7 +29,7 @@ export async function runCapsule(argv: string[], goal: BatchGoal) {
   const relay = parseHqRelayRef(env.ELANOUS_LLM_MODEL);
   if (relay && !env.ELANOUS_BRAIN_RELAY_URL) throw Error('relay URL missing');
   const ref = 'fleet/' + goal.id;
-  const probe = /Edit only (\.fleet-canary\/[a-z.-]+) to contain exactly "([a-f0-9-]+)"/.exec(goal.goal);
+  const probe = /Edit only (\.fleet-canary\/[a-z.-]+) to contain exactly "([a-f0-9-]+)"/.exec(goal.goal) ?? /The test itself writes (\.fleet-canary\/[a-z.-]+)\. /.exec(goal.goal);
   const agent = join(home!, 'bin', 'agent');
   writeFileSync(agent, `#!${process.execPath}
 import { applyCliUniverseFlags } from '${resolve(import.meta.dir, '../../../cli/universe-flags.ts')}';
@@ -41,13 +41,14 @@ if(process.env.ELANOUS_LLM_MODE !== 'real') process.exit(1);
 const probe = ${JSON.stringify(probe)};
 if (probe && await Bun.file(process.env.HOME+'/drift').exists())
   Bun.spawnSync(['git','commit','--allow-empty','-qm','different parent']);
-if (probe) { mkdirSync('.fleet-canary',{recursive:true}); writeFileSync(probe[1],probe[2]+'\\n'); }
+if (probe && !probe[2]) { if (Bun.spawnSync([process.execPath,'test','./'+probe[1]+'.test.js']).exitCode) process.exit(1); }
+else if (probe) { mkdirSync('.fleet-canary',{recursive:true}); writeFileSync(probe[1],probe[2]+'\\n'); }
 else if(process.env.FAULT !== 'unchanged') appendFileSync('README.md','// edited\\n');`, { mode: 0o755 });
   let failure = '';
   const { defaultSeams } = await import('../../../self-implement/seams.js');
   const seams = defaultSeams({ repoRoot: process.cwd(), configDir: config, stateDir: config, approvePr: async () => true, ptyAvailable: () => true,
     runHeadlessGoalLoopPty: async opts => {
-      // Compare a login PTY rebuilt solely from explicit options with one inheriting the graph environment.
+      // The login PTY is rebuilt only from explicit options (ELANOUS_HARNESS_ENTRANCE included): fault=pty proves the entrance reaches the child without the graph environment.
       const child = { HOME: home, PATH: process.env.PATH, FAULT: fault, ...opts.childEnv,
         ELANOUS_STATE_DIR: opts.stateDir, ELANOUS_STATE_DIR_SOURCE: opts.stateDirSource };
       const actual: Record<string, string | undefined> = fault === 'pty' ? child : { ...env, FAULT: fault, ...opts.childEnv };

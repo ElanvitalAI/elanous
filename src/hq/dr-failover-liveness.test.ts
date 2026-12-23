@@ -142,6 +142,12 @@ describe('the standby name (12-22)', () => {
 });
 
 describe('liveness — unmeasured is never green', () => {
+  test('a peer without a usable name leaves standby contention unmeasured', async () => {
+    const w = world({ tailnetPeers: [''] });
+    await w.run();
+    expect(report(w).unmeasured).toContain('tailnet-name');
+  });
+
   test('no systemctl · gcloud denied → those rings unmeasured (not ok) · one combined card', async () => {
     const w = world({ noSystemctl: true, noGcloud: true });
     const rc = await w.run();

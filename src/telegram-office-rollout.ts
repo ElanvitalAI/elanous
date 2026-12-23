@@ -12,8 +12,9 @@ export function attachTelegramOfficeRollout(
   const detach = bot.onCallbackQuery(async q => {
     if (!q.data.startsWith('rollout:')) return;
     const id = q.data.split(':')[2]!;
+    const expectedMessageId = messages.get(id);
     if (!bot.isOwnerAllowed(q.userId) || q.userId !== owner.userId || q.chatId !== owner.chatId
-      || q.threadId !== owner.threadId || q.messageId !== messages.get(id)) return;
+      || q.threadId !== owner.threadId || expectedMessageId === undefined || q.messageId !== expectedMessageId) return;
     try {
       const result = await dispatchRolloutCallback(entry, q.data);
       await bot.answerCallbackQuery(q.id, { text: `${chatCardLabel(`rollout.${result.state}`)}${result.runId ? `: ${result.runId}` : ''}` });

@@ -29,7 +29,7 @@ test('the worker probe, mission process and fleet body require the same current 
   try {
     const dir = join(root, CODEX_LEASE_REMOTE_DIR);
     const home = join(dir, 'codex-default');
-    const env = { HOME: root, PATH: root + ':' + process.env.PATH };
+    const env = { HOME: root, PATH: root + ':' + process.env.PATH, ELANOUS_CODEX_ACCOUNT: 'default' }; // the fixture host borrows only default, so the launch names it
     const access = 'synthetic-only';
     const expiresAt = Date.now() + 60_000;
     const entry = { source: 'mirror', codexHome: home, tokens: { accessToken: access, expiresAt, refreshToken: '' } };

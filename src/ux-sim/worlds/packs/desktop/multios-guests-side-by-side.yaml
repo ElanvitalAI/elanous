@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: MULTIOS-GUESTS-SIDE-BY-SIDE
+    module: src/ux-sim/sim-world/desktop/multios-guests-side-by-side.ts

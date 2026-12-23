@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { runRehearsal } from '../../../land-graph/rtcu-rehearsal-lane.js';
 import { replay } from '../desktop/rtcu-real-machine-spike.js';
@@ -34,7 +34,10 @@ export async function proveRehearsal(root: string) {
   assert.equal(active, 0);
   assert.equal(overlap, 0);
   assert.equal((competing as { result: string }).result, 'blocked');
-  const saved = JSON.parse(readFileSync(join(root, 'rtcu-rehearsal/lane.json'), 'utf8'));
+  const dir = join(root, 'rtcu-rehearsal');
+  const run = readdirSync(dir).find(name => name.startsWith('run-'));
+  assert(run);
+  const saved = JSON.parse(readFileSync(join(dir, run, 'lane.json'), 'utf8'));
   assert.equal(saved.rounds.length, 3);
   assert.equal(new Set(saved.rounds.map((r: { log: string }) => r.log)).size, 3);
   assert(saved.rounds.every((r: { receipt?: { result: string } }) => r.receipt?.result === 'pass'));

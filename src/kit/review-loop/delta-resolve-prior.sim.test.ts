@@ -6,7 +6,7 @@
 //   S4 prior must unjudged (all-or-fail base) → delta-assessment-invalid/incomplete (schema not met).
 //   S5 prior should rows (#47044 r1c shape) are shown numbered; RESOLVED with evidence closes · OPEN keeps · bare RESOLVED is invalid.
 import { describe, expect, test } from 'bun:test';
-import { assessDeltaReview, deltaBaseEdges, deltaReviewIntent, type SavedReviewForDelta } from '../../agent-substrate/self-review-cli.js';
+import { assessDeltaReview, edgeTextOf, deltaBaseEdges, deltaReviewIntent, type SavedReviewForDelta } from '../../agent-substrate/self-review-cli.js';
 import type { ReviewResult } from '../../agent-substrate/pr-reviewer.js';
 import { assessDeltaEdges, deltaPriorEdges } from './delta-prior.js';
 
@@ -39,6 +39,22 @@ describe('REVIEW-DELTA-RESOLVE-PRIOR', () => {
     const a = assessDeltaReview(answer([], ['DELTA-FINDING 1: OPEN | `src/kit/review-mix/live.ts:34` unchanged']), base([MUST]), true);
     expect(a).toMatchObject({ valid: true, foldedResolved: 0 });
     expect((a as { mustFix: string[] }).mustFix).toEqual([`앞 지적(직전 head must #1): ${MUST} — 근거: \`src/kit/review-mix/live.ts:34\` unchanged`]);
+  });
+
+  test('S3b a prior that still holds but is no real harm → out of the musts, not called fixed; a security-4 prior stays open', () => {
+    const rows = ['DELTA-FINDING 1: EDGE | `src/kit/review-mix/live.ts:34` only when two processes start at once', 'DELTA-FINDING 2: FIXED'];
+    const b = base([MUST, MUST2], { security: [false, false] });
+    expect(deltaReviewIntent(b, true)).toContain('`EDGE | <근거>`(고쳐짐 아님');
+    expect(assessDeltaReview(answer([], rows), b, true)).toMatchObject({ valid: true, mustFix: [],
+      deltaFindings: [{ finding: MUST, status: 'edge' }, { finding: MUST2, status: 'fixed' }] });
+    const security = assessDeltaReview(answer([], rows), base([MUST, MUST2], { security: [true, false] }), true);
+    expect((security as { mustFix: string[] }).mustFix).toHaveLength(1);
+    expect(security).toMatchObject({ deltaFindings: [{ status: 'open' }, { status: 'fixed' }] });
+    expect(edgeTextOf({ finding: MUST, evidence: '새 기능 미완: not wired' })).toBe(`새 기능 미완: ${MUST}`);
+    expect(edgeTextOf({ finding: MUST, evidence: '증명 부족: the scene goes around it' })).toBe(`증명 부족: ${MUST}`);
+    expect(edgeTextOf({ finding: MUST, evidence: 'rare' })).toBe(MUST);
+    // a bare EDGE names nothing: the row is unjudged, as a bare OPEN is
+    expect(assessDeltaReview(answer([], ['DELTA-FINDING 1: EDGE']), base([MUST]), true)).toMatchObject({ valid: false });
   });
 
   test('S4 schema not met → delta-assessment-invalid / incomplete (never a clear)', () => {

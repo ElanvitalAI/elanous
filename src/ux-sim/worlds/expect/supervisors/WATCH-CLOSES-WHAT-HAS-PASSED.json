@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/WATCH-CLOSES-WHAT-HAS-PASSED": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A stop that can be read again and is gone is closed; a stop that cannot be read stays open."
+    }
+  }
+}

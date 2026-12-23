@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-49748-1": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Rehearsal lane recovery and durable journals."
+    }
+  }
+}

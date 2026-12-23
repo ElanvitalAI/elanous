@@ -11,9 +11,9 @@ export const simWorldScenarios: SimWorldScenario[] = [{
     const root = join(ctx.universeRoot, 'browser-recall');
     // Synthetic world facts; no live browser, network, account or credentials.
     const facts = { site: 'https://reference.invalid', task: '분기 보고서', host: 'synthetic-browser' };
-    let failVisit = false;
+    let failVisit = false, site = facts.site;
     const remote = async () => failVisit ? { ok: false, code: 'navigation-failed' }
-      : { ok: true, url: `${facts.site}/private?token=canary#fragment`, title: 'Private title' };
+      : { ok: true, url: `${site}/private?token=canary#fragment`, title: 'Private title' };
     async function cli(args: string[], historyRoot = root) {
       const lines: string[] = [];
       let code = 0;
@@ -22,13 +22,19 @@ export const simWorldScenarios: SimWorldScenario[] = [{
       await program.parseAsync(['browser', ...args], { from: 'user' });
       return { code, text: lines.join('\n') };
     }
-    const visit = (task?: string) => cli(['open', '--host', facts.host, '--args', JSON.stringify({ url: facts.site }),
+    const visit = (task?: string) => cli(['open', '--host', facts.host, '--args', JSON.stringify({ url: site }),
       '--json', ...(task === undefined ? [] : ['--task', task])]);
     await visit();
     let result = await cli(['recall', facts.task, '--json']);
     if (JSON.parse(result.text).visits.length !== 0) return { ok: false, diff: 'Unlabelled visit retained' };
     await visit(facts.task);
     await visit(facts.task); // Repeat visits update, rather than duplicate, the task/site association.
+    // A second kind of work keeps its own site: neither recall shows the other's.
+    site = 'https://tickets.invalid';
+    await visit('여행 예약');
+    site = facts.site;
+    const travel = JSON.parse((await cli(['recall', '여행 예약', '--json'])).text).visits;
+    if (travel.length !== 1 || travel[0].site !== 'https://tickets.invalid') return { ok: false, diff: 'The second kind of work lost its own site' };
     result = await cli(['recall', '보고서', '--json']);
     const rows = JSON.parse(result.text).visits;
     if (result.code || rows.length !== 1 || rows[0].site !== facts.site || rows[0].task !== facts.task

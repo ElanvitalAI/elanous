@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { supervisorTick } from './supervisor.js';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { lintAgentDir, lintAgentYaml, refusalReport, supervisorSeat } from './agent-yaml.js';
+import { lintAgentDir, lintAgentYaml, refusalReport, supervisorSeat, standingThroughputDropTarget } from './agent-yaml.js';
 import { graphOf } from './supervisor.js';
 
 const REPO = resolve(import.meta.dir, '../../..');
@@ -55,6 +55,19 @@ test('policy values: literal · fact (read now) · fact default when absent (war
   expect([a.ok, a.compiled?.policies]).toEqual([true, { k1_min: 3, slots: 5 }]);
   const b = lintAgentYaml(minimal(), dir);
   expect([b.ok, b.compiled?.policies.slots, b.warnings.some(w => w.includes('fact res.slots not available here — default 2'))]).toEqual([true, 2, true]);
+});
+
+test('throughput drop policy resolves one snapshot and refuses missing or malformed values', () => {
+  const dir = soulDir();
+  const path = join(dir, 'targets.yaml');
+  writeFileSync(path, 'targets: { lands_per_hour: 50 }\ndrop: { below_ratio: 0.5 }\n');
+  expect(standingThroughputDropTarget('lands_per_hour', path)).toBe(25);
+  expect(standingThroughputDropTarget('missing', path)).toBeNull();
+  writeFileSync(path, 'targets: { lands_per_hour: 50 }\ndrop: { below_ratio: 0 }\n');
+  expect(standingThroughputDropTarget('lands_per_hour', path)).toBeNull();
+  expect(standingThroughputDropTarget('lands_per_hour', join(dir, 'absent'))).toBeNull();
+  const yaml = minimal().replace('k1_min: 3', 'k1_min: "$targets.lands_per_hour * $targets.drop.below_ratio"');
+  expect(lintAgentYaml(yaml, dir).compiled?.policies.k1_min).toBe(25);
 });
 
 test('an agent authority profile is compiled independently of its execution safeguards', () => {

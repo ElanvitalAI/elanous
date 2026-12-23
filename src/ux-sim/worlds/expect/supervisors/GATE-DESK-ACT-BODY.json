@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GATE-DESK-ACT-BODY": {
+      "expect": "green",
+      "greenSince": "GATE-DESK-ACT-BODY",
+      "reason": "GATE-DESK reads its breached pregate_waiting KPI through the shared self-breach door, pulls gate-room-request under coordinator-authority, verifies after settle, and escalates to TC when authority is undeclared."
+    }
+  }
+}

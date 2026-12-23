@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-52362-1": { "expect": "green", "reason": "Legacy pool.json clean/lent rows without seal are replaced before lending or after first job ends, supplying subsequent jobs.", "greenSince": "2026-12-23" }
+  }
+}

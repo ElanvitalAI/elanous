@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FU-MAIN-0E2B368F2F1B2E9223A3": {
+      "expect": "green",
+      "reason": "Main already keeps distinct body states separate in failure-inbox while coalescing same-state workers via instanceRefKind.",
+      "greenSince": "2026-12-22 FU-MAIN-0E2B368F2F1B2E9223A3"
+    }
+  }
+}

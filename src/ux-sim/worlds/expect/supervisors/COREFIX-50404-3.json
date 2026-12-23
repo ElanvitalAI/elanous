@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-50404-3": {
+      "expect": "green",
+      "reason": "Non-revival top-level order and OP-owned also decide deviation both execute in the same CEO tick.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

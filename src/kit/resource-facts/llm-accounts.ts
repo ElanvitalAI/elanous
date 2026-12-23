@@ -55,11 +55,15 @@ export interface AccountPolicy {
   /** KEYS-PROACTIVE-REFRESH — CLI credential homes holding this account's login (CODEX_HOME dirs · `~` = the user's home).
    *  The 열쇠지기 keeps every one refreshed (each home is its own login — never a copy of another). [] = none declared. */
   readonly homes: readonly string[];
+  /** This login stays on the token owner host (`only_on: owner`): runs there may use it without naming it, no other host is offered it. */
+  readonly ownerOnly: boolean;
 }
 export interface ProviderPolicy {
   readonly order: readonly string[];
   readonly accounts: Readonly<Record<string, AccountPolicy>>;
   readonly weeklyCapPercent: number | null;
+  /** When a free reset ticket of an account here is used (`reset_ticket`) — absent = never by itself. */
+  readonly resetTicket?: { readonly useAtPercent: number; readonly useBeforeExpiryHours: number; readonly checkEveryMin: number };
   readonly fallbackModel: string | null;
   readonly creditOrder: CreditOrder;
 }
@@ -106,6 +110,8 @@ export interface LlmAccountPack {
   readonly fallback: readonly string[];
   /** may a run that began on a subscription go on with a paid brain by itself? (paid-provider.ts) */
   readonly fallbackCredits: boolean;
+  /** PAID-USE-ALERT — a notice when runs that moved to a paid brain by themselves spent this much in a day (then at each doubling). */
+  readonly autoPaidAlertUsd?: number;
   readonly levels: {
     readonly dwellMin: number;
     readonly watermarks: Readonly<Record<'L1' | 'L2' | 'L3', Watermark>>;
@@ -120,7 +126,7 @@ export interface LlmAccountPack {
     readonly creditBurnSiblingLevel?: number;
   };
   readonly phases: readonly PhaseRule[];
-  readonly overrides: { readonly defaultHours: number };
+  readonly overrides: { readonly defaultHours: number; readonly reachValidMin?: number; readonly reachAlertMin?: number };
   /** ACP-PARITY-FUEL-LEDGER: the ACP-brained subscriptions (claude · agy — their windows come from the usage snapshot, one row per
    *  vendor pool) and the used % their window counts as full at. Absent = none levelled (a hand-built pack). */
   readonly acpWindows?: Readonly<Record<string, { readonly capPercent: number }>>;
@@ -168,21 +174,22 @@ export function lintPack(raw: unknown): { pack: LlmAccountPack | null; errors: s
   const errors: string[] = [];
   const warnings: string[] = [];
   if (!isObj(raw)) return { pack: null, errors: ['pack must be a mapping'], warnings };
-  unknownKeys(raw, ['version', 'providers', 'fallback', 'fallback_credits', 'levels', 'phases', 'overrides', 'hand_models', 'acp_windows'], 'pack', errors);
+  unknownKeys(raw, ['version', 'providers', 'fallback', 'fallback_credits', 'auto_paid_alert_usd', 'levels', 'phases', 'overrides', 'hand_models', 'acp_windows'], 'pack', errors);
   if (raw.version !== 1) errors.push('pack.version must be 1');
   const providers: Record<string, ProviderPolicy> = {};
   if (!isObj(raw.providers)) errors.push('pack.providers must be a mapping');
   else for (const [p, node] of Object.entries(raw.providers)) {
     const path = `providers.${p}`;
     if (!isObj(node)) { errors.push(`${path} must be a mapping`); continue; }
-    unknownKeys(node, ['order', 'accounts', 'weekly_cap_percent', 'fallback_model', 'credit_order'], path, errors);
+    unknownKeys(node, ['order', 'accounts', 'weekly_cap_percent', 'fallback_model', 'credit_order', 'reset_ticket'], path, errors);
     if (node.credit_order !== undefined && !(CREDIT_ORDERS as readonly unknown[]).includes(node.credit_order)) errors.push(`${path}.credit_order must be ${CREDIT_ORDERS.join('|')}`);
     const accounts: Record<string, AccountPolicy> = {};
     if (node.accounts !== undefined && !isObj(node.accounts)) errors.push(`${path}.accounts must be a mapping`);
     for (const [a, row] of Object.entries(isObj(node.accounts) ? node.accounts : {})) {
       const ap = `${path}.accounts.${a}`;
       if (!isObj(row)) { errors.push(`${ap} must be a mapping`); continue; }
-      unknownKeys(row, ['subscription_cap_percent', 'credits', 'daily_credit_budget', 'credit_floor', 'uses', 'homes'], ap, errors);
+      unknownKeys(row, ['subscription_cap_percent', 'credits', 'daily_credit_budget', 'credit_floor', 'uses', 'homes', 'only_on'], ap, errors);
+      if (row.only_on !== undefined && row.only_on !== 'owner') errors.push(`${ap}.only_on must be owner`);
       if (row.homes !== undefined && !strList(row.homes)) errors.push(`${ap}.homes must be a list of directories (CODEX_HOME · ~ allowed)`);
       if (row.subscription_cap_percent !== undefined && row.subscription_cap_percent !== null && !pct(row.subscription_cap_percent)) errors.push(`${ap}.subscription_cap_percent must be 0..100 (or null = no subscription window)`);
       const uses: Record<LlmUse, boolean> = { ...ALL_LLM_USES };
@@ -208,6 +215,7 @@ export function lintPack(raw: unknown): { pack: LlmAccountPack | null; errors: s
         dailyCreditBudget: nonNeg(row.daily_credit_budget) ? row.daily_credit_budget : null,
         creditFloor: nonNeg(row.credit_floor) ? row.credit_floor : null,
         homes: strList(row.homes) ? row.homes : [],
+        ownerOnly: row.only_on === 'owner',
       };
     }
     const order = node.order === undefined ? Object.keys(accounts) : strList(node.order) ? node.order : (errors.push(`${path}.order must be a list of account names`), []);
@@ -215,11 +223,19 @@ export function lintPack(raw: unknown): { pack: LlmAccountPack | null; errors: s
     for (const a of order) if (!accounts[a]) errors.push(`${path}.order names ${a}, which has no accounts.${a} row`);
     if (node.weekly_cap_percent !== undefined && !pct(node.weekly_cap_percent)) errors.push(`${path}.weekly_cap_percent must be 0..100`);
     if (node.fallback_model !== undefined && !str(node.fallback_model)) errors.push(`${path}.fallback_model must be a model id`);
-    providers[p] = { order, accounts, weeklyCapPercent: pct(node.weekly_cap_percent) ? node.weekly_cap_percent : null, fallbackModel: str(node.fallback_model) ? node.fallback_model : null,
+    const rt = isObj(node.reset_ticket) ? node.reset_ticket : undefined;
+    const least = (v: unknown, min: number): v is number => typeof v === 'number' && Number.isFinite(v) && v >= min;
+    const rtOk = !!rt && pct(rt.use_at_percent) && least(rt.use_before_expiry_hours, 0) && least(rt.check_every_min, 1);
+    if (node.reset_ticket !== undefined) {
+      if (rt) unknownKeys(rt, ['use_at_percent', 'use_before_expiry_hours', 'check_every_min'], `${path}.reset_ticket`, errors);
+      if (!rtOk) errors.push(`${path}.reset_ticket needs use_at_percent 0..100 · use_before_expiry_hours ≥ 0 · check_every_min ≥ 1`);
+    }
+    providers[p] = { order, accounts, ...(rtOk ? { resetTicket: { useAtPercent: rt!.use_at_percent as number, useBeforeExpiryHours: rt!.use_before_expiry_hours as number, checkEveryMin: rt!.check_every_min as number } } : {}), weeklyCapPercent: pct(node.weekly_cap_percent) ? node.weekly_cap_percent : null, fallbackModel: str(node.fallback_model) ? node.fallback_model : null,
       creditOrder: node.credit_order === 'listed' ? 'listed' : 'by_balance_desc' };
   }
   const fallback = raw.fallback === undefined ? [] : strList(raw.fallback) ? raw.fallback : (errors.push('pack.fallback must be a list of fallback steps'), []);
   for (const s of fallback) if (!FALLBACK_STEP_NAMES.includes(s)) errors.push(`pack.fallback step ${s} is unknown (${FALLBACK_STEP_NAMES.join('|')})`);
+  if (raw.auto_paid_alert_usd !== undefined && !nonNeg(raw.auto_paid_alert_usd)) errors.push('pack.auto_paid_alert_usd must be a number of US dollars, 0 or more');
   if (raw.fallback_credits !== undefined && typeof raw.fallback_credits !== 'boolean') errors.push('pack.fallback_credits must be true or false');
   if (new Set(fallback).size !== fallback.length) errors.push('pack.fallback has duplicates');
 
@@ -283,7 +299,8 @@ export function lintPack(raw: unknown): { pack: LlmAccountPack | null; errors: s
   }
   if (new Set(phases.map(p => p.name)).size !== phases.length) errors.push('pack.phases has duplicate names');
   const ov = raw.overrides === undefined ? {} : isObj(raw.overrides) ? raw.overrides : (errors.push('pack.overrides must be a mapping'), {});
-  unknownKeys(ov, ['default_hours'], 'overrides', errors);
+  unknownKeys(ov, ['default_hours', 'reach_valid_min', 'reach_alert_min'], 'overrides', errors);
+  for (const k of ['reach_valid_min', 'reach_alert_min']) if (ov[k] !== undefined && !(nonNeg(ov[k]) && (ov[k] as number) > 0)) errors.push(`overrides.${k} must be > 0`);
   if (ov.default_hours !== undefined && !(nonNeg(ov.default_hours) && (ov.default_hours as number) > 0)) errors.push('overrides.default_hours must be > 0');
   const handModels = lintHandModels(raw.hand_models, providers, errors);
   // ACP-PARITY-FUEL-LEDGER: acp_windows.<brain>.subscription_cap_percent (composed by llm-pack from the stop lines it states).
@@ -303,13 +320,14 @@ export function lintPack(raw: unknown): { pack: LlmAccountPack | null; errors: s
   if (errors.length) return { pack: null, errors, warnings };
   return {
     pack: {
-      version: 1, providers, fallback, fallbackCredits: raw.fallback_credits !== false, handModels,
+      version: 1, providers, fallback, fallbackCredits: raw.fallback_credits !== false, ...(nonNeg(raw.auto_paid_alert_usd) ? { autoPaidAlertUsd: raw.auto_paid_alert_usd as number } : {}), handModels,
       ...(Object.keys(acpWindows).length ? { acpWindows } : {}),
       levels: { dwellMin: nonNeg(lv.dwell_min) ? lv.dwell_min : 15, watermarks: wm as LlmAccountPack['levels']['watermarks'], actions, creditActions,
         creditBurnAlertMin: nonNeg(lv.credit_burn_alert_min) ? Math.max(1, Math.min(5, lv.credit_burn_alert_min)) : undefined,
         creditBurnSiblingLevel: nonNeg(lv.credit_burn_sibling_level) ? Math.max(1, Math.min(3, Math.floor(lv.credit_burn_sibling_level))) : undefined,
         stateMaxAgeMin: nonNeg(lv.state_max_age_min) && (lv.state_max_age_min as number) > 0 ? lv.state_max_age_min as number : 45 },
-      phases, overrides: { defaultHours: nonNeg(ov.default_hours) && (ov.default_hours as number) > 0 ? ov.default_hours as number : 24 },
+      phases, overrides: { defaultHours: nonNeg(ov.default_hours) && (ov.default_hours as number) > 0 ? ov.default_hours as number : 24,
+        ...(nonNeg(ov.reach_valid_min) ? { reachValidMin: ov.reach_valid_min as number } : {}), ...(nonNeg(ov.reach_alert_min) ? { reachAlertMin: ov.reach_alert_min as number } : {}) },
     },
     errors, warnings,
   };

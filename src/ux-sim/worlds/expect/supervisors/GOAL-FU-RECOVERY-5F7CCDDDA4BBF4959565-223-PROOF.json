@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-5F7CCDDDA4BBF4959565-223-PROOF": {
+      "expect": "green",
+      "reason": "Runs supervisors/GOAL-FU-RECOVERY-05FA5AA32A9EB3C0C9E6-9-PROOF (#49211) plus retry placement after capsule failure and open-PR harvest.",
+      "greenSince": "2026-12-23 FU-RECOVERY-5F7CCDDDA4BBF4959565-223"
+    }
+  }
+}

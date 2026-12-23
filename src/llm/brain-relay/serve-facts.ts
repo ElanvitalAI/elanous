@@ -1,10 +1,10 @@
 // HQ-ACP-RELAY — what HQ's fleet conductor knows about its own relay: the URL the running `eln brain relay serve` advertised
 // (<state>/brain-relay/url · written at start, removed at stop) ⊕ the first enabled backend of mix.yaml hq_relay.order.
 // No literal host or address anywhere: the serving process writes what it listens on. 🔗 내부 문서 `WORKER-UNIFY` §20.
-import { closeSync, fstatSync, openSync, readFileSync, readSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
+import { closeSync, fstatSync, openSync, readFileSync, statSync, readSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import type { RelayPinFacts } from '../../kit/fleet-conductor/graph-nodes.js';
-import { loadRelayPolicy, parseHqRelayRef, relayBrainFor, relayFreeSlots, relayHealth, type RelayPolicy } from './policy.js';
+import { loadRelayPolicy, parseHqRelayRef, relayBrainFor, relayFreeSlots, relayHealth, spotKeyOpens, type RelayPolicy } from './policy.js';
 
 const RELAY_URL_RE = /^https?:\/\/[A-Za-z0-9.:\[\]-]+\/?$/;
 
@@ -87,16 +87,31 @@ function capsuleHasRelayToken(host: string, onHq: boolean): boolean {
 }
 
 /** The unexpired relay key this host holds. */
+let leaseRows: { of: string; rows: readonly import('../../secret/static-lease.js').StaticLeaseRecord[] } | undefined;
+/** The lease rows, read again only when the folder was written: every row is put there by a rename. One account question read all of them three
+ *  times, a fifth of a second (12-23 22:16). A folder that cannot be looked at is read as before. */
+function relayLeaseRows(configDir: string, read: (dir: string) => import('../../secret/static-lease.js').StaticLeaseRecord[], folder: string) {
+  let of = '';
+  try { of = `${configDir}\0${statSync(join(configDir, folder), { bigint: true }).mtimeNs}`; } catch { return read(configDir); }
+  if (leaseRows?.of !== of) leaseRows = { of, rows: read(configDir) };
+  return leaseRows.rows;
+}
 export function activeRelayLease(host: string): import('../../secret/static-lease.js').StaticLeaseRecord | null {
   try {
     const { getElanousConfigDir } = require('../../elanous-config-dir.js') as typeof import('../../elanous-config-dir.js');
-    const { readStaticLeaseRecords, staticLeaseStatus } = require('../../secret/static-lease.js') as typeof import('../../secret/static-lease.js');
-    const lease = readStaticLeaseRecords(getElanousConfigDir()).filter(row =>
+    const { readStaticLeaseRecords, staticLeaseStatus, STATIC_LEASE_LEDGER_DIR } = require('../../secret/static-lease.js') as typeof import('../../secret/static-lease.js');
+    const lease = relayLeaseRows(getElanousConfigDir(), readStaticLeaseRecords, STATIC_LEASE_LEDGER_DIR).filter(row =>
       row.id === 'brain-relay' && row.targetType === 'host' && row.target === host.toLowerCase()).pop();
     return lease && Number.isFinite(Date.parse(lease.expiresAt)) && staticLeaseStatus(lease, Date.now()) === 'active' ? lease : null;
   } catch {
     return null;
   }
+}
+
+/** The backends this host's own key opens now · undefined = it holds no key of its own, so the key does not limit it. */
+export function hostKeyBackends(host: string, policy: Pick<RelayPolicy, 'spotKey'>): string[] | undefined {
+  const key = activeRelayLease(host)?.spotKey;
+  return key && spotKeyOpens(key, policy);
 }
 
 export function liveRelayPinFacts(body?: { kind: string; onHq: boolean; host: string; gateway?: boolean }): RelayPinFacts {
@@ -105,9 +120,9 @@ export function liveRelayPinFacts(body?: { kind: string; onHq: boolean; host: st
   const r = readRelayUrl(text, pidAlive);
   const hasToken = body && !body.gateway ? () => capsuleHasRelayToken(body.host, body.onHq) : undefined;
   const { policy, factor } = livePolicy();
-  // A spot's own key opens one backend.
-  const own = body && !body.gateway && !body.onHq ? activeRelayLease(body.host)?.spotKey?.backend : undefined;
-  return relayPinFacts(r.url, own ? { ...policy, order: [own] } : policy, r.why, body, hasToken, factor);
+  // A spot's own key opens these backends only.
+  const own = body && !body.gateway && !body.onHq ? hostKeyBackends(body.host, policy) : undefined;
+  return relayPinFacts(r.url, own ? { ...policy, order: policy.order.filter(id => own.includes(id)) } : policy, r.why, body, hasToken, factor);
 }
 
 function livePolicy(): { policy: RelayPolicy; factor: (payer: string) => number | null } {

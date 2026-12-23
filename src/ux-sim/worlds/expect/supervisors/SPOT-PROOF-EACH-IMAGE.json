@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SPOT-PROOF-EACH-IMAGE": {
+      "expect": "green",
+      "reason": "Even with an impl spot on another image, a spot of a new image gets one goal and earns impl role after PR.",
+      "greenSince": "2026-12-23 SPOT-PROOF-EACH-IMAGE"
+    }
+  }
+}

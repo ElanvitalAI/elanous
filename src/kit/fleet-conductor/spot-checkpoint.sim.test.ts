@@ -61,7 +61,8 @@ test('interruption notice: the EC2 body · 404 / junk / not EC2 = none', async (
 test('capsule loop: the notice snapshots once, forced · later polls do not repeat it', async () => {
   const ticks: Array<{ ms: number; fn: () => void }> = [];
   const snaps: string[] = []; const lines: string[] = [];
-  const loop = startCapsuleCheckpointer({ policy: shipped().capsule, emit: l => lines.push(l),
+  const own = shipped().capsule, policy = { ...own, interruption: { ...own.interruption, noticeFile: '/nonexistent/spot/notice.json' } }; // the tests' host can be a spot
+  const loop = startCapsuleCheckpointer({ policy, emit: l => lines.push(l),
     snapshot: (reason, force) => { snaps.push(`${reason}|${force}`); return { ref: 'r', head: 'h', line: `CHECKPOINT ${reason}` }; },
     poll: async () => ({ action: 'terminate', time: 't' }), timers: { every: (ms, fn) => { ticks.push({ ms, fn }); return () => undefined; } } });
   expect(ticks.map(t => t.ms)).toEqual([180_000, 1_000]);
@@ -74,6 +75,28 @@ test('capsule loop: the notice snapshots once, forced · later polls do not repe
 
 test('checkpoint message round trip', () => {
   expect(parseCheckpointMessage(checkpointMessage('X-1', 'interval', 'a'.repeat(40)))).toEqual({ goal: 'X-1', reason: 'interval', base: 'a'.repeat(40) });
+});
+
+test('CHECKPOINT-PULL-FAST: a pull never reads the HQ repository\'s other refs and reads every message in one git call', () => {
+  const root = mkdtempSync(join(tmpdir(), 'spot-ckpt-fast-')); dirs.push(root);
+  const [hq, spot, store, trace] = ['hq', 'spot', 'store', 'trace'].map(n => join(root, n)) as [string, string, string, string];
+  const git = (cwd: string, ...a: string[]) => execFileSync('git', a, { cwd, encoding: 'utf8', env: { ...process.env, ...G } }).trim();
+  execFileSync('git', ['init', '-q', '-b', 'main', hq]);
+  git(hq, 'commit', '-q', '--allow-empty', '-m', 'first');
+  const base = git(hq, 'rev-parse', 'HEAD');
+  for (let i = 0; i < 30; i++) git(hq, 'update-ref', `refs/remotes/origin/other-${i}`, git(hq, 'commit-tree', 'HEAD^{tree}', '-p', base, '-m', `other ${i}`));
+  execFileSync('git', ['clone', '-q', hq, spot]);
+  const heads = [1, 2, 3].map(i => { const h = git(spot, 'commit-tree', 'HEAD^{tree}', '-p', base, '-m', checkpointMessage(`G-${i}`, `why ${i}`, base)); git(spot, 'update-ref', `refs/elanous-checkpoint/G-${i}`, h); return h; });
+  const old = process.env.GIT_TRACE; process.env.GIT_TRACE = trace;
+  try {
+    expect(liveFetchCheckpoints('spot-a', { policy: shipped(), storeAbs: store, objectsFromAbs: hq, remoteRepo: 'x', url: () => spot }))
+      .toEqual({ ok: true, refs: heads.map((head, i) => ({ goal: `G-${i + 1}`, head, base, reason: `why ${i + 1}` })) });
+  } finally { if (old === undefined) delete process.env.GIT_TRACE; else process.env.GIT_TRACE = old; }
+  const lines = readFileSync(trace, 'utf8').split('\n');
+  const alternate = lines.filter(l => l.includes('run_command:') && l.includes(`--git-dir=`) && l.includes('for-each-ref'));
+  expect(alternate.length).toBeGreaterThan(0);
+  expect(alternate.filter(l => !l.trimEnd().replace(/'/g, '').endsWith('refs/heads/main'))).toEqual([]);
+  expect(lines.filter(l => /built-in: git log\b/.test(l))).toEqual([]);
 });
 
 test('HQ pull: due hosts (notice first) · only goals still placed there · failure named · resume only for a host fault on another host', () => {

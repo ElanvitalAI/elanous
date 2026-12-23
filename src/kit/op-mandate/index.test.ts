@@ -1,10 +1,12 @@
 import { exerciseOrganFlap, exerciseStoppedOrgans } from '../../ux-sim/sim-world/supervisors/elans-down-unowned.js';
+import { simWorldScenarios as hqLoadCauseScenarios } from '../../ux-sim/sim-world/supervisors/hq-load-cause-from-measured-cpu.js';
 import { expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { defaultMsgStorePath, MsgStore } from '../../msg/msg-store.js';
 import { ceoTick, groupLoadCauses, loadMandate, type CeoFacts } from './index.js';
-import { reviveMapAudit, runCeoTick, startWithReadback, type Started } from './live.js';
+import { liveFacts, reviveMapAudit, runCeoTick, startWithReadback, verifyTick, type Started } from './live.js';
 
 const healthy: CeoFacts = {
   guardianDiagnosisAgeMin: 5, opThinkAgeMin: 3,
@@ -124,22 +126,21 @@ test('E1: load 2.7×cores from a file-watch daemon ⊕ 160+ worktrees → cleanu
   ], [{ seat: 'OP', count: 164 }, { seat: 'TC', count: 12 }]);
   const r = ceoTick({ facts: { ...healthy, hq: { loadPerCpu: 2.7, rebooting: false, causes } }, mandate: m, prev: [], nowMs: 0, version: '0.4.10' });
   expect(r.heal?.symptom).toBe('hq-overload');
-  // OP-ELAN-DECIDES-FIRST: worktrees = OP's own lever (the seat sweep · kit/op-decide) — never a mail · file-watch still an order
-  expect(r.heal?.orders?.map(o => `${o.cause}:${o.owner}:${o.decide === true}:${o.subject ?? ''}`)).toEqual(['worktrees:OP-DECIDE:true:OP', 'file-watch:RUN-DOCTOR:false:']); // tests 0.3 < 1 core · TUIs 0.2 < 2
-  expect(r.heal?.orders?.[0]?.order).toContain('worktree 정리 — OP 자리 .claude/wt 164개');
-  expect([r.heal?.door, r.heal?.orders?.[0]?.argv, r.heal?.orders?.[1]?.argv.includes('RUN-DOCTOR')]).toEqual(['decide', [], true]);
+  // HQ-LOAD-CAUSE-FROM-MEASURED-CPU: unmeasured worktree folder counts are ignored; file-watch is the ranked cause
+  expect(r.heal?.orders?.map(o => `${o.cause}:${o.owner}:${o.decide === true}:${o.subject ?? ''}`)).toEqual(['file-watch:RUN-DOCTOR:false:']); // tests 0.3 < 1 core · TUIs 0.2 < 2
+  expect([r.heal?.door, r.heal?.orders?.[0]?.argv.includes('RUN-DOCTOR')]).toEqual(['order', true]);
   for (const o of r.heal!.orders!) expect(o.argv.join(' ')).not.toMatch(PROMOTE);
   expect(r.deviations.map(d => d.symptom)).not.toContain('hq-unresponsive');
 });
 
-test('C1: tests/gates dominate → GATE-DESK offload door · nothing over its min → guardian observes the causes · still no promotion', () => {
+test('C1: tests/gates dominate → GATE-DESK offload door · nothing over its min → a search for the cause, held on first sight · still no promotion', () => {
   const m = loadMandate();
   const gates = groupLoadCauses(m.hq_overload, [{ pcpu: 450, cmd: 'bun test --timeout 60000' }, { pcpu: 120, cmd: 'node_modules/.bin/tsc -p .' }], []);
   const r = ceoTick({ facts: { ...healthy, hq: { loadPerCpu: 2.1, rebooting: false, causes: gates } }, mandate: m, prev: [], nowMs: 0, version: '0.4.10' });
   expect(r.heal?.orders?.map(o => `${o.cause}:${o.owner}`)).toEqual(['tests-gates:GATE-DESK']);
   expect(r.heal?.orders?.[0]?.order).toContain('offload');
   const none = ceoTick({ facts: { ...healthy, hq: { loadPerCpu: 2.1, rebooting: false, causes: [] } }, mandate: m, prev: [], nowMs: 0, version: '0.4.10' });
-  expect([none.heal?.symptom, none.heal?.owner]).toEqual(['hq-overload', 'GUARDIAN']);
+  expect([none.heal?.symptom, none.heal?.search, none.heal?.held]).toEqual(['hq-overload', 'cause-search:hq-overload', 'first-sight']);
   expect(none.heal!.argv.join(' ')).not.toMatch(PROMOTE);
 });
 
@@ -168,8 +169,8 @@ test('U1: synthetic overload sample in a test-universe root → the tick row rec
         hqCauses: (mm) => groupLoadCauses(mm.hq_overload, [{ pcpu: 300, cmd: 'bun run test:deterministic' }, { pid: 700, ppid: 1, pcpu: 220, cmd: '/usr/local/bin/eln --name tc' }], [{ seat: 'OP', count: 170 }],
           [{ seat: 'HAND-09', pid: 700, kind: 'eln', stalled: true, working: false, idleMin: 30 }]) },
       door: (a) => { sent.push(a.join(' ')); return { rc: 0, out: 'ok' }; } });
-    expect(row.heal?.orders?.map(o => `${o.cause}:${o.owner}`)).toEqual(['worktrees:OP-DECIDE', 'tests-gates:GATE-DESK', 'hand-tuis:RUN-DOCTOR']);
-    expect(sent.length).toBe(2); // the worktree cause is OP's own decision (no decide ports here → no step) — never a mail
+    expect(row.heal?.orders?.map(o => `${o.cause}:${o.owner}`)).toEqual(['tests-gates:GATE-DESK', 'hand-tuis:RUN-DOCTOR']);
+    expect(sent.length).toBe(2);
     expect(sent.join('\n')).not.toMatch(PROMOTE);
     expect((row as { rc?: number | null }).rc).toBe(0);
   } finally { rmSync(root, { recursive: true, force: true }); }
@@ -213,6 +214,79 @@ test('CEO tick reports the first observed stop cause for both R&R organs', async
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+test('OP orders skip readerless rungs for each cause and keep readable owners and terminal decisions', () => {
+  const m = loadMandate();
+  const hq = m.hq_overload;
+  const facts = { ...healthy, hq: { loadPerCpu: 3, rebooting: false,
+    causes: [{ cause: 'file-watch', value: 8 }, { cause: 'tests-gates', value: 4 }] } };
+  const tick = (first: string, ladder: string[]) => ceoTick({
+    facts, prev: [], version: 'sim', nowMs: 0, noReader: ['CLAUDE-OP', 'DIRECTOR'],
+    mandate: { ...m, symptoms: { ...m.symptoms, 'hq-overload': { ...m.symptoms['hq-overload']!, ladder } },
+      hq_overload: { ...hq, causes: { ...hq.causes,
+        'file-watch': { ...hq.causes['file-watch']!, owner: first },
+        'tests-gates': { ...hq.causes['tests-gates']!, owner: 'CLAUDE-OP' } } } },
+  }).heal!;
+  const ladder = ['from-cause', 'DIRECTOR', 'RUN-DOCTOR', 'OP-DECIDE'];
+  expect(tick('OP', ladder).orders?.map(o => o.owner)).toEqual(['OP', 'RUN-DOCTOR']);
+  expect(tick('claude-op', ladder).owner).toBe('RUN-DOCTOR');
+  expect(tick('RUN-DOCTOR', ladder).owner).toBe('RUN-DOCTOR');
+  expect(tick('CLAUDE-OP', ['from-cause']).orders?.map(o => o.argv)).toEqual([[], []]);
+});
+
+test('recoverOrders delivers orders beyond the 50th when the first 50 copies remain unacknowledged', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'op-ceo-recovery-'));
+  try {
+    const m = loadMandate();
+    for (const f of [...(m.inputs.guardian_diagnosis!.files ?? []), ...Object.values(m.inputs.elan_reports!.elans ?? {}).map(x => `loop-agents/${x}`)]) {
+      mkdirSync(join(root, f, '..'), { recursive: true }); writeFileSync(join(root, f), '{}');
+    }
+    const storePath = defaultMsgStorePath(root);
+    mkdirSync(join(storePath, '..'), { recursive: true });
+    const old = new MsgStore(storePath, { readers: null });
+    for (let i = 0; i < 55; i++) old.post({ from: 'OP', to: 'CLAUDE-OP', kind: 'request', body: `[OP · 오더 · 기한 30분 · 다음 틱 검증] legacy order ${i}` });
+    old.close();
+    const tick = (nowMs: number) => runCeoTick({ root, nowMs, version: 'sim', mandate: m, noReader: ['CLAUDE-OP'],
+      ports: { fedKpi: () => ({ landedPerHour: 50, aux: { greens: 10 } }) }, door: () => ({ rc: 0, out: 'ok' }) });
+    const r1 = await tick(1_000);
+    expect(r1.orderRecovery).toMatchObject({ to: 'COS', forwarded: 50, read: 0, pending: 0 });
+    // Leave all 50 forwarded copies in COS unacknowledged, then run another tick.
+    const r2 = await tick(2_000);
+    expect(r2.orderRecovery).toMatchObject({ to: 'COS', forwarded: 5, read: 0, pending: 0, scanned: 5 });
+    const store = new MsgStore(storePath);
+    try {
+      expect(store.unreadCount('COS')).toBe(55);
+      const bodies = store.listByRecipient('COS', 0, 100).map(msg => msg.body);
+      expect(bodies.some(b => b.endsWith('legacy order 50'))).toBe(true);
+      expect(bodies.some(b => b.endsWith('legacy order 54'))).toBe(true);
+      const [expired, seen] = store.listByRecipient('COS', 0, 2);
+      store.recordReceipt({ messageId: expired!.id, recipient: 'COS', state: 'expired', source: 'cli' });
+      store.recordReceipt({ messageId: seen!.id, recipient: 'COS', state: 'seen', source: 'cli' });
+      const r3 = await tick(3_000);
+      expect(r3.orderRecovery).toMatchObject({ forwarded: 0, read: 1, pending: 49, scanned: 50 });
+      expect(store.listByRecipient('CLAUDE-OP', 0, 1)[0]?.body).toEndWith('legacy order 0');
+    } finally { store.close(); }
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('a failed recovery fails verification and retries after the store is restored', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'op-retry-'));
+  try {
+    const m = loadMandate();
+    const path = defaultMsgStorePath(root);
+    mkdirSync(path, { recursive: true });
+    const tick = (nowMs: number) => runCeoTick({ root, nowMs, version: 'sim', mandate: m, noReader: ['CLAUDE-OP'],
+      ports: { fedKpi: () => ({ landedPerHour: 50, aux: { greens: 10 } }) }, door: () => ({ rc: 0, out: 'ok' }) });
+    await tick(1_000);
+    expect(verifyTick(root, m, 1_000, 1)).toEqual({ outcome: 'fail', why: 'order recovery failed' });
+    rmSync(path, { recursive: true });
+    const store = new MsgStore(path, { readers: null });
+    store.post({ from: 'OP', to: 'CLAUDE-OP', kind: 'request', body: '[OP · 오더 · retry]' });
+    store.close();
+    expect((await tick(2_000)).orderRecovery).toMatchObject({ forwarded: 1, scanned: 1 });
+    expect(verifyTick(root, m, 2_000, 1).outcome).toBe('ok');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test('op-mandate ledger_ranges excludes inputs.kpi_tree.fresh_min while allowing active fresh_min overrides', () => {
   const base = loadMandate();
   expect(base.ledger_ranges?.['inputs.kpi_tree.fresh_min']).toBeUndefined();
@@ -233,4 +307,55 @@ test('op-mandate ledger_ranges excludes inputs.kpi_tree.fresh_min while allowing
   ]);
   expect(overridden.inputs.kpi_tree?.fresh_min).toBe(base.inputs.kpi_tree?.fresh_min);
   expect(overridden.inputs.hq_health?.fresh_min).toBe(30);
+});
+
+test('KPI-ORDER-DEDUP-OPEN: open KPI order is updated in-thread instead of creating a new order, and reopens after reply', () => {
+  const m = loadMandate();
+  const t0 = Date.parse('2026-12-22T00:00:00.000Z');
+  const breached: CeoFacts = { ...healthy, kpis: [{ name: 'greens_per_hour', stage: 'judge', value: 0, target: 10 }] };
+  const r1 = ceoTick({ facts: breached, mandate: m, prev: [], nowMs: t0, version: '0.4.24' });
+  expect(r1.heal?.door).toBe('order');
+  expect(r1.heal?.owner).toBe('COS');
+  const sent1 = { ...r1, heal: { ...r1.heal!, msgId: 454484 } };
+
+  const r2 = ceoTick({ facts: breached, mandate: m, prev: [sent1], nowMs: t0 + 30 * 60_000, version: '0.4.24' });
+  expect(r2.heal?.door).toBe('order-update');
+  expect(r2.heal?.msgId).toBe(454484);
+  expect(r2.heal?.argv).toEqual([
+    'msg', 'post', '--from', 'OP', '--to', 'COS', '--kind', 'notice', '--reply-to', '454484',
+    '--body', '[OP · 오더 갱신 #454484] greens_per_hour 0/10 (judge)',
+  ]);
+
+  const r3 = ceoTick({ facts: { ...breached, closedKpiOrders: [454484] }, mandate: m, prev: [sent1], nowMs: t0 + 60 * 60_000, version: '0.4.24' });
+  expect(r3.heal?.door).toBe('order');
+});
+
+test('HQ-LOAD-CAUSE-FROM-MEASURED-CPU sim scene passes', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'op-mandate-hq-load-cause-'));
+  try {
+    const result = await hqLoadCauseScenarios[0]!.run({
+      universeRoot: root,
+      recorder: { step: () => {}, event: () => {} },
+    } as never);
+    expect(result).toEqual({ ok: true });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('KPI order stays open when a thread row has no known sender', () => {
+  const m = loadMandate();
+  const now = Date.parse('2026-12-22T00:00:00.000Z');
+  const breached: CeoFacts = { ...healthy, kpis: [{ name: 'greens_per_hour', stage: 'judge', value: 0, target: 10 }] };
+  const initial = ceoTick({ facts: breached, mandate: m, prev: [], nowMs: now, version: 'test' });
+  const sent = { ...initial, heal: { ...initial.heal!, msgId: 454484 } };
+  const root = mkdtempSync(join(tmpdir(), 'kpi-thread-'));
+  try {
+    const facts = liveFacts(root, m, now, { fedKpi: () => ({ landedPerHour: 50, aux: { greens: 0 } }), replies: () => [{ body: 'unknown', atMs: now }] }, [sent]);
+    expect(facts.closedKpiOrders ?? []).toEqual([]);
+    const other = liveFacts(root, m, now, { fedKpi: () => ({ landedPerHour: 50, aux: { greens: 0 } }), replies: () => [{ from: 'OP', body: 'update', atMs: now }, { from: 'OTHER', body: 'hello', atMs: now }] }, [sent]);
+    expect(other.closedKpiOrders ?? []).toEqual([]);
+    const closed = liveFacts(root, m, now, { fedKpi: () => ({ landedPerHour: 50, aux: { greens: 0 } }), replies: () => [{ from: 'COS', body: 'working', atMs: now }] }, [sent]);
+    expect(closed.closedKpiOrders).toEqual([454484]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

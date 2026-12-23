@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: HQ-TEST-REMOTE-DOOR
+    module: src/ux-sim/sim-world/ops/hq-test-remote-door.ts

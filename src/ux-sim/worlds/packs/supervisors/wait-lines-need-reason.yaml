@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: WAIT-LINES-NEED-REASON
+    module: src/ux-sim/sim-world/supervisors/WAIT-LINES-NEED-REASON.ts

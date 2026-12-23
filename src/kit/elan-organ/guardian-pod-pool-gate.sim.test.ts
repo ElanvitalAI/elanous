@@ -97,7 +97,7 @@ function universe(spec: string, green: Record<string, boolean | undefined>) {
     evaluate: probes => ({ green: Object.fromEntries(probes.filter(p => green[p.name] !== undefined).map(p => [p.name, green[p.name]!])), cred: {} }),
     readState: () => state, writeState: s => { state = s; return true; },
     card: body => { cards.push(body); return true; },
-    casSpec: (expected, next) => { const r = casUserConfigPath({ path: cfg, key: 'harness.podPool', expected, next, lock: fn => fn() }); const after = r.ok ? read() : null; return { wrote: r.ok, readbackMatch: r.ok && after === next, line: r.line }; },
+    casSpec: (expected, next) => { const r = casUserConfigPath({ path: cfg, key: 'harness.podPool', expected, next, lock: fn => fn() }); const after = r.wrote ? read() : null; return { wrote: r.wrote, readbackMatch: r.wrote && after === next, line: r.line }; },
   };
   return { dir, cfg, ports, read, state: () => state, cards };
 }

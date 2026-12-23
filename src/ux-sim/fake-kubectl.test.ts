@@ -225,25 +225,38 @@ test('MOCK-FAKE-KUBECTL: provider double finalize releases and sanitizes the war
 });
 
 test('MOCK-FAKE-KUBECTL: duplicate admission release does not launch twice or reuse a quarantined lease', async () => {
-  const { device, request, paths, transports } = stage();
-  const scheduler = new PodPoolScheduler([member], { kubectl: device.kubectl, dns: () => 'ready' });
-  const admission = await scheduler.acquireAdmission();
-  admission.applied('job-1', member.context, 'elanous-test');
-  admission();
-  admission();
-  expect(scheduler.admissionSnapshot().active).toBe(0);
-  expect(scheduler.admissionSnapshot().queued).toBe(0);
-  expect(device.warmLeaseState()).toBe('idle');
-  device.replacePodUid(spec.name, 'uid-2');
-  const first = await request();
-  expect(first.command).toBeNull();
-  expect(transports()).toBe(0);
-  expect(paths.filter(path => path.endsWith('/quarantine'))).toHaveLength(1);
-  expect(device.warmLeaseState()).toBe('quarantined');
-  expect((await request()).command).toBeNull();
-  expect(transports()).toBe(0);
-  expect(paths.filter(path => path === '/v1/leases/pod-worker')).toHaveLength(1);
-  expect(device.calls.filter(call => call.includes('create'))).toHaveLength(0);
+  const root = mkdtempSync(join(tmpdir(), 'fake-kubectl-duplicate-release-'));
+  const previousReservedLease = process.env.ELANOUS_POD_RESERVED_LEASE;
+  delete process.env.ELANOUS_POD_RESERVED_LEASE;
+  try {
+    const { device, request, paths, transports } = stage();
+    const scheduler = new PodPoolScheduler([member], {
+      kubectl: device.kubectl,
+      dns: () => 'ready',
+      hostLease: new HostPoolLease('fake-kubectl-duplicate-release', { dir: root, pid: 123, processStart: () => 'fixture' }),
+    });
+    const admission = await scheduler.acquireAdmission();
+    admission.applied('job-1', member.context, 'elanous-test');
+    admission();
+    admission();
+    expect(scheduler.admissionSnapshot().active).toBe(0);
+    expect(scheduler.admissionSnapshot().queued).toBe(0);
+    expect(device.warmLeaseState()).toBe('idle');
+    device.replacePodUid(spec.name, 'uid-2');
+    const first = await request();
+    expect(first.command).toBeNull();
+    expect(transports()).toBe(0);
+    expect(paths.filter(path => path.endsWith('/quarantine'))).toHaveLength(1);
+    expect(device.warmLeaseState()).toBe('quarantined');
+    expect((await request()).command).toBeNull();
+    expect(transports()).toBe(0);
+    expect(paths.filter(path => path === '/v1/leases/pod-worker')).toHaveLength(1);
+    expect(device.calls.filter(call => call.includes('create'))).toHaveLength(0);
+  } finally {
+    if (previousReservedLease === undefined) delete process.env.ELANOUS_POD_RESERVED_LEASE;
+    else process.env.ELANOUS_POD_RESERVED_LEASE = previousReservedLease;
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('MOCK-FAKE-KUBECTL: the production Pod launcher applies one Job and deletes it once when an admitted run aborts', async () => {

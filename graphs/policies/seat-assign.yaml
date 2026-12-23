@@ -2,6 +2,10 @@
 # (src/seat/seat-assign-wip1.ts) and the uncommitted-WIP takeover rule every coordinator prompt states.
 # Read by name; change a value here, not in TS. There is no on/off switch.
 version: 1
+# Default preapproval comes from the local census, restricted to these roles.
+# Paid and headquarters resources are always excluded.
+preapproved_pool:
+  roles: [test]
 wip1:
   # A hand's cell is ACTIVE when it is yellow, owned by the hand, and either touched in the ledger (updatedAt) within this
   # window or the hand pool shows the hand working on it. An active cell blocks a second one (WIP 1).
@@ -30,3 +34,6 @@ pull:
   # «what is the KPI contract / who judges / done line» (hand blocks 10→34). The board steward lists them to OP as
   # «needs-spec» once per changed set instead.
   requireDoneWhen: true
+# PREAPPROVED-HOSTS-FAIL-CLOSED (0.4.24 P1): L5 pre-approved test hosts when RES/PREGATE-HOSTS.json is absent.
+# Unreadable policy or corrupted ledger -> empty allowlist (fail closed).
+preapproved_hosts: [minim5, msb1, minih]

@@ -17,7 +17,7 @@ const KIND_BODIES = new Map<string, Registration>();
 // Native bodies exposing contract organs check their actual handler tables against these keys.
 export const DSP_HANDLERS = [
   'assign', 'claim-for', 'unclaim', 'unassign', 'release-unhealthy-lease',
-  'requeue-stalled-hand', 'recover-stalled-hand', 'recover-stopped-hand', 'spawn-hand',
+  'requeue-stalled-hand', 'recover-stalled-hand', 'recover-stopped-hand', 'spawn-hand', 'seat-goals',
 ] as const;
 export const REVIEW_HANDLERS = ['review', 'settle', 'over-cap-note', 'slot-reclaim', 'waiver-card', 'review-direction', 'fleet-scale'] as const;
 export type HandlerTable<T extends readonly string[]> = Record<T[number], AgentBody['actions'][string]>;

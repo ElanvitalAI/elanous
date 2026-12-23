@@ -27,6 +27,9 @@ const contractWith = (live?: unknown): GoalContract => {
   if ('error' in parsed) throw new Error(parsed.error);
   return parsed.value;
 };
+/** The same contract with rows of this cell: a row three cells share is not signed (JUDGE-COPIED-ROWS-NOT-SIGNED). */
+const ownRows = (c: GoalContract, n: number): GoalContract => ({ ...c, edges: c.edges.map(r => ({ ...r, case: `${r.case} (case ${n})` })),
+  ...(c.universe ? { universe: c.universe.map(r => ({ ...r, event: `${r.event} (case ${n})` })) } : {}) });
 const row = (engine: 'legacy' | 'graph', seed: number) => ({ world: 'supervisors', scenario: SCENE, engine, seed, expected: 'green', actual: 'pass', verdict: 'pass', diffFirstLine: null, observedReason: null, dir: 'd', wallMs: 1 });
 const receipts = (pr: number): SimSummaryIn[] => [1, 2, 3, 4, 5].map(seed =>
   ({ runId: `${pr}-${head(pr).slice(0, 12)}-s${seed}-${SCENE}`, summary: { scenarios: [row('legacy', seed), row('graph', seed)] } }) as unknown as SimSummaryIn);
@@ -36,7 +39,8 @@ export const simWorldScenarios: SimWorldScenario[] = [{
   async run(ctx) {
     const root = join(ctx.universeRoot, 'judge');
     mkdirSync(root, { recursive: true });
-    const [kind, second] = loadLiveProofPolicy().kinds;
+    const { kinds, deviceKinds } = loadLiveProofPolicy(); // device kinds need a device receipt: REAL-DEVICE-DONE-NEEDS-DEVICE-RECEIPT
+    const [kind, second] = kinds.filter(k => !deviceKinds.includes(k));
     if (!kind || !second) return { ok: false, diff: 'The policy lists fewer than two kinds' };
     // The runs named on evidence lines are read from this universe's state root.
     const configDir = getElanousConfigDirOverride(), configSource = getElanousConfigDirOverrideSource();
@@ -48,7 +52,7 @@ export const simWorldScenarios: SimWorldScenario[] = [{
     const cells = new Map<string, CellIn>(); const facts = new Map<number, PrFacts>(); const disk: SimSummaryIn[] = [];
     const add = (id: string, doneCriterion: string, live?: unknown): void => {
       const pr = 48_000 + cells.size; const h = head(pr);
-      cells.set(id, { id, title: id, status: 'yellow', owner: 'SIM-H-01', evidence: `#${pr} merged`, doneCriterion, contract: contractWith(live),
+      cells.set(id, { id, title: id, status: 'yellow', owner: 'SIM-H-01', evidence: `#${pr} merged`, doneCriterion, contract: ownRows(contractWith(live), pr),
         updatedAt: new Date(T0).toISOString(), updatedBy: 'SIM-H-01' });
       facts.set(pr, { pr, merged: true, landedHead: h, files: ['src/judge-butler/body.ts'], securityFindings: [],
         binding: { declared: [id], title: [], branch: [], pipeline: [], selfDeclared: true, evidence: [] }, reviewCoreClear: true, securityClear: true,

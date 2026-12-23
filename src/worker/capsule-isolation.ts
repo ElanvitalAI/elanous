@@ -5,6 +5,7 @@ import { join, posix, win32 } from 'node:path';
 import { parse } from 'yaml';
 import { resolveOpsValues } from '../kit/ops-values/live.js';
 import type { AgentSpawnOpts } from '../agent/types.js';
+import { readsOnly } from './capsule-tools.js';
 import { runSnapshotTool, snapshotToolSpecs } from './capsule-snapshot-tools.js';
 export type IsolationLevel = 'L0' | 'L1' | 'L2a' | 'L2b' | 'L3';
 export interface CapsuleWorkspace { readonly level: IsolationLevel; readonly tag: string }
@@ -34,6 +35,9 @@ export function resolveCapsuleIsolation(tags: readonly string[], read = isolatio
 }
 export function isolationTags(params: Readonly<Record<string, unknown>>, read: IsolationReader): string[] {
   const tags = Array.isArray(params.isolationTags) ? params.isolationTags.map(String) : [];
+  if (typeof params.verb === 'string' && params.verb.trim() && !tags.some(t => t.startsWith('verb:'))) {
+    tags.push(`verb:${params.verb.trim()}`);
+  }
   if (Array.isArray(params.files)) for (const path of params.files.map(String)) {
     if (posix.isAbsolute(path) || win32.isAbsolute(path) || path.startsWith('~/') || path.split('/').includes('..')) tags.unshift('risk:host-env');
     for (const [tag, rule] of Object.entries(policy.tags)) if (rule.glob && new Bun.Glob(rule.glob).match(path)) tags.push(tag);
@@ -55,21 +59,73 @@ export function validateSubagentWorkspace(w: CapsuleWorkspace, read: IsolationRe
 }
 /** Pool boundary: immutable, git-free root pinned until release. On owner loss, retain while a workspace ledger row references its lower. */
 export interface SnapshotLease { root: string; release(): void | Promise<void> }
+export type CapsuleWorkspaceRow = CapsuleWorkspace & {
+  readonly goal: string;
+  readonly root: string | null;
+  readonly kind?: 'workspace' | 'tool-refused' | 'watch';
+  readonly overReach?: boolean | number;
+  readonly tool?: string;
+  readonly line?: string;
+  readonly runId?: string;
+  readonly receipt?: string;
+  readonly writeToolCalls?: number;
+};
 export interface IsolationPorts {
   read?: IsolationReader;
   acquireSnapshot?: (repo: string, base: string, stateRoot: string) => Promise<SnapshotLease>;
-  record?: (row: CapsuleWorkspace & { goal: string; root: string | null }) => void;
+  record?: (row: CapsuleWorkspaceRow) => void;
+  /** ASK-THE-DOCTOR: what a body asks before it ends blocked (absent: nobody; the live driver asks over the relay) */
+  askDoctor?: import('./ask-doctor.js').AskDoctor;
 }
-export function recordCapsuleWorkspace(stateRoot: string, row: CapsuleWorkspace & { goal: string; root: string | null }): void {
+export function recordCapsuleWorkspace(stateRoot: string, row: CapsuleWorkspaceRow): void {
   mkdirSync(stateRoot, { recursive: true });
   appendFileSync(join(stateRoot, 'capsule-workspace.jsonl'), JSON.stringify(row) + '\n');
 }
+export const L0_LEDGER_READ_TOOLS: ReadonlySet<string> = new Set([
+  'logs_query', 'ops_status', 'self_recall', 'memory_recall',
+  'release_status', 'ops_seats', 'decisions_pending', 'proact_meter', 'context_now',
+]);
+export interface IsolationToolRefusal {
+  readonly level: IsolationLevel;
+  readonly tool: string;
+  readonly overReach: boolean;
+  readonly line: string;
+}
+export interface IsolationCatalogOptions {
+  readonly allowedReadTools?: ReadonlySet<string>;
+  readonly onRefusal?: (info: IsolationToolRefusal) => void;
+}
 /** Catalog and dispatch are both restricted: an invented tool call also receives a typed refusal. */
-export function isolationCatalog(base: Omit<AgentSpawnOpts, 'prompt' | 'label'>, w: CapsuleWorkspace, root: string): Omit<AgentSpawnOpts, 'prompt' | 'label'> {
+export function isolationCatalog(
+  base: Omit<AgentSpawnOpts, 'prompt' | 'label'>,
+  w: CapsuleWorkspace,
+  root: string,
+  options?: IsolationCatalogOptions,
+): Omit<AgentSpawnOpts, 'prompt' | 'label'> {
   if (w.level === 'L2a' || w.level === 'L2b') return base;
-  const tools = w.level === 'L1' ? [...snapshotToolSpecs] : [];
-  return { ...base, tools, definition: { ...base.definition, tools: tools.map(t => t.name) }, async dispatchTool(name, args) {
+  if (w.level === 'L0') {
+    const allowed = options?.allowedReadTools ?? L0_LEDGER_READ_TOOLS;
+    const tools = (base.tools ?? []).filter(t => allowed.has(t.name));
+    const names = new Set(tools.map(t => t.name));
+    const refuse = (name: string) => {
+      const line = `workspace-tool-refused: L0 disallows ${name} (over-reach)`;
+      options?.onRefusal?.({ level: w.level, tool: name, overReach: true, line });
+      return line;
+    };
+    return { ...base, tools, definition: { ...base.definition, tools: tools.map(t => t.name) }, async dispatchTool(name, args) {
+      if (names.has(name) && base.dispatchTool && !(name === 'memory_recall' && args.restoreId !== undefined)) {
+        return base.dispatchTool(name, args);
+      }
+      return refuse(name);
+    }, async onUnlistedTool(name) {
+      return refuse(name);
+    } };
+  }
+  const given = (base.tools ?? []).filter(t => readsOnly(t.name));
+  const tools = [...(w.level === 'L1' ? snapshotToolSpecs : []), ...given];
+  return { ...base, tools, definition: { ...base.definition, tools: tools.map(t => t.name) }, async dispatchTool(name, args, signal) {
     const refusal = { code: 'workspace-tool-refused', level: w.level, tool: name };
+    if (given.some(t => t.name === name)) return base.dispatchTool!(name, args, signal);
     if (w.level !== 'L1') return refusal;
     try { return runSnapshotTool(root, name, args) ?? refusal; } catch { return refusal; }
   } };

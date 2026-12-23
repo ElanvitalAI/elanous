@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ONE-50388-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "GOAL-ONE-50388-PROOF: liveSeedResume preserves checkpoint on rev-list timeout or unreadable base"
+    }
+  }
+}

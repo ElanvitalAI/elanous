@@ -10,22 +10,24 @@
 // execute handler answer synthetically) · git (throws). Batch, kind resolution (live policies + shipped verb catalog), driver,
 // unit pick, terminal judgement, the receipt and the handoff are real. No shadow mode.
 import { EventEmitter } from 'node:events';
-import type { ChildProcess } from 'node:child_process';
+import type { ChildProcess, ChildProcessWithoutNullStreams } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
+import { PassThrough } from 'node:stream';
 import { parseGoalsText } from '../../../cli/fleet-cli.js';
 import { runGraph } from '../../../graph-runner/runner.js';
 import type { InProcessHandler } from '../../../graph-runner/in-process-registry.js';
 import { createChildHarnessFleetDriver, type ChildHarnessHost } from '../../../worker/fleet-child-harness.js';
 import { loadWorkerFleetPolicy } from '../../../worker/fleet.js';
-import { loadBatchBodyKinds, runFleetBatch, type BatchGoal, type RunFleetBatchInput } from '../../../worker/fleet-batch.js';
+import { loadBatchBodyKinds, loadFleetBatchPolicy, runFleetBatch, type BatchGoal, type RunFleetBatchInput } from '../../../worker/fleet-batch.js';
+import { liveBatchRemote } from '../../../worker/fleet-batch-remote.js';
 import { resolveCurrentElanWorkdir } from '../../../worker/workdir-contract.js';
 import type { SimWorldScenario } from '../types.js';
 
 interface Seen { goal: string; params: Record<string, unknown>; graph: string; input: Record<string, unknown> | null; gitCalls: number; runLedger: string | null }
 
-export async function childHarnessVerbUnits(): Promise<{ ok: boolean; reason?: string; observed: Record<string, unknown> }> {
+export async function childHarnessVerbUnits(researchOnly = false): Promise<{ ok: boolean; reason?: string; observed: Record<string, unknown> }> {
   const dir = mkdtempSync(join(tmpdir(), 'child-harness-verb-units-'));
   const plain = join(dir, 'plain'); mkdirSync(plain);
   const seen: Seen[] = [];
@@ -62,7 +64,7 @@ export async function childHarnessVerbUnits(): Promise<{ ok: boolean; reason?: s
           } });
           me.runLedger = join(env.ELANOUS_STATE_DIR!, 'graph-runs', run.graphId, `${run.runId}.json`);
           child.stdout.emit('data', Buffer.from(`${JSON.stringify({ graphId: run.graphId, runId: run.runId, status: run.status, path: run.path })}\n`));
-          child.emit('close', 0);
+          child.emit('close', me.goal.includes('[process-failed]') ? 7 : 0);
         } catch (e) {
           child.stderr.emit('data', Buffer.from(String(e))); child.emit('close', 1);
         }
@@ -108,14 +110,16 @@ export async function childHarnessVerbUnits(): Promise<{ ok: boolean; reason?: s
     { id: 'execute', goal: 'Revive the retired probe trigger', verb: 'execute' },
     { id: 'rework', goal: 'Revive a trigger whose undo plan needs another pass [rework]', verb: 'execute' },
     { id: 'silent', goal: 'Revive a trigger and report nothing [no-answer]', verb: 'execute' },
+    { id: 'crashed', goal: 'Check a child that failed after its terminal [process-failed]', verb: 'verify' },
     { id: 'dance', goal: 'Dance', verb: 'dance' },
     { id: 'both', goal: 'Research and report', verb: 'research', completion: 'research-report' },
   ];
   try {
+    const batchHost = { hostname: 'sim', totalRamMb: 32768, freeRamMb: 32768, cpus: 1, load1: 0 };
     // the remote dispatch sends each goal as JSON to `eln fleet batch --goals-file -` on the worker — the verb must survive that door
     const wire = parseGoalsText(JSON.stringify([goals[0]]))[0];
-    const out = await runFleetBatch({ goals: goals.map((g): BatchGoal => (g.id === 'research' ? { ...g, ...(wire?.verb ? { verb: wire.verb } : {}) } : g)), kind: 'child-harness', fleet, params: { repo: plain }, bodyKinds: await loadBatchBodyKinds(),
-      host: { hostname: 'sim', totalRamMb: 32768, freeRamMb: 32768, cpus: 1, load1: 0 },
+    const out = await runFleetBatch({ goals: (researchOnly ? goals.slice(0, 1) : goals).map((g): BatchGoal => (g.id === 'research' ? { ...g, ...(wire?.verb ? { verb: wire.verb } : {}) } : g)), kind: 'child-harness', fleet, params: { repo: plain }, bodyKinds: await loadBatchBodyKinds(),
+      host: batchHost,
       policy: { capsuleRssMb: 450, testPeakMb: 3100, osReserveMb: 4096, cpuPerCapsule: 1, pollMs: 1, goalTimeoutMin: 90, refuseLocalOnHq: true } });
     const env = Object.fromEntries(out.envelopes.map((e) => [e.id, { state: e.state, summary: e.summary.slice(0, 240) }]));
     const by = (id: string) => seen.find((s) => s.goal === goals.find((g) => g.id === id)!.goal);
@@ -123,9 +127,37 @@ export async function childHarnessVerbUnits(): Promise<{ ok: boolean; reason?: s
     const observed = { wireVerb: wire?.verb ?? null, env, receipts,
       units: Object.fromEntries(['research', 'make', 'verify', 'execute', 'rework'].map((id) => [id, { graph: unitOf(by(id)), git: by(id)?.gitCalls, input: Object.keys(by(id)?.input ?? {}) }])),
       spawned: seen.map((s) => s.goal.slice(0, 30)) };
+    // Replay the real batch output through the production remote transport; only SSH and its exit status are replaced.
+    // A worker can print a complete receipt and then fail (for example, cleanup fails after the JSON is printed).
+    const remoteResult = async (code: number) => {
+      let sent: unknown;
+      const remote = liveBatchRemote('', loadFleetBatchPolicy().goalTimeoutMin * 60_000, { artifactRoot: join(dir, 'remote'), exec: () => {
+        const stdin = new PassThrough(), stdout = new PassThrough(), stderr = new PassThrough();
+        const child = Object.assign(new EventEmitter(), { stdin, stdout, stderr, kill: () => true });
+        stdin.once('data', (bytes: Buffer) => {
+          sent = JSON.parse(bytes.toString());
+          stdout.write(JSON.stringify({ ...out, envelopes: [out.envelopes.find(e => e.id === 'research')] }));
+          stdout.end(); stderr.end();
+          queueMicrotask(() => child.emit('close', code));
+        });
+        return child as unknown as ChildProcessWithoutNullStreams;
+      } });
+      const result = await remote.run(batchHost.hostname, goals[0]!);
+      return { result, sent };
+    };
+    const remoteOk = await remoteResult(0);
+    const remoteFailed = await remoteResult(1);
+    Object.assign(observed, { remote: { remoteOk, remoteFailed } });
+    if (remoteOk.result.state !== 'finished' || remoteOk.result.envelope.state !== 'done'
+      || !Array.isArray(remoteOk.sent) || remoteOk.sent[0]?.verb !== 'research')
+      return { ok: false, reason: 'remote transport did not carry the completed research batch', observed };
+    if (remoteFailed.result.state !== 'finished' || remoteFailed.result.envelope.state !== 'failed'
+      || !remoteFailed.result.envelope.summary.includes('exited 1'))
+      return { ok: false, reason: 'a failed remote process was counted as done', observed };
     if (wire?.verb !== 'research') return { ok: false, reason: 'the goal JSON the remote dispatch sends dropped its verb', observed };
     const units = { research: 'research.yaml', make: 'make-doc.yaml', verify: 'verify.yaml', execute: 'execute.yaml' } as const;
     for (const [id, file] of Object.entries(units)) {
+      if (researchOnly && id !== 'research') continue;
       const s = by(id);
       if (!s?.graph.endsWith(`graphs/units/verbs/${file}`)) return { ok: false, reason: `verb goal ${id} did not walk its unit graphs/units/verbs/${file}`, observed };
       if (env[id]?.state !== 'done') return { ok: false, reason: `verb goal ${id} did not end done`, observed };
@@ -133,6 +165,8 @@ export async function childHarnessVerbUnits(): Promise<{ ok: boolean; reason?: s
       if (!(receipts[id] as string[] | undefined)?.includes(`verb.${id}.json`)) return { ok: false, reason: `verb goal ${id} handed over no verb.${id}.json result`, observed };
     }
     if (Object.keys(by('research')!.input ?? {}).join(',') !== 'ask') return { ok: false, reason: 'the research unit got inputs it does not declare', observed };
+    if (researchOnly) return { ok: true, observed };
+    if (env.crashed?.state === 'done' || !env.crashed?.summary.includes('exit 7')) return { ok: false, reason: 'a failed child exit was counted as done or lost its exit reason', observed };
     if (env.rework?.state === 'done') return { ok: false, reason: 'a unit that ended at rework was judged done', observed };
     if (env.silent?.state === 'done') return { ok: false, reason: 'a unit that left no result was judged done on another envelope', observed };
     if (env.dance?.state !== 'refused' || !env.dance.summary.includes('unknown verb dance') || by('dance')) return { ok: false, reason: 'an unknown verb was not refused before spawn', observed };

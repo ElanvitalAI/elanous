@@ -1,0 +1,23 @@
+# ELS-SLOW-LINE-LATEST-FRAME — how an attached els screen paces itself to the line it is drawn over. Values only.
+version: 1
+enabled: true
+# A terminal that has not answered its first status question by then is painted the old way until it does.
+first_answer_ms: 1000
+# An answer that never comes back (a terminal swapped under the view) must not freeze the screen.
+lost_answer_ms: 15000
+# One write should be confirmed within the line's own round trip plus this; larger ones are split.
+write_target_ms: 250
+min_write_bytes: 700
+# Above this the line counts as fast: whole frames, nothing deferred.
+fast_write_bytes: 65536
+# On a slow line, spinners, clocks and the side list are refreshed this often.
+quiet_refresh_ms: 3000
+# For this long after a key the line is kept for typing: at most one small write of other rows per period.
+typing_ms: 1000
+# A row that changes later than this after a key changed by itself, not because of the key.
+echo_ms: 400
+# While an answer is due, a lone Esc is held at most this long in case it is the start of that answer.
+esc_ms: 100
+# `els line` reads numbers at most this old.
+publish_ms: 2000
+limits: { echo_ms: 2000, esc_ms: 250, publish_ms: 60000, typing_ms: 5000, first_answer_ms: 10000, lost_answer_ms: 60000, write_target_ms: 2000, min_write_bytes: 16384, fast_write_bytes: 1048576, quiet_refresh_ms: 30000 }

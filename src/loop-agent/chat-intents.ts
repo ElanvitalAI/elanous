@@ -119,7 +119,7 @@ interface ProposalBase {
   status: ProposalStatus; decidedBy?: string; decidedAt?: string; decidedIn?: string; result?: string;
 }
 export type Proposal = ProposalBase & (
-  | { readonly kind: 'remember'; readonly spec: { readonly store: 'knowhow' | 'lesson'; readonly title: string; readonly situation: string; readonly prescription: string; readonly text: string } }
+  | { readonly kind: 'remember'; readonly spec: { readonly store: 'knowhow' | 'lesson'; readonly title: string; readonly situation: string; readonly prescription: string; readonly text: string; readonly measure?: string } }
   | { readonly kind: 'policy'; readonly spec: { readonly overlay: string; readonly agentDir: string; readonly key: string; readonly shipped: number; readonly hadKey: boolean; readonly fromValue: number; readonly toValue: number } }
   | { readonly kind: 'pack'; readonly spec: { readonly pack: string; readonly overlay: string; readonly path: readonly string[]; readonly fromValue: Scalar | undefined; readonly toValue: Scalar } });
 
@@ -192,12 +192,20 @@ function propose(input: ChatInput, intent: Extract<ChatIntent, { kind: 'remember
   const base = { v: 1 as const, pid, at: deps.now.toISOString(), agent: deps.agent, channel: input.channel, messageId: input.messageId, proposedBy: speakerOf(input.from), status: 'pending' as const };
   let p: Proposal; let lint: string;
   if (intent.kind === 'remember') {
-    const [situation, prescription] = (() => { const parts = intent.text.split(/\s*(?:→|->|=>)\s*/u); return parts.length >= 2 ? [parts[0]!, parts.slice(1).join(' → ')] : [intent.text, intent.text]; })();
+    const match = intent.store === 'knowhow' ? /(?:^|\n)\s*(?:measure|재는 명령)\s*:\s*([^\n]*)/iu.exec(intent.text) : null;
+    const measure = match?.[1]?.trim();
+    const rule = match ? `${intent.text.slice(0, match.index)}${intent.text.slice(match.index + match[0].length)}`.trim() : intent.text;
+    const [situation, prescription] = (() => { const parts = rule.split(/\s*(?:→|->|=>)\s*/u); return parts.length >= 2 ? [parts[0]!, parts.slice(1).join(' → ')] : [rule, rule]; })();
     const title = situation.replace(/\s+/gu, ' ').slice(0, 60);
-    const diff = intent.store === 'knowhow' ? `+ knowhow «${title}»\n+   상황: ${situation.slice(0, 200)}\n+   처방: ${prescription.slice(0, 200)}` : `+ lesson «${intent.text.slice(0, 200)}»`;
+    if (intent.store === 'knowhow' && !rule) return { text: `[${deps.agent}] Please provide a rule as well as a measurement command.`, evidence: [], actions: [] };
+    const diff = intent.store === 'knowhow'
+      ? `+ knowhow «${title}»\n+   상황: ${situation.slice(0, 200)}\n+   처방: ${prescription.slice(0, 200)}${measure ? `\n+   재는 명령: ${measure}` : ''}`
+      : `+ lesson «${intent.text.slice(0, 200)}»`;
     p = { ...base, kind: 'remember', title: `기억 (${intent.store}) · ${deps.agent}`, diff, diffHash: hash(diff), undo: `손 편집: ${join(deps.mem.root, intent.store === 'knowhow' ? 'knowhow' : 'lessons.json')}`,
-      spec: { store: intent.store, title, situation, prescription, text: intent.text } };
-    lint = `→ ${intent.store === 'knowhow' ? `knowhow 줄 하나 (${join(deps.mem.root, 'knowhow')})` : 'lesson 하나 (active)'}`;
+      spec: { store: intent.store, title, situation, prescription, text: intent.text, ...(measure ? { measure } : {}) } };
+    lint = intent.store === 'knowhow' && !measure
+      ? `→ knowhow 줄 하나 (${join(deps.mem.root, 'knowhow')}) · 참고: «재는 명령: <명령>» 을 함께 주면 측정 명령이 바로 채워진다`
+      : `→ ${intent.store === 'knowhow' ? `knowhow 줄 하나 (${join(deps.mem.root, 'knowhow')})` : 'lesson 하나 (active)'}`;
   } else if (intent.kind === 'policy') {
     if (!deps.agentDir) return { text: `[${deps.agent}] 정책 제안 못 함 — agent.yaml 이 없다 (v3 정의가 있는 에이전트만 · eln loop agent lint)`, evidence: [], actions: ['propose-refused:policy'] };
     const text = readFileSync(join(deps.agentDir, 'agent.yaml'), 'utf8');
@@ -240,7 +248,12 @@ function propose(input: ChatInput, intent: Extract<ChatIntent, { kind: 'remember
 function apply(p: Proposal, deps: ChatDeps): { ok: boolean; line: string; target: string; before: string | null; after: string | null } {
   if (p.kind === 'remember') {
     if (p.spec.store === 'knowhow') {
-      const kid = deps.mem.addKnowhow({ title: p.spec.title, situation: p.spec.situation, prescription: p.spec.prescription, kind: 'chat' }, p.decidedBy ?? 'CHAT', deps.now);
+      const measure = p.spec.measure?.trim();
+      const kid = deps.mem.addKnowhow(
+        { title: p.spec.title, situation: p.spec.situation, prescription: p.spec.prescription, kind: 'chat', ...(measure ? { measure } : {}) },
+        p.decidedBy ?? 'CHAT',
+        deps.now,
+      );
       return { ok: true, line: `knowhow ${kid} 추가 (v${deps.mem.knowhow().meta.version})`, target: kid, before: null, after: p.spec.title };
     }
     const l = addLesson(deps.mem, p.spec.text, `chat:${p.channel}`, p.decidedBy ?? 'CHAT', deps.now);

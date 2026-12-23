@@ -2,7 +2,7 @@ import { authChecks } from './auth-restore.js';
 // HEAL owns measurements. GUARDIAN's grants bound the roles that fresh evidence can activate.
 import { liveReadinessGate, readinessCurrent, type ReadinessRow } from './index.js';
 import { workerMarket } from '../resource-facts/spot-fact.js';
-import { missingCapabilities, resourceKindOf } from './contract.js';
+import { loadReadinessContract, missingCapabilities, resourceKindOf } from './contract.js';
 
 interface Measurement { ok: boolean; at: string; last_pass: string | null; probe: string; detail: string }
 type Measurements = Record<string, Measurement>;
@@ -14,7 +14,7 @@ const entries = (raw: unknown) => Object.entries((raw && typeof raw === 'object'
 
 export function healMeasurements(row: ReadinessRow, previous: unknown): Measurements {
   const prior = new Map(entries(previous));
-  const contract = liveReadinessGate().contract;
+  const contract = (() => { try { return loadReadinessContract(); } catch { return null; } })();
   if (!contract) throw new Error('HEAL cannot record measurements without the readiness contract');
   const probes = new Map<string, string>(contract.checks);
   for (const id of Object.keys(authChecks).filter(id => id.includes(':'))) probes.set(id, 'probeBrainLogin');
@@ -43,6 +43,10 @@ export function healBundleView(f: Subject, now: number, c = liveReadinessGate(no
   return { tier: view.tier, grants: view.grants, bundles: view.bundles, gaps };
 }
 
+/** Pure: a measurement counts while it is no older than `ttl`. The reader may have taken its time before the measurement was written (12-23: a fleet pass
+ *  asked at 06:28 about hosts measured at 06:30 and saw no host at all), so a newer one counts too. Only one further ahead than `ttl` is a wrong clock. */
+const inTime = (ageS: number, ttl: number, max = ttl): boolean => ttl > 0 && ageS >= -ttl && ageS <= max;
+
 function evaluate(f: Subject, now: number, c: ReturnType<typeof liveReadinessGate>['contract'], healing: boolean, body?: string) {
   const tier = workerMarket(f);
   const kind = resourceKindOf(tier === 'spot', tier === 'fixed');
@@ -53,12 +57,12 @@ function evaluate(f: Subject, now: number, c: ReturnType<typeof liveReadinessGat
   for (const [id, v] of entries(f.capability)) {
     if (v.probe !== (id === 'repo_fresh' || id === 'disk' ? 'probeHostBase' : (id.includes(':') && authChecks[id] ? 'probeBrainLogin' : c?.checks.get(id)))) continue;
     const age = (now - Date.parse(v.at)) / 1000;
-    const fresh = current?.at === v.at && age >= 0 && ttl > 0 && age <= Math.min(ttl, c?.capabilityAge?.get(id) ?? ttl);
-    capability[id] = { ...v, age_s: Math.floor(age), fresh };
+    const fresh = current?.at === v.at && inTime(age, ttl, Math.min(ttl, c?.capabilityAge?.get(id) ?? ttl));
+    capability[id] = { ...v, age_s: Math.max(0, Math.floor(age)), fresh };
     if (fresh && v.ok && v.last_pass === v.at) capabilities.push(id);
   }
   const scratch = c?.spotSubstitutions?.get('data_disk');
-  const checks = healing && scratch?.length && scratch.every(id => capabilities.includes(id))
+  const checks = healing && tier !== 'fixed' && scratch?.length && scratch.every(id => capabilities.includes(id))
     ? [...capabilities, 'data_disk'] : capabilities;
   const grants = [...new Set([...f.roles, ...(f.tags ?? []).filter(t => t.startsWith('role:')).map(t => t.slice(5))])];
   const bundles: string[] = [];
@@ -67,7 +71,7 @@ function evaluate(f: Subject, now: number, c: ReturnType<typeof liveReadinessGat
   const gaps = new Map<string, string[][]>();
   for (const [name, b] of c?.bundles ?? []) {
     const repoLagExceeded = b.maxRepoLagH !== undefined && !((current?.repoLagH ?? Infinity) <= b.maxRepoLagH);
-    const missingOf = (ids: string[]) => missingCapabilities(ids, checks, tier === 'spot', c, body);
+    const missingOf = (ids: string[]) => missingCapabilities(ids, checks, tier, c, body);
     bundleStatus[name] = { satisfied: false, enforced: b.enforced, missing: missingOf(b.requires), alternativeMissing: missingOf(b.alternative), repoLagExceeded };
     if (!b.enforced) continue;
     // The review route lends the relay to spots only (index.ts readinessBlocks), so a fixed host's relay must not turn its bundle green.
@@ -87,11 +91,14 @@ function evaluate(f: Subject, now: number, c: ReturnType<typeof liveReadinessGat
     return [{ action, bundle: profile.bundle, ownerCell: profile.owner_cell, missing, ready: bundles.includes(profile.bundle) }];
   });
   const age = (now - Date.parse(f.readiness?.at ?? '')) / 1000;
-  const readinessAgeS = Number.isFinite(age) && age >= 0 ? Math.floor(age) : null;
-  const readinessFresh = !!current && age >= 0 && ttl > 0 && age <= ttl;
+  const readinessAgeS = Number.isFinite(age) && age >= -ttl ? Math.max(0, Math.floor(age)) : null;
+  const readinessFresh = !!current && inTime(age, ttl);
   return { gaps, view: { tier, parity, grants, roles: [...roles], capabilities, bundles, bundleStatus,
     meta: { capability, readiness: f.readiness ?? null, readinessAgeS, readinessFresh } } };
 }
+
+/** Did the last sweep run a command in the host's sandbox? undefined = no sweep has asked yet. */
+export const sandboxOf = (f: Subject): boolean | undefined => capabilityView(f).meta.capability.bwrap?.ok;
 
 export function measuredTags(tags: readonly string[], passed: readonly string[]) {
   const probes = ['userns', 'gate_mirror', 'build_smoke', 'tsc_slot', 'disk', ...Object.keys(authChecks)];

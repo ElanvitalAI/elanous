@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ENROLLMENT-TRIED-AGAIN-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23 ENROLLMENT-TRIED-AGAIN",
+      "reason": "A bought machine whose enrollment failed is checked again at growing intervals until it serves. A person is told once it keeps failing, and nothing is deleted or bought twice."
+    }
+  }
+}

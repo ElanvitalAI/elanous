@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-49958-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Close linked goals under one lock and preserve active recovery work during reconciliation."
+    }
+  }
+}

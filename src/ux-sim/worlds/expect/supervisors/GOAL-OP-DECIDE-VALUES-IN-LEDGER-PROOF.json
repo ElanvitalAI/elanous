@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-OP-DECIDE-VALUES-IN-LEDGER-PROOF": {
+      "expect": "green",
+      "greenSince": "GOAL-OP-DECIDE-VALUES-IN-LEDGER-PROOF",
+      "reason": "Guardian ledger values bound live CEO decisions, budgets and sweep enablement."
+    }
+  }
+}

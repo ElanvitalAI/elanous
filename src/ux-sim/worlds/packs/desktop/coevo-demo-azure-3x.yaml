@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: COEVO-DEMO-REHEARSAL-AZURE-3X
+    module: src/ux-sim/sim-world/desktop/coevo-demo-azure-3x.ts

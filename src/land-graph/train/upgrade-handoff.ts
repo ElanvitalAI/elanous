@@ -30,7 +30,7 @@ type FromWorker =
   | { kind: 'retiring'; transfer: Transfer }
   | { kind: 'started' }
   | { kind: 'cancel' }
-  | { kind: 'scan-start'; back: readonly QueueLine[]; repairing: readonly number[] }
+  | { kind: 'scan-start'; pid?: number; back: readonly QueueLine[]; repairing: readonly number[] }
   | { kind: 'scan-end' };
 
 const emptyReservations = (): TrainReservations => ({ files: [], prs: [] });
@@ -52,8 +52,9 @@ export function writeLiveReservations(file: string, id: HandoffId, reserved: Tra
 export function liveReservations(transfer: HandoffId & { reserved: TrainReservations }, file: string): TrainReservations {
   let row: { from?: unknown; to?: unknown; releasedAt?: unknown; files?: unknown; prs?: unknown };
   try { row = JSON.parse(readFileSync(file, 'utf8')); } catch { return transfer.reserved; }
-  if (row.from !== transfer.from || row.to !== transfer.to || row.releasedAt !== transfer.releasedAt
-    || !Array.isArray(row.files) || !Array.isArray(row.prs)) return transfer.reserved;
+  if (!row || typeof row !== 'object' || row.from !== transfer.from || row.to !== transfer.to || row.releasedAt !== transfer.releasedAt
+    || !Array.isArray(row.files) || !row.files.every(f => typeof f === 'string')
+    || !Array.isArray(row.prs) || !row.prs.every(p => Number.isSafeInteger(p) && p > 0)) return transfer.reserved;
   const files = new Set(row.files); const prs = new Set(row.prs);
   return { files: transfer.reserved.files.filter((f) => files.has(f)), prs: transfer.reserved.prs.filter((p) => prs.has(p)) };
 }
@@ -113,6 +114,7 @@ export async function superviseTrainServe(o: {
   let readyUpgrade: UpgradePending | undefined;
   let offered = false;
   let exitCode = 1;
+  const stopScans = new Map<ChildProcess, () => boolean>();
   let done!: () => void;
   const stopped = new Promise<void>(resolve => { done = resolve; });
   const send = (child: ChildProcess | undefined, message: ToWorker) => {
@@ -122,7 +124,9 @@ export async function superviseTrainServe(o: {
   };
   const stop = () => {
     stopping = true;
-    for (const child of [warming, active, retiring]) child?.kill('SIGTERM');
+    for (const child of [warming, active, retiring]) {
+      if (child && !stopScans.get(child)?.()) child.kill('SIGTERM');
+    }
   };
   process.once('SIGTERM', stop);
   process.once('SIGINT', stop);
@@ -135,7 +139,40 @@ export async function superviseTrainServe(o: {
     warming = child;
     let scanTimer: ReturnType<typeof setTimeout> | undefined;
     let timedOut: Extract<FromWorker, { kind: 'scan-start' }> | undefined;
+    let scan: Extract<FromWorker, { kind: 'scan-start' }> | undefined;
     const fail = (error: string) => o.ledger({ event: 'train.upgrade-error', to: identity, error });
+    const signalScan = (sig: NodeJS.Signals): boolean => {
+      // New workers report the scheduler PID through the watchdog's IPC relay.
+      // Older installed workers are still the supervisor's direct child.
+      const pid = scan?.pid ?? child.pid;
+      if (!pid || pid <= 1) return false;
+      try { process.kill(pid, sig); return true; }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
+        return false;
+      }
+    };
+    const requeueScan = (): boolean => {
+      if (!scan || !o.requeueStalled) return false;
+      try { o.requeueStalled(scan.back); return true; }
+      catch (error) {
+        o.ledger({ event: 'train.serve-stall-requeue-error', stage: 'intake', prs: scan.back.map(b => b.pr), error: String(error) });
+        return false;
+      }
+    };
+    const stopScan = (): boolean => {
+      if (process.platform === 'win32' || !scan?.back.length || !signalScan('SIGSTOP')) return false;
+      const prs = scan.back.map(b => b.pr);
+      if (!requeueScan()) {
+        signalScan('SIGCONT');
+        return false;
+      }
+      signalScan('SIGKILL');
+      scan = undefined;
+      o.ledger({ event: 'train.serve-shutdown-requeue', prs });
+      return true;
+    };
+    stopScans.set(child, stopScan);
 
     timer = setTimeout(() => {
       fail('successor did not become ready before the startup deadline');
@@ -143,25 +180,31 @@ export async function superviseTrainServe(o: {
     }, o.startupTimeoutMs);
     child.on('error', error => fail(error.message));
     child.on('message', (value: unknown) => {
-      if (stopping) return;
       const message = value as FromWorker;
-      if (message.kind === 'scan-start' && child === active && o.stallSec && o.requeueStalled) {
+      if (message.kind === 'scan-start' && child === active && o.requeueStalled) {
         clearTimeout(scanTimer);
+        scan = message;
+        if (stopping) {
+          stopScan();
+          return;
+        }
         const expire = () => {
-          if (stopping || active !== child || !child.kill('SIGSTOP')) return;
-          try {
-            o.requeueStalled!(message.back);
+          if (stopping || active !== child || !signalScan('SIGSTOP')) return;
+          if (requeueScan()) {
             timedOut = message;
-            child.kill('SIGKILL');
-          } catch (error) {
-            o.ledger({ event: 'train.serve-stall-requeue-error', stage: 'intake', prs: message.back.map(b => b.pr), error: String(error) });
-            child.kill('SIGCONT');
+            signalScan('SIGKILL');
+            scan = undefined;
+          } else {
+            signalScan('SIGCONT');
             scanTimer = setTimeout(expire, o.stallSec! * 1000);
           }
         };
-        scanTimer = setTimeout(expire, o.stallSec * 1000);
+        if (o.stallSec) scanTimer = setTimeout(expire, o.stallSec * 1000);
       } else if (message.kind === 'scan-end' && child === active && !timedOut) {
         clearTimeout(scanTimer);
+        scan = undefined;
+      } else if (stopping) {
+        return;
       } else if (message.kind === 'ready' && child === warming) {
         if (readyUpgrade) return;
         if (message.identity !== identity) {
@@ -215,6 +258,10 @@ export async function superviseTrainServe(o: {
     });
     child.once('close', (code) => {
       clearTimeout(scanTimer);
+      stopScans.delete(child);
+      if (scan?.back.length && requeueScan()) {
+        o.ledger({ event: 'train.serve-shutdown-requeue', prs: scan.back.map(b => b.pr) });
+      }
       if (timedOut && active === child) {
         o.ledger({ event: 'train.serve-stall', stage: 'intake', quietSec: o.stallSec, stallSec: o.stallSec,
           requeued: timedOut.back.map(b => b.pr), repairing: timedOut.repairing,
@@ -368,7 +415,7 @@ export function trainWorker(o: {
       o.ledger({ event: 'train.upgrade-first-compose', from, to, releasedAt, elapsedSec: Math.max(0, Date.now() - releasedAt) / 1000 });
     },
     scanStart(back: readonly QueueLine[], repairing: readonly number[]) {
-      send({ kind: 'scan-start', back, repairing });
+      send({ kind: 'scan-start', pid: process.pid, back, repairing });
     },
     scanEnd() {
       send({ kind: 'scan-end' });

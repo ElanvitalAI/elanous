@@ -21,6 +21,7 @@ import {
   parseLogQuery,
 } from './log-fabric.js';
 import type { MetaApiOpts } from './meta-api.js';
+import { progressFramesPath } from '../../../apps/pwa/src/lib/progress-frames-path';
 
 // Real Bun/CLI subprocesses can exceed Bun's 5 s test default under gate-pod load (spawn limit plus headroom).
 setDefaultTimeout(60_000);
@@ -583,4 +584,34 @@ describe('연합 조회 (LF7-d) — ?store= 리졸버 + /v1/logs/instances', () 
     expect(registered).toBeDefined();
     expect(Object.keys(registered!).sort()).toEqual(['alive', 'current', 'dbExists', 'name', 'stateDir']);
   });
+});
+
+// TERMINAL-LOG-SCAN-BOUNDED — the page asks this on a timer and the daemon answers on its one event loop.
+it('the page\'s progress-frame poll reads the last 30 minutes, not the whole log table', () => {
+  const store = new LogStore(':memory:');
+  const now = Date.now();
+  const row = (ageMin: number, event: string): { rec: LogRecord; surface: 'nexus' } =>
+    ({ rec: rec({ ts: new Date(now - ageMin * 60_000).toISOString(), category: 'self-implement', event }), surface: 'nexus' });
+  store.insertBatch(Array.from({ length: 200_000 }, (_, i) => row(60 + (i % 2_000), 'other')));
+  store.insertBatch([row(90, 'headless.progress-frame'), row(1, 'headless.progress-frame')]);
+  const best = (path: string): number => {
+    let ms = Infinity;
+    for (let i = 0; i < 5; i++) {
+      const at = performance.now();
+      const res = handleLogsQuery(get(path), OPTS, { store: () => store });
+      ms = Math.min(ms, performance.now() - at);
+      expect(res.status).toBe(200);
+    }
+    return ms;
+  };
+  const whole = best('/v1/logs?event=headless.progress-frame&limit=200');
+  const polled = best(progressFramesPath());
+  expect(polled).toBeLessThan(whole / 5);
+});
+
+it('the page\'s progress-frame poll still returns a frame of a run that works now', async () => {
+  const store = new LogStore(':memory:');
+  store.insertBatch([{ rec: rec({ category: 'self-implement', event: 'headless.progress-frame' }), surface: 'nexus' }]);
+  const body = await handleLogsQuery(get(progressFramesPath()), OPTS, { store: () => store }).json() as { count: number };
+  expect(body.count).toBe(1);
 });

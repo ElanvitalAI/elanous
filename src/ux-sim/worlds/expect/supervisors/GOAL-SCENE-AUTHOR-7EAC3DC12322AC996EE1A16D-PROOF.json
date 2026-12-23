@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SCENE-AUTHOR-7EAC3DC12322AC996EE1A16D-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21 SCENE-AUTHOR-7EAC3DC12322AC996EE1A16D",
+      "reason": "Guardian pulse marks and renews stale active host facts (facts-only, health untouched), sends one OP stall card per incident under an HQ hold, and the readiness gate fails checkouts more than 72 h behind the HQ tip."
+    }
+  }
+}

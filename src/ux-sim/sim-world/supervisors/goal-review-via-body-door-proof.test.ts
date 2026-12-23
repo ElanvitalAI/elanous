@@ -29,7 +29,7 @@ const watchdog = parse(readFileSync(join(import.meta.dir, '../../../self-impleme
 const shell = (cmd: string) => spawnSync('sh', ['-c', cmd], { timeout: watchdog });
 
 for (const mode of ['remote', 'relay', 'death', 'timeout', 'exhausted', 'local',
-  'body-deadline-two-attempts', 'body-cap-unknown', 'body-outbox-pull-failure', 'body-outbox-empty', 'body-outbox-merge-failure']) {
+  'body-deadline-two-attempts', 'body-deadline-then-ssh', 'body-ssh-then-deadline', 'body-cap-unknown', 'body-outbox-pull-failure', 'body-outbox-empty', 'body-outbox-merge-failure']) {
   test('review-loop start → ' + mode, async () => {
     const root = fixture();
     const prior = process.env.RESOURCE_FACTS_LEDGER;
@@ -39,7 +39,8 @@ for (const mode of ['remote', 'relay', 'death', 'timeout', 'exhausted', 'local',
       const entry = join(root, 'fake-cli');
       const seen: string[] = [];
       const failures: string[] = [];
-      const stalled = mode === 'body-deadline-two-attempts';
+      const stalled = mode.includes('deadline');
+      const unreachable = mode === 'body-deadline-then-ssh' ? 'body-b' : mode === 'body-ssh-then-deadline' ? 'body-a' : null;
       const unknown = mode === 'body-cap-unknown';
       const retained = mode.startsWith('body-outbox-');
       let firstTick: number | undefined;
@@ -91,7 +92,7 @@ exec "${process.execPath}" "${root}/save.ts"
             if (mode === 'relay') expect(cmd).toContain('"relay":');
             seen.push(host);
             waitEnds.push(tick + opts.timeoutMs!);
-            if (mode === 'exhausted') return { rc: 255 };
+            if (mode === 'exhausted' || host === unreachable) return { rc: 255 };
           }
           const r = spawnSync('sh', ['-c', cmd], { timeout: opts.timeoutMs ?? watchdog });
           if (cmd.includes('setsid')) exits.push(r.status);
@@ -140,8 +141,11 @@ exec "${process.execPath}" "${root}/save.ts"
       }
       expect(code).toBe(refused ? EX_TEMPFAIL : 0);
       if (stalled) {
-        expect(exits).toEqual([124, 124]);
-        for (const host of ['body-a', 'body-b']) {
+        expect(exits).toEqual(unreachable ? [124] : [124, 124]);
+        const { failureReason } = JSON.parse(readFileSync(log, 'utf8'));
+        expect(failureReason).toContain('time limit');
+        expect(failureReason.includes('ssh')).toBe(unreachable !== null);
+        for (const host of ['body-a', 'body-b'].filter(h => h !== unreachable)) {
           const pid = Number(readFileSync(join(root, host + '.pid'), 'utf8'));
           expect(() => process.kill(pid, 0)).toThrow();
         }
@@ -166,8 +170,13 @@ exec "${process.execPath}" "${root}/save.ts"
           const settle = body.plan(obs, ctx).find(p => p.action === 'settle')!;
           await body.actions.settle!.run(settle.target!, { ...ctx, obs, by: 'test' });
         });
-        expect(readReviewLoopState(home).runs).toHaveLength(0);
-        expect(fileReviewLedgerStore(root).read().rows.at(-1)?.meta?.refused).toBe('review-placement-unavailable');
+        const settled = readReviewLoopState(home);
+        expect(settled.runs).toHaveLength(0);
+        // A review that used up its time did run, whichever host failed otherwise. An unreachable host ran nothing.
+        expect(Object.values(settled.headRuns ?? {}).map(r => r.n)).toEqual(stalled ? [1] : []);
+        // A time limit is this reviewer's failure on this PR (two in a row move the PR on). An unreachable host is a refusal.
+        const row = fileReviewLedgerStore(root).read().rows.at(-1)?.meta;
+        expect([row?.failed, row?.refused]).toEqual(stalled ? [true, undefined] : [false, 'review-placement-unavailable']);
         expect(deps.freeSlots()).toBe(1);
       } else {
         expect(readReviewResultView(dir, pr, head)).toMatchObject({ verdict: 'fail', mustFix: row.mustFix });
@@ -181,6 +190,12 @@ exec "${process.execPath}" "${root}/save.ts"
     }
   }, 30000);
 }
+
+test('the shipped limit leaves a 317 s review room on either attempt, and ends before the loop gives the run up', () => {
+  const limit = loadReviewPlacementPolicy().loopBodyLimitSec!;
+  expect(limit / 2).toBeGreaterThan(317);
+  expect(limit).toBeLessThan(Number(loadCard('review-loop').policies!.no_result_min) * 60);
+});
 
 test('SSH waiter exits, detached grandchild completes by job id with descriptors redirected', () => {
   const root = fixture();

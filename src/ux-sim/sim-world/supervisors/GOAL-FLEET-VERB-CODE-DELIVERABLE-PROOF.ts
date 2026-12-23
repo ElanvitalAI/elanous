@@ -66,7 +66,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       if (failure) throw failure;
       const result = (await driver.collect(cap.ref, policy, 'done')).result!;
       if (member === 'empty') {
-        assert.equal(result.ok, false); assert.match(result.summary, /CODE validation failed/);
+        assert.equal(result.ok, false); assert.match(result.summary, /^incomplete budget/); // an empty «done» is refused until the turns run out
         assert.ok(cleanup.kept?.length);
         assert.ok(existsSync(join(repo, '.worktrees/capsule-salvage', cap.ref, 'autopsy.json')));
       } else {

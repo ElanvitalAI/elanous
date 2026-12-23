@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-GRAPH-ALERTS-AS-EVENTS-PROOF": {
+      "expect": "green",
+      "reason": "The third identical failure and the review cap each emit one informational event without acknowledgement.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

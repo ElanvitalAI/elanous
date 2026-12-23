@@ -35,11 +35,12 @@ export function sceneDiffNames(ownChange: string, policy: Pick<SimEvidencePolicy
       const path = /^diff --git a\/(\S+) b\//u.exec(line)?.[1] ?? '';
       on = !path.endsWith('.test.ts') && policy.scenePaths.some(p => path.startsWith(p));
     } else if (on && !line.startsWith('+++') && !line.startsWith('---') && (line.startsWith('+') || line.startsWith('-'))) {
-      for (const name of line.slice(1).match(/[A-Za-z0-9_-]+/gu) ?? []) if (/[A-Z0-9]/u.test(name)) names.add(name);
+      for (const name of line.slice(1).match(/[A-Za-z0-9_-]+/gu) ?? []) if (sceneNameComparable(name)) names.add(name);
       if (names.size > max) return undefined;
     }
   }
   return [...names].sort();
 }
-/** A registry id sceneDiffNames can hold as one whole token. */
-export const sceneNameComparable = (id: string): boolean => /^[A-Za-z0-9_-]+$/u.test(id) && /[A-Z0-9]/u.test(id);
+/** A registry id sceneDiffNames can hold as one whole token: it has a capital, a digit or a joined word. 12-23: one id in small
+ *  letters could not be compared, so its registration dropped the fact rows of every PR that touches a scene file (273 rows). */
+export const sceneNameComparable = (id: string): boolean => /^[A-Za-z0-9_-]+$/u.test(id) && /[A-Z0-9]|[a-z][_-][a-z]/u.test(id);

@@ -1,0 +1,4 @@
+schema: 1
+world: guardian
+scenarios:
+  - { id: RES-SERVICE-LEASE-GRAPH, module: src/ux-sim/sim-world/guardian/res-service-lease-graph.ts }

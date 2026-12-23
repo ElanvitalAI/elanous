@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-MAIN-RED-PREVENT-POSTLAND-SIM-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-MAIN-RED-PREVENT-POSTLAND-SIM-PROOF.ts

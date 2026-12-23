@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/SCREEN-STEP-IN-GRAPH-LEAVES-A-ROW": {
+      "expect": "green",
+      "reason": "Both graph steps appear under either number and a missing row does not stop the step.",
+      "greenSince": "0.4.25"
+    }
+  }
+}

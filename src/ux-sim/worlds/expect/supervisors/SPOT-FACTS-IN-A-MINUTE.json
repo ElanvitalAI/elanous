@@ -1,0 +1,1 @@
+{"schema": 1, "entries": {"supervisors/SPOT-FACTS-IN-A-MINUTE": {"expect": "green", "greenSince": "2026-12-23", "reason": "A round asks its machines together, waits a bounded time and goes on; a key that is not due is not renewed; an ask that came meanwhile is met in the same round"}}}

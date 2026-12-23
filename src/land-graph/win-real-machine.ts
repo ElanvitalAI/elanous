@@ -18,7 +18,7 @@ type Receipt = { pr: number; head: string; at: string; by: string } & FarmLink &
   | { result: 'pass' | 'fail'; host: string; rows: string; patchId: string; logSha256?: string; arch?: 'arm64' | 'x86_64' }
   | { result: 'waived'; reason: string; baseline?: boolean; decisionId?: string; check?: string });
 type Candidate = { number: number; head: string; check?: string; files: readonly string[] };
-export type WinDecision = 'not-windows' | 'missing' | 'receipt-pass' | 'receipt-fail' | 'waived';
+export type WinDecision = 'not-windows' | 'suppressed' | 'missing' | 'receipt-pass' | 'receipt-fail' | 'waived';
 const hash = (data: string | Buffer) => createHash('sha256').update(data).digest('hex');
 function validRows(rows: string, result: string): boolean {
   const counts = /^(\d+) pass *· *(\d+) fail(?: *· *(?:장면|scenes?) (\d+) (GREEN|RED))?$/u.exec(rows);
@@ -95,7 +95,7 @@ export function winStore(root: string, patch: (head: string) => string | null, p
     appendFileSync(path, JSON.stringify(row) + '\n', { mode: 0o600 });
     return row;
   }
-  function decide(pr: Candidate): WinDecision {
+  function decide(pr: Candidate, mode: 'decide' | 'inspect' | 'reserve' = 'decide'): WinDecision {
     if (!applies(pr.files)) return 'not-windows';
     try {
       const rows = read(pr.number, true).reverse();
@@ -121,9 +121,17 @@ export function winStore(root: string, patch: (head: string) => string | null, p
       const row = rows[0];
       if (!row) return 'missing';
       const decision = carryReceipt({ repo, stateRoot: root, pr: pr.number, oldHead: row.head, newHead: pr.head,
-        kind: 'win', check, ...(row.result === 'waived' ? { waiverReason: row.reason, baseline: row.baseline } : { recordedPatchId: row.patchId }) });
+        kind: 'win', check, inspectOnly: mode === 'inspect', reserve: mode === 'reserve', ...(row.result === 'waived' ? { waiverReason: row.reason, baseline: row.baseline } : { recordedPatchId: row.patchId }) });
+      if (decision.verdict === 'suppressed') return 'suppressed';
       return decision.verdict === 'carry' ? result(row) : 'missing';
     } catch { return 'missing'; }
   }
-  return { applies, decide, show: (pr: number) => read(pr), write };
+  return {
+    applies,
+    decide: (pr: Candidate) => decide(pr, 'decide'),
+    inspect: (pr: Candidate) => decide(pr, 'inspect'),
+    reserve: (pr: Candidate) => decide(pr, 'reserve'),
+    show: (pr: number) => read(pr),
+    write,
+  };
 }

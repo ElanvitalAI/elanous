@@ -4,7 +4,7 @@
 // own readings (idle-with-work · pregate wait/room · lands/h · train queue · refusal classes) handed in as `base`.
 // A tail that does not reach back over a window is «unmeasured» for that window (null), never a short count.
 // Output: <stateRoot>/stage-capacity/desired.jsonl (one row per tick) ⊕ latest.json (the row ⊕ the `met` map the Rx verify probes read).
-import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { stageMeterLogPath } from '../stage-meter/paths.js';
 import { join, resolve } from 'node:path';
 import { fedStatePath, type Fact } from '../../fed-state/ledger.js';
@@ -12,8 +12,9 @@ import { agentHome } from '../../loop-agent/memory.js';
 import { handWorkEvents } from '../../fed-state/work-event.js';
 import { withOpsValues } from '../ops-values/reader.js';
 import { projectRail, readRailRows, loadRailPolicy } from '../stage-ledger/rail.js';
-import { createdPrs, mainLands, type OutputIo } from './output.js';
+import { createdPrs, endedPrs, mainLandedPrs, mainLands, type OpenHead, type OutputIo } from './output.js';
 import { parse } from 'yaml';
+import { gatherCauses } from './causes.js';
 import { foldStageTable, metMap, parseStageCapacityPolicy, type StageCapacityPolicy, type StageReadings, type StageTable } from './index.js';
 
 const MIN = 60_000; // not-policy: unit conversion
@@ -42,19 +43,25 @@ export function loadStageCapacityLevers(path = stageCapacityPolicyPath()): { idl
   return { idleClaimMaxPerPull: int('idle_claim_max_per_pull'), reviewRefireMaxPerPull: int('review_refire_max_per_pull') };
 }
 
-/** Tail rows of a jsonl and whether the tail reaches back to `sinceMs` (the whole file, or its first kept row is at/before it). */
-export function tailSince(path: string, bytes: number, sinceMs: number): { rows: Record<string, unknown>[]; covers: boolean } | null {
+/** Tail rows of a jsonl and whether the tail reaches back to `sinceMs` (the whole ledger, or its first row is at/before it). The tail grows up to
+ *  `bytes` until it does, so a ledger that got busier costs a longer read and not a lost number. `keep` drops lines unparsed. */
+export function tailSince(path: string, bytes: number, sinceMs: number, keep: (line: string) => boolean = () => true): { rows: Record<string, unknown>[]; covers: boolean; complete: boolean } | null {
   if (!existsSync(path)) return null;
   const size = statSync(path).size;
-  const start = Math.max(0, size - bytes);
-  const fd = openSync(path, 'r');
-  let text: string;
-  try { const buf = Buffer.alloc(size - start); readSync(fd, buf, 0, buf.length, start); text = buf.toString('utf8'); } finally { closeSync(fd); }
-  const lines = text.split('\n'); if (start > 0) lines.shift();
-  const rows: Record<string, unknown>[] = [];
-  for (const l of lines) { if (!l.trim()) continue; try { const v = JSON.parse(l) as unknown; if (v && typeof v === 'object') rows.push(v as Record<string, unknown>); } catch { /* a torn line */ } }
-  const first = rows.length ? Date.parse(String(rows[0]!.at ?? rows[0]!.ts ?? '')) : NaN;
-  return { rows, covers: start === 0 || (Number.isFinite(first) && first <= sinceMs) };
+  const read = (span: number) => {
+    const start = Math.max(0, size - span), fd = openSync(path, 'r');
+    try { const buf = Buffer.alloc(size - start); readSync(fd, buf, 0, buf.length, start); return { start, text: buf.toString('utf8') }; } finally { closeSync(fd); }
+  };
+  const row = (l: string): Record<string, unknown>[] => { if (!l.trim()) return []; try { const v = JSON.parse(l) as unknown; return v && typeof v === 'object' ? [v as Record<string, unknown>] : []; } catch { return []; /* a torn line */ } };
+  for (let span = Math.min(bytes, 8_000_000); ; span = Math.min(bytes, span * 3)) { // not-policy: first read; the cap is `bytes`
+    const { start, text } = read(span);
+    const lines = text.split('\n'); if (start > 0) lines.shift();
+    let first = NaN;
+    for (const l of lines) { const r = row(l)[0]; if (r) { first = Date.parse(String(r.at ?? r.ts ?? '')); break; } }
+    const complete = start === 0 && !existsSync(`${path}.1`);
+    const covers = complete || (Number.isFinite(first) && first <= sinceMs);
+    if (covers || start === 0 || span >= bytes) return { rows: lines.flatMap(l => keep(l) ? row(l) : []), covers, complete };
+  }
 }
 const atOf = (r: Record<string, unknown>) => Date.parse(String(r.at ?? ''));
 
@@ -63,6 +70,7 @@ export interface DoctorBase {
   readonly output?: OutputIo;
   readonly idleWithWork: number | null; readonly idleWithWorkSeats?: readonly string[];
   readonly pregateWaiting: number | null; readonly pregateRoom: number | null;
+  readonly landsSource?: string;
   readonly landsPerHour: number | null; readonly trainQueue?: number | null;
   /** the doctor's review waiting readings (review_waiting · review_train_waiting) — the larger joins the ledger's own pending count */
   readonly reviewWaiting?: readonly (number | null)[];
@@ -90,10 +98,12 @@ export function meterBase(root: string, nowMs: number, maxAgeMin: number): Docto
 }
 
 export function deskReadings(stateRoot: string, nowMs: number, p: StageCapacityPolicy) {
-  const t = tailSince(join(stateRoot, 'gate-desk', 'events.jsonl'), p.sources.deskTailBytes, nowMs - p.rates.windowH * HOUR);
-  const none = { waits: [] as number[], submitsPerHour: null, greensPerHour: null, redsPerHour: null, submits: null, done: null, green: null, oldestMin: null };
+  const t = tailSince(join(stateRoot, 'gate-desk', 'events.jsonl'), p.sources.deskTailBytes, nowMs - p.rates.windowH * HOUR, l => !l.includes('"ev":"placement"'));
+  const none = { open: [] as string[], whole: true, waits: [] as number[], submitsPerHour: null, greensPerHour: null, redsPerHour: null, submits: null, done: null, green: null, oldestMin: null };
   if (!t) return none;
-  const hourOk = t.covers || t.rows.some(r => atOf(r) <= nowMs - HOUR);
+  // A desk that wrote nothing for this long is not a desk without greens.
+  const alive = t.rows.some(r => atOf(r) <= nowMs && nowMs - atOf(r) <= p.sources.maxSnapshotAgeMin * MIN);
+  const hourOk = alive && (t.covers || t.rows.some(r => atOf(r) <= nowMs - HOUR));
   const skip = new Set(p.sources.notAuthorRequesters);
   let sH = 0, gH = 0, rH = 0, sW = 0, dW = 0, gW = 0;
   const open = new Map<string, number>(); // pregate key → first submitted (ms) while not ended
@@ -114,7 +124,7 @@ export function deskReadings(stateRoot: string, nowMs: number, p: StageCapacityP
   }
   return { submitsPerHour: hourOk ? sH : null, greensPerHour: hourOk ? gH : null, redsPerHour: hourOk ? rH : null,
     submits: t.covers ? sW : null, done: t.covers ? dW : null, green: t.covers ? gW : null,
-    waits: [...open.values()].map(at => (nowMs - at) / MIN),
+    open: [...open.keys()], whole: t.covers, waits: [...open.values()].map(at => (nowMs - at) / MIN),
     oldestMin: open.size ? Math.round((nowMs - Math.min(...open.values())) / MIN) : 0 };
 }
 
@@ -160,7 +170,8 @@ export function reviewReadings(stateRoot: string, nowMs: number, p: StageCapacit
   }
   return { requestsPerHour: hourOk ? qH : null, resultsPerHour: hourOk ? rsH : null, results: t.covers ? rsW : null, passed: t.covers ? okW : null,
     rework: t.covers && dispositionsKnown ? rework : null,
-    reviewers: [...reviewers].map(([reviewer, x]) => ({ reviewer, ...x })),
+    reviewers: t.covers || t.rows.some(r => atOf(r) <= nowMs - p.reviewers.assignedWindowMin * MIN)
+      ? [...reviewers].map(([reviewer, x]) => ({ reviewer, ...x })) : null,
     waiting: t.covers ? pending.size : null, oldestMin: t.covers ? (pending.size ? Math.round((nowMs - Math.min(...pending.values())) / MIN) : 0) : null,
     pending: t.covers ? pending : null, queued: t.covers ? queued : null, requested: t.covers ? requested : null };
 }
@@ -169,7 +180,7 @@ export function trainReadings(stateRoot: string, nowMs: number, p: StageCapacity
   const merges = new Map<number, string>();
   const main = () => output ? mainLands(output, nowMs - HOUR, nowMs, p.sources.outputTimeoutMs, merges) : null;
   const t = tailSince(join(stateRoot, 'land-graph', 'train.jsonl'), p.sources.trainTailBytes, nowMs - p.rates.windowH * HOUR);
-  const none = { running: null, waits: [] as number[], takenPerHour: null, landedPerHour: null, taken: null, landed: null, asks: null as Map<string, number> | null };
+  const none = { landedPrs: null as Iterable<number> | null, running: null, waits: [] as number[], takenPerHour: null, landedPerHour: null, taken: null, landed: null, asks: null as Map<string, number> | null };
   if (!t) return { ...none, main: main(), checks: null };
   const checks = { total: 0, unmeasured: 0 };
   const hourOk = t.covers || t.rows.some(r => atOf(r) <= nowMs - HOUR);
@@ -204,7 +215,10 @@ export function trainReadings(stateRoot: string, nowMs: number, p: StageCapacity
     }
     if (landed && typeof r.pr === 'number') for (const k of [...asks.keys()]) if (k.startsWith(`${r.pr}@`)) asks.delete(k);
   }
-  return { main: main(), checks: hourOk ? checks : null, running: t.covers ? active.size : null, waits, takenPerHour: hourOk ? takeH.size : null, landedPerHour: hourOk ? landH.size : null, taken: t.covers ? takeW.size : null, landed: t.covers ? landW.size : null,
+  // A car the train took counts as landed whichever door merged it.
+  const landedPrs = output ? mainLandedPrs(output, nowMs - p.rates.windowH * HOUR, nowMs, p.sources.outputTimeoutMs) : null;
+  for (const pr of landedPrs ?? []) if (takeW.has(pr)) landW.add(pr);
+  return { landedPrs, main: main(), checks: hourOk ? checks : null, running: t.covers ? active.size : null, waits, takenPerHour: hourOk ? takeH.size : null, landedPerHour: hourOk ? landH.size : null, taken: t.covers ? takeW.size : null, landed: t.covers && (!output || landedPrs) ? landW.size : null,
     asks: t.covers ? asks : null };
 }
 
@@ -212,6 +226,7 @@ export function trainReadings(stateRoot: string, nowMs: number, p: StageCapacity
 // across the retained history, so a second seat handing off an old PR cannot refresh it.
 function handOutput(tail: ReturnType<typeof tailSince>, now: number, p: StageCapacityPolicy): StageReadings['handOutput'] {
   const since = now - p.rates.windowH * HOUR;
+  // Window coverage cannot establish a PR's first-ever handoff, but can still measure claims.
   if (!tail) return null;
   const facts = tail.rows.filter((r): r is Fact & Record<string, unknown> =>
     r.type === 'work' && typeof r.ts === 'string' && typeof r.seat === 'string' && typeof r.cell === 'string');
@@ -231,8 +246,8 @@ function handOutput(tail: ReturnType<typeof tailSince>, now: number, p: StageCap
   }
   if (!recent || (!tail.covers && !tail.rows.some(r => Date.parse(String(r.ts)) <= now - HOUR))) return null;
   const times = [...opened.values()];
-  return { claimsPerHour: claims.size, prsPerHour: times.filter(t => t >= now - HOUR).length,
-    windowPrs: tail.covers ? times.filter(t => t >= since).length : null };
+  return { claimsPerHour: claims.size, prsPerHour: tail.complete ? times.filter(t => t >= now - HOUR).length : null,
+    windowPrs: tail.complete && tail.covers ? times.filter(t => t >= since).length : null };
 }
 
 const handTail = (root: string, now: number, p: StageCapacityPolicy) =>
@@ -254,7 +269,14 @@ export function handReadings(stateRoot: string, nowMs: number, p: StageCapacityP
   // An explicit null means roster classification failed. Only legacy scans lack the field.
   const claimable = scan && 'rosterReady' in scan ? n(scan.rosterReady)
     : n(facet?.ready) ?? n(demand?.ready) ?? (fresh(sit?.at) ? n(sit?.readyCells) : null);
-  const counts = n(facet?.working) !== null ? facet : hands;
+  // HANDS-UNREAD-IS-NOT-ZERO: the snapshot counts only hands whose pane it saw. On 12-23 07:28 it saw none, and «0 of 0 hands work» read as a
+  // healthy stage while 14 worked. Hands it did not see are named beside its numbers. When they are the larger part,
+  // or one of the four numbers is missing, the hands are not measured.
+  const scanned = n(facet?.working) !== null;
+  const four = [n(hands?.working), n(hands?.idle), n(hands?.stalled ?? hands?.holding), n(hands?.noPane)];
+  const [working, idling, holding, unseen] = four as number[];
+  const seen = scanned || four.includes(null) ? null : { live: working! + idling! + holding!, working: working!, unseen: unseen! };
+  const counts = scanned ? facet : seen && seen.unseen <= p.sources.handsUnseenMaxShare * (seen.live + seen.unseen) ? hands : undefined;
   const handsWorking = n(counts?.working);
   const idle = n(counts?.idle);
   const held = n(counts?.stalled ?? counts?.holding);
@@ -264,7 +286,7 @@ export function handReadings(stateRoot: string, nowMs: number, p: StageCapacityP
   const idleWaits = fresh(fed?.at) && Array.isArray(fed?.seats) ? fed.seats.flatMap((seat: { hand?: { state: string }; since: string }) =>
     seat?.hand?.state === 'idle' ? [(nowMs - Date.parse(seat.since)) / MIN] : []) : [];
   const supplyRate = fresh(sit?.at) && Number.isFinite(sit?.readyToClaimPerH) ? sit?.readyToClaimPerH : null;
-  return { idleWaits, supplyRate, claimable, handsWorking, handsLive, idleWithWork };
+  return { idleWaits, supplyRate, claimable, handsWorking, handsLive, idleWithWork, handsSeen: seen };
 }
 
 /** Mean working hands over the window from this ledger's own rows ⊕ now (null = nothing measured). */
@@ -281,22 +303,34 @@ export function meanWorkingHands(stateRoot: string, nowMs: number, p: StageCapac
 
 /** The review stage's input (대표 12-18 13:5x): review-required PRs = requests with no result ∪ train review asks with no request row at all
  *  (missing) · the oldest queued (requested, never picked up · or asked and never requested) · the PRs behind it (the lever's subjects). */
-function reviewQueue(rv: ReturnType<typeof reviewReadings>, tr: ReturnType<typeof trainReadings>, nowMs: number, base: DoctorBase) {
-  if (!rv.pending || !rv.queued || !rv.requested || !tr.asks) return { reviewWaiting: maxOf([rv.waiting, ...(base.reviewWaiting ?? [])]), reviewOldestMin: rv.oldestMin, reviewMissing: null, reviewQueuedOldest: undefined };
+function reviewQueue(rv: ReturnType<typeof reviewReadings>, tr: ReturnType<typeof trainReadings>, nowMs: number, base: DoctorBase, unread: ReadonlySet<string> | null | undefined) {
+  // Where the open PRs are listed, the line is the PRs without a result, whoever asked. The request ledger and the doctor's count are parts of it.
+  if (unread === null) return { reviewWaiting: null, reviewOldestMin: null, reviewMissing: null, reviewQueuedOldest: undefined };
+  if (!rv.pending || !rv.queued || !rv.requested || !tr.asks) return { reviewWaiting: unread ? unread.size : maxOf([rv.waiting, ...(base.reviewWaiting ?? [])]), reviewOldestMin: rv.oldestMin, reviewMissing: null, reviewQueuedOldest: undefined };
   const missing = [...tr.asks].filter(([k]) => !rv.requested!.has(k));
   const waiting = new Set([...rv.pending.keys(), ...missing.map(([k]) => k)]);
   const queued = new Map(rv.queued);
   for (const [k, at] of missing) queued.set(k, Math.min(at, queued.get(k) ?? at));
-  const oldest = [...queued].sort((a, b) => a[1] - b[1]).slice(0, 5).map(([k, at]) => {
+  const oldest = [...queued].filter(([k]) => !unread || unread.has(k)).sort((a, b) => a[1] - b[1]).slice(0, 5).map(([k, at]) => {
     const [pr, head] = k.split('@'); return { pr: Number(pr), head: head ?? '', ageMin: Math.round((nowMs - at) / MIN) };
   });
-  return { reviewWaiting: maxOf([waiting.size, ...(base.reviewWaiting ?? [])]), reviewOldestMin: oldest[0]?.ageMin ?? 0, reviewMissing: missing.length, reviewQueuedOldest: oldest };
+  return { reviewWaiting: unread ? unread.size : maxOf([waiting.size, ...(base.reviewWaiting ?? [])]), reviewOldestMin: oldest[0]?.ageMin ?? 0, reviewMissing: missing.length, reviewQueuedOldest: oldest };
 }
 
 const maxOf = (xs: readonly (number | null | undefined)[]): number | null => {
   const ns = xs.filter((x): x is number => typeof x === 'number' && Number.isFinite(x));
   return ns.length ? Math.max(...ns) : null;
 };
+
+/** PRs ready for review whose head has no result, asked for or not: on 12-23 the request ledger read 35 while 548 waited. null = the list or main was not read. */
+function withoutReview(stateRoot: string, open: readonly OpenHead[] | null, landed: Iterable<number> | null): ReadonlySet<string> | null {
+  if (!open || !landed) return null;
+  let files: string[];
+  try { files = readdirSync(join(stateRoot, 'review-results')); } catch { return null; }
+  const answered = new Set(files.flatMap(f => { const m = /^(?:pr|terra)-(\d+)-([0-9a-f]{12})/u.exec(f); return m ? [`${m[1]}@${m[2]}`] : []; }));
+  const gone = new Set(landed);
+  return new Set(open.filter(x => !x.draft && !gone.has(x.number) && !answered.has(`${x.number}@${x.head.slice(0, 12)}`)).map(x => `${x.number}@${x.head}`));
+}
 
 export function gatherReadings(stateRoot: string, nowMs: number, p: StageCapacityPolicy, base: DoctorBase): StageReadings {
   const desk = deskReadings(stateRoot, nowMs, p); const rv = reviewReadings(stateRoot, nowMs, p); const tr = trainReadings(stateRoot, nowMs, p, base.output);
@@ -322,7 +356,7 @@ export function gatherReadings(stateRoot: string, nowMs: number, p: StageCapacit
       const kinds = loadRailPolicy().policy?.installKinds;
       const rows = projectRail(readRailRows(stateRoot)).entries.filter(e => kinds?.includes(e.kind) && Date.parse(e.requestedAt) <= nowMs);
       if (!rows.length) return;
-      const waits = rows.filter(e => e.outcome === 'open').map(e => (nowMs - Date.parse(e.requestedAt)) / MIN);
+      const waits = rows.filter(e => e.outcome === 'open').map(e => (nowMs - Date.parse(e.requestedAt)) / MIN).filter(m => m <= p.board.railOpenMaxMin);
       return { waits, queue: waits.length, throughput: rows.filter(e => e.outcome === 'ok' && e.endedAt && Date.parse(e.endedAt) >= nowMs - HOUR && Date.parse(e.endedAt) <= nowMs).length };
     } catch { return; }
   })();
@@ -336,7 +370,16 @@ export function gatherReadings(stateRoot: string, nowMs: number, p: StageCapacit
   const land = { ...sample('land'), running: tr.running, waits: tr.waits };
   const review = sample('review');
   const evidence = (require('../stage-slots/judge-evidence.js') as typeof import('../stage-slots/judge-evidence.js')).judgeEvidenceDemand(stateRoot, nowMs);
+  const ended = base.output ? endedPrs(base.output, nowMs - p.rates.windowH * HOUR, nowMs, p.sources.outputTimeoutMs) : null;
+  const unread = base.output?.open ? withoutReview(stateRoot, base.output.open(stateRoot, nowMs, p.sources.maxSnapshotAgeMin * MIN), tr.landedPrs) : undefined;
+  // Far fewer greens than landings means the checks ran elsewhere. A quiet hour is weighed by the whole window. Main unread = nothing to weigh against.
+  const enough = p.rates.minSamples, landedW = tr.landedPrs ? new Set(tr.landedPrs).size : null;
+  const [greens, lands] = tr.main !== null && tr.main >= enough ? [desk.greensPerHour, tr.main] : [desk.green, landedW];
+  const part = !base.output || desk.greensPerHour === null ? null : tr.main === null ? '착지를 못 읽어 견줄 수 없음'
+    : greens !== null && lands !== null && lands >= enough && greens < lands * p.sources.partialBelowLanded ? `창구가 본 초록 ${greens} · 착지 ${lands}` : null;
   return {
+    ...(part ? { partial: { pregate: part } } : {}),
+    causes: gatherCauses(stateRoot, nowMs, p, { pregate: desk.open, pregateWhole: desk.whole, landed: tr.landedPrs, tailSince }),
     handOutput: output,
     flow: {
       supply: { throughput: hands.supplyRate, waits: hands.idleWaits },
@@ -345,23 +388,24 @@ export function gatherReadings(stateRoot: string, nowMs: number, p: StageCapacit
       review: { ...review, running: review.running ?? (rv.pending && rv.queued ? rv.pending.size - rv.queued.size : null),
         waits: review.waits ?? [...(rv.queued?.values() ?? [])].map(t => (nowMs - t) / MIN) },
       pregate: { running: n(lane?.running), waits: desk.waits },
-      judge: { queue: evidence?.queueDepth, waits: evidence?.waitMinutes,
+      judge: { queue: evidence?.wholeQueue, waits: evidence?.waitMinutes,
         room: evidence?.cap, throughput: n(judge?.kpi?.greensLastHour), median: evidence?.waitP50Min,
         hourlyTarget: (require('../stage-slots/live.js') as typeof import('../stage-slots/live.js')).liveThroughputTargets().greensPerHour },
       train: land, land, 'rail-install': rail,
     },
-    claimable: hands.claimable, handsWorking: hands.handsWorking, handsLive: hands.handsLive,
+    claimable: hands.claimable, handsWorking: hands.handsWorking, handsLive: hands.handsLive, handsSeen: hands.handsSeen,
     idleWithWork: base.idleWithWork ?? hands.idleWithWork, ...(base.idleWithWorkSeats ? { idleWithWorkSeats: base.idleWithWorkSeats } : {}),
     checks: tr.checks,
     submitsPerHour: base.output ? createdPrs(base.output, nowMs - HOUR, nowMs, p.sources.outputTimeoutMs) : desk.submitsPerHour,
-    pregateGreensPerHour: desk.greensPerHour, pregateRedsPerHour: desk.redsPerHour,
+    pregateGreensPerHour: part ? null : desk.greensPerHour, pregateRedsPerHour: part ? null : desk.redsPerHour,
     pregateWaiting: n(lane?.queued) ?? base.pregateWaiting, pregateRoom: n(lane?.room) ?? base.pregateRoom,
     reviewRequestsPerHour: rv.requestsPerHour, reviewResultsPerHour: rv.resultsPerHour,
     trainTakenPerHour: tr.takenPerHour, trainQueue: base.trainQueue ?? land.queue,
-    landsPerHour: tr.main ?? base.landsPerHour ?? tr.landedPerHour,
-    ...reviewQueue(rv, tr, nowMs, base),
+    landsPerHour: base.output ? tr.main : (base.landsSource ? base.landsPerHour : base.landsPerHour ?? tr.landedPerHour),
+    ...reviewQueue(rv, tr, nowMs, base, unread),
     pregateOldestMin: desk.oldestMin, ...(base.refusalTop ? { refusalTop: base.refusalTop } : {}),
     window: { taken: tr.taken, landed: tr.landed, reviewResults: rv.results, reviewPassed: rv.passed, reviewRework: rv.rework, pregateDone: desk.done, pregateGreen: desk.green,
+      prsRead: ended?.read ?? null, prsEnded: ended?.ended ?? null, prsLanded: ended?.landed ?? null,
       submits: desk.submits, handsWorkingMean: meanWorkingHands(stateRoot, nowMs, p, hands.handsWorking) },
     reviewers: rv.reviewers,
   };
@@ -386,10 +430,10 @@ export function readLatestTable(stateRoot: string, nowMs: number, maxAgeMin: num
 }
 
 /** One tick: readings → fold → write. Returns the table. */
-export function pipelineBoard(root: string, now: number) {
+export function pipelineBoard(root: string, now: number, lastResort = false) {
   try {
-    const table = readLatestTable(root, now, loadStageCapacity(undefined, undefined, root).council.tableMaxAgeMin);
-    return table?.stages?.length && table.stages.every(s => s.lever) ? { at: table.at, stages: table.stages } : null;
+    const c = loadStageCapacity(undefined, undefined, root).council, table = readLatestTable(root, now, lastResort ? Number.MAX_SAFE_INTEGER / MIN : c.tableMaxAgeMin);
+    return table?.stages?.length && table.stages.every(s => s.lever) ? { at: table.at, stages: table.stages, verdict: table.verdict, tooOld: now - Date.parse(table.at) > c.tableLastResortMin * MIN } : null;
   } catch { return null; }
 }
 
@@ -402,7 +446,7 @@ export function stageCapacityTick(stateRoot: string, nowMs: number, landTarget: 
 }
 
 /** The self-breach door's flow read for an organ (kit/elan-organ/self-breach-act) · null = no fresh evidence or no such KPI. */
-export function stageFlowRead(stateRoot: string, actor: string, kpi: string, now: Date, maxAgeMin = 30): { kpi: string; dir: 'at_least' | 'at_most'; value: number | null; target: number; held?: string } | null {
+export function stageFlowRead(stateRoot: string, actor: string, kpi: string, now: Date, maxAgeMin = 30): { kpi: string; dir: 'at_least' | 'at_most'; value: number | null; target: number; held?: string; front?: 'land' } | null {
   const t = readLatestTable(stateRoot, now.getTime(), maxAgeMin); // not-policy: a table older than six doctor ticks is not a reading
   const { organFlow } = require('./index.js') as typeof import('./index.js');
   const saved = () => t ? organFlow(t, actor, kpi) : null;

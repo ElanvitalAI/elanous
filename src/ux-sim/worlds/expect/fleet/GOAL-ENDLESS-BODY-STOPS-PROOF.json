@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GOAL-ENDLESS-BODY-STOPS-PROOF": {
+      "expect": "green",
+      "reason": "A body with no tool limit that never ends is stopped at 240 minutes, and by a stop command at minute 5; no tool runs after that.",
+      "greenSince": "2026-12-22 SUBAGENT-NO-LIMITS"
+    },
+    "fleet/GOAL-ENDLESS-BODY-STOPS-PROOF-HUNG-TOOL": {
+      "expect": "green",
+      "reason": "L2: a tool that never answers no longer holds a stopped body. RED before: the runner gave the tool no stop signal and waited for it for ever.",
+      "greenSince": "2026-12-22 SUBAGENT-NO-LIMITS"
+    },
+    "fleet/GOAL-ENDLESS-BODY-STOPS-PROOF-REAL-COMMAND": {
+      "expect": "green",
+      "reason": "L2: the live subagent body stops its shell command when it is stopped. RED before, and seen on a real server on 12-23: the Bash tool was never given the stop signal, so the command stayed with no owner.",
+      "greenSince": "2026-12-23 SUBAGENT-NO-LIMITS"
+    },
+    "fleet/GOAL-ENDLESS-BODY-STOPS-PROOF-ACCOUNT": {
+      "expect": "green",
+      "reason": "L2: an account that refuses more use ends the body with that reason; the model is not asked again.",
+      "greenSince": "2026-12-22 SUBAGENT-NO-LIMITS"
+    },
+    "fleet/GOAL-ENDLESS-BODY-STOPS-PROOF-MEMORY": {
+      "expect": "green",
+      "reason": "L2: an endless body over the pool's memory limit is ended, and its memory is counted as held until it has ended.",
+      "greenSince": "2026-12-22 SUBAGENT-NO-LIMITS"
+    },
+    "fleet/GOAL-ENDLESS-BODY-STOPS-PROOF-OTHERS-RUN": {
+      "expect": "green",
+      "reason": "L2: with two places and one body holding a place for 240 minutes, twelve short goals finish in the other place.",
+      "greenSince": "2026-12-22 SUBAGENT-NO-LIMITS"
+    }
+  }
+}

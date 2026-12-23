@@ -7,7 +7,7 @@ import { debug } from '../debug/log.js';
 
 const FILE = 'work-limits.yaml';
 export const WORK_LIMITS_ENV = 'ELANOUS_WORK_LIMITS';
-const KEYS = ['body_wall_min', 'command_default_sec', 'command_max_sec', 'command_silent_sec'] as const;
+const KEYS = ['body_wall_min', 'command_default_sec', 'command_max_sec', 'command_silent_sec', 'batch_long_percent', 'batch_memory_floor_mb'] as const;
 export type WorkLimitKey = typeof KEYS[number];
 export type WorkLimits = Readonly<Partial<Record<WorkLimitKey, number>>>;
 

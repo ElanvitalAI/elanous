@@ -9,8 +9,27 @@ export function bindCompanionRecipe(tabId: number) {
       const state = await callCompanion('companion_browser_state', {});
       if (state.ok !== true || (state.readiness as { ready?: boolean } | undefined)?.ready === false)
         return { ...state, ok: false, webDemoSupported: false };
+      const site = typeof args.origin === 'string' && args.origin ? args.origin : 'the recipe site';
+      if (state.paired !== true) {
+        return {
+          ...state,
+          ok: false,
+          code: 'not-paired',
+          webDemoSupported: false,
+          error: `The Elanous extension is not connected. Reopen ${site} in your browser, connect the Elanous side panel, and share tab ${tabId} («Share this tab»).`,
+        };
+      }
       const reply = await callCompanion('companion_browser_tabs', {});
       const tab = Array.isArray(reply.tabs) ? reply.tabs.find(t => t.id === tabId) : undefined;
+      if (!tab && reply.ok === true) {
+        return {
+          ...reply,
+          ok: false,
+          code: 'not-shared',
+          webDemoSupported: false,
+          error: `Tab ${tabId} is not shared with Elanous. Reopen ${site} in tab ${tabId} and press «Share this tab» in the Elanous side panel.`,
+        };
+      }
       return { ...reply, ...tab, ok: reply.ok === true && !!tab, webDemoSupported: !!tab };
     }
     if (name === 'desktop_browser_click' || name === 'desktop_browser_type') {

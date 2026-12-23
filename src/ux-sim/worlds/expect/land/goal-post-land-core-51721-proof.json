@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-51721-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Real review-loop proactive discovery selects the current receipt head and rejects a stale head."
+    }
+  }
+}

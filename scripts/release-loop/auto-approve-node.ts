@@ -4,6 +4,7 @@ import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { debug } from '../../src/debug/log.js';
 import { registerStandaloneLogSink } from '../../src/domains/standalone-log-sink.js';
 import { effectiveInstanceRoot } from '../../src/instance/resolve.js';
+import { serverBunPolicy } from '../../src/kit/server-bun/index.js';
 import { listChecklist } from '../../src/release-loop/checklist.js';
 import { hasPassingEmergencyPublishGate } from './emergency-publish-authorization.js';
 import { emitNodeResult, readGraphContext, signedT6KnownIssueGatePassed, type GraphContext } from './node-verdict.js';
@@ -61,6 +62,9 @@ export function runAutoApprove(context: GraphContext = readGraphContext(), deps:
   const prepare = context.outputs.prepare;
   let pinned: string | undefined;
   try { pinned = readFileSync(join(repo, '.bun-version'), 'utf8').trim(); } catch { pinned = undefined; }
+  // The release runs on our machine: its Bun is the servers' pin, and `.bun-version` is the one customers install.
+  let serverPin: string | undefined;
+  try { serverPin = serverBunPolicy(repo, root).version; } catch { serverPin = undefined; }
   const bunVersion = deps.bunVersion ?? Bun.version;
   const out = prepare?.out;
   let distCount: number | undefined;
@@ -92,8 +96,8 @@ export function runAutoApprove(context: GraphContext = readGraphContext(), deps:
         : ownerWaivedGate || signedKnownIssueGate || emergencyGate ? 'pass' : !Array.isArray(gate.introduced) ? 'unmeasured'
           : gate.outcome === 'ok' && gate.verdict == null ? 'unmeasured'
             : gate.outcome === 'ok' && gate.verdict === 'pass' && gate.introduced.length === 0 && gateErrorAbsent ? 'pass' : 'fail' },
-    { name: BLOCKING_METRIC_NAMES[1], value: `running=${bunVersion}; pinned=${pinned ?? 'missing'}`,
-      verdict: !pinned ? 'unmeasured' : bunVersion === pinned ? 'pass' : 'fail' },
+    { name: BLOCKING_METRIC_NAMES[1], value: `running=${bunVersion}; pinned=${pinned ?? 'missing'}; servers=${serverPin ?? 'missing'}`,
+      verdict: !pinned ? 'unmeasured' : bunVersion === pinned || bunVersion === serverPin ? 'pass' : 'fail' },
     outcomeMetric(BLOCKING_METRIC_NAMES[2], context.outputs.upgrade),
     outcomeMetric(BLOCKING_METRIC_NAMES[3], context.outputs.tui),
     outcomeMetric(BLOCKING_METRIC_NAMES[4], context.outputs['notes-check']),

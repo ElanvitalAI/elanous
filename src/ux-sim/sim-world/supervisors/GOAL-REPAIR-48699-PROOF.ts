@@ -13,8 +13,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       pregateWaiting: 4, pregateRoom: 5, pregateGreensPerHour: 500, pregateRedsPerHour: null,
       reviewRequestsPerHour: null, reviewResultsPerHour: null, trainTakenPerHour: null, landsPerHour: 50,
       flow: { pregate: { running } },
-      window: { taken: null, landed: null, reviewResults: null, reviewPassed: null,
-        pregateDone: null, pregateGreen: null, submits: null, handsWorkingMean: null },
+      window: { taken: 10, landed: 8, reviewResults: 10, reviewPassed: 8,
+        pregateDone: 10, pregateGreen: 8, submits: 10, handsWorkingMean: 2 },
       reviewers: null,
     }, 10, policy, nowMs);
     const unknown = fold(null);

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/IMMUNE-TRIGGER-STEWARD-DRIFT-HEAL": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Real trigger steward cycle detects synthetic declaration drift and firing lag, prescribes reregister and cause-card, applies one registry update treatment, and resolves drift on replay without repeating treatment."
+    }
+  }
+}

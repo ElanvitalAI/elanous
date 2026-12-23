@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: SHED-KEEPS-ITS-ORDER
+    module: src/ux-sim/sim-world/supervisors/shed-keeps-its-order.ts

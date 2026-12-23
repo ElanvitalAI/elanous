@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/MISSION-BODY-OVER-THE-RELAY": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "MISSION-BODY-OVER-THE-RELAY: a mission body with an HQ relay brain commits in its folder, a second mission writes the missing receipt, and the fleet pushes the branch. The receipt names the model that answered, the mission sends nothing to HQ, and it does not change to another subscription."
+    }
+  }
+}

@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: BODY-CAPTAIN-CRASHED-HAND-ONCE, module: src/ux-sim/sim-world/supervisors/BODY-CAPTAIN-CRASHED-HAND-ONCE.ts }

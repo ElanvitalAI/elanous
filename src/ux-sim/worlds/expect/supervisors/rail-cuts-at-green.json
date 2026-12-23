@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RAIL-CUTS-ONLY-AT-GREEN": {
+      "expect": "green",
+      "reason": "The part of a range before its first security file is installed only up to a commit that was itself measured GREEN",
+      "greenSince": "2026-12-23"
+    },
+    "supervisors/RAIL-APPROVED-RANGE-FIRST": {
+      "expect": "green",
+      "reason": "A fresh question holds back a smaller install, and its approval installs the whole asked range",
+      "greenSince": "2026-12-23"
+    },
+    "supervisors/OLD-APPROVAL-ENDS-WITH-CARD": {
+      "expect": "green",
+      "reason": "An open question ends the rail's own older approval; the answered range is what is installed",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

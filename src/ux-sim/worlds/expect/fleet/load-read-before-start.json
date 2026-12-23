@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/LOAD-READ-SECOND-START-SEES-45": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The busy host takes one mission, its load is read again and it takes no second. The hosts are synthetic, the admission is the shipped one."
+    },
+    "fleet/LOAD-READ-CORES-ADD-UP": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "With four cores free two missions start and no load is read again."
+    },
+    "fleet/LOAD-READ-CALM-HOST-GOES-ON": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The calm host takes at least four missions while the busy one stops at one."
+    },
+    "fleet/LOAD-READ-SILENT-HOST": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A host without an answer takes nothing, is asked once and is named in the tick."
+    },
+    "fleet/LOAD-READ-ROW-OF-THE-GUARDIAN": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The probe and the ledger row are the shipped ones; only the ssh answer is given."
+    }
+  }
+}

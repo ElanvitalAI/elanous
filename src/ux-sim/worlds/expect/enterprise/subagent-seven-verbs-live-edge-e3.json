@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "enterprise/SUBAGENT-SEVEN-VERBS-LIVE-EDGE-E3": {
+      "expect": "green",
+      "reason": "remember verb with no verified member session explicitly refuses and persists an error receipt, while verified member session succeeds.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

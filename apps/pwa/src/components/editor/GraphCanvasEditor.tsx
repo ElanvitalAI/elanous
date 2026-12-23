@@ -12,7 +12,7 @@ import type { GraphKindEntry, GraphWizardSteps, NexusClient } from '@/nexus/clie
 import type { NodeRunStatus } from '@/components/workflows/run-status-helpers';
 import { nodeStatusClass } from '@/components/workflows/node-status-class';
 import {
-  CANVAS_NODE_SIZE, OUTCOME_SUGGESTIONS, addNode, autoLayoutToFit, canvasOutcomeLabel, canvasUnitNames, canvasUnitOf, collapseCanvasUnits, projectCanvasGroups, connect, defaultOutcome, emptyGraph, failTarget, fromYaml, layoutToYaml, mapServerIssues, moveNode, removeEdge, removeNode, setEntry, setFailTarget,
+  CANVAS_NODE_SIZE, OUTCOME_SUGGESTIONS, addNode, addDesignGenNode, designGenCard, autoLayoutToFit, canvasOutcomeLabel, canvasUnitNames, canvasUnitOf, collapseCanvasUnits, projectCanvasGroups, connect, defaultOutcome, emptyGraph, failTarget, fromYaml, layoutToYaml, mapServerIssues, moveNode, removeEdge, removeNode, setEntry, setFailTarget,
   setCanvasNodeBodyBrain, setGraphId, setTerminal, terminalNodes, toYaml, updateEdge, updateNode, validateGraph,
   type CanvasFlow, type CanvasGraph, type CanvasIssue,
 } from './graph-canvas-model';
@@ -38,6 +38,7 @@ export interface GraphCanvasContext {
 }
 
 const KIND_MIME = 'application/x-elanous-graph-kind';
+const DESIGN_MIME = 'application/x-elanous-design-generation';
 const KIND_COLORS: Record<string, string> = {
   agent: '#3b82f6', gate: '#f59e0b', git: '#10b981', judge: '#a855f7',
   observe: '#06b6d4', hitl: '#f43f5e', subgraph: '#8b5cf6',
@@ -412,6 +413,13 @@ export function GraphCanvasEditor({
     fitSoon();
   }
 
+  const designCard = designGenCard();
+  function addDesign(at?: { x: number; y: number }) {
+    if (navigation) return;
+    edit((current) => addDesignGenNode(current, { flow, ...at }).graph);
+    if (!at) fitSoon();
+  }
+
   function addKind(kind: string, at?: { x: number; y: number }) {
     if (navigation) return;
     let added: string | null = null;
@@ -510,8 +518,13 @@ export function GraphCanvasEditor({
     if (!local.ok || !client) { setCheck({ yaml: checking, issues: local.issues, server: false }); return; }
     setBusy('validate');
     try {
-      const response = await client.validateGraph('harness', checking);
-      setCheck({ yaml: checking, issues: response.ok && response.errors.length === 0 ? [] : mapServerIssues(checking, response), server: true });
+      if (graph.source?.v2) {
+        const response = await client.checkGraphV2(graph.graphId, { nextYaml: checking });
+        setCheck({ yaml: checking, issues: response.issues.map(issue => ({ source: 'server', message: issue.message })), server: true });
+      } else {
+        const response = await client.validateGraph('harness', checking);
+        setCheck({ yaml: checking, issues: response.ok && response.errors.length === 0 ? [] : mapServerIssues(checking, response), server: true });
+      }
     } catch (error) {
       setCheck({ yaml: checking, issues: [{ source: 'server', message: `검증 요청 실패: ${error instanceof Error ? error.message : String(error)}` }], server: true });
     } finally {
@@ -527,6 +540,14 @@ export function GraphCanvasEditor({
     const savingId = graph.graphId;
     const savingLayout = positioned ? layoutYaml : undefined;
     try {
+      if (graph.source?.v2) {
+        const applied = await client.applyGraphV2(savingId, { baseYaml: saved?.id === savingId ? saved.yaml : savingYaml, nextYaml: savingYaml });
+        if (savingLayout) await client.putGraphV2Layout(savingId, savingLayout, applied.hash);
+        setSaved({ id: savingId, yaml: savingYaml, ...(savingLayout !== undefined ? { layout: savingLayout } : {}) });
+        setNotice(`Saved ${savingId}`);
+        onSaved?.(savingId);
+        return;
+      }
       const result = await saveCanvasGraph(client, savingId, savingYaml, saved?.id === savingId ? 'update' : 'create', effectiveSteps, savingLayout);
       if (result.ok) {
         setSaved({ id: savingId, yaml: savingYaml, ...(result.version !== undefined ? { version: result.version } : {}), ...(savingLayout !== undefined ? { layout: savingLayout } : {}) });
@@ -536,6 +557,8 @@ export function GraphCanvasEditor({
       } else {
         setCheck({ yaml: savingYaml, issues: result.issues, server: true, from: 'save' });
       }
+    } catch (error) {
+      setCheck({ yaml: savingYaml, issues: [{ source: 'server', message: `Save failed: ${error instanceof Error ? error.message : String(error)}` }], server: true, from: 'save' });
     } finally {
       setBusy(null);
     }
@@ -664,6 +687,13 @@ export function GraphCanvasEditor({
                 </button>
               </li>
             ))}
+            <li className="shrink-0">
+              <button type="button" draggable={!navigation} disabled={navigation} data-el="weave.palette.design" aria-label="Add Design node"
+                onDragStart={(event) => { event.dataTransfer.setData(DESIGN_MIME, 'design'); event.dataTransfer.effectAllowed = 'copy'; }}
+                onClick={() => addDesign()} className="flex w-full flex-col items-start rounded border border-border bg-background px-2 py-1.5 text-left text-xs hover:bg-muted">
+                <span>＋ {designCard.label}</span><small>{designCard.cost}</small><small>{designCard.connect}</small>
+              </button>
+            </li>
             {screenCard && <li className="shrink-0">
               <button type="button" disabled={navigation} title={screenCard.description} data-el="weave.palette.screen-action"
                 aria-label={`${screenCard.label} 노드 추가`} onClick={addScreenAction}
@@ -677,9 +707,15 @@ export function GraphCanvasEditor({
         <div className={wizardMode ? 'flex min-h-0 flex-1 flex-col min-[900px]:flex-row' : 'contents'}>
         <section ref={canvasRef} aria-label="그래프 캔버스" className={`relative h-[56vh] min-h-[300px] shrink-0 bg-background min-[900px]:h-auto min-[900px]:min-w-0 min-[900px]:flex-1`}
           onDragOver={(event) => {
-            if (Array.from(event.dataTransfer.types).includes(KIND_MIME)) { event.preventDefault(); event.dataTransfer.dropEffect = 'copy'; }
+            if (Array.from(event.dataTransfer.types).some(type => type === KIND_MIME || type === DESIGN_MIME)) { event.preventDefault(); event.dataTransfer.dropEffect = 'copy'; }
           }}
           onDrop={(event) => {
+            if (!navigation && event.dataTransfer.getData(DESIGN_MIME)) {
+              event.preventDefault();
+              const at = flowRef.current?.screenToFlowPosition({ x: event.clientX, y: event.clientY }) ?? { x: 40, y: 40 };
+              addDesign({ x: at.x - 85, y: at.y - 30 });
+              return;
+            }
             const kind = event.dataTransfer.getData(KIND_MIME);
             if (navigation || !kind || !kinds.includes(kind)) return;
             event.preventDefault();

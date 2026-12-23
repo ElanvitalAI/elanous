@@ -15,7 +15,14 @@ import { runLinearSecretaryRequest } from '../intake-plane/linear-secretary-runt
 import { recordMemoryUsage, type MemoryUsageFs } from './usage-ledger.js';
 
 const dirs: string[] = [];
+let cliContext: { cwd: string; track: string | undefined } | undefined;
 afterEach(() => {
+  if (cliContext) {
+    process.chdir(cliContext.cwd);
+    if (cliContext.track === undefined) delete process.env.ELANOUS_TRACK;
+    else process.env.ELANOUS_TRACK = cliContext.track;
+    cliContext = undefined;
+  }
   resetSeatMemoryRecallForTest();
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
@@ -135,6 +142,14 @@ describe('운영 호출부마다 덧붙인다', () => {
     registerMemoryCommands(program);
     const log = console.log;
     console.log = () => {};
+    // #39923: global search requires neither a seat nor a repository context.
+    // afterEach owns restoration even if the asynchronous CLI exceeds the test deadline.
+    // preload-isolation sets TMPDIR inside the repo's .elanous-test/, so stop findGitRepoIdentity's upward walk with an empty .git file.
+    cliContext = { cwd: process.cwd(), track: process.env.ELANOUS_TRACK };
+    const nonGit = tmp();
+    writeFileSync(join(nonGit, '.git'), '');
+    process.chdir(nonGit);
+    delete process.env.ELANOUS_TRACK;
     try { await program.parseAsync(['node', 'elanous', 'memory', 'search', 'zzq-nothing-matches']); }
     finally { console.log = log; }
     const after = lines(memoryRoot()).filter(l => l.via === 'search' && l.store === 'global');

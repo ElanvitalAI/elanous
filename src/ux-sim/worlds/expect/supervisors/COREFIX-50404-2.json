@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-50404-2": {
+      "expect": "green",
+      "reason": "Secondary also order with rc null preserves rc null, enters unsent, and is resent on the next tick.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

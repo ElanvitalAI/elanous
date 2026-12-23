@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/TRAIN-WAKES-LONG-QUEUE": {
+      "expect": "green",
+      "reason": "With 110 PRs in the queue, a PR whose check ends during the third ride boards the fourth",
+      "greenSince": "2026-12-23 TRAIN-WAKES-WHILE-IT-PICKS"
+    },
+    "land/TRAIN-WAKES-NOT-YET": {
+      "expect": "green",
+      "reason": "A PR whose check still runs is left where it is",
+      "greenSince": "2026-12-23 TRAIN-WAKES-WHILE-IT-PICKS"
+    },
+    "land/TRAIN-WAKES-ONE-IN-THREE": {
+      "expect": "green",
+      "reason": "While PRs keep coming back from their check, the PR that waits longest boards at every third place",
+      "greenSince": "2026-12-23 TRAIN-WAKES-WHILE-IT-PICKS"
+    },
+    "land/TRAIN-WAKES-WAKING-FAILS": {
+      "expect": "green",
+      "reason": "The PRs that stand aside cannot be read: the train goes on with the others, and says so",
+      "greenSince": "2026-12-23 TRAIN-WAKES-WHILE-IT-PICKS"
+    },
+    "land/TRAIN-WAKES-MUST-FIRST": {
+      "expect": "green",
+      "reason": "A woken p0 PR passes the other p0 PRs, and no must-land PR",
+      "greenSince": "2026-12-23 TRAIN-WAKES-WHILE-IT-PICKS"
+    },
+    "land/TRAIN-WAKES-GATES-NOT-RUN": {
+      "expect": "green",
+      "reason": "A GREEN from before a new ratchet lands only when the ratchet was measured",
+      "greenSince": "2026-12-23 TRAIN-WAKES-WHILE-IT-PICKS"
+    }
+  }
+}

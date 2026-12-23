@@ -135,13 +135,51 @@ describe('proposal cards', () => {
     expect(lintSupervisor('run-supervisor', root).compiled?.policies.max_per_tick).toBe(3);
   });
 
+  test('knowhow without measurement remains approvable (backwards-compatible) and pre-existing pending proposals approve cleanly', () => {
+    const r = rig();
+    // 1) new remember without measurement: proposes, hints, and approves into a knowhow card
+    const proposal = r.say('기억해: overloaded host -> inspect the queue')!;
+    expect(proposal.text).toContain('참고: «재는 명령: <명령>»');
+    const approval = r.say('승인', { role: 'op', pane: 'p-op' })!;
+    expect(approval.text).toContain('knowhow K-');
+    expect(r.mem.knowhow().items).toHaveLength(1);
+    expect(r.mem.knowhow().items[0]!.text).toContain('- 재는 명령: (없음)');
+    expect(listProposals(r.mem)[0]!.status).toBe('applied');
+
+    // 2) legacy pending proposal JSON on disk (no spec.measure field) approves cleanly
+    const legacyPid = 'P-aa11bb';
+    mkdirSync(join(r.mem.root, 'proposals'), { recursive: true });
+    writeFileSync(join(r.mem.root, 'proposals', `${legacyPid}.json`), JSON.stringify({
+      v: 1, pid: legacyPid, at: '2026-11-27T12:00:00.000Z', agent: 'run-supervisor',
+      channel: 'ws:supervisors', messageId: 'cm-1-legacy', proposedBy: 'OPERATOR',
+      kind: 'remember', title: '기억 (knowhow) · run-supervisor',
+      diff: '+ knowhow «legacy rule»\n+   상황: legacy rule\n+   처방: do legacy action',
+      diffHash: '112233445566', undo: '손 편집', status: 'pending',
+      spec: { store: 'knowhow', title: 'legacy rule', situation: 'legacy rule', prescription: 'do legacy action', text: 'legacy rule -> do legacy action' },
+    }));
+    const legacyApproval = r.say(`승인 ${legacyPid}`, { role: 'op', pane: 'p-op' })!;
+    expect(legacyApproval.text).toContain('knowhow K-');
+    expect(r.mem.knowhow().items.some(i => i.text.includes('do legacy action') && i.text.includes('- 재는 명령: (없음)'))).toBe(true);
+    expect(listProposals(r.mem).find(p => p.pid === legacyPid)?.status).toBe('applied');
+  });
+
+  test('remember with measure requires a rule, and stores - 재는 명령 on approval', () => {
+    const r = rig();
+    expect(r.say('기억해: measure: ps -ef')!.text).toContain('Please provide a rule as well as a measurement command');
+    const card = r.say('기억해: 큐가 밀리면 → 워커 수를 본다\n재는 명령: eln ops status')!;
+    expect(card.text).toContain('+   재는 명령: eln ops status');
+    expect(r.say('승인', { role: 'op', pane: 'p-op' })!.text).toContain('knowhow K-');
+    expect(r.mem.knowhow().items[0]!.text).toContain('- 재는 명령: eln ops status');
+  });
+
   test('remember → knowhow on approval; reject leaves nothing; pack → overlay only, the repo pack untouched', () => {
     const r = rig();
     r.say('기억해: 런처가 아닌 pid → 손대지 말고 기록만 닫는다');
     r.say('거절');
     expect(r.mem.knowhow().items.some(i => i.text.includes('런처가 아닌 pid'))).toBe(false);
-    r.say('기억해: 런처가 아닌 pid → 손대지 말고 기록만 닫는다');
+    r.say('기억해: 런처가 아닌 pid → 손대지 말고 기록만 닫는다\nmeasure: ps -ef');
     expect(r.say('승인', { role: 'op', pane: 'p-op' })!.text).toContain('knowhow K-');
+    expect(r.mem.knowhow().items[0]!.text).toContain('- 재는 명령: ps -ef');
     expect(r.mem.knowhow().items.filter(i => i.text.includes('런처가 아닌 pid'))).toHaveLength(1);
     const pack = readFileSync(r.deps.packPath, 'utf8');
     expect(r.say('팩: providers.grok.nope 1')!.text).toContain('없다');

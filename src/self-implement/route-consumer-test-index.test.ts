@@ -216,7 +216,7 @@ test('CLI executes the PWA route and import consumers when only the server sourc
   } finally { fixture.dispose(); }
 });
 
-test('CLI warns with the exact overflow list after selecting 30 callers', () => {
+test('CLI selects route consumers beyond the caller cap', () => {
   const source = 'src/nexus/api/inside-events.ts';
   const files: Record<string, string> = { [source]: "export const INSIDE_EVENTS_PATH = '/v1/inside/events';\n" };
   for (let n = 0; n < 32; n += 1) files[`apps/pwa/chrome/caller-${String(n).padStart(2, '0')}.test.ts`] = "fetch('/v1/inside/events');\n";
@@ -229,8 +229,10 @@ test('CLI warns with the exact overflow list after selecting 30 callers', () => 
       runTests: () => ({ status: 0, stdout: '', stderr: '' }),
       runAndroidGate: () => 0, runIosGate: () => 0, runPwaGate: () => 0,
     });
-    expect(result.testFiles).toHaveLength(30);
-    expect(result.lines.join('\n')).toContain('⚠️ caller test cap exceeded — not run: apps/pwa/chrome/caller-30.test.ts (route), apps/pwa/chrome/caller-31.test.ts (route)');
+    expect(result.testFiles).toHaveLength(32);
+    expect(result.testFiles).toContain('apps/pwa/chrome/caller-30.test.ts');
+    expect(result.testFiles).toContain('apps/pwa/chrome/caller-31.test.ts');
+    expect(result.lines.join('\n')).not.toContain('caller test cap exceeded');
   } finally { fixture.dispose(); }
 });
 

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESIGN-SPACE-SYSTEM-SCOPE": {
+      "expect": "green",
+      "greenSince": "DESIGN-SPACE-SYSTEM-SCOPE",
+      "reason": "Only members of the locked space inherit its design when creating a project; outsiders cannot read or change the lock."
+    }
+  }
+}

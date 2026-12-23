@@ -20,7 +20,7 @@ import { DEFAULT_HOSTS } from '../../src/kit/resource-facts/defaults.js';
 import { isCommentLine, SIM_WORLD_DIRS } from './resource-facts-literals.js';
 
 export const ROOT = join(import.meta.dir, '..', '..');
-export const SEED_FILES: ReadonlySet<string> = new Set(['src/kit/resource-facts/defaults.ts', 'graphs/policies/host-registry.yaml', 'graphs/policies/host-device-protect.yaml']);
+export const SEED_FILES: ReadonlySet<string> = new Set(['src/kit/resource-facts/defaults.ts', 'graphs/policies/host-registry.yaml', 'graphs/policies/host-device-protect.yaml', 'graphs/policies/seat-assign.yaml']);
 export const SCOPES = ['src/', 'graphs/', 'scripts/'] as const;
 
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');

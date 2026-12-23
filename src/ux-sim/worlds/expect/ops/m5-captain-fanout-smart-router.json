@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/M5-CAPTAIN-FANOUT-SMART-ROUTER-OPS": {
+      "expect": "green",
+      "reason": "Main already records five fleet placement rows with smart router reasons and fault recovery; ops shard delegates to the elan-organ proof without duplicating its scene id.",
+      "greenSince": "2026-12-22 M5-CAPTAIN-FANOUT-SMART-ROUTER"
+    }
+  }
+}

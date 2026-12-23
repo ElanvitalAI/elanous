@@ -4,7 +4,7 @@
     "supervisors/GOAL-M5-LAND-REPAIR-ORGAN-OUTPUT-PROOF": {
       "expect": "green",
       "greenSince": "2026-12-22 M5-LAND-REPAIR-ORGAN-OUTPUT",
-      "reason": "A land-repair body that left the PR head unmoved after repair_progress_min is followed by one more generation that avoids its host; the shift is bounded by body_shift_max."
+      "reason": "Real runLiveOrganCli starts a surge, then one deduplicated retry below the surge floor on a different host; its local body produces a validated Git commit. The omitted shift limit is one; early, exhausted and unknown-host retries do not start."
     }
   }
 }

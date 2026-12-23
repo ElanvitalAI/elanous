@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/UNION-KEEPS-ITS-SERVERS": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "UNION-KEEPS-ITS-SERVERS: three makers whose slices name three servers run on those three, by name or by the servers they must not use; the table made before the start names the servers they then run on; a member whose server is closed, or is the only one left for the check, goes to an open one and the reason is kept; a lost server lets the retry go elsewhere."
+    }
+  }
+}

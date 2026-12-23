@@ -40,7 +40,7 @@ describe('OPS1 release runs', () => {
   test('renders status/time, node flow in path order with state words and one current step', () => {
     const html = render({ kind: 'ready', data: [run] });
     expect(html).toContain('dateTime="2026-10-02T00:00:00Z"');
-    expect(html).toMatch(/2026\. 10\. 2\. 09:00 KST/);
+    expect(html).toMatch(/2026(?:\. |\/)10(?:\. |\/)2\.? 09:00 KST/);
     expect(html).toContain('running');
     expect(html.indexOf('title="first"')).toBeLessThan(html.indexOf('title="waiting"'));
     expect(html.indexOf('title="waiting"')).toBeLessThan(html.indexOf('title="last"'));
@@ -52,7 +52,7 @@ describe('OPS1 release runs', () => {
     const markup = render({ kind: 'ready', data: [{ ...run, startedAt: '2026-10-02T16:45:00Z' }] });
     expect(markup).toContain('aria-label="시작 시각 (KST)"');
     expect(markup).toContain('dateTime="2026-10-02T16:45:00Z"');
-    expect(markup).toMatch(/2026\. 10\. 3\. 01:45 KST/);
+    expect(markup).toMatch(/2026(?:\. |\/)10(?:\. |\/)3\.? 01:45 KST/);
     expect(markup).not.toContain('2026-10-02T16:45:00Z</time>');
   });
   test('opened node shows a detail panel with the summary and a contained horizontally scrollable monospaced log', () => {

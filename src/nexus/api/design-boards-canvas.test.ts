@@ -75,5 +75,31 @@ test('applying a design system persists the CSS token used by a canvas layer', a
   expect(reopened.themeTokens[ref]).toBe(cssAccent);
 });
 
+test('proposals are frame-scoped and never write the board', async () => {
+  const repoRoot = mkdtempSync(join(tmpdir(), 'design-proposal-'));
+  roots.push(repoRoot);
+  let answer = '{"edits":[{"layerId":"btn","property":"radius","value":16}]}';
+  const deps: Partial<DesignBoardsRouteDeps> = { resolveRepository: () => ({ repoRoot, repoSource: 'config' }), askEdit: async () => answer };
+  const base = createDesignBoard({ id: 'proposal', projectId: 'p', title: 'Proposal', updatedAt: '2026-12-12T00:00:00.000Z',
+    frames: [
+      { id: 'f1', title: 'First', stepId: null, device: 'mobile', width: 390, height: 844, layers: [{ id: 'btn', name: 'Button', kind: 'button', tokenRefs: {}, style: { radius: 4 } }] },
+      { id: 'f2', title: 'Second', stepId: null, device: 'mobile', width: 390, height: 844, layers: [{ id: 'other', name: 'Other', kind: 'button', tokenRefs: {} }] },
+    ] });
+  createDesignStore({ projectRoot: repoRoot }).saveBoard(base);
+  const file = join(repoRoot, '.elanous', 'design', 'boards', 'proposal.json');
+  const before = readFileSync(file, 'utf8');
+  const path = `${DESIGN_BOARDS_PATH}/proposal`;
+  const response = await call('POST', path, deps, { action: 'propose-edit', frameId: 'f1', say: 'Round the button' });
+  expect(response.status).toBe(200);
+  const body = await response.json() as { edits: unknown; contrast: { passes: boolean } };
+  expect(body.edits).toEqual([{ layerId: 'btn', property: 'radius', before: 4, after: 16 }]);
+  expect(body.contrast.passes).toBe(false);
+  expect(readFileSync(file, 'utf8')).toBe(before);
+  answer = '{"edits":[{"layerId":"other","property":"radius","value":16}]}';
+  const refused = await call('POST', path, deps, { action: 'propose-edit', frameId: 'f1', say: 'Round the button' });
+  expect(refused.status).toBe(422);
+  expect(readFileSync(file, 'utf8')).toBe(before);
+});
+
 import { testDesktopDeviceIds } from '../../../test/design-device-frames-regression';
 testDesktopDeviceIds();

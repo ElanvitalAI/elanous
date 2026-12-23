@@ -1,53 +1,83 @@
-// FLEET-CANDIDATES-TRUTH (12-22: five fleet values were due to expire in the night; nobody was going to be told).
-// The real write door, the real ledger, the real registry and the real placement node. Stand-ins: clock, hosts, mail.
+// OPS-EXPIRY-ASKS (12-23: fixed_pads_max went from 3 back to 1 at 15:39; its owner had been told six hours before, as information nobody has to
+// answer, and the paid servers stood idle). The real write door, ledger, registry, hourly landing audit and mail store. Stand-ins: the clock and
+// the audit's outside doors.
 import { afterEach, beforeEach, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { nodePlace } from '../../../kit/fleet-conductor/graph-nodes.js';
+import { readAudits, runAudit } from '../../../kit/landing-audit/live.js';
+import { postIncidentMail } from '../../../kit/incident/live.js';
 import { resetOpsValuesMemo, setOpsValue } from '../../../kit/ops-values/live.js';
-import { rig } from '../fleet/spot-edge-conductor.js';
+import { openMsgStore, type MsgStore } from '../../../msg/msg-store.js';
 
-const FLEET = 'resource-readiness.yaml#placement.actions.fleet-goal.';
-const hour = 3_600_000, start = Date.now(), until = start + 10 * hour;
-let root: string, letters: Array<{ key: string; to: string; body: string }>, door: boolean;
+const PADS = 'resource-readiness.yaml#placement.fixed_pads_max', PLACE = 'resource-readiness.yaml#placement.actions.fleet-goal.';
+const at = (time: string) => Date.parse(`2099-01-01T${time}:00Z`);   // the clock of every case; the value ends at 20:00
+const until = at('20:00');
+let root: string, store: MsgStore, shut: boolean;
 const prev = process.env.ELANOUS_STATE_DIR;
-beforeEach(() => { root = mkdtempSync(join(tmpdir(), 'ops-expiry-')); process.env.ELANOUS_STATE_DIR = root; resetOpsValuesMemo(); letters = []; door = true; });
-afterEach(() => { rmSync(root, { recursive: true, force: true }); if (prev === undefined) delete process.env.ELANOUS_STATE_DIR; else process.env.ELANOUS_STATE_DIR = prev; resetOpsValuesMemo(); });
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), 'ops-expiry-')); process.env.ELANOUS_STATE_DIR = root; resetOpsValuesMemo(); shut = false;
+  mkdirSync(join(root, 'land-graph')); writeFileSync(join(root, 'land-graph', 'train.jsonl'), '');
+  store = openMsgStore(join(root, 'mail.db'));
+});
+afterEach(() => { store.close(); rmSync(root, { recursive: true, force: true }); if (prev === undefined) delete process.env.ELANOUS_STATE_DIR; else process.env.ELANOUS_STATE_DIR = prev; resetOpsValuesMemo(); });
 
-const dir = () => join(root, 'loop-agents', 'fleet-conductor');
-const put = async (key: string, value: string, untilMs: number | null) => expect((await setOpsValue({ key, value, by: 'GUARDIAN', why: 'measured', untilMs }, { stateRoot: root })).ok).toBe(true);
-function tick(at: number) {
-  const c = rig(dir(), 'GOAL-0', () => false, { hosts: () => [], mail: (key, _from, to, body) => {
-    if (!door || letters.some(l => l.key === key)) return false;
-    letters.push({ key, to, body }); return true;
-  } });
-  nodePlace(c.d(new Date(at)));
-  return readFileSync(join(dir(), 'events.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l)).filter(e => e.kind === 'ops-expiry');
+const put = async (key: string, value: string, by = 'GUARDIAN', untilMs: number | null = until) => expect((await setOpsValue({ key, value, by, why: 'measured', untilMs }, { stateRoot: root })).ok).toBe(true);
+/** One hourly audit → the line it wrote. */
+function hour(at: number) {
+  runAudit({ stateRoot: root, nowMs: at, run: () => ({ rc: 0, out: 'ok' }), incidents: null, expiryMail: (key, to, body, deadlineAt) =>
+    !shut && postIncidentMail(store, { from: 'LANDING-AUDIT', key, to, body, meta: { actionRequired: true, deadlineAt } }).fresh });
+  return readAudits(root).at(-1)!.ops_expiry;
 }
+const asks = () => store.listByRecipient('GUARDIAN', 0, 50).filter(m => m.body.includes('[OPS-VALUES]'));
 
-test('C1 · six hours ahead the owner gets one letter with both numbers and the command · before that nobody is told', async () => {
-  await put(`${FLEET}batches_max`, '8', until);              // larger = wider, default 5
-  await put(`${FLEET}body_gib.codex-mission`, '3', until);   // smaller = wider, default 8
-  expect(tick(until - 7 * hour)).toEqual([]);
-  expect(tick(until - 5 * hour)[0].due.map((d: { key: string; value: number; after: number }) => [d.key, d.value, d.after]).sort())
-    .toEqual([[`${FLEET}batches_max`, 8, 5], [`${FLEET}body_gib.codex-mission`, 3, 8]]);
-  tick(until - 4 * hour);
-  expect(letters.map(l => l.to)).toEqual(['GUARDIAN', 'GUARDIAN']);
-  expect(letters.find(l => l.key.includes('batches_max'))!.body).toContain(`eln ops-value set '${FLEET}batches_max' 8`);
+test('C1 · the owner of a value that goes back to less is asked once, and the hour record shows it before and after it ends', async () => {
+  await put(PADS, '3');
+  expect(hour(until - 25 * 3_600_000)).toBeUndefined(); expect(asks()).toEqual([]);
+  expect(hour(at('15:00'))).toBeUndefined();
+  expect(asks()).toHaveLength(1);
+  expect(asks()[0]).toMatchObject({ intent: 'request', needsAck: true, deadlineAt: new Date(until).toISOString() });
+  expect(asks()[0]!.body).toContain(`from 3 to 1`); expect(asks()[0]!.body).toContain(`eln ops-value set '${PADS}' '3'`);
+  const line = { key: PADS, value: 3, after: 1, owner: 'GUARDIAN', until: new Date(until).toISOString(), narrower: true };
+  expect(hour(at('19:44'))).toEqual([{ ...line, ended: false }]);
+  expect(hour(at('20:44'))).toEqual([{ ...line, ended: true }]);
+  expect(hour(at('21:44'))).toBeUndefined();
+  expect(asks()).toHaveLength(1);
 });
 
-test('E1 · an expiry that widens, and a value with no expiry, are not a warning', async () => {
-  await put(`${FLEET}batches_max`, '2', until);
-  await put(`${FLEET}cores_per_batch`, '3', null);
-  expect(tick(until - hour)).toEqual([]);
-  expect(letters).toEqual([]);
+test('C2 · where smaller means more room, going back to a larger value is asked about, and going back to a smaller one is not', async () => {
+  await put(`${PLACE}body_gib.codex-mission`, '3');   // default 8: fewer missions fit after it
+  await put(`${PLACE}body_gib.subagent`, '4');        // default 2: more fit after it
+  const lines = hour(at('19:30'));
+  expect(Array.isArray(lines)).toBe(true);
+  if (!Array.isArray(lines)) throw new Error(`expected ops_expiry array, got ${JSON.stringify(lines)}`);
+  expect([...lines].map(l => [l.key, l.value, l.after, l.narrower]).sort())
+    .toEqual([[`${PLACE}body_gib.codex-mission`, 3, 8, true], [`${PLACE}body_gib.subagent`, 4, 2, false]]);
+  expect(asks()).toHaveLength(1);
+  expect(asks()[0]!.body).toContain(`${PLACE}body_gib.codex-mission goes back from 3 to 8`);
 });
 
-test('E2 · a mail door that was shut is tried again · a value written again is a new notice', async () => {
-  await put(`${FLEET}batches_max`, '8', until);
-  door = false; expect(tick(until - 5 * hour)[0].due[0].mailed).toBe(false);
-  door = true; tick(until - 4 * hour); expect(letters).toHaveLength(1);
-  await put(`${FLEET}batches_max`, '9', until);
-  tick(until - 3 * hour); expect(letters).toHaveLength(2);
+test('C3 · a switch or a list that is on and goes back to off is asked about a day before; one that is off now is not', async () => {
+  const cause = 'fleet-conductor.yaml#board.cause_first.on', runs = 'goal-to-main.yaml#runs_at_once', folders = 'host-room.yaml#test_folders_host';
+  await put(cause, 'true', 'TC'); await put(runs, '2', 'OP'); await put(folders, 'worker-one'); await put('warm-pool-keeper.yaml#enabled', 'false');
+  await put('fleet-conductor.yaml#mix.stage_share', '{"impl":0.5,"repair":0.5}', 'OP');
+  hour(until - 23 * 3_600_000);
+  const to = (who: string) => store.listByRecipient(who, 0, 50).filter(m => m.body.includes('[OPS-VALUES]')).map(m => m.body);
+  const tc = to('TC').sort();
+  expect(tc).toEqual([expect.stringContaining(`${cause} goes back from true to false`), expect.stringContaining('mix.stage_share goes back from {"impl":0.5,"repair":0.5} to {}')]);
+  expect(tc[0]).toContain('it is switched off'); expect(tc[0]).toContain(`set '${cause}' 'true' --by TC`);
+  expect(to('OP')).toEqual([expect.stringContaining(`${runs} goes back from 2 to 0`)]);
+  expect(asks().map(m => m.body)).toEqual([expect.stringContaining(`${folders} goes back from worker-one to none`)]);
+});
+
+test('E1 · an expiry that gives more is only written down; a value with no end is not even that', async () => {
+  await put(`${PLACE}batches_max`, '2'); await put(`${PLACE}cores_per_batch`, '3', 'GUARDIAN', null);
+  expect(hour(at('19:30'))).toEqual([expect.objectContaining({ key: `${PLACE}batches_max`, value: 2, narrower: false })]);
+  expect(asks()).toEqual([]);
+});
+
+test('E2 · a mail door that was shut is tried again, even just after the end; a value written again is a new question', async () => {
+  await put(PADS, '3'); shut = true; hour(at('19:30')); expect(asks()).toEqual([]);
+  shut = false; hour(at('20:30')); expect(asks()[0]!.body).toContain('went back');
+  await put(PADS, '4'); hour(at('19:40')); expect(asks()).toHaveLength(2);
 });

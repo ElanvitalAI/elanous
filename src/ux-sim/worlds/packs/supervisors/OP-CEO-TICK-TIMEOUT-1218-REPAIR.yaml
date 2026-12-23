@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: OP-CEO-TICK-TIMEOUT-1218-REPAIR
+    module: src/ux-sim/sim-world/supervisors/OP-CEO-TICK-TIMEOUT-1218-REPAIR.ts

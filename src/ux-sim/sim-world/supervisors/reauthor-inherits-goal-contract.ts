@@ -70,6 +70,7 @@ export async function runReauthorScene(root: string): Promise<ReauthorResult> {
     ...(id === DIFFERS ? { contract: simCellContract('SIM-OTHER-CONTRACT') } : {}) }));
   const ports = {
     boards: () => ['0.4.13'], throughput: () => ({ lands: 9, target: 30 }), boardList: () => board.map(x => ({ ...x })), boardSet: () => true,
+    comebackInstallAt: () => '2026-12-12T04:30:00Z', boardDedup: () => ({ mainLog: '', openPrCells: new Set<string>() }),
     brain: async () => null, hosts: () => [], preemptible: () => true, accountPin: () => ({ account: null, why: 'sim' }),
     launch: () => ({ ok: false, detail: 'no host in this scene' }),
     readBatch: () => null, pregateStart: () => ({ ok: true, detail: 'sim' }), pregatePoll: () => null, prView: () => null, prReady: () => false, mail: () => false,

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/BUSY-SPOT-IS-NOT-SURPLUS": {
+      "expect": "green",
+      "reason": "A spot at work is never surplus, and a leaving one returns with the demand.",
+      "greenSince": "2026-12-23 BUSY-SPOT-IS-NOT-SURPLUS"
+    }
+  }
+}

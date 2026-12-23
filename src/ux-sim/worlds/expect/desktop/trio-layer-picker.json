@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/TRIO-LAYER-PICKER": {
+      "expect": "green",
+      "reason": "The recipe caller records layer choices, compares finished runs, and shows the result on the card.",
+      "greenSince": "TRIO-LAYER-PICKER"
+    }
+  }
+}

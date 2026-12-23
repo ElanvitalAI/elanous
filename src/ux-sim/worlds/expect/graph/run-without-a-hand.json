@@ -1,0 +1,90 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/RUN-WITHOUT-A-HAND-ALONE": {
+      "expect": "green",
+      "reason": "12-23: no axis of the operating north star could say how many runs ended without a person. alone.",
+      "greenSince": "2026-12-23 RUN-WITHOUT-A-HAND"
+    },
+    "graph/RUN-WITHOUT-A-HAND-A-PERSON-LANDED": {
+      "expect": "green",
+      "reason": "12-23: no axis of the operating north star could say how many runs ended without a person. a person landed.",
+      "greenSince": "2026-12-23 RUN-WITHOUT-A-HAND"
+    },
+    "graph/RUN-WITHOUT-A-HAND-TYPED": {
+      "expect": "green",
+      "reason": "12-23: no axis of the operating north star could say how many runs ended without a person. typed.",
+      "greenSince": "2026-12-23 RUN-WITHOUT-A-HAND"
+    },
+    "graph/RUN-WITHOUT-A-HAND-START-UNKNOWN": {
+      "expect": "green",
+      "reason": "12-23: no axis of the operating north star could say how many runs ended without a person. start unknown.",
+      "greenSince": "2026-12-23 RUN-WITHOUT-A-HAND"
+    },
+    "graph/RUN-WITHOUT-A-HAND-ONLY-LOOKED-AND-FAILED": {
+      "expect": "green",
+      "reason": "12-23: no axis of the operating north star could say how many runs ended without a person. only looked and failed.",
+      "greenSince": "2026-12-23 RUN-WITHOUT-A-HAND"
+    },
+    "graph/RUN-WITHOUT-A-HAND-DONE-WITH-A-REFUSED-STEP": {
+      "expect": "green",
+      "reason": "12-23: no axis of the operating north star could say how many runs ended without a person. done with a refused step.",
+      "greenSince": "2026-12-23 RUN-WITHOUT-A-HAND"
+    },
+    "graph/RUN-WITHOUT-A-HAND-NOTHING-DONE-AND-A-REPLAY": {
+      "expect": "green",
+      "reason": "12-23: no axis of the operating north star could say how many runs ended without a person. nothing done and a replay.",
+      "greenSince": "2026-12-23 RUN-WITHOUT-A-HAND"
+    },
+    "graph/RUN-WITHOUT-A-HAND-ONLY-MEASURES": {
+      "expect": "green",
+      "reason": "12-23: no axis of the operating north star could say how many runs ended without a person. only measures.",
+      "greenSince": "2026-12-23 RUN-WITHOUT-A-HAND"
+    },
+    "graph/RUN-WITHOUT-A-HAND-OLD-RUN-WITH-AN-APPROVAL": {
+      "expect": "green",
+      "reason": "12-23: no axis of the operating north star could say how many runs ended without a person. old run with an approval.",
+      "greenSince": "2026-12-23 RUN-WITHOUT-A-HAND"
+    },
+    "graph/RUN-WITHOUT-A-HAND-SHIPPED-AXES": {
+      "expect": "green",
+      "reason": "12-23: no axis of the operating north star could say how many runs ended without a person. shipped axes.",
+      "greenSince": "2026-12-23 RUN-WITHOUT-A-HAND"
+    },
+    "graph/RUN-WITHOUT-A-HAND-TYPED-WITH-A-WINDOW": {
+      "expect": "green",
+      "reason": "A person who types a trigger window is still a person.",
+      "greenSince": "2026-12-23 RUN-WITHOUT-A-HAND"
+    },
+    "graph/RUN-WITHOUT-A-HAND-APPROVED-WITHOUT-A-NAME": {
+      "expect": "green",
+      "reason": "An approval without a name is a person's act.",
+      "greenSince": "2026-12-23 RUN-WITHOUT-A-HAND"
+    },
+    "graph/RUN-WITHOUT-A-HAND-A-PERSON-AND-A-FAILURE": {
+      "expect": "green",
+      "reason": "How a run ended and who touched it are counted apart.",
+      "greenSince": "2026-12-23 RUN-WITHOUT-A-HAND"
+    },
+    "graph/RUN-WITHOUT-A-HAND-STOPPED-FROM-OUTSIDE": {
+      "expect": "green",
+      "reason": "A stop from outside writes who did it on the run.",
+      "greenSince": "2026-12-23 RUN-WITHOUT-A-HAND"
+    },
+    "graph/RUN-WITHOUT-A-HAND-NEVER-REACHED-THE-WORK": {
+      "expect": "green",
+      "reason": "A run that never reached its work is no success; one that gave up is a failure.",
+      "greenSince": "2026-12-23 RUN-WITHOUT-A-HAND"
+    },
+    "graph/RUN-WITHOUT-A-HAND-SHIPPED-WORDS-ARE-EXITS": {
+      "expect": "green",
+      "reason": "Each outcome that the policy counts as a change is an exit of that node in its shipped graph.",
+      "greenSince": "2026-12-23 RUN-WITHOUT-A-HAND"
+    },
+    "graph/RUN-WITHOUT-A-HAND-AN-ANSWER-THAT-CHANGED-NOTHING": {
+      "expect": "green",
+      "reason": "A step that answered an outcome that is no change is not counted as work.",
+      "greenSince": "2026-12-23 RUN-WITHOUT-A-HAND"
+    }
+  }
+}

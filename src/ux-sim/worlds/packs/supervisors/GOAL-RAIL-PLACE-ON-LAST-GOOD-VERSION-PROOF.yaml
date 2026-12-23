@@ -1,0 +1,21 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-RAIL-PLACE-ON-LAST-GOOD-VERSION-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-RAIL-PLACE-ON-LAST-GOOD-VERSION-PROOF.ts
+  - id: GOAL-RAIL-PLACE-ON-LAST-GOOD-VERSION-NOTHING-PROVEN
+    module: src/ux-sim/sim-world/supervisors/GOAL-RAIL-PLACE-ON-LAST-GOOD-VERSION-PROOF.ts
+  - id: GOAL-RAIL-PLACE-ON-LAST-GOOD-VERSION-BROKEN-VERSION
+    module: src/ux-sim/sim-world/supervisors/GOAL-RAIL-PLACE-ON-LAST-GOOD-VERSION-PROOF.ts
+  - id: GOAL-RAIL-PLACE-ON-LAST-GOOD-VERSION-NO-SMALL-GOAL
+    module: src/ux-sim/sim-world/supervisors/GOAL-RAIL-PLACE-ON-LAST-GOOD-VERSION-PROOF.ts
+  - id: GOAL-RAIL-PLACE-ON-LAST-GOOD-VERSION-NOT-ITS-FAULT
+    module: src/ux-sim/sim-world/supervisors/GOAL-RAIL-PLACE-ON-LAST-GOOD-VERSION-PROOF.ts
+  - id: GOAL-RAIL-PLACE-ON-LAST-GOOD-VERSION-GATEWAY
+    module: src/ux-sim/sim-world/supervisors/GOAL-RAIL-PLACE-ON-LAST-GOOD-VERSION-PROOF.ts
+  - id: GOAL-RAIL-PLACE-ON-LAST-GOOD-VERSION-ONE-SLOW-BRAIN
+    module: src/ux-sim/sim-world/supervisors/GOAL-RAIL-PLACE-ON-LAST-GOOD-VERSION-PROOF.ts
+  - id: GOAL-RAIL-PLACE-ON-LAST-GOOD-VERSION-GRAPH-GOAL
+    module: src/ux-sim/sim-world/supervisors/GOAL-RAIL-PLACE-ON-LAST-GOOD-VERSION-PROOF.ts
+  - id: GOAL-RAIL-PLACE-ON-LAST-GOOD-VERSION-GRAPH-GOAL-FLOOR
+    module: src/ux-sim/sim-world/supervisors/GOAL-RAIL-PLACE-ON-LAST-GOOD-VERSION-PROOF.ts

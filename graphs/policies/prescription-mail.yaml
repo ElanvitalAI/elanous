@@ -24,6 +24,7 @@ overdue:
   notify: OP                    # who gets the «미회신» row (the prescription writer reads its own silence)
   lookback_h: 24                # Source: steward-mail agent.yaml kpi_window_h — an ask older than a day is the KPI's, not a row
   rows_per_tick_max: 10         # Source: steward-mail agent.yaml op_inbound_from_cos_per_hour_max 6 ⊕ headroom — one tick never floods OP
+  assign_fold_window_min: 30    # SEAT-ASSIGN-ALERTS-TO-ASSIGNER: SEAT-ASSIGN unreplied alerts fold per (assigner, hand) per 30 min
 
 fanout:
   actors: [COS]                 # the doors that spread a multi-owner ask (liaison-map: COS = «주인 직배송 · 처방 이행 추적»)

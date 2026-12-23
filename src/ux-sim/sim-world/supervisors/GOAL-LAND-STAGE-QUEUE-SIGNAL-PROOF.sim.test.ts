@@ -6,6 +6,18 @@ import { parseLandTrainPolicy } from '../../../land-graph/train/plan.js';
 import { serveQueue, type QueueLine } from '../../../land-graph/train/queue.js';
 import { liveStageSlotsPolicy, readStageSignals, recordStageSignal } from '../../../kit/stage-slots/live.js';
 import { stageSlotsTick } from '../../../kit/stage-slots/index.js';
+import { runSimWorldPackInProcess } from '../kernel.js';
+import { resolve } from 'node:path';
+
+const packRoot = resolve(import.meta.dir, '../../worlds');
+for (const seed of [1, 2, 3, 4, 5]) test(`overlap supervisor scene seed ${seed}`, async () => {
+  const runDir = mkdtempSync(join(tmpdir(), 'overlap-proof-'));
+  try {
+    const out = await runSimWorldPackInProcess({ world: 'supervisors', packRoot, only: 'LAND-OVERLAP-ASKS-ONCE', seed,
+      engine: 'both', expectFile: join(packRoot, 'expect/supervisors/land-overlap-asks-once.json'), expectBaseFile: null, runDir });
+    expect(out.rows.map(row => `${row.engine}:${row.actual}:${row.verdict}`)).toEqual(['legacy:pass:pass', 'graph:pass:pass']);
+  } finally { rmSync(runDir, { recursive: true, force: true }); }
+}, 60_000);
 
 test('train queue publishes demand to the real allocator, including empty queue', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'train-demand-'));

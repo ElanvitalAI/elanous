@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVIEW-CAP-STALE-HOLD": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Review admissions retain the bounded guardian cap through the hold boundary and expire afterwards."
+    }
+  }
+}

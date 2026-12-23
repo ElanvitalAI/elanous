@@ -24,7 +24,7 @@ export interface SubAgentSpec {
   readonly events: readonly WorldEventKind[];
   readonly ttlMin: number;
 }
-export type WorldEventKind = 'host-overload' | 'host-unreachable' | 'supervisor-dead' | 'supervisor-bad' | 'fuel-90' | 'fuel-level' | 'fuel-reset' | 'credential-expiring' | 'owner-credential-refreshed' | 'orphans';
+export type WorldEventKind = 'disk-pressure' | 'host-overload' | 'host-unreachable' | 'supervisor-dead' | 'supervisor-bad' | 'fuel-90' | 'fuel-level' | 'fuel-reset' | 'credential-expiring' | 'owner-credential-refreshed' | 'orphans';
 
 /** The seven — GUARDIAN-SUBS: defined ONLY in graphs/loop-agents/guardian/agent.yaml `subs:` (duty · rights · KPI · cadence ·
  *  TTL · events · detectors · src/guardian-agent/def.ts). This is a live view of that table for callers that iterate it. */
@@ -39,6 +39,7 @@ export type SubAgentRunner = () => SubAgentResult;
 export function worldEvents(world: readonly WorldEntry[], extra: { orphans?: number; fuelLevel?: boolean; ownerRefreshed?: boolean; fuelReset?: boolean } = {}): Set<WorldEventKind> {
   const ev = new Set<WorldEventKind>();
   for (const e of world) {
+    if (e.kind === 'host' && e.facts.diskPressure === true) ev.add('disk-pressure');
     if (e.kind === 'host' && e.status === 'overloaded') ev.add('host-overload');
     if (e.kind === 'host' && e.status === 'unreachable') ev.add('host-unreachable');
     if (e.kind === 'supervisor' && (e.status === 'dead' || e.status === 'broken')) ev.add('supervisor-dead');

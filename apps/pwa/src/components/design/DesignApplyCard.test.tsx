@@ -38,6 +38,42 @@ async function click(name: string) {
   await act(async () => { q(name)!.dispatchEvent(new window.Event('click', { bubbles: true })); });
 }
 
+test('refreshes only after successful CSS write and reports the measured value', async () => {
+  let refreshes = 0;
+  let fail = false;
+  const client = { fetchResponse: async (_path: string, init?: RequestInit) => {
+    const action = JSON.parse(String(init?.body)).action;
+    if (action === 'preview') return ready('card');
+    return fail ? Response.json({ ok: false, reason: 'conflict' }, { status: 409 }) : Response.json({ ok: true, status: 'applied' });
+  } };
+  const render = async (radius: string) => act(async () => root.render(<DesignApplyCard client={client} boardId="board" dataEl="button" properties={{ 'border-radius': radius }} disabled={false} refreshComputed={async () => { refreshes++; return '16px'; }} />));
+  await render('16px');
+  await click('preview'); await click('write');
+  expect(refreshes).toBe(1);
+  expect(host.textContent).toContain('Preview: 16px');
+  fail = true;
+  await render('24px');
+  await click('preview'); await click('write');
+  expect(refreshes).toBe(1);
+  expect(host.textContent).toContain('conflict');
+});
+
+test('clears temporary browser styles after a failed write and reports a clear failure', async () => {
+  let clearWorks = true;
+  let clears = 0;
+  const client = { fetchResponse: async (_path: string, init?: RequestInit) => JSON.parse(String(init?.body)).action === 'preview'
+    ? ready('card') : Response.json({ ok: false, reason: 'conflict' }, { status: 409 }) };
+  await act(async () => root.render(<DesignApplyCard client={client} boardId="board" dataEl="button" properties={{ 'border-radius': '16px' }} disabled={false}
+    preview={async () => true} clearPreview={async () => { clears++; return clearWorks; }} />));
+  await click('preview'); await click('write');
+  expect(clears).toBe(1);
+  expect(host.textContent).toContain('conflict');
+  clearWorks = false;
+  await click('preview'); await click('write');
+  expect(clears).toBe(2);
+  expect(host.textContent).toContain('temporary browser preview could not be cleared');
+});
+
 test('reload restores the approval receipt and keeps conditional rollback available', async () => {
   const storage = new Map<string, string>();
   Object.defineProperty(window, 'sessionStorage', { configurable: true, value: {

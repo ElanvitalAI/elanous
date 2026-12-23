@@ -76,6 +76,8 @@ import { startInProject } from '@/lib/new-project';
 import type { DraftAnswer, EntryProject } from '../../../../../src/copilot/entry';
 import { applyBrowserSelection, BROWSER_SELECTION_EVENT, browserSelectionNote } from '@/lib/browser-selection-chip';
 import { composeTurnText, formatLocalNote, ingestLocalNotes, isLocalNoteId, LOCAL_NOTE_LIMIT_NOTICE } from '@/lib/local-note-attach';
+import { createChatScreenEntry, type ScreenStartPrompt } from '@/lib/chat-screen-entry';
+import { ScreenStartCard } from './ScreenStartCard';
 
 // A route remount can create a new ChatLayout while the previous instance is
 // still uploading the same Share Target payload. Keep one handoff active per
@@ -423,6 +425,57 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
   // a React hook that needs a dep — `acpRef.current` is stale within
   // useEffect bodies.
   const [acpForAsk, setAcpForAsk] = useState<AcpConnection | null>(null);
+  const [screenStartPrompt, setScreenStartPrompt] = useState<ScreenStartPrompt | null>(null);
+  const [screenRunning, setScreenRunning] = useState(false);
+  const [screenPlanning, setScreenPlanning] = useState(false);
+  const screenApprovalRef = useRef<((approved: boolean) => void) | null>(null);
+  const screenConsentRef = useRef(false);
+  const screenGate = useMemo(() => createChatScreenEntry({
+    acp: acpForAsk,
+    sessionId,
+    isDesktop: shell.desktop,
+    consent: { granted: () => screenConsentRef.current, grant: () => { screenConsentRef.current = true; } },
+    providers: { screen: 'this computer', voice: 'on-device speech recognition' },
+    askStart: (prompt) => new Promise<boolean>((resolve) => {
+      screenApprovalRef.current?.(false);
+      screenApprovalRef.current = resolve;
+      setScreenStartPrompt(prompt);
+    }),
+    confirm: async () => true,
+    onPlain: ({ planning, taken }) => {
+      setScreenPlanning(planning);
+      if (taken) setMessages((prev) => [...prev, { id: `screen-ask-${Date.now()}`, role: 'user', text: taken, timestamp: Date.now() }]);
+    },
+    onEvent: (event) => {
+      if (event.type === 'thinking') setScreenRunning(true);
+      if (event.type === 'card' || event.type === 'declined') setScreenRunning(false);
+      if (event.type === 'card' && event.card.stopped) {
+        setScreenStartPrompt(null);
+        const resolve = screenApprovalRef.current;
+        screenApprovalRef.current = null;
+        resolve?.(false);
+      }
+    },
+    onCard: (card) => {
+      setScreenRunning(false);
+      setMessages((prev) => [...prev, { id: `screen-${card.ref.run}-${Date.now()}`, role: 'assistant', text: card.result, timestamp: Date.now(), blocks: [{ kind: 'output_card', card }] }]);
+    },
+    onMessage: (text) => {
+      setScreenRunning(false);
+      setMessages((prev) => [...prev, { id: `screen-msg-${Date.now()}`, role: 'assistant', text, timestamp: Date.now() }]);
+    },
+  }), [acpForAsk, sessionId, shell.desktop]);
+  useEffect(() => {
+    screenGate.leave(false); // a remount reuses the same gate
+    return () => {
+      screenGate.leave();
+      const resolve = screenApprovalRef.current;
+      screenApprovalRef.current = null;
+      resolve?.(false);
+      setScreenStartPrompt(null);
+      setScreenPlanning(false);
+    };
+  }, [screenGate]);
 
   // M6 PR 2 (PLAN-rich-dev-feedback-multi-surface · 2026-05-13) —
   // debug-tap opt-in. Read once from URL at mount so users can flip
@@ -1439,6 +1492,15 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
   });
 
   const toolApproval = useToolApproval({ acp: acpForAsk, sessionId });
+  // Stop also answers an open approval card with «cancelled» and takes it away.
+  const { pendingRequest: openQuestion, cancel: closeQuestion } = toolApproval;
+  useEffect(() => {
+    const signal = abortController?.signal;
+    if (!signal || !openQuestion) return;
+    const close = (): void => closeQuestion(openQuestion);
+    signal.addEventListener('abort', close, { once: true });
+    return () => signal.removeEventListener('abort', close);
+  }, [abortController, openQuestion, closeQuestion]);
   const deployConfirm = deployConfirmation(askQuestion.pendingRequest);
 
 
@@ -1558,8 +1620,17 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
             onChat={() => { const text = goalDraft.text; setGoalDraft(null); void handleSubmit(text); }} />
         </div>
       )}
+      <ScreenStartCard
+        prompt={screenStartPrompt}
+        running={screenRunning}
+        planning={screenPlanning}
+        onApprove={() => { setScreenStartPrompt(null); const resolve = screenApprovalRef.current; screenApprovalRef.current = null; resolve?.(true); }}
+        onDecline={() => { setScreenStartPrompt(null); const resolve = screenApprovalRef.current; screenApprovalRef.current = null; resolve?.(false); }}
+        onStop={() => { screenGate.escape(); screenGate.escape(); }}
+      />
       <ChatInput
         responseActive={pending || goalBusy}
+        screenGate={screenGate}
         onSubmit={submitFromComposer}
         prefill={composerPrefill}
         attachments={pendingAttachments}

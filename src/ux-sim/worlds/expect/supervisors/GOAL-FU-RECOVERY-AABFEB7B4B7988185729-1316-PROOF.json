@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-AABFEB7B4B7988185729-1316-PROOF": {
+      "expect": "green",
+      "greenSince": "FU-RECOVERY-AABFEB7B4B7988185729-1316",
+      "reason": "Capsule pre-push check.ts and checkShipHead clear inherited Git location env vars so shared repo.git/config is never polluted or misread."
+    }
+  }
+}

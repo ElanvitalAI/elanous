@@ -125,6 +125,7 @@ export function harness(o: {
       reportApiResponder = () => options?.onResolved?.('fake-api', model);
       return apiLlm;
     },
+    defaultAcpReviewer: () => ({ backend: 'codex' }),
     makeAcpLlm: (opts) => {
       acpLlmMade++;
       // `onResolved` is the production seam's callback, not a reviewer option — keep recorded options comparable.

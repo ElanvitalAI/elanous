@@ -1,0 +1,8 @@
+schema: 1
+world: land
+scenarios:
+  - { id: GOAL-TO-MAIN-WRAPPED, module: src/ux-sim/sim-world/land/GOAL-TO-MAIN-WRAPPED.ts }
+  - { id: GOAL-TO-MAIN-SESSION-GONE, module: src/ux-sim/sim-world/land/GOAL-TO-MAIN-WRAPPED.ts }
+  - { id: GOAL-TO-MAIN-WRAP-UP, module: src/ux-sim/sim-world/land/GOAL-TO-MAIN-WRAPPED.ts }
+  - { id: GOAL-TO-MAIN-LIVE-WRAP-FAIL, module: src/ux-sim/sim-world/land/GOAL-TO-MAIN-WRAPPED.ts }
+  - { id: GOAL-TO-MAIN-LIVE-MISSION-ID, module: src/ux-sim/sim-world/land/GOAL-TO-MAIN-WRAPPED.ts }

@@ -1,0 +1,65 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GOAL-BODY-DOES-ONE-PIECE-PROOF": {
+      "expect": "green",
+      "reason": "The instruction says finish the smallest piece and name the rest; only a real choice goes to a person. RED before: «several areas → stop» gave 26 failures with no code.",
+      "greenSince": "2026-12-23 BODY-DOES-ONE-PIECE"
+    },
+    "fleet/GOAL-BODY-DOES-ONE-PIECE-PROOF-SPLIT-GOES-TO-A-SPLITTER": {
+      "expect": "green",
+      "reason": "A goal its body could not do whole goes to a child harness, which splits, with or without a mission door. RED before: a mission got the same text again.",
+      "greenSince": "2026-12-23 BODY-DOES-ONE-PIECE"
+    },
+    "fleet/GOAL-BODY-DOES-ONE-PIECE-PROOF-OLD-CARD-GETS-ITS-SPLIT": {
+      "expect": "green",
+      "reason": "A card whose one split try ran as a mission gets the split it never had. RED before: it stayed a card.",
+      "greenSince": "2026-12-23 BODY-DOES-ONE-PIECE"
+    },
+    "fleet/GOAL-BODY-DOES-ONE-PIECE-PROOF-REST-ON-THE-BOARD": {
+      "expect": "green",
+      "reason": "The named remaining pieces become cells at the parent's priority with a complete contract, and the delivered PR counts.",
+      "greenSince": "2026-12-23 BODY-DOES-ONE-PIECE"
+    },
+    "fleet/GOAL-BODY-DOES-ONE-PIECE-PROOF-REST-WITHOUT-A-DOOR": {
+      "expect": "green",
+      "reason": "L2: no board door. The pieces go by mail, the delivered PR still counts.",
+      "greenSince": "2026-12-23 BODY-DOES-ONE-PIECE"
+    },
+    "fleet/GOAL-BODY-DOES-ONE-PIECE-PROOF-DECISION-NAMES-THE-QUESTION": {
+      "expect": "green",
+      "reason": "The card carries the question and who can answer it.",
+      "greenSince": "2026-12-23 BODY-DOES-ONE-PIECE"
+    },
+    "fleet/GOAL-BODY-DOES-ONE-PIECE-PROOF-BRANCH-NONE": {
+      "expect": "green",
+      "reason": "L2: «branch=none» is no work to ship. RED before: HQ fetched refs/heads/none three times.",
+      "greenSince": "2026-12-23 BODY-DOES-ONE-PIECE"
+    },
+    "fleet/GOAL-BODY-DOES-ONE-PIECE-PROOF-ONE-LINE-REPLY": {
+      "expect": "green",
+      "reason": "A reply on one line with a written \\n still delivers its PR. RED before: #49299 was pushed and counted as a failure.",
+      "greenSince": "2026-12-23 BODY-DOES-ONE-PIECE"
+    },
+    "fleet/GOAL-BODY-DOES-ONE-PIECE-PROOF-REST-BY-RELAY": {
+      "expect": "green",
+      "reason": "A body that answered through the HQ relay names its remaining piece too. RED before: the relay's receipt was not read and the piece was lost.",
+      "greenSince": "2026-12-23 BODY-DOES-ONE-PIECE"
+    },
+    "fleet/GOAL-BODY-DOES-ONE-PIECE-PROOF-REST-LETTER-LOST": {
+      "expect": "green",
+      "reason": "No board and no post: the pieces stay on the goal, and the next tick sends all of them whole, once. RED before: the tail of 400 letters, or nothing.",
+      "greenSince": "2026-12-23 BODY-DOES-ONE-PIECE"
+    },
+    "fleet/GOAL-BODY-DOES-ONE-PIECE-PROOF-REST-OF-A-REST": {
+      "expect": "green",
+      "reason": "A remaining piece may leave a piece of its own. RED before: it was refused.",
+      "greenSince": "2026-12-23 BODY-DOES-ONE-PIECE"
+    },
+    "fleet/GOAL-BODY-DOES-ONE-PIECE-PROOF-OLD-TEXT-GETS-THE-STEP": {
+      "expect": "green",
+      "reason": "A goal written before step 2 changed is sent with the step of today, its other lines untouched. RED before: the body was told to stop.",
+      "greenSince": "2026-12-23 OLD-GOAL-TEXT-STOPS-BODIES"
+    }
+  }
+}

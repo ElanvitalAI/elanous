@@ -1,22 +1,23 @@
-import { fleetShare, shareKey } from '../fleet-conductor/stage-share.js';
+import { fleetShare, shareBounds, shareKey, unreadQueues } from '../fleet-conductor/stage-share.js';
+import { councilExecutes, propose, type Proposal } from '../council-acts/index.js';
 import { costTick, type CostPorts } from './cost.js';
 import { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse } from 'yaml';
 import { acquireLockSync } from '../../storage/file-lock.js';
-import { elanousStateRoot } from '../../autopilot/state-paths.js';
-import { addItem, listChecklist, parseOwner, type ChecklistAddInput } from '../../release-loop/checklist.js';
-import { liveWorkingVersion } from '../../release-loop/working-version.js';
+import { parseOwner, type ChecklistAddInput } from '../../release-loop/checklist.js';
 import { routeFlowFailure } from '../failure-inbox/index.js';
 import { setOpsValue, unsetOpsValue } from '../ops-values/door.js';
 import { rowLive, type OpsValueRow } from '../ops-values/index.js';
 import { clampOpsNumber, opsNumber, policiesDir, resolveOpsValues } from '../ops-values/reader.js';
+import { register } from './register.js';
 import { MINUTE } from '../pipeline-council/index.js';
 import type { StageId, StageRow } from '../stage-capacity/index.js';
 import { loadStageCapacity, readLatestTable } from '../stage-capacity/live.js';
+import { draftRows } from '../goal-contract/copied-rows.js';
 
 type Rule = { key: string; step: number; floor: number; ceiling: number; cost: 'ledger' | 'money'; guard: StageId };
-const policy: { failures: number; stages: Record<StageId, Rule[]> } =
+const policy: { failures: number; bar_h: number; stages: Record<StageId, Rule[]> } =
   parse(readFileSync(join(policiesDir(), 'flow-levers.yaml'), 'utf8'));
 const threshold = clampFailures(policy.failures);
 function clampFailures(n: number) {
@@ -33,11 +34,19 @@ type Memory = {
   knowhow: Record<string, string>; misses: Partial<Record<StageId, string[]>>;
   handoff?: Trial;
 };
-function register(root: string, cell: ChecklistAddInput) {
-  if (root !== elanousStateRoot()) throw Error('Flow board instance mismatch');
-  const version = liveWorkingVersion().version;
-  if (!listChecklist(version).items.some(i => i.id === cell.id)) addItem(version, cell);
+/** The operating values the council may move for a stage. */
+export const stageKeys = (stage: string): string[] => (policy.stages[stage as StageId] ?? []).map(l => l.key);
+/** The steps a trial set back in the last `bar_h` hours, whichever stage asked for them: a value is one value for the whole line. One that was
+ *  never measured says nothing and may be tried again. */
+export function revertedSteps(root: string, now: number): { key: string; to: number; why: string }[] {
+  const path = join(root, 'flow-council', 'lever-decisions.jsonl');
+  if (!existsSync(path)) return [];
+  type Reverted = { action?: string; now: number; stage: string; lever: Rule; from: number; to: number; baseline: number; observed?: number | null };
+  return readFileSync(path, 'utf8').split('\n').flatMap(l => { try { return l ? [JSON.parse(l) as Reverted] : []; } catch { return []; } })
+    .filter(d => d.action === 'revert' && d.observed != null && now - d.now < policy.bar_h * 60 * MINUTE)
+    .map(d => ({ key: d.lever.key, to: d.to, why: `${d.from} → ${d.to} (${d.stage}) was set back on ${new Date(d.now).toISOString()}: ${d.baseline}/h before, ${d.observed}/h after` }));
 }
+export { register };
 async function affordable(key: string, to: number, root: string, now: number) {
   if (key === 'burst-actuators.yaml#hand_pool.max_hands') {
     const { liveHandCostPerHour, liveHandPoolScalePolicy } = await import('../hand-pool-scale/live.js');
@@ -59,18 +68,33 @@ function hasRoom(row?: StageRow) {
   // Pregate reports free slots. Other lanes report their total cap.
   return row.room > (row.id === 'pregate' ? 0 : row.running ?? 0);
 }
-export async function tune(root: string, now: number, period: number, add = register, io?: CostPorts) {
+export async function tune(root: string, now: number, period: number, add = register, io?: CostPorts,
+  /** The hourly council names the stage and the keys it may not use again. `stage: null` = settle the running trial and do nothing else. */
+  led?: { stage: StageId | null; barred?: ReadonlySet<string> }) {
   const dir = join(root, 'flow-council'), path = join(dir, 'recipes.json');
+  // While the councils may not act this is the same decision with its doors closed: the value it would set is kept and nothing is written.
+  const acting = councilExecutes(root, now), proposals: Proposal[] = [];
+  if (!acting && led?.stage === null) return { status: 'clear' };
+  const set: typeof setOpsValue = acting ? setOpsValue : async () => ({ ok: true, rev: 0 }) as Awaited<ReturnType<typeof setOpsValue>>;
+  const unset: typeof unsetOpsValue = acting ? unsetOpsValue : async () => ({ ok: true }) as Awaited<ReturnType<typeof unsetOpsValue>>;
   const release = acquireLockSync(path + '.lock', { breakDeadHolder: true });
   try {
     const s: Memory = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8'))
       : { since: now, kept: 0, checked: 0, knowhow: {}, misses: {} };
     const save = () => {
+      if (!acting) return;
       writeFileSync(path + '.tmp', JSON.stringify(s));
       renameSync(path + '.tmp', path);
     };
-    const log = (action: string, data: object) =>
-      appendFileSync(join(dir, 'lever-decisions.jsonl'), JSON.stringify({ action, now, by: 'TC', ...data }) + '\n');
+    const log = (action: string, data: object) => {
+      if (acting) appendFileSync(join(dir, 'lever-decisions.jsonl'), JSON.stringify({ action, now, by: 'TC', ...data }) + '\n');
+    };
+    /** The hourly council writes the proposal of its own stage itself. */
+    const would = (stage: string, action: string, expected: string, checkAt: number) => {
+      const seen = readLatestTable(root, now, 24 * 60)?.stages.find(r => r.id === stage);
+      if (!led) proposals.push({ council: 'flow', at: new Date(now).toISOString(), stage, seen: { value: seen?.value, target: seen?.target, queue: seen?.queue },
+        cause: seen?.why ?? 'No stage holds the rest back', action, expected, checkAt: new Date(checkAt).toISOString() });
+    };
     const escalate = () => {
       const t = s.handoff!;
       const id = 'FLOW-REPAIR-' + t.stage.toUpperCase() + '-' + t.at;
@@ -79,7 +103,7 @@ export async function tune(root: string, now: number, period: number, add = regi
       const cell: ChecklistAddInput & { owner: string } = { id, owner: t.owner, doneCriterion,
         contract: { contract: 'goal-contract@1', sim: { device: 'supervisors', status: 'exists' },
           core: [{ id: 'C1', claim: doneCriterion, security4: 'unknown', proof }],
-          edges: [{ id: 'E1', case: 'Repair disabled leaves the bottleneck unresolved', expect: 'pinned', proof }],
+          edges: [{ id: 'E1', case: draftRows(`the ${t.stage} stage stalls: ${t.numbers}`).edge, expect: 'pinned', proof }],
           universe: [{ id: 'U1', universe: 'test', event: 'Inject stalled ' + t.stage + ' measurements', proof }] },
         title: 'Repair persistent ' + t.stage + ' bottleneck', priority: 'P0' as const,
         body: JSON.stringify({ stageOwner: t.owner, evidence: t.numbers, failed: s.misses[t.stage] }),
@@ -87,33 +111,49 @@ export async function tune(root: string, now: number, period: number, add = regi
       // Some liaison roles lack a checklist seat. TC sponsors their cell and routes the inbox to the actual owner.
       let owner = t.owner;
       try { parseOwner(owner); } catch { owner = 'TC'; }
+      if (!acting) return void would(t.stage, `Repair cell ${id} for ${owner}`, doneCriterion, now + period);
       add(root, { ...cell, owner });
       routeFlowFailure(root, now, cell);
       log('structural', cell);
       delete s.handoff;
       save();
     };
-    if (s.handoff) escalate();
+    const settle = led?.stage === null;
+    if (settle && !s.pending) return { status: 'clear' };
+    if (s.handoff && !settle) escalate();
     const table = readLatestTable(root, now, loadStageCapacity(undefined, undefined, root).council.tableMaxAgeMin);
-    if (!table || Date.parse(table.at) > now) return { status: 'unmeasured', cost: costTick(root,now,period,[],undefined,io) };
-    const share = fleetShare(table);
-    const published = await setOpsValue({ key: shareKey, value: share, by: 'TC', untilMs: now + period,
+    if (!table || Date.parse(table.at) > now) return { status: 'unmeasured', cost: settle ? undefined : costTick(root,now,period,[],undefined,io,acting) };
+    if (!settle) {
+    const unread = unreadQueues(table);
+    if (unread.length) {
+      // The share this council set earlier rests on queues it can no longer read: take it back. Another's value stays. A refused take-back
+      // is tried again at the next tick, because the row is still live then.
+      const own = resolveOpsValues(root).rows.find(r => r.key === shareKey);
+      const undone = own?.by === 'TC' && rowLive(own, now) ? await unset(shareKey, 'TC', `Queue not read: ${unread.join(', ')}`, { stateRoot: root, now: new Date(now) }) : undefined;
+      log('fleet-share', { share: null, unread, ...(undone ? { rev: undone.rev, error: undone.error } : {}) });
+    } else {
+    const share = fleetShare(table, shareBounds(root));
+    would(table.verdict.front ?? 'none', `${shareKey} = ${JSON.stringify(share)}`, 'The front stage is no longer red', now + period);
+    const published = await set({ key: shareKey, value: share, by: 'TC', untilMs: now + period,
       why: `Stage table ${table.at}, front ${table.verdict.front ?? 'none'}` }, { stateRoot: root, now: new Date(now) });
     log('fleet-share', { share, rev: published.rev, error: published.error, front: table.verdict.front });
+    }
+    }
     const rows = table.stages, row = (id: StageId) => rows.find(r => r.id === id);
     const land = row('land'), gate = row('pregate'), impl = row('impl');
     const idle = impl?.value === 0 && (impl.queue ?? 0) > 0 && (gate?.room ?? 0) > 0 && gate?.queue === 0;
-    const binding = rows.find((r,i) => (r.red || r.id === 'impl' && idle) && hasRoom(rows[i+1]));
-    const value = costTick(root,now,period,rows,binding,io);
-    if (s.binding !== binding?.id) {
+    const binding = led ? rows.find(r => r.id === led.stage && r.red) : rows.find((r,i) => (r.red || r.id === 'impl' && idle) && hasRoom(rows[i+1]));
+    const value = settle ? undefined : costTick(root,now,period,rows,binding,io,acting);
+    if (!settle && s.binding !== binding?.id) {
       s.binding = binding?.id;
       s.since = now;
     }
-    for (const r of rows) if (r.red === false && !(idle && r.id === 'impl')) delete s.misses[r.id];
+    if (!settle) for (const r of rows) if (r.red === false && !(idle && r.id === 'impl')) delete s.misses[r.id];
     const kpi = (status: string) => {
       save();
       return { status, cost:value, stage: s.binding, dwellMin: binding ? (now-s.since)/MINUTE : 0,
-        successRatio: s.checked ? s.kept/s.checked : null, landedPerHour: land?.value, target: land?.target, checkAt: s.pending?.checkAt };
+        successRatio: s.checked ? s.kept/s.checked : null, landedPerHour: land?.value, target: land?.target, checkAt: s.pending?.checkAt,
+        ...(s.pending ? { key: s.pending.lever.key, from: s.pending.from, to: s.pending.to } : {}) };
     };
     const deps = { stateRoot: root, now: new Date(now) };
     const current = (key: string) => resolveOpsValues(root).rows.find(r => r.key === key);
@@ -132,9 +172,10 @@ export async function tune(root: string, now: number, period: number, add = regi
         && (lever.cost === 'ledger' || await affordable(key, t.to, root, now).catch(() => false));
       const why = JSON.stringify({ stage, observed, guard, baseline: t.baseline, checkAt: t.checkAt, keep });
       const cas = { ...deps, expectedKeyRev: rev };
-      const result = keep ? await setOpsValue({ key, value: t.to, by: 'TC', why }, cas)
-        : prior && rowLive(prior, now) ? await setOpsValue({ key, value: prior.value, by: 'TC', why,
-          untilMs: prior.until ? Date.parse(prior.until) : null }, cas) : await unsetOpsValue(key, 'TC', why, cas);
+      would(stage, keep ? `Keep ${key} = ${t.to}` : `Set ${key} back`, `value above ${t.baseline}`, now + period);
+      const result = keep ? await set({ key, value: t.to, by: 'TC', why }, cas)
+        : prior && rowLive(prior, now) ? await set({ key, value: prior.value, by: 'TC', why,
+          untilMs: prior.until ? Date.parse(prior.until) : null }, cas) : await unset(key, 'TC', why, cas);
       if (!result.ok) throw Error(result.error);
       delete s.pending;
       log(keep ? 'keep' : 'revert', { ...t, observed, guardAfter: guard, expired });
@@ -151,11 +192,12 @@ export async function tune(root: string, now: number, period: number, add = regi
       if (misses.length >= threshold) {
         s.handoff = t;
         save();
-        escalate();
+        if (!settle) escalate(); // the next flow tick opens the repair cell
         return kpi('structural');
       }
       save();
     }
+    if (settle) return kpi('reverted');
     if (!binding) return kpi('clear');
     const stage = binding.id, misses = s.misses[stage] ?? [];
     if (misses.length >= threshold) return kpi('structural');
@@ -166,9 +208,11 @@ export async function tune(root: string, now: number, period: number, add = regi
     // Keep the trial live across cron skew, even when the check window is shorter than one meeting.
     const untilMs = checkAt + period * 2;
     if (value?.action === 'placed' && (stage === 'impl' || stage === 'hands')) return kpi('assigned');
+    const reverted = revertedSteps(root, now);
     const rank = (r: Rule) => misses.includes(r.key) ? 1 + misses.lastIndexOf(r.key) : r.key === s.knowhow[pattern] ? -1 : 0;
     for (const lever of [...policy.stages[stage]].sort((a,b) => Number(a.cost==='money')-Number(b.cost==='money') || rank(a)-rank(b))) {
       const { key, step, floor, ceiling, cost } = lever;
+      if (led?.barred?.has(key)) continue;
       if (value && (cost === 'money' || key.includes('capacity.ask')) &&
         (value.impl.length || (binding.queue ?? 0) <= 0 || key.startsWith('guardian-spot-workers/') && value.budgetHold)) {
         log('cost-hold',{stage,key,idle:value.impl,queue:binding.queue});
@@ -180,6 +224,7 @@ export async function tune(root: string, now: number, period: number, add = regi
       if (prior?.until) continue;
       const from = opsNumber(key, root);
       const to = clampOpsNumber(key, Math.max(floor, Math.min(ceiling, from + step)));
+      if (reverted.some(r => r.key === key && r.to === to)) { log('barred', { stage, key, to }); continue; }
       if ((to-from)*step <= 0 || Math.abs(to-from) > Math.abs(step)+Number.EPSILON) continue;
       if (cost !== 'ledger' && !await affordable(key, to, root, now).catch(() => false)) {
         log('budget-hold', { stage, key });
@@ -187,6 +232,10 @@ export async function tune(root: string, now: number, period: number, add = regi
       }
       const numbers = JSON.stringify({ stage, queue: binding.queue, running: binding.running, value: binding.value,
         downstream: rows[rows.indexOf(binding)+1]?.room, guard, expected, checkAt });
+      if (!acting) {
+        would(stage, `${key} ${from} -> ${to}`, `${expected} above ${baseline}`, checkAt);
+        return { ...kpi('proposed'), key, from, to };
+      }
       const out = await setOpsValue({ key, value: to, expected: from, by: 'TC', why: numbers, untilMs }, {
         ...deps, expectedKeyRev: old?.rev ?? 0, beforeSetCommit(rev) {
           s.pending = { stage, owner: binding.owner, pattern, lever, rev, prior, at: now, checkAt, untilMs,
@@ -199,5 +248,5 @@ export async function tune(root: string, now: number, period: number, add = regi
       return kpi('applied');
     }
     return kpi('bounded');
-  } finally { release(); }
+  } finally { if (!acting) propose(root, proposals); release(); }
 }

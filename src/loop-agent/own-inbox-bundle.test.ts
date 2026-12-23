@@ -138,9 +138,14 @@ describe('DSP-INBOX-BACKLOG-38 · own-inbox same-hand bundling + per-tick cap', 
     for (const hand of HANDS) {
       const mails = rows.filter(r => r.from === hand);
       const reps = replies.filter(rep => rep.from === 'DSP' && rep.to === hand);
-      expect(reps.length).toBe(1); // ONE bundled reply per hand for the whole drain
-      expect(reps[0]!.replyTo).toBe(Math.min(...mails.map(m => m.id))); // anchored on the sender's oldest
-      for (const m of mails) expect(reps[0]!.refs).toContain(`msg:${m.id}`); // the reply lists each item
+      const oldestId = Math.min(...mails.map(m => m.id));
+      const voiced = reps.filter(rep => rep.replyTo === oldestId);
+      expect(voiced.length).toBe(1); // ONE bundled (voiced) reply per hand for the whole drain, anchored on the sender's oldest
+      for (const m of mails) expect(voiced[0]!.refs).toContain(`msg:${m.id}`); // the reply lists each item
+      // TM-VOICE-REPLY-THREADED: every other bundled mail gets exactly one pointer reply on its own thread, citing the bundled reply
+      const pointers = reps.filter(rep => rep.replyTo !== oldestId);
+      expect(pointers.map(rep => rep.replyTo).sort((x, y) => x - y)).toEqual(mails.map(m => m.id).filter(x => x !== oldestId).sort((x, y) => x - y));
+      for (const rep of pointers) expect(rep.refs).toEqual([`msg:${rep.replyTo}`, `msg:${voiced[0]!.id}`]);
       expect(receipts.some(x => x.id === mails[0]!.id && x.state === 'seen')).toBe(true); // acked (= seen)
     }
     expect(bus.length).toBe(38); // one bus commitment per answered request mail (idempotent keys)
@@ -168,6 +173,33 @@ describe('DSP-INBOX-BACKLOG-38 · own-inbox same-hand bundling + per-tick cap', 
     expect(perTickAnswered).toEqual([4, 4, 4, 4, 4, 4, 0]); // BOTH mails of each hand answer in ONE turn
     expect(rows.filter(r => !replies.some(rep => rep.from === 'DSP' && rep.replyTo === r.id) && !receipts.some(x => x.id === r.id && x.state === 'seen')).length).toBe(0);
   });
+
+  for (const route of ['voice', 'door', 'bundled door']) {
+    test(`${route} keeps a consumed reply pending until the next tick`, async () => {
+      const { store, rows, replies } = fakeStore();
+      const target = seedMail(rows, 501, HANDS[0]!, 1, 'Retry this request', START);
+      const sibling = route === 'bundled door' ? 1 : 0;
+      if (sibling) seedMail(rows, 502, target.from, 1, 'Answer this request', START);
+      const bus: string[] = [];
+      const deps = { ...mkDeps(store, new Date(START), [], bus),
+        door: async () => route === 'voice' ? null : { reply: 'Done', refs: [] } };
+      const post = store.post.bind(store);
+      store.post = (input, options) => input.replyTo === target.id
+        ? { id: 0 } as ReturnType<MsgStore['post']> : post(input, options);
+      const pending = () => pendingOwnMail(store, target.to, START).map(m => m.id);
+      const first = await answerOwnInbox(deps);
+      expect({ ...first, pending: pending(), published: [...bus] }).toMatchObject({
+        answered: sibling, seen: sibling, failed: [target.id], pending: [target.id], bus: [], published: [],
+      });
+
+      store.post = post;
+      const retry = await answerOwnInbox({ ...deps, now: new Date(START + 60_000) });
+      expect(retry).toMatchObject({ answered: 1, seen: 1, failed: [] });
+      expect(pending()).toEqual([]);
+      expect(replies.filter(r => r.replyTo === target.id)).toHaveLength(1);
+      expect(bus).toHaveLength(route === 'voice' ? 1 : 0);
+    });
+  }
 
   test('a lone mail keeps the one-mail path: one voice turn, reply_to the mail, seen receipt, one bus item', async () => {
     const { store, rows, replies, receipts } = fakeStore();

@@ -186,9 +186,9 @@ export const simWorldScenarios: SimWorldScenario[] = [
           try { await loadBodyForKind(kind, { stateRoot: state, card: readGraphBody(g).card }); kinds += 1; } catch { /* counted below */ }
         }
         ctx.recorder.event('sup:tab-ta-owners', { seed, tab: row('hand_tab_healthy'), ta: row('ta_land_rate'), dTab: det('hand-tab-health'), dTa: det('ta-land-rate'), unownedKpis: a.unownedKpis, unownedDetectors: a.unownedDetectors, ratio, kinds });
-        if (JSON.stringify(row('hand_tab_healthy')?.owners) !== '["dsp"]') return fail('tab-owner', JSON.stringify(row('hand_tab_healthy')));
+        if (JSON.stringify(row('hand_tab_healthy')?.owners) !== '["run-doctor"]') return fail('tab-owner', JSON.stringify(row('hand_tab_healthy')));
         if (JSON.stringify(row('ta_land_rate')?.owners) !== '["run-doctor"]') return fail('ta-owner', JSON.stringify(row('ta_land_rate')));
-        if (det('hand-tab-health')?.owner !== 'dsp' || det('hand-tab-health')?.ok !== true) return fail('tab-detector', JSON.stringify(det('hand-tab-health')));
+        if (det('hand-tab-health')?.owner !== 'run-doctor' || det('hand-tab-health')?.ok !== true) return fail('tab-detector', JSON.stringify(det('hand-tab-health')));
         if (det('ta-land-rate')?.owner !== 'run-doctor' || det('ta-land-rate')?.ok !== true) return fail('ta-detector', JSON.stringify(det('ta-land-rate')));
         if (a.unownedKpis.length || a.unownedDetectors.length || a.duplicateOwnerKpis.length) return fail('watch-only-0', JSON.stringify({ k: a.unownedKpis, d: a.unownedDetectors, dup: a.duplicateOwnerKpis }));
         if (kinds !== 2) return fail('kinds-registered', `seed ${seed}: ${kinds}`);

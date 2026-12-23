@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -6,33 +7,53 @@ import { contractDocumentBlock } from '../kit/goal-contract/index.js';
 import { runGitCommand } from '../git-fs/runner.js';
 import { liveGhGovernor, runGhCliWithResult } from '../git-fs/gh-cli.js';
 import { activeCooldown, classifyGhCall, detectRateLimit } from '../kit/gh-governor/index.js';
+import { railLeaveOut } from '../kit/stage-ledger/rail-world-install.js';
 import { hqInstalled, projectRail, readRailRows } from '../kit/stage-ledger/rail.js';
 import { eligibility, newWorkHold, resourceFacts, type ResourceFacts } from '../kit/resource-facts/index.js';
+import { capacityRouteOrder, loadCapacityPolicy } from '../kit/resource-facts/capacity.js';
 import { raise, type IncidentIo } from '../kit/incident/index.js';
 import { liveIncidentIo, msgStoreMail } from '../kit/incident/live.js';
-import { loadFleetConductorPolicy } from '../kit/fleet-conductor/graph-nodes.js';
+import { batchHostFromFact, loadFleetConductorPolicy } from '../kit/fleet-conductor/graph-nodes.js';
 import { landingPolicy } from '../loops/rail-landing-policy.js';
 import { seatStateRoot } from '../seat/seat-identity.js';
-import { liveBatchHost, loadFleetBatchPolicy, runFleetBatch } from './fleet-batch.js';
+import { batchSlots, liveBatchHost, loadFleetBatchPolicy, runFleetBatch } from './fleet-batch.js';
+import { probeBatchPolicy } from './fleet-batch-capacity.js';
 import { queueWork } from '../kit/compute-grant/spot-work.js';
 import { harvestGateway } from '../kit/fleet-conductor/spot-harvest.js';
 import { liveBatchRemote, type LiveBatchRemoteSeams } from './fleet-batch-remote.js';
 import { classifyCapsuleStage, type CapsuleCode } from './capsule-stage.js';
+import { canaryTrail } from './fleet-canary-trail.js';
 import { bulkHeld, canaryLedger, queueCanary, installingHosts, hostKey } from './fleet-canary-ledger.js';
-import { loadOpsRegistry } from '../kit/ops-values/reader.js';
+import { loadOpsRegistry, opsNumber } from '../kit/ops-values/reader.js';
 
 export type CanaryHost = { repo: string; seams?: LiveBatchRemoteSeams; gh?: (args: string[], publication?: CanaryPublication) => string };
 // canaryPolicy = policy YAML source for sim mutants (FLEET-CANARY-ONE-PROBE) · live reads graphs/policies/fleet-canary.yaml.
+/** CANARY-SUBAGENT-RUNS-A-TEST: on 12-23 every subagent of a new build could write no temporary file, so none could run a test, and the canary was
+ *  green. This probe's file is written by its test, after a round through a temporary folder: a body that cannot run it has nothing to deliver. */
+export const testMark = (suffix: string) => createHash('sha256').update(suffix + ' went through a temporary file').digest('hex');
+export const markingTest = (suffix: string, file: string) => `import {test, expect} from 'bun:test';
+import {createHash} from 'node:crypto';
+import {mkdtempSync, readFileSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+test('probe', async () => {
+  const path = mkdtempSync(tmpdir() + '/canary-') + '/mark';
+  writeFileSync(path, '${suffix} went through a temporary file');
+  await Bun.write('${file}', createHash('sha256').update(readFileSync(path)).digest('hex') + '\\n');
+  expect(await Bun.file('${file}').text()).toHaveLength(65);
+});
+`;
 export type Ports = { sleep?: (ms: number) => Promise<void>; facts?: ResourceFacts; incident?: IncidentIo; device?: (host: string) => CanaryHost;
   canaryPolicy?: string; observed?: (done: Promise<void>) => void;
   /** Starts `eln rail canary-observe <installSha> <host> <n>` on its own (live default: a detached process). */
-  observe?: (args: string[]) => Promise<void> };
+  observe?: (args: string[]) => Promise<void>;
+  /** The next install is due (live default: nextInstallDue), asked every 20 ms by a test and every minute otherwise. */
+  nextDue?: () => boolean };
 
 /** One GitHub call of a probe. A call held by GitHub's limit carries `retryAfterMs`: nothing was created, so it can be made again. */
 export function canaryGh(repo: string, timeoutMs: number, args: string[], canary?: CanaryPublication): string {
   const r = runGhCliWithResult(args, { cwd: repo, canary, timeoutMs });
   if (r.ok) return r.stdout.toString().trim();
-  const governor = liveGhGovernor(), cool = governor && activeCooldown(governor), stderr = r.stderr.toString(), now = Date.now();
+  const governor = liveGhGovernor(), cool = governor && activeCooldown(governor, classifyGhCall(args).kind === 'rest' ? 'rest' : 'graphql'), stderr = r.stderr.toString(), now = Date.now();
   const error = Error('PR ' + (args[1] === 'close' ? 'close' : 'open') + ' failed: ' + stderr.slice(-200));
   // Another caller's cooldown says nothing about this answer: only a held call or GitHub's own limit text is worth another try.
   if (!r.refused && !detectRateLimit(stderr)) throw error;
@@ -43,19 +64,31 @@ export function canaryGh(repo: string, timeoutMs: number, args: string[], canary
 }
 const unavailable = async (): Promise<never> => { throw Error('Remote placement required'); };
 
+function hostHasSlots(h: ResourceFacts['hosts'][number], batchPolicy = loadFleetBatchPolicy()): boolean {
+  if (typeof h.ncpu === 'number' && Number.isFinite(h.ncpu) && h.ncpu <= 0) return false;
+  const cap = batchHostFromFact(h);
+  if (cap) return batchSlots(cap, batchPolicy).slots > 0;
+  if (typeof h.ncpu === 'number' && Number.isFinite(h.ncpu) && typeof h.load1 === 'number' && Number.isFinite(h.load1)) {
+    return batchSlots({ hostname: h.host, cpus: h.ncpu, load1: h.load1, freeRamMb: Number.MAX_SAFE_INTEGER, totalRamMb: null }, batchPolicy).slots > 0;
+  }
+  return true;
+}
+
 async function probe(installSha: string, host: string, spot: boolean, template: ReturnType<typeof policy>['goals'][number], n: number,
-  file: string, prefix: string, facts: ResourceFacts, ports: Ports, lateMs = 0, renew: () => boolean = () => true) {
+  file: string, prefix: string, facts: ResourceFacts, ports: Ports, lateMs = 0, renew: () => boolean = () => true, giveWay?: () => boolean) {
   const start = Date.now(), suffix = installSha.slice(0, 12) + '-' + n, stop = new AbortController();
-  const branch = prefix + suffix, goal = template.kind + '-' + suffix;
-  let sha: string | null = null, pr: number | undefined, detail = '';
+  const branch = prefix + suffix, goal = template.kind + '-' + suffix, byTest = template.body === 'subagent';
+  const want = (byTest ? testMark(suffix) : suffix) + '\n';
+  let sha: string | null = null, pr: number | undefined, detail = '', resumed = false;
   let code: CapsuleCode = classifyCapsuleStage('failed before receipt');
-  let dir: string | undefined;
+  let dir: string | undefined, seams: LiveBatchRemoteSeams | undefined;
   let close: (() => Promise<unknown>) | undefined;
   let prWait = policy(ports.canaryPolicy).prWaitMin * 60_000;
   async function execute() {
     dir = mkdtempSync(join(tmpdir(), 'fleet-canary-'));
     const index = join(dir, 'index');
     const device = ports.device?.(host);
+    seams = device?.seams;
     const conductor = device?.seams?.policy ?? loadFleetConductorPolicy();
     const { ship, placement } = conductor;
     const repo = device?.repo ?? ship.cwd.replace('{seatState}', process.env.ELANOUS_SEAT_STATE ?? seatStateRoot());
@@ -97,7 +130,7 @@ async function probe(installSha: string, host: string, spot: boolean, template: 
       git(['update-index', '--add', '--cacheinfo', '100644', blob, file]);
       // The repair gate runs the draft's focused test against the worker edit.
       if (template.kind === 'repair' && parent === installSha) {
-        const test = `import {test, expect} from 'bun:test';
+        const test = byTest ? markingTest(suffix, file) : `import {test, expect} from 'bun:test';
 test('probe', async () => expect(await Bun.file('${file}').text()).toBe('${suffix}\\n'));
 `;
         git(['update-index','--add','--cacheinfo','100644',git(['hash-object','-w','--stdin'],test),file + '.test.js']);
@@ -143,24 +176,29 @@ test('probe', async () => expect(await Bun.file('${file}').text()).toBe('${suffi
           base = git(['show','-s','--format=%P',existing]);
           if (!/^[a-f0-9]{40}$/.test(base) || !matches(base,installSha,pending)) throw Error('head-mismatch');
         }
-        if (!matches(existing,base,git(['hash-object','-w','--stdin'],suffix + '\n'))) throw Error('head-mismatch');
+        if (!matches(existing,base,git(['hash-object','-w','--stdin'],want))) throw Error('head-mismatch');
         await draft(existing, true);
         sha = existing;
+        resumed = true;
         code = classifyCapsuleStage({ state: 'done' });
         return;
       }
     } else if (pending) base = await publish(installSha,pending);
     const batch = loadFleetBatchPolicy(), local = liveBatchHost();
     const remote = liveBatchRemote(git(['remote','get-url',ship.remote]), batch.goalTimeoutMin * 60_000,
-      { ...device?.seams, policy: conductor }, { repo, facts, runId: goal, harvestAtHq: true, implementBase: pr ? undefined : installSha });
+      { ...device?.seams, policy: conductor }, { repo, facts, runId: goal, harvestAtHq: true, implementBase: pr ? undefined : installSha, onProgress });
     const proof = { kind: 'sim', ref: 'supervisors/GOAL-FLEET-CANARY-AFTER-RAIL-PROOF', status: 'exists' } as const;
+    // On 12-23 the review of a right repair asked to delete the test the draft was opened with. The body did, and no later round could pass.
+    const given = template.kind === 'repair' ? `. ${file}.test.js was in this pull request before the repair and stays as it is` : '';
     const block = contractDocumentBlock({
       contract: 'goal-contract@1', sim: { device: 'supervisors', status: 'exists' },
-      core: [{ id: 'C1', claim: `Only ${file} contains the new marker ${suffix}`, security4: 'none', proof }],
+      core: [{ id: 'C1', claim: `${file} holds the new marker of ${suffix} and nothing else is changed${given}`, security4: 'none', proof }],
       edges: [{ id: 'E1', case: 'A missing worker repository holds placement', expect: 'pinned', proof }],
       universe: [{ id: 'U1', universe: 'test', event: 'Inject a verified rail installation', proof }],
     });
-    const task = { id: goal, pr, files: [file], indivisible: true, goal: `${template.task} Edit only ${file} to contain exactly "${suffix}" followed by a newline. Commit locally only. HQ owns ${branch}. Never push, open a PR or touch the board.\n\n${block}` };
+    const how = byTest ? `Run \`bun test ./${file}.test.js\` once. The test itself writes ${file}. Do not write that file by hand. Commit only ${file}. `
+      : `Edit only ${file} to contain exactly "${suffix}" followed by a newline. `;
+    const task = { id: goal, pr, files: [file], indivisible: true, probe: true, ...(byTest ? { body: 'subagent' } : {}), goal: `${template.task} ${how}${given && given.slice(2) + '. '}Commit locally only. HQ owns ${branch}. Never push, open a PR or touch the board. This is the whole job: ${byTest ? 'run the test' : 'write the file'}, commit, stop. Do not run the scene, any ${byTest ? 'other ' : ''}test or the reproduce steps below. The gate and HQ check the result.\n\n${block}` };
     const queued = !device && queueWork({ host, kind: 'rail-canary', repo, head: base, budget: batch.goalTimeoutMin * 60_000, steps: [task] });
     let ref = ship.fetchRefPrefix + goal, expected = '';
     if (queued) {
@@ -171,7 +209,7 @@ test('probe', async () => expect(await Bun.file('${file}').text()).toBe('${suffi
     } else {
       const result = await runFleetBatch({ policy: batch, sleep: ports.sleep, host: local, hqHost: local.hostname, hqIdentity: 'hq', kind: 'child-harness',
         remote, remoteRoom: { slots: { [host]: 1 }, skipped: [] }, fleet: { spawn: unavailable, collect: unavailable, stop: unavailable },
-        goals: [task], signal: stop.signal });
+        goals: [task], signal: stop.signal, onProgress });
       const e = result.envelopes[0]!;
       code = classifyCapsuleStage(e);
       if (e.state === 'done') {
@@ -182,25 +220,41 @@ test('probe', async () => expect(await Bun.file('${file}').text()).toBe('${suffi
       } else { detail = e.summary.slice(-300); return; }
     }
     {
-      const head = git(['rev-parse',ref]), blob = git(['hash-object','--stdin'], suffix + '\n');
+      const head = git(['rev-parse',ref]), blob = git(['hash-object','--stdin'], want);
       if ((!queued && (!/^(?:[a-f0-9]{12}|[a-f0-9]{40})$/.test(expected) || !head.startsWith(expected))) || git(['rev-parse',head + ':' + file]) !== blob ||
           (!pr && git(['rev-parse',head + '^']) !== installSha) || git(['diff','--name-only',base,head]) !== file) throw Error('head-mismatch');
       if (pr && git(['ls-remote','--heads',ship.remote,'refs/heads/' + branch]).split('\t')[0] !== base) throw Error('head-moved');
       sha = await publish(base, blob);
     }
   }
-  let late: ReturnType<typeof setTimeout> | undefined, isLate = false;
+  let late: ReturnType<typeof setTimeout> | undefined, isLate = false, gaveWay = false;
+  let asking: ReturnType<typeof setTimeout> | undefined;
+  let resolveLate: ((v: boolean) => void) | undefined;
+  const pauseLate = () => { if (late) { clearTimeout(late); late = undefined; } };
+  const armLate = () => {
+    if (!lateMs || isLate) return;
+    pauseLate();
+    late = setTimeout(() => { isLate = true; resolveLate?.(true); }, lateMs);
+  };
+  const onProgress = (line: string) => {
+    if (line.startsWith('[waiting]') || line.startsWith('slot wait on ')) pauseLate();
+    else if (line.startsWith('[started]')) armLate();
+  };
   try {
     const work = execute();
-    if (lateMs) {
+    if (lateMs || giveWay) {
       work.catch(() => {}); // abandoned when late
-      isLate = await Promise.race([work.then(() => false), new Promise<boolean>(r => { late = setTimeout(() => r(true), lateMs); })]);
+      armLate();
+      const ask = () => { asking = setTimeout(() => { if (sha || !giveWay!()) return ask(); gaveWay = true; resolveLate?.(true); }, ports.nextDue ? 20 : 60_000); };
+      if (giveWay) ask();
+      isLate = await Promise.race([work.then(() => false), new Promise<boolean>(r => { resolveLate = r; })]);
       // Close the SSH channel now, before the row waits for the gating probe: the host stops the work when it closes.
-      if (isLate) stop.abort('observing canary is late');
+      if (isLate) stop.abort(gaveWay ? 'the next install is due' : 'observing canary is late');
     } else await work;
   } catch (error) { detail = String(error); code = classifyCapsuleStage(detail); }
   finally {
     clearTimeout(late);
+    clearTimeout(asking);
     try { await close?.(); } catch (error) {
       detail += String(error);
       // A draft left open by GitHub's limit says nothing about the work.
@@ -209,23 +263,87 @@ test('probe', async () => expect(await Bun.file('${file}').text()).toBe('${suffi
     if (dir) rmSync(dir, { recursive: true, force: true });
   }
   if (code.stage === 'unclassified') code = classifyCapsuleStage('failed before receipt');
+  const ms = Date.now() - start, trail = isLate || !sha ? { trail: await canaryTrail(host, goal, seams) } : {};
+  if (isLate && gaveWay) return { kind: 'fleet-canary', installSha, host, spot, goal, stage: 'unmeasured', reason: GAVE_WAY, owner: 'OP', sha: null, pr: pr || null,
+    ms, detail: `not measured: the next install was due after ${Math.round(ms / 60_000)} min`, ...trail };
   if (isLate) return { kind: 'fleet-canary', installSha, host, spot, goal, stage: 'late', reason: 'observe/late', owner: 'OP', sha: null, pr: pr || null,
-    ms: Date.now() - start, detail: `not finished after ${Math.round(lateMs / 60_000)} min` };
-  return { kind: 'fleet-canary', installSha, host, spot, goal, ...code, sha, pr: pr || null, ms: Date.now() - start, detail };
+    ms, detail: `not finished after ${Math.round(lateMs / 60_000)} min`, ...trail };
+  // A resumed canary only checked again what an earlier run had pushed, maybe from another host.
+  return { kind: 'fleet-canary', installSha, host, spot, goal, ...code, sha, pr: pr || null, ms, detail, ...trail, ...(resumed ? { resumed } : {}) };
+}
+
+/** CANARY-GIVES-WAY: a gating probe has `alone_min` to itself. After that it ends when the next install
+ *  is due, and is not tried again. On 12-23 one ran 38 minutes and the next over 20, both on a server with an old main, and the repairs the
+ *  fleet was waiting for could not be installed. */
+const GAVE_WAY = 'canary/next-install-due';
+/** Not `hold_min`: the CEO set the hold of ordinary work to 1 minute, and on 12-23 that ended a healthy canary after 4 minutes. */
+export const aloneMs = (root: string) => opsNumber('fleet-canary.yaml#bulk_open.alone_min', root) * 60_000;
+async function nextInstallDue(root: string, installSha: string, ports: Ports, installedAt = new Date().toISOString()): Promise<() => boolean> {
+  if (ports.nextDue || ports.device) return ports.nextDue ?? (() => false);
+  const alone = Date.now() + aloneMs(root);
+  const [{ liveRailInputs }, { landingFacts }] = await Promise.all([import('../loops/trigger-facts.js'), import('../loops/rail-landing.js')]);
+  return () => {
+    if (Date.now() < alone) return false;
+    try {
+      const { landing, lastRailAt } = liveRailInputs(seatStateRoot(), { commit: installSha, installedAt });
+      const due = landing && landingFacts(landing, new Date(), root, lastRailAt);
+      return !!due?.['rail.opsAhead'] && Date.now() >= Date.parse(String(due['rail.opsDueAt']));
+    } catch { return false; } // Unknown: the canary goes on.
+  };
+}
+
+// CANARY-GATE-ON-IDLE-HOST (12-23 06:36): the next install waited 22 minutes for a gating probe that timed out on msb1 at load 40-50.
+// The hosts a canary may run on. CANARY-ON-FASTEST-HOST (12-23 12:33): the server with the most room, an idle one with 8 cores, needed over
+// 20 minutes for what others did in 6. So the one that will finish first comes first, from its own last three canaries in steps of five
+// minutes; a server without one counts as average. Equal ones keep the order every placement uses, most room first.
+// CANARY-ON-THE-NEW-BUILD: on 12-23 four probes ran on servers the rail had passed by, so they measured an old build. `got`: installed so far.
+function canaryHosts(root: string, facts: ResourceFacts, failed: readonly { host: string }[] = [], got?: readonly string[]) {
+  const fenced = installingHosts(root), out = new Set(railLeaveOut(root).map(hostKey)), has = got && new Set(got.map(hostKey));
+  const able = facts.hosts.filter(h => !fenced.has(hostKey(h.host)) && !out.has(hostKey(h.host)) && (!has || has.has(hostKey(h.host))) && h.source === 'ledger' && !h.hq && h.health === 'healthy' &&
+    !failed.some(f => f.host === h.host) && !newWorkHold(h.host, facts) && eligibility(h,'hand-placement').ok).sort((a,b) => a.priority - b.priority);
+  const order = capacityRouteOrder(able, loadCapacityPolicy(undefined, { stateRoot: root }), Date.now());
+  const at = new Map(order.map((host,i) => [host,i]));
+  const took = canaryMinutes(root), step = (h: string) => Math.round((took.get(hostKey(h)) ?? took.get('') ?? 0) / 5);
+  return [...new Map(able.map(h => [hostKey(h.host), h])).values()].sort((a,b) => step(a.host) - step(b.host) || at.get(a.host)! - at.get(b.host)!);
+}
+
+/** Median minutes of each host's last three canaries that ended or ran out of time ('' = of all hosts). A resumed one measured nothing. */
+function canaryMinutes(root: string): Map<string, number> {
+  const db = canaryLedger(root), by = new Map<string, number[]>();
+  try {
+    for (const [json] of db.query('SELECT row FROM results ORDER BY rowid DESC').values() as [string][]) {
+      const r = JSON.parse(json) as { host?: string; stage?: string; reason?: string; ms?: number; resumed?: boolean };
+      if (!r.host || !r.ms || r.resumed || !(r.stage === 'late' || r.reason === 'ok')) continue;
+      const own = by.get(hostKey(r.host)) ?? [];
+      if (own.length < 3) by.set(hostKey(r.host), [...own, r.ms / 60_000]);
+    }
+  } finally { db.close(); }
+  const middle = (v: number[]) => (v.sort((a,b) => a - b)[(v.length - 1) >> 1]! + v[v.length >> 1]!) / 2;
+  const all = [...by.values()].flat();
+  return new Map([...[...by].map(([h, v]) => [h, middle(v)] as const), ...(all.length ? [['', middle(all)] as const] : [])]);
+}
+
+/** The hosts with free cores. When every one is busy, the gating probe still goes to one with the memory for it (RAIL-CANARY-SHORT). */
+function roomFor(hosts: ResourceFacts['hosts'], batchPolicy: ReturnType<typeof loadFleetBatchPolicy>) {
+  const free = hosts.filter(h => hostHasSlots(h, batchPolicy));
+  return { free: !!free.length, hosts: free.length ? free : hosts.filter(h => hostHasSlots(h, probeBatchPolicy(batchPolicy, [{ probe: true }]))) };
 }
 
 // Preflight is evidence only. The graph still requires a verified result for this exact request.
-export async function probeAfterHQ(root: string, id: string, sha: string, ports: Ports = {}) {
+// CANARY-STARTS-BEFORE-SLOW-SERVER: on 12-23 14 servers were ready and one took over 10 minutes. The first look found no room, and nobody
+// looked again. While the install goes on (`over` says no) it looks again as more servers get ready.
+export async function probeAfterHQ(root: string, id: string, sha: string, ports: Ports = {}, over: () => boolean = () => true, got?: readonly string[]) {
   const db = canaryLedger(root);
   try {
     if (!db.query('SELECT 1 FROM installing WHERE request=? AND installSha=?').get(id,sha)
       || db.query('SELECT 1 FROM results WHERE installSha=?').get(sha)) return;
-    const facts = ports.facts ?? resourceFacts({ fresh: true }), p = policy(ports.canaryPolicy);
-    const busy = installingHosts(root);
-    const h = facts.hosts.find(h => h.source === 'ledger' && !h.hq && h.health === 'healthy' &&
-      !busy.has(hostKey(h.host)) && !newWorkHold(h.host, facts) && eligibility(h,'hand-placement').ok);
-    if (!h || !p.gates.includes(0)) return;
-    const row = await probe(sha,h.host,!!h.preemptible,p.goals[0]!,1,p.file,p.prefix,facts,ports);
+    const p = policy(ports.canaryPolicy), batchPolicy = loadFleetBatchPolicy();
+    if (!p.gates.includes(0)) return;
+    const look = () => { const facts = ports.facts ?? resourceFacts({ fresh: true }); return { facts, h: roomFor(canaryHosts(root, facts, [], got), batchPolicy).hosts[0] }; };
+    let { facts, h } = look();
+    while (!h && !over()) { await (ports.sleep ?? Bun.sleep)(batchPolicy.pollMs); ({ facts, h } = look()); }
+    if (!h) return;
+    const row = await probe(sha,h.host,!!h.preemptible,p.goals[0]!,1,p.file,p.prefix,facts,ports,0,undefined,await nextInstallDue(root, sha, ports));
     db.query('INSERT OR REPLACE INTO probes VALUES (?,?)').run(id,JSON.stringify(row));
   } finally { db.close(); }
 }
@@ -255,24 +373,29 @@ export async function harvestCanary(root: string, id: string, ports: Ports = {})
         AND NOT EXISTS (SELECT 1 FROM results WHERE installSha=?)`).run(until,installSha,now,installSha).changes) {
       lease = until;
       const p = policy(ports.canaryPolicy), facts = ports.facts ?? resourceFacts({ fresh: true });
-      const fenced = installingHosts(root);
-      const candidates = facts.hosts.filter(h => !fenced.has(hostKey(h.host)) && h.source === 'ledger' && !h.hq && h.health === 'healthy' &&
-        !entry.failedHosts?.some(f => f.host === h.host) && !newWorkHold(h.host, facts) && eligibility(h,'hand-placement').ok);
-      const distinct = [...new Map(candidates.map(h => [h.host.toLowerCase().split('.')[0], h])).values()];
-      const hosts = distinct.sort((a,b) => Number(!!b.preemptible) - Number(!!a.preemptible) || a.priority - b.priority).slice(0,p.goals.length);
+      const allDistinct = canaryHosts(root, facts, entry.failedHosts, entry.installedHosts);
+      const batchPolicy = loadFleetBatchPolicy();
+      const { free, hosts: distinct } = roomFor(allDistinct, batchPolicy);
+      const skippedZeroSlot = !free || distinct.length < allDistinct.length;
       // FLEET-CANARY-ONE-PROBE: enough hosts = every gating probe gets one (goals order) · observe probes run only on spare hosts.
       const early = db.query('SELECT row FROM probes WHERE request=?').get(id) as {row:string} | null;
       const first = early && JSON.parse(early.row) as Awaited<ReturnType<typeof probe>>;
       const useFirst = first && !entry.failedHosts?.some(f => f.host === first.host) && first.installSha === installSha && p.gates.length === 1 && p.gates[0] === 0;
-      const short = !useFirst && hosts.length < Math.max(...p.gates) + 1;
+      // After a preflight the gating probe is already done: the others go to the hosts it did not use.
+      // Busy hosts take the gating probes only: watching probes are for spare cores.
+      const gating = useFirst ? 0 : Math.max(...p.gates) + 1;
+      const hosts = distinct.filter(h => !useFirst || h.host !== first!.host).slice(0,free ? p.goals.length - (useFirst ? 1 : 0) : gating);
+      // A spot is wanted: with room for more than the gating probes, one of the others goes to it.
+      const spot = distinct.find(h => h.preemptible);
+      if (spot && !hosts.includes(spot) && !(useFirst && first!.spot) && hosts.length > gating) hosts[hosts.length - 1] = spot;
+      const short = hosts.length < gating;
       // 12-22: three fixed servers were ready and the canary still ran nowhere, because no spot was up. A fixed server stands in.
       const spots = distinct.filter(h => h.preemptible).length, standIn = spots < p.minSpot ? ` · ${spots} spot host(s), ${p.minSpot} wanted: a fixed server stood in` : '';
       // Gating probes decide now · observe probes keep running and are recorded/reported when they finish (never awaited here).
-      // After a preflight the gating probe is already done: the others go to the hosts it did not use.
-      const placed = short ? [] : useFirst ? distinct.filter(h => h.host !== first!.host).slice(0,p.goals.length - 1).map((h,k) => ({ h, i: k + 1 }))
-        : hosts.reverse().map((h,i) => ({ h, i }));
+      const placed = short ? [] : hosts.map((h,k) => ({ h, i: k + (useFirst ? 1 : 0) }));
+      const giveWay = await nextInstallDue(root, installSha, ports, entry.endedAt);
       const runs = useFirst ? [{ i: 0, run: Promise.resolve(first!) }] : placed.filter(r => p.gates.includes(r.i))
-        .map(({ h, i }) => ({ i, run: probe(installSha,h.host,!!h.preemptible,p.goals[i]!,i+1,p.file,p.prefix,facts,ports,0,renew) }));
+        .map(({ h, i }) => ({ i, run: probe(installSha,h.host,!!h.preemptible,p.goals[i]!,i+1,p.file,p.prefix,facts,ports,0,renew,giveWay) }));
       // CANARY-OBSERVE-LETS-GO: an observe probe lives in its own process. In this one it kept the rail's runner alive, and the next
       // install waited for it («previous tick running», 12-22 19:12). A sim device stays in this process.
       const gate = new Promise<void>(resolve => { gated = resolve; });
@@ -284,21 +407,33 @@ export async function harvestCanary(root: string, id: string, ports: Ports = {})
         else done.push(observeCanary(root,installSha,h.host,i + 1,{ ...ports, facts },gate).then(() => {},() => {}));
       }
       if (done.length) ports.observed?.(Promise.all(done).then(() => {}));
+      if (!short && skippedZeroSlot) {
+        const placedIndices = new Set(placed.map(r => r.i));
+        for (let i = 0; i < p.goals.length; i++) {
+          if (!p.gates.includes(i) && !placedIndices.has(i)) {
+            unlaunched.push({ kind: 'fleet-canary', installSha, host: null, spot: false, goal: p.goals[i]!.kind + '-' + installSha.slice(0,12) + '-' + (i + 1),
+              stage: 'unmeasured', reason: 'observe/not-measured', owner: 'OP', sha: null, pr: null, ms: 0, detail: 'no eligible host with free slots' });
+          }
+        }
+      }
       const retry = async ({ i, run }: typeof runs[number]) => {
         let row = await run;
-        if (row.reason === 'ok' || p.regressions.has(row.reason)) return row;
+        if (row.reason === 'ok' || row.reason === GAVE_WAY || p.regressions.has(row.reason)) return row;
         const { submitFailure } = await import('../kit/failure-inbox/index.js');
         const report = (r: typeof row) => submitFailure(`Fleet canary ${installSha} ${r.stage}/${r.reason} on ${r.host}`,
           { kind: 'host', ref: r.host, by: 'fleet-canary',
             signature: `fleet-canary:${r.stage}/${r.reason}`, evidence: r.goal }, root);
         await report(row);
-        if (row.reason === 'harvest/receipt-unparsed') return row; // No evidence that publication is safe to repeat.
+        // CANARY-UNREADABLE-TRIES-AGAIN: a result nobody could read is tried again too. If the first try had published, the second finds its
+        // branch, checks that commit and opens no second PR.
         const busy = installingHosts(root);
-        const other = distinct.find(h => hostKey(h.host) !== hostKey(row.host) && !busy.has(hostKey(h.host)));
+        const others = distinct.filter(h => hostKey(h.host) !== hostKey(row.host) && !busy.has(hostKey(h.host)));
+        // A host that already runs an observing probe only when no other is left: the next install waits for this one.
+        const other = others.find(h => !placed.some(q => q.h === h)) ?? others[0];
         // The lease is still this harvest's own, or another one has taken over and starts its own probes.
         if (other && renew()) {
-          row = await probe(installSha,other.host,!!other.preemptible,p.goals[i]!,i+1,p.file,p.prefix,facts,ports,0,renew);
-          if (row.reason !== 'ok' && !p.regressions.has(row.reason)) await report(row);
+          row = await probe(installSha,other.host,!!other.preemptible,p.goals[i]!,i+1,p.file,p.prefix,facts,ports,0,renew,giveWay);
+          if (row.reason !== 'ok' && row.reason !== GAVE_WAY && !p.regressions.has(row.reason)) await report(row);
         }
         return row;
       };
@@ -318,7 +453,7 @@ export async function harvestCanary(root: string, id: string, ports: Ports = {})
         }
         for (const row of rows) {
           db.query('INSERT INTO results VALUES (?, ?, ?)').run(installSha,row.goal,JSON.stringify(row));
-          if (row.stage !== p.pass.stage || row.reason !== p.pass.reason || !row.sha || !row.pr)
+          if (row.reason !== GAVE_WAY && (row.stage !== p.pass.stage || row.reason !== p.pass.reason || !row.sha || !row.pr))
             db.query('INSERT INTO pending VALUES (?, ?, ?)').run(installSha,row.goal,JSON.stringify(row));
         }
       }).immediate();
@@ -412,7 +547,11 @@ export async function observeCanary(root: string, installSha: string, host: stri
   const p = policy(ports.canaryPolicy), goal = p.goals[n - 1];
   if (!/^[a-f0-9]{40}$/.test(installSha) || !goal || p.gates.includes(n - 1)) throw Error('Not an observe probe');
   const facts = ports.facts ?? resourceFacts({ fresh: true });
-  const row = await probe(installSha,host,!!facts.hosts.find(h => h.host === host)?.preemptible,goal,n,p.file,p.prefix,facts,ports,p.observeMin * 60_000);
+  const target = facts.hosts.find(h => h.host === host);
+  const row = target && !hostHasSlots(target)
+    ? { kind: 'fleet-canary', installSha, host, spot: !!target.preemptible, goal: goal.kind + '-' + installSha.slice(0, 12) + '-' + n,
+        stage: 'unmeasured', reason: 'observe/not-measured', owner: 'OP', sha: null, pr: null, ms: 0, detail: 'host has 0 free slots' }
+    : await probe(installSha,host,!!target?.preemptible,goal,n,p.file,p.prefix,facts,ports,p.observeMin * 60_000);
   // Observe rows land only after the gating rows (the harvest fence reads «any result» as terminal). started = the harvest's lease
   // until it writes them; 0 or 1 afterwards.
   await (gate ?? (async () => {
@@ -441,12 +580,17 @@ async function recordObserved(root: string, installSha: string, obs: readonly Ob
       for (const row of obs) {
         db.query("INSERT INTO results VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET row=excluded.row WHERE json_extract(results.row,'$.reason')=?")
           .run(installSha,row.goal,JSON.stringify({ ...row, observed: true }),NOT_LAUNCHED.reason);
-        if (row.stage !== 'late' && (row.stage !== p.pass.stage || row.reason !== p.pass.reason || !row.sha || !row.pr))
+        const skipPending = row.reason === NOT_LAUNCHED.reason || row.stage === 'unmeasured';
+        if (!skipPending && (row.stage !== p.pass.stage || row.reason !== p.pass.reason || !row.sha || !row.pr))
           db.query('INSERT OR IGNORE INTO pending VALUES (?, ?, ?)').run(installSha,row.goal,JSON.stringify(row));
       }
     }).immediate();
     const fact = (db.query('SELECT fact FROM installs WHERE installSha=?').get(installSha) as { fact: string } | null)?.fact;
-    if (fact === 'fleet-canary-open') deliver(db, root, installSha, true, ports);
+    const hasLate = obs.some(r => r.reason === 'observe/late');
+    if (fact === 'fleet-canary-open' || hasLate) {
+      try { deliver(db, root, installSha, fact === 'fleet-canary-open', ports); }
+      catch (e) { if (fact === 'fleet-canary-open') throw e; }
+    }
   } finally { db.close(); }
 }
 

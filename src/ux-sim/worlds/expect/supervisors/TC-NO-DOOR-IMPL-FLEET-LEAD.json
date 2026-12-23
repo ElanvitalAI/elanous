@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-NO-DOOR-IMPL-FLEET-LEAD": {
+      "expect": "green",
+      "greenSince": "TC-NO-DOOR-IMPL-FLEET-LEAD",
+      "reason": "TC orders FLEET-LEAD on stage impl via its guarded fleet-impl-reassign door, FLEET-LEAD pulls it through the real sub-rx hook to re-fire fleet-conductor, failures never read as success, and TC verifies stage_throughput:impl improves."
+    }
+  }
+}

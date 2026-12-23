@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/WIN-OFFICE-LOW-RAM": {
+      "expect": "green",
+      "reason": "Real CLI entry with fake carrier: low-ram",
+      "greenSince": "2026-12-21"
+    },
+    "supervisors/WIN-OFFICE-HOST-LOSS": {
+      "expect": "green",
+      "reason": "Real CLI entry with fake carrier: host-loss",
+      "greenSince": "2026-12-21"
+    },
+    "supervisors/WIN-OFFICE-DOCTOR-TIMEOUT": {
+      "expect": "green",
+      "reason": "Real CLI entry with fake carrier: doctor-timeout",
+      "greenSince": "2026-12-21"
+    },
+    "supervisors/WIN-VIRTUAL-OFFICE-CLONES": {
+      "expect": "green",
+      "reason": "Real CLI entry with fake carrier: happy",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

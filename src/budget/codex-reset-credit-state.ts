@@ -35,20 +35,24 @@ export function describeResetCreditExpiry(
   if (!Number.isFinite(warningWindowMs) || warningWindowMs === undefined || warningWindowMs < 0) {
     return { status: 'unavailable', detail: 'invalid-warning-window' };
   }
-  const available = credits.filter((credit) => credit.status === 'available');
+  const open = credits.filter((credit) => credit.status === 'available' && !credit.redeemed_at);
+  // One that has already ended says nothing about the others: it counts only when nothing else is left.
+  const usable = open.filter((credit) => credit.expires_at === null || !(Date.parse(credit.expires_at) < nowMs));
+  const available = usable.length ? usable : open;
+  const many = usable.length > 1 ? { tickets: usable.length } : {};
   if (available.length === 0) return { status: 'none' };
 
   const expiryMs = available
     .map((credit) => credit.expires_at === null ? Number.NaN : Date.parse(credit.expires_at))
     .filter((value) => Number.isFinite(value));
-  if (expiryMs.length === 0) return { status: 'unknown-expiry' };
+  if (expiryMs.length === 0) return { status: 'unknown-expiry', ...many };
 
   const earliest = Math.min(...expiryMs);
   const hasUnknownExpiry = expiryMs.length !== available.length;
   const expiresAt = new Date(earliest).toISOString();
   if (earliest < nowMs) return { status: 'expired', expiresAt, hasUnknownExpiry };
-  if (earliest <= nowMs + warningWindowMs) return { status: 'expiring-soon', expiresAt, hasUnknownExpiry };
-  return { status: 'available', expiresAt, hasUnknownExpiry };
+  if (earliest <= nowMs + warningWindowMs) return { status: 'expiring-soon', expiresAt, hasUnknownExpiry, ...many };
+  return { status: 'available', expiresAt, hasUnknownExpiry, ...many };
 }
 
 /** ⭐ `ELANOUS_STATE_DIR` 을 존중한다 — `--test` 격리에서 운영 상태를 만지지 않기 위해서다.

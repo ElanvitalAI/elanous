@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PRL-GUEST-READINESS-TIMEOUT-CAP": {
+      "expect": "green",
+      "greenSince": "PRL-GUEST-READINESS-TIMEOUT-CAP",
+      "reason": "guest().ready() bounds the exit 0 readiness probe at 30_000 ms and throws code ETIMEDOUT when a hung guest times out."
+    }
+  }
+}

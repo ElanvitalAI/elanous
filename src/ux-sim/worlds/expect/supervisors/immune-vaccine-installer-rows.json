@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/IMMUNE-VACCINE-INSTALLER-ROWS": {
+      "expect": "green",
+      "greenSince": "IMMUNE-VACCINE-INSTALLER-ROWS",
+      "reason": "An installed package arms one auto memory row for each 0.4.24 auto antigen, demotes it after two false positives, and blocks a treatment storm."
+    }
+  }
+}

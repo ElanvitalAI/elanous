@@ -176,6 +176,7 @@ function setupGitUniverse(opts: UniverseOptions) {
   gitExec(repo, 'push', '-u', 'origin', 'main');
 
   const bunPath = join(binDir, 'bun');
+  writeFileSync(join(binDir, 'package.json'), '{"type":"commonjs"}\n');
   writeFileSync(bunPath, FAKE_BUN);
   chmodSync(bunPath, 0o755);
 
@@ -252,9 +253,9 @@ describe('RELEASE-VERSION-DEV-BUMP-1795986088959-37594-E4 simulation universe', 
     expect(second).toMatchObject({ outcome: 'ok', kind: 'dev-bump', version: '0.4.1-dev.0', commit: first.commit, pr: null });
     expect(readState().merges).toBe(1);
     expect(first.commit).toBe(gitExec(repo, 'rev-parse', 'origin/main'));
-  });
+  }, 120_000);
 
-  test('2. failure & edge paths: bun.lock mismatch, wrong origin/main line, pr-land merge failure, missing agent.json, and version targeting', () => {
+  test('2. failure & edge paths: bun.lock mismatch, wrong origin/main line, pr-land merge failure, missing agent.json, and version targeting', async () => {
     // (a) Mismatched bun.lock root version fails closed and leaves origin/main untouched.
     const lockMismatch = setupGitUniverse({ pkgVersion: '0.3.40-dev.0', lockVersion: '0.3.39-dev.0' });
     const lockBefore = gitExec(lockMismatch.repo, 'rev-parse', 'origin/main');
@@ -264,20 +265,33 @@ describe('RELEASE-VERSION-DEV-BUMP-1795986088959-37594-E4 simulation universe', 
     expect(gitExec(lockMismatch.repo, 'rev-parse', 'origin/main')).toBe(lockBefore);
     expect(lockMismatch.readState().merges).toBe(0);
 
-    // A stranded older dev line is healed forward after the release is tagged.
+    // (b) RELEASE-DEV-BUMP-AFTER-TAG (#43608): an origin/main left on an OLDER -dev line heals forward
+    // to the target instead of refusing — three releases (0.4.5-0.4.7) lost their post-cut dev bump
+    // to the old refusal. Both a newer unrelated dev line and an older STABLE main are still refused below.
     const staleLine = setupGitUniverse({ pkgVersion: '0.3.38-dev.0' });
     const staleRes = staleLine.runDevBump('0.3.40');
-    expect(staleRes).toMatchObject({ outcome: 'ok', version: '0.4.1-dev.0' });
+    expect(staleRes).toMatchObject({ outcome: 'ok', kind: 'dev-bump', version: '0.4.1-dev.0' });
     expect(JSON.parse(gitExec(staleLine.repo, 'show', 'origin/main:package.json')).version).toBe('0.4.1-dev.0');
+    expect(JSON.parse(gitExec(staleLine.repo, 'show', 'origin/main:bun.lock')).workspaces[''].version).toBe('0.4.1-dev.0');
     expect(staleLine.readState().merges).toBe(1);
 
-    // (b) A newer unrelated dev line refuses to bump and makes zero writes.
+    // (b1) A newer unrelated dev line refuses to bump and makes zero writes.
     const wrongLine = setupGitUniverse({ pkgVersion: '0.3.41-dev.0' });
     const wrongBefore = gitExec(wrongLine.repo, 'rev-parse', 'origin/main');
     const wrongRes = wrongLine.runDevBump('0.3.40');
     expect(wrongRes.outcome).toBe('error');
     expect(wrongRes.error).toContain('origin/main version 0.3.41-dev.0 is not 0.3.40 (target 0.4.1-dev.0)');
     expect(gitExec(wrongLine.repo, 'rev-parse', 'origin/main')).toBe(wrongBefore);
+    expect(wrongLine.readState().merges).toBe(0);
+
+    // (b2) An origin/main on an older STABLE line than the target still refuses and makes zero writes.
+    const olderStableLine = setupGitUniverse({ pkgVersion: '0.3.38' });
+    const olderStableBefore = gitExec(olderStableLine.repo, 'rev-parse', 'origin/main');
+    const olderStableRes = olderStableLine.runDevBump('0.3.40');
+    expect(olderStableRes.outcome).toBe('error');
+    expect(olderStableRes.error).toContain('origin/main version 0.3.38 is not 0.3.40 (target 0.4.1-dev.0)');
+    expect(gitExec(olderStableLine.repo, 'rev-parse', 'origin/main')).toBe(olderStableBefore);
+    expect(olderStableLine.readState().merges).toBe(0);
 
     // (c) pr-land merge failure leaves origin/main preserved at 0.3.40-dev.0.
     const mergeFail = setupGitUniverse({ pkgVersion: '0.3.40-dev.0', failMerge: true });
@@ -301,5 +315,5 @@ describe('RELEASE-VERSION-DEV-BUMP-1795986088959-37594-E4 simulation universe', 
     expect(devBumpTarget('0.3.39', [])).toBe('0.3.40-dev.0');
     expect(devBumpTarget('0.4.1', [])).toBe('0.4.2-dev.0');
     expect(() => nextDevVersion('not-a-version')).toThrow('invalid release version');
-  });
+  }, 120_000);
 });

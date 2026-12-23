@@ -9,6 +9,7 @@ import { addressVerdict, readMailAddressBook } from '../../../kit/mail-door/addr
 import { cosDoorVerdict, readCosDoorPolicy } from '../../../kit/mail-door/cos-door.js';
 import { readStewardMailPolicy, stewardRoute } from '../../../kit/mail-route/steward-mail.js';
 import { loadOrgChangePack } from '../../../kit/org-change/index.js';
+import { organId } from '../../../loop-agent/organ-id.js';
 import { MsgStore } from '../../../msg/msg-store.js';
 import { resolvePostShape } from '../../../msg/post-discipline.js';
 import { simCli } from '../../in-process-cli.js';
@@ -107,8 +108,10 @@ test(
         }),
       );
 
-      expect(bookVerdict).toEqual({ action: 'pass' });
-      expect(storedReply?.to).toBe('AUD');
+      // ALIAS-OWNER-WAKE (671b62ea95, 12-10): the fix this cell wanted landed — mail for the demoted AUD body goes to its owner loop
+      expect(bookVerdict).toMatchObject({ action: 'forward', to: organId('JUDGE-BUTLER') });
+      expect(storedReply).toBeUndefined();
+      expect(store.list(organId('JUDGE-BUTLER'))[0]?.refs).toContain('forwarded-from:AUD');
       expect(orgPack.pack!.cardKind).toBe('urgent');
       expect(notice.needsAck).toBe(false);
       expect(noticeNeedsReply).toBe(false);

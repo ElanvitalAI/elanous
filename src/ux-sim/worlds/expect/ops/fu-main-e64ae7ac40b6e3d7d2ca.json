@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FU-MAIN-E64AE7AC40B6E3D7D2CA": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "core-turn-bridge-turn-end.test.ts passes with explicit replace assertion and streamLLMWithTools provider injection."
+    }
+  }
+}

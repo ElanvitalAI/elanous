@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/RTCU-GUIDED-TOUR-RECIPE": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The shipped toolbar plays and replays its guided tour; the shared safety scenario checks host recovery, dry-run planning, and remote consent."
+    }
+  }
+}

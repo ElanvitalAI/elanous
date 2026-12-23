@@ -1,5 +1,6 @@
 import { liveMergePacing, waitForMergeSlot, reserveMergeSlot, type MergePacing } from '../../kit/gh-governor/merge-pacing.js';
-import { WEB_BUILD_SCRIPT, webBuildVerdict, type WebBuildIo } from './main-web-build.js';
+import { RUN_ON_MAIN_COPY, WEB_BUILD_SCRIPT, webBuildVerdict, type WebBuildIo } from './main-web-build.js';
+import { MAIN_TYPES_SCRIPT, mainTypesBun, mainTypesVerdict, type MainTypesIo } from './main-types.js';
 import { parseLandingBody } from '../../kit/land-attribution/body.js';
 import { withFileLockSync } from '../../storage/file-lock.js';
 import { hostEnvironment, retryHost } from './host-environment.js';
@@ -26,6 +27,9 @@ import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, 
 import { spotDrain, trackSpotBody, watchSpotDrain } from '../../worker/spot-park.js';
 import { opsNumber } from '../../kit/ops-values/reader.js';
 import { withOpsValues } from '../../kit/ops-values/live.js';
+import { OpsValueStore } from '../../kit/ops-values/store.js';
+import { FLEET_LEFT_KEY, notOurs, systemOwns } from './system-share.js';
+import { fleetHead, handPath } from './fleet-lands.js';
 import { activeResourcePools, readResourceLedgerShared, resourceLedgerPath } from '../../resource-ledger/resource-ledger.js';
 import { parse as parseYaml } from 'yaml';
 import { loadavg, cpus, hostname } from 'node:os';
@@ -34,10 +38,12 @@ import { defaultLandDeps, liveReviewHoldFor } from '../../cli/land-graph-cli.js'
 import { checkLanded, postFailure } from './post-pregate.js';
 import { guardCrashed } from '../../land-guard/direct-land-result.js';
 import { liveIncidentIo, msgStoreMail } from '../../kit/incident/live.js';
+import { opCoreWaiverFile } from '../op-core-waiver.js';
 import { opTickets } from './pregate-waiver.js';
 import { getElanousConfigDir } from '../../elanous-config-dir.js';
-import { assessLocalGitLatest, type SnapshotTarget } from '../../kit/gh-governor/open-pr-snapshot.js';
-import { liveGhGovernorPolicy, type GhGovernorPolicy } from '../../kit/gh-governor/index.js';
+import { assessLocalGitLatest, readOpenPrSnapshotFile, type SnapshotTarget } from '../../kit/gh-governor/open-pr-snapshot.js';
+import { endedPrs, ledgerWaits, type OpenList } from './ended-prs.js';
+import { activeCooldown, liveGhGovernorPolicy, type GhGovernorPolicy } from '../../kit/gh-governor/index.js';
 import { appendLedger, graphLandingClaims, holdVerdict, pidAlive, readHolds, readLedger, reviewHoldOf, security4Hits, vetoFor, type LandDeps, type LedgerRow, type PrInfo } from '../land-graph.js';
 import { launchKey, TERMINAL, type JobKind } from '../../kit/gate-desk/index.js';
 import { liveDeskStore, loadJobKinds } from '../../kit/gate-desk/live.js';
@@ -47,8 +53,10 @@ import { appendRepairRow, noteRepairWake, readRepairRows, readRepairWake, repair
 import { readRepairCellClaims, type FleetBatchLiveness } from '../../worker/assign.js';
 import { liveSecurityReviewState } from '../security-review-policy.js';
 import { FAST_CHECKS, heavyReason, inCut } from './fast-lane.js';
-import { trainShardHealth } from './shard-health.js';
-import { gatePlacement } from '../../kit/gate-desk/placement.js';
+import { fastParts, withRatchets } from './fast-parts.js';
+import { benchLimits, trainShardHealth } from './shard-health.js';
+import { gatePlacement, type PlacementRoom } from '../../kit/gate-desk/placement.js';
+import { FREE_UNASKED } from './main-gate-ask.js';
 import { liveCapacityRanking } from '../land-check-hosts.js';
 import { hostSlots, memFloorGb, reserveKindOf, readRatchetRegistry, cachedSlotProbe, createTscSlotReserve, liveReserveKind, loadLandChecksPolicy, orderByTscMemory, SLOT_PROBE, SLOT_WAIT_ENV, type LandChecksPolicy, type ReserveKind, type SlotProbeResult, type TscSlotReserve } from '../land-checks-remote.js';
 import { materializeResolution } from '../../kit/smart-merge/api.js';
@@ -65,13 +73,14 @@ import { CHURN_REFUSALS } from '../lane-order.js';
 import { leverageFacts, scoreLeverage } from './leverage.js';
 import { infraRedOf, parseLandTrainPolicy as parseLandTrainPolicyText } from './plan.js';
 import { PretscHosts, pretscHostFit, pretscWithRepick, readPretscAttempts } from './pretsc-fit.js';
+import { kindsOf, type SystemLands } from './system-share.js';
 import { dispatchTrainReview, reviewSettledOn, trainReviewVerdict } from './review-dispatch.js';
 import { requestReview, fileReviewLedgerStore, projectReviewLedger, REVIEW_STAGE, type ReviewLedgerProjection } from '../../kit/stage-ledger/review.js';
 import { stageLedgerPath } from '../../kit/stage-ledger/index.js';
 import { REVIEW_PLACEMENT_FAILED } from '../../agent-substrate/review-placement.js';
 import { liveSelfLevers } from '../../kit/elan-organ/self-breach-act.js';
-import { REVIEW_FAIL_AFTER_BOARDING, LAND_TRAIN_GRAPH, LAND_TRAIN_SITUATIONS, type ReviewResult, type ShardResult, type TrainPorts, type TrainPredictor, type TrainAutopsyCard, type TrainClassifyMemory } from './body.js';
-import { landTrainQueuePath } from './queue.js';
+import { REVIEW_FAIL_AFTER_BOARDING, LAND_TRAIN_GRAPH, LAND_TRAIN_SITUATIONS, type CheckResult, type ReviewResult, type ShardResult, type TrainPorts, type TrainPredictor, type TrainAutopsyCard, type TrainClassifyMemory } from './body.js';
+import { landTrainQueuePath, trainAsidesPath, type QueueStore, type TrainAsides } from './queue.js';
 import { withTrainMergeLock } from './upgrade-handoff.js';
 import { stackHeadInMain, type StackDeps } from './stacks.js';
 
@@ -143,6 +152,13 @@ export function liveGreenSource(paths: LivePaths, githubIn?: GreenGitHub, env = 
       return { reviewFail, roundCap: false, opCoreRefused };
     const roundCap = checkRounds && greenIntakeReviewOverCap(n, head, paths.stateRoot,
       { ...roundCapFacts(paths, n), opCoreWaiver });
+    // No stamp means the judge had nothing to reject. Keep its precise carry/time refusal when present.
+    if (roundCap && !opCoreRefused) {
+      const file = opCoreWaiverFile(n, head);
+      if (!existsSync(join(getElanousConfigDir(env), 'review-results', file))) {
+        return { reviewFail, roundCap, opCoreRefused: `missing stamp: ${file}` };
+      }
+    }
     return { reviewFail, roundCap, opCoreRefused };
   }
   return {
@@ -234,7 +250,10 @@ export function landTrainPolicyPath(graphPath: string): string {
 }
 export const LAND_TRAIN_POLICY = landTrainPolicyPath(LAND_TRAIN_GRAPH);
 
-export interface LivePaths { seatState: string; repo: string; tools: string; stateRoot: string; ledgerFile: string; landLock: string; predictorFile: string; knowhowFile: string; greenDir?: string }
+export interface LivePaths {
+  /** the land command of the fast and individual lanes (absent = `eln land direct` of this build) */
+  landDirect?: readonly string[];
+  seatState: string; repo: string; tools: string; stateRoot: string; ledgerFile: string; landLock: string; predictorFile: string; knowhowFile: string; greenDir?: string }
 
 export function livePaths(env: NodeJS.ProcessEnv = process.env): LivePaths {
   const seatState = seatStateRoot();
@@ -265,25 +284,40 @@ function git(repo: string, args: string[]): { ok: boolean; out: string; status: 
   return { ok: r.status === 0, status: r.status, out: r.stdout.trim() };
 }
 
+/** Main as origin has it now. Another fetch into the same repository holds or moves the ref under ours («cannot lock ref»); the next one
+ *  passes. One such refusal threw away a whole take of eight cars (12-23 17:46), and the row did not say why: now it carries git's words. */
+export function fetchedMain(repo: string, run: typeof gitRead = gitRead): string {
+  let why = '';
+  for (let i = 0; i < 3; i++) {
+    const fetched = run(repo, ['fetch', '-q', 'origin', 'main']);
+    if (fetched.status !== 0) { why = fetched.stderr.trim().slice(0, 240); continue; }
+    const main = run(repo, ['rev-parse', 'origin/main']);
+    if (main.status !== 0) throw new Error('origin/main unreadable in ' + repo);
+    return main.stdout.trim();
+  }
+  throw new Error('could not fetch origin/main: ' + (why || 'git gave no reason'));
+}
+
 /** Async child with a wall-clock cap · rc 124 on timeout.
  *  TRAIN-PRETSC-ONE-CAR-NOT-BLOCK (12-09): the cap is a real wall. Live #44306 pre-tsc ran 962 s against a 600 s cap — SIGTERM went
  *  to the zsh runner only, its ssh/tsc children kept the pipes open and 'close' waited for them. The child now leads its own process
  *  group: at the cap the whole group gets SIGTERM, after killGraceMs SIGKILL, and the answer (rc=124) does not wait for the pipes. */
-export function sh(cmd: string, args: string[], opts: { cwd?: string; env?: NodeJS.ProcessEnv; timeoutMs: number; killGraceMs?: number; signal?: AbortSignal; lockFd?: number; onStarted?: () => void }): Promise<{ rc: number; out: string }> {
+export type ShDevices = { spawn: typeof spawn; setTimeout: typeof setTimeout; clearTimeout: typeof clearTimeout; kill: typeof process.kill };
+export function sh(cmd: string, args: string[], opts: { cwd?: string; env?: NodeJS.ProcessEnv; timeoutMs: number; killGraceMs?: number; signal?: AbortSignal; lockFd?: number; onStarted?: () => void }, devices: ShDevices = { spawn, setTimeout, clearTimeout, kill: process.kill }): Promise<{ rc: number; out: string }> {
   if (opts.signal?.aborted) return Promise.resolve({ rc: 124, out: '' });
   return new Promise((done) => {
-    const child = spawn(cmd, args, { cwd: opts.cwd, env: opts.env ?? process.env, stdio: opts.lockFd === undefined ? ['ignore', 'pipe', 'pipe'] : ['ignore', 'pipe', 'pipe', opts.lockFd], detached: true });
+    const child = devices.spawn(cmd, args, { cwd: opts.cwd, env: opts.env ?? process.env, stdio: opts.lockFd === undefined ? ['ignore', 'pipe', 'pipe'] : ['ignore', 'pipe', 'pipe', opts.lockFd], detached: true });
     let out = '';
     let settled = false;
     let timedOut = false;
     let grace: ReturnType<typeof setTimeout> | null = null;
     let timer: ReturnType<typeof setTimeout> | null = null;
-    const signalChild = (sig: NodeJS.Signals) => { try { if (child.pid) process.kill(-child.pid, sig); } catch { try { child.kill(sig); } catch { /* gone */ } } };
+    const signalChild = (sig: NodeJS.Signals) => { try { if (child.pid) devices.kill(-child.pid, sig); } catch { try { child.kill(sig); } catch { /* gone */ } } };
     const killGroup = () => {
       if (settled || timedOut) return;
       timedOut = true;
       signalChild('SIGTERM');
-      grace = setTimeout(() => {
+      grace = devices.setTimeout(() => {
         signalChild('SIGKILL');
         child.stdout?.destroy(); child.stderr?.destroy();
         finish({ rc: 124, out });
@@ -292,8 +326,8 @@ export function sh(cmd: string, args: string[], opts: { cwd?: string; env?: Node
     const finish = (r: { rc: number; out: string }) => {
       if (settled) return;
       settled = true;
-      if (timer) clearTimeout(timer);
-      if (grace) clearTimeout(grace);
+      if (timer) devices.clearTimeout(timer);
+      if (grace) devices.clearTimeout(grace);
       opts.signal?.removeEventListener('abort', killGroup);
       done(r);
     };
@@ -305,7 +339,7 @@ export function sh(cmd: string, args: string[], opts: { cwd?: string; env?: Node
       if (out.length > 400_000) out = out.slice(-200_000);
     };
     child.stdout?.on('data', take); child.stderr?.on('data', take);
-    timer = setTimeout(killGroup, opts.timeoutMs);
+    timer = devices.setTimeout(killGroup, opts.timeoutMs);
     opts.signal?.addEventListener('abort', killGroup, { once: true });
     child.on('close', (code, sig) => finish({ rc: sig || timedOut ? 124 : code ?? 1, out }));
     child.on('error', (e) => finish({ rc: 127, out: String(e) }));
@@ -405,6 +439,8 @@ export function boardingEnvelope(d: LandDeps, paths: LivePaths, pr: PrInfo, sele
     && !files?.some(file => lanePolicy!.destructiveMigration!.test(file));
   if (securityOnly && securityReview.advisory && review.admit && review.via === 'not-required')
     return { ...measured, lane: 'board', reviewCleared: false };
+  // REVIEW-BUDGET-STOPS-ONE-PR: the post-check is on the list; the gate already kept back every protected path.
+  if (review.admit && review.via === 'post-check') return { ...measured, lane: 'board', reviewCleared: false };
   if (review.admit && review.via === 'not-required' && !liveReviewSettled(paths.stateRoot, repo)(pr.number, pr.head))
     return { ...measured, lane: 'review', reviewCleared: false, reviewWhy: heavy ?? 'review required' };
   if (review.admit) return { ...measured, lane: 'board', reviewCleared: review.via === 'clear' || review.via === 'carried' };
@@ -812,6 +848,14 @@ function snapshotTarget(repo: string): SnapshotTarget {
   return m ? { slug: m[1]!, cwd: repo } : { slug: null, cwd: repo };
 }
 
+/** The shared list of open pull requests, as its last reader left it. Costs GitHub nothing. */
+export const sharedOpenList = (paths: Pick<LivePaths, 'stateRoot' | 'repo'>) => readOpenPrSnapshotFile(paths.stateRoot, snapshotTarget(paths.repo));
+
+/** TRAIN-ENDED-PRS-LEAVE. It writes its rows itself: the train's own ledger port swallows a failed write, and this one has to know. */
+export const liveEndedPrs = (paths: Pick<LivePaths, 'stateRoot' | 'repo' | 'ledgerFile'>, queue: Pick<QueueStore, 'rawLines' | 'takeSame'>, note: (row: Record<string, unknown>) => void, list = () => sharedOpenList(paths) as OpenList | null) =>
+  endedPrs({ list, waits: ledgerWaits(paths.ledgerFile), queue, ledger: row => appendFileSync(paths.ledgerFile, `${JSON.stringify({ at: new Date().toISOString(), ...row })}\n`),
+    failed: (pr, error) => note({ event: 'train.ended-prs-error', error: `#${pr}: ${error}` }) }); // no `pr`: the landing audit reads one as somebody acting on it
+
 /** Fresh shared snapshot → PR number to head. Absent, failed, or stale → empty (callers fail closed, no fetch). */
 export function readSharedPrHeads(
   paths: LivePaths,
@@ -1216,8 +1260,8 @@ export function repeatedUnmeasuredHosts(lines: string, kind: ShardKind, cars: re
   const counts = new Map<string, number>();
   for (const line of lines.split('\n')) {
     try {
-      const row = JSON.parse(line) as { event?: string; shard?: string; carsKey?: string; host?: string; verdict?: string };
-      if (row.event !== 'train.shard-attempt' || row.shard !== kind || row.carsKey !== key || !row.host) continue;
+      const row = JSON.parse(line) as { event?: string; shard?: string; carsKey?: string; host?: string; verdict?: string; slotsFull?: boolean };
+      if (row.event !== 'train.shard-attempt' || row.shard !== kind || row.carsKey !== key || !row.host || row.slotsFull) continue;
       counts.set(row.host, row.verdict === 'unmeasured' ? (counts.get(row.host) ?? 0) + 1 : 0);
     } catch { /* ignore incomplete ledger lines */ }
   }
@@ -1236,8 +1280,8 @@ export function benchedColdHosts(lines: string, kind: ShardKind, bench: { after:
   for (const line of lines.split('\n')) {
     if (!line.includes('"train.shard-attempt"')) continue;
     try {
-      const row = JSON.parse(line) as { at?: string; event?: string; shard?: string; host?: string; verdict?: string; rc?: number };
-      if (row.event !== 'train.shard-attempt' || row.shard !== kind || !row.host) continue;
+      const row = JSON.parse(line) as { at?: string; event?: string; shard?: string; host?: string; verdict?: string; rc?: number; slotsFull?: boolean };
+      if (row.event !== 'train.shard-attempt' || row.shard !== kind || !row.host || row.slotsFull) continue;   // full = not started there, but not cold
       const t = Date.parse(row.at ?? '');
       if (!Number.isFinite(t) || t < since) continue;
       // cold = the runner could not start the check there (rc 2 · no slot / not measured) — a timeout (rc 124) is load, which the
@@ -1267,6 +1311,9 @@ type ShardResources = {
   slots: ReturnType<typeof loadSlots>;
 };
 
+/** The word a shard's preflight lines start with: the gates run in the script of the types. */
+const says = (kind: ShardKind): string => kind === 'gates' ? 'TSC' : kind.toUpperCase();
+
 function shardResources(kind: ShardKind): ShardResources {
   if (kind === 'ratchet') return { facts: liveGateFacts(), ranked: [], slots: loadSlots() };
   let facts: readonly HostFact[] = [];
@@ -1284,7 +1331,8 @@ function resourceRow(paths: LivePaths, shard: ShardKind, event: string, fields: 
 
 // One resource refusal applies across cars, even when the ordinary cold bench would waive the last exclusion.
 function shardAdmission(paths: LivePaths, kind: ShardKind, lines: string, policy: LandTrainPolicy, { facts, slots }: ShardResources) {
-  const windowMin = policy.check.hostUnmeasuredBench?.windowMin;
+  const bench = policy.check.hostUnmeasuredBench && benchLimits(paths.stateRoot, policy.check.hostUnmeasuredBench);
+  const windowMin = bench?.windowMin;
   const now = Date.now();
   const skipWindow = windowMin ? windowMin * 60_000 : policy.check.timeoutSec * 1000;
   const reported = new Set<string>();
@@ -1298,7 +1346,7 @@ function shardAdmission(paths: LivePaths, kind: ShardKind, lines: string, policy
         if (!(at <= asOf && at + skipWindow > asOf)) continue;
         if (row.event === 'train.shard-resource-skip') reported.add(row.host.toLowerCase());
         if (windowMin && row.event === 'train.shard-resource-refusal' && row.shard === kind)
-          until.set(row.host, at + skipWindow);
+          until.set(row.host, Math.max(until.get(row.host) ?? 0, at + (row.slotsFull === true ? bench!.slotFullMin * 60_000 : skipWindow)));
       } catch { /* partial ledger row */ }
     }
   };
@@ -1314,7 +1362,7 @@ function shardAdmission(paths: LivePaths, kind: ShardKind, lines: string, policy
     const free = fact?.memAvailGb;
     const ramGb = free != null && Number.isFinite(free) ? Math.min(free, capacity ?? free) : capacity;
     const floorGb = slots && memFloorGb(kind, hostSlots(slots, fact), reserveKindOf(fact));
-    const untilMs = until.get(host);
+    const untilMs = (until.get(host) ?? 0) > now ? until.get(host) : undefined;
     if (!untilMs && !(floorGb && ramGb != null && ramGb < floorGb)) return true;
     skipped.add(host);
     const key = host.toLowerCase();
@@ -1351,8 +1399,16 @@ function refusedHosts(out: string, chosen: string): string[] {
   return [...hosts];
 }
 
+/** The runner says of this host that its slots were all taken, and says nothing else of it. Work in a slot ends in minutes, so the host is
+ *  back soon. Low memory, a fault, or a reason that cannot be read is not that. */
+function slotsOnly(out: string, host: string): boolean {
+  const said = [...out.matchAll(/^LAND_CHECK_TRIED (.+)$/gm)].flatMap(m => m[1]!.split(',')).filter(item => item.startsWith(`${host}:`)).map(item => item.slice(host.length + 1));
+  for (const m of out.matchAll(/^RATCHET_SKIP host=(\S+) reason=(.+)$/gm)) if (m[1] === host) said.push(`skipped:${m[2]!.replace(/\s/g, '_')}`);
+  return said.length > 0 && said.every(why => /^skipped:slots_full(?:_|:|$)/.test(why)) && !/\breason=(?:insufficient-memory|out-of-memory|oom)\b/.test(out);
+}
+
 /** One check shard (the v1 preflight scripts, one per shard) on one pool host · a spot host that dies under it = preempted. */
-export async function runShard(paths: LivePaths, policy: LandTrainPolicy, kind: ShardKind, host: { host: string; spot: boolean }, commit: string, main: string, cars: readonly Car[], pretscHosts?: readonly string[], pretscPrePool?: readonly string[], runtime?: { fast?: boolean; baseline?: ReturnType<typeof mainRatchetGate>; signal?: AbortSignal; timeoutMs?: number; gates?: readonly string[]; excluded?: ReadonlySet<string>; resources?: ShardResources; execute?: typeof sh; first?: boolean; slotReserve?: TscSlotReserve }): Promise<ShardResult> {
+export async function runShard(paths: LivePaths, policy: LandTrainPolicy, kind: ShardKind, host: { host: string; spot: boolean }, commit: string, main: string, cars: readonly Car[], pretscHosts?: readonly string[], pretscPrePool?: readonly string[], runtime?: { fast?: boolean; /** kind tsc of the fast lane: the types alone */ typesOnly?: boolean; baseline?: ReturnType<typeof mainRatchetGate>; signal?: AbortSignal; timeoutMs?: number; gates?: readonly string[]; excluded?: ReadonlySet<string>; resources?: ShardResources; execute?: typeof sh; first?: boolean; slotReserve?: TscSlotReserve; now?: () => number }): Promise<ShardResult> {
   if (runtime?.signal?.aborted) return { verdict: 'unmeasured', detail: `${pretscHosts ? 'pre-' : ''}${kind}@- rc=124 · aborted`, signature: `${kind}:124` };
   let lines = '';
   try { lines = readFileSync(paths.ledgerFile, 'utf8'); } catch { /* first attempt */ }
@@ -1406,16 +1462,17 @@ export async function runShard(paths: LivePaths, policy: LandTrainPolicy, kind: 
   chosen = order[0]!;
   ranked = () => order;
   if (gates) gates = order;
+  const now = runtime?.now ?? Date.now;
   const defaultTimeoutMs = (pretscOrder ? policy.freshness.pretscTimeoutSec : policy.check.timeoutSec) * 1000;
   const timeoutMs = Math.max(1, Math.min(defaultTimeoutMs, runtime?.timeoutMs ?? defaultTimeoutMs));
-  const deadlineAt = Date.now() + timeoutMs;
+  const deadlineAt = now() + timeoutMs;
   let releaseSlot: (() => void) | undefined;
   let confirmSlotStarted: (() => void) | undefined;
   let slotReservationId: string | undefined;
   const reserve = kind === 'tsc' && resources.slots
     ? runtime?.slotReserve ?? (!runtime?.execute ? liveTscSlotReserve(resources.slots) : undefined) : undefined;
   const takeSlot = async (hosts: readonly string[]): Promise<ShardResult | null> => {
-    const acquired = await reserve!.acquire(hosts, { signal: runtime?.signal, timeoutMs: Math.max(1, deadlineAt - Date.now()) });
+    const acquired = await reserve!.acquire(hosts, { signal: runtime?.signal, timeoutMs: Math.max(1, deadlineAt - now()) });
     if (!acquired.ok) {
       if (acquired.reason === 'aborted' || acquired.reason === 'timeout')
         return { verdict: 'unmeasured', detail: `${pretscOrder ? 'pre-' : ''}${kind}@- rc=124 · ${acquired.reason}`, signature: `${kind}:124` };
@@ -1432,24 +1489,24 @@ export async function runShard(paths: LivePaths, policy: LandTrainPolicy, kind: 
     return null;
   };
   if (reserve) { const refused = await takeSlot(order); if (refused) return refused; }
-  if (deadlineAt - Date.now() <= 0) {
+  if (deadlineAt - now() <= 0) {
     releaseSlot?.();
     return { verdict: 'unmeasured', detail: `${pretscOrder ? 'pre-' : ''}${kind}@- rc=124 · timeout`, signature: `${kind}:124` };
   }
   const pr = String(cars[0]?.pr ?? 1);
   const command = (): [string, string[], Record<string, string>] => runtime?.fast
-    ? [process.execPath, [REMOTE_RUNNER, 'tsc', pr, commit, main, '--repo', paths.repo, '--hosts', (reserve ? [chosen!] : order).join(' ')], { LAND_TRAIN_FAST: '1' }]
+    ? [process.execPath, [REMOTE_RUNNER, 'tsc', pr, commit, main, '--repo', paths.repo, '--hosts', (reserve ? [chosen!] : order).join(' ')], runtime.typesOnly ? {} : { LAND_TRAIN_FAST: '1', ...(kind === 'gates' ? { LAND_TRAIN_TYPES: '0' } : {}) }]
     : shardCommand(paths, kind, pr, commit, main, chosen!, ranked, undefined, gates);
   let [cmd, args, extra] = command();
   const spent = new Set([chosen!]);
   const rest = () => order.filter(h => !spent.has(h));
-  const startedAt = Date.now();
+  const startedAt = now();
   const killGraceCapMs = (policy.check.killGraceSec ?? 10) * 1000;
   const execute = async (argv: string[]) => {
-    const leftMs = deadlineAt - Date.now();
+    const leftMs = deadlineAt - now();
     const graceMs = leftMs > killGraceCapMs ? killGraceCapMs : Math.floor(leftMs / 2);
     const runTimeoutMs = leftMs - graceMs;
-    if (leftMs <= 0 || runTimeoutMs <= 0) return { rc: 124, out: `${kind.toUpperCase()}_PREFLIGHT result=unmeasured host=${chosen} · deadline exhausted` };
+    if (leftMs <= 0 || runTimeoutMs <= 0) return { rc: 124, out: `${says(kind)}_PREFLIGHT result=unmeasured host=${chosen} · deadline exhausted` };
     const stop = new AbortController();
     const signal = runtime?.signal ? AbortSignal.any([runtime.signal, stop.signal]) : stop.signal;
     const done = trackSpotBody(paths.stateRoot, chosen!, { kind: 'test-shard', shard: kind, commit, main });
@@ -1466,8 +1523,8 @@ export async function runShard(paths: LivePaths, policy: LandTrainPolicy, kind: 
     // slot back and the next host is tried, each once, inside the same deadline.
     while (reserve && raw.rc !== 0 && raw.rc !== 124 && !runtime?.signal?.aborted && /^TSC_PREFLIGHT result=unmeasured\b/m.test(raw.out)) {
       const next = rest();
-      if (!next.length || deadlineAt - Date.now() <= 0) break;
-      resourceRow(paths, kind, 'train.shard-resource-refusal', { host: chosen, rc: raw.rc, next });
+      if (!next.length || deadlineAt - now() <= 0) break;
+      resourceRow(paths, kind, 'train.shard-resource-refusal', { host: chosen, rc: raw.rc, next, ...(slotsOnly(raw.out, chosen!) ? { slotsFull: true } : {}) });
       releaseSlot?.();
       releaseSlot = undefined;
       if (await takeSlot(next)) break;
@@ -1487,13 +1544,13 @@ export async function runShard(paths: LivePaths, policy: LandTrainPolicy, kind: 
     releaseSlot?.();
   }
   // PRETSC-TIMEOUT-MEASURED (12-08): the attempt row carries its wall time, so a host's p50 and its tail are read from the ledger.
-  const sec = Math.round((Date.now() - startedAt) / 1000);
+  const sec = Math.round((now() - startedAt) / 1000);
   const placed = chosen === host.host ? host : { host: chosen!, spot: policy.check.spotHosts.includes(chosen!) };
   const result = finishShard(paths, kind, placed, chosen!, cars, !!pretscOrder, timeoutMs, sec, r, { main, fast: !!runtime?.fast, policy });
   // The crash may be outside the two-line tail and signature.
   if (result.verdict !== 'green' && infraRedOf(r.out, policy)) result.infra = true;
   for (const refused of refusedHosts(r.out, chosen!))
-    resourceRow(paths, kind, 'train.shard-resource-refusal', { host: refused, rc: r.rc });
+    resourceRow(paths, kind, 'train.shard-resource-refusal', { host: refused, rc: r.rc, ...(slotsOnly(r.out, refused) ? { slotsFull: true } : {}) });
   if (kind === 'ratchet') {
     const prior = ratchetRuns(r.out, r.rc).slice(0, -1).filter(run => run.verdict === 'unmeasured');
     if (prior.length) result.priorUnmeasured = prior;
@@ -1505,7 +1562,7 @@ export function finishShard(paths: LivePaths, kind: ShardKind, host: { host: str
   cars: readonly Car[], pretscOrder: boolean, timeoutMs: number, sec: number, r: { rc: number; out: string },
   meta?: { main?: string; fast?: boolean; policy?: LandTrainPolicy }): ShardResult {
   const runs = kind === 'ratchet' ? ratchetRuns(r.out, r.rc) : [];
-  const preflight = kind === 'ratchet' ? undefined : r.out.split('\n').filter(line => line.startsWith(`${kind.toUpperCase()}_PREFLIGHT `)).at(-1);
+  const preflight = kind === 'ratchet' ? undefined : r.out.split('\n').filter(line => line.startsWith(`${says(kind)}_PREFLIGHT `)).at(-1);
   const remote = preflight && /\shost=(\S+)/.exec(preflight)?.[1];
   const actual = runs.at(-1)?.host ?? (remote && remote !== '-' ? remote : chosen);
   const scope = { ...(meta?.main ? { main: meta.main } : {}), ...(meta?.fast ? { fast: true } : {}), ...(pretscOrder ? { pretsc: true } : {}) };
@@ -1517,7 +1574,7 @@ export function finishShard(paths: LivePaths, kind: ShardKind, host: { host: str
   }
   const errors = failLines(r.out);
   const detail = `${pretscOrder ? 'pre-' : ''}${kind}@${actual} rc=${r.rc}${r.rc === 0 && r.out.includes('ratchet preexisting-only') ? ' preexisting-only' : ''} · ${r.out.split('\n').filter(Boolean).slice(-2).join(' | ').slice(0, 300)}`;
-  const nonMeasuredTsc = kind === 'tsc' && r.rc !== 0 && (r.rc !== 1 || !/^TSC_PREFLIGHT result=failed\b/m.test(r.out));
+  const nonMeasuredTsc = (kind === 'tsc' || kind === 'gates') && r.rc !== 0 && (r.rc !== 1 || !/^TSC_PREFLIGHT result=failed\b/m.test(r.out));
   const verdict = r.rc === 0 ? 'green' : unmeasuredRc(r.rc) || (pretscOrder && nonMeasuredTsc) ? 'unmeasured' : 'red';
   let infra = false;
   if (verdict !== 'green') {
@@ -1525,15 +1582,16 @@ export function finishShard(paths: LivePaths, kind: ShardKind, host: { host: str
     if (!policy) { try { policy = parseLandTrainPolicyText(loadLandTrainPolicyFile()); } catch { /* policy optional */ } }
     if (policy && infraRedOf(r.out, policy)) infra = true;
   }
+  const slotsFull = verdict === 'unmeasured' && !infra && slotsOnly(r.out, actual) ? { slotsFull: true } : {};
   const attemptVerdict = verdict === 'green' ? 'green' : (infra || nonMeasuredTsc) ? 'unmeasured' : verdict;
   const carsKey = JSON.stringify(cars.map(c => [c.pr, c.head]).sort((a, b) => Number(a[0]) - Number(b[0])));
   const attemptRuns = runs.length
     ? runs.map((run, idx) => idx === runs.length - 1 && run.verdict === 'red' && infra ? { ...run, verdict: 'unmeasured' } : run)
     : [{ host: actual, verdict: attemptVerdict, sec, rc: r.rc }];
   for (const run of attemptRuns)
-    try { appendFileSync(paths.ledgerFile, JSON.stringify({ at: new Date().toISOString(), event: 'train.shard-attempt', shard: kind, ...run, carsKey, timeoutSec: timeoutMs / 1000, ...scope, ...(infra ? { infra: true } : {}) }) + '\n'); } catch { /* next attempt starts without this history */ }
+    try { appendFileSync(paths.ledgerFile, JSON.stringify({ at: new Date().toISOString(), event: 'train.shard-attempt', shard: kind, ...run, carsKey, timeoutSec: timeoutMs / 1000, ...scope, ...(infra ? { infra: true } : {}), ...slotsFull }) + '\n'); } catch { /* next attempt starts without this history */ }
   if (verdict === 'green') return { verdict, detail, measuredHost: actual };
-  if (verdict === 'unmeasured') return { verdict: host.spot && actual === host.host && r.rc !== 2 ? 'preempted' : verdict, detail, measuredHost: actual, signature: `${kind}:${r.rc}`, ...(infra ? { infra: true } : {}) };
+  if (verdict === 'unmeasured') return { verdict: host.spot && actual === host.host && r.rc !== 2 ? 'preempted' : verdict, detail, measuredHost: actual, signature: `${kind}:${r.rc}`, ...(infra ? { infra: true } : {}), ...slotsFull };
   return { verdict, detail: pretscOrder ? `${detail} · ${errors.join(' | ').slice(0, 600)}` : detail, signature: JSON.stringify([kind, r.rc, errors]), failingTests: ratchetNames(r.out), measuredHost: actual, failingFiles: [...new Set(namedFiles(r.out))], ...(infra ? { infra: true } : {}) };
 }
 
@@ -1874,8 +1932,30 @@ function gateLanes(root: string, facts: readonly HostFact[], cold: Set<string>) 
 export function mainVerifier(root: string, prs: readonly PrInfo[], repo = liveTrainRepo(process.env)) {
   const paths = { ...livePaths(), repo, stateRoot: root, ledgerFile: join(root, 'land-graph', 'train.jsonl') };
   const gate = managerRatchetGate(root, prs, repo);
+  const types: MainTypesIo = {
+    clock: () => new Date(),
+    lands: (from: string, to: string) => {
+      const r = git(repo, ['log', '--first-parent', '-m', '--no-renames', '--name-only', '-z', '--format=%x01%H%x02%s%x02', `${from}..${to}`]);
+      return r.ok ? r.out.split('\x01').slice(1).map((block) => {
+        const [sha, subject, files] = block.split('\x02') as [string, string, string];
+        return { sha, pr: Number(/\(#([1-9]\d*)\)\s*$/u.exec(subject)?.[1]) || null, files: files.split('\0').map((f) => f.trim()).filter(Boolean) };
+      }) : null;
+    },
+    async check(head: string) {
+      const policy = parseLandTrainPolicyText(loadLandTrainPolicyFile(undefined, root));
+      const need = `NEED=${opsNumber('main-red.yaml#types_free_gb', root)}\n`;
+      // the main check takes the first gate; a server short of memory says so in a second and the next one is asked
+      for (const { host } of ratchetPool(paths, policy, [], liveGateFacts(), capacityHosts(), 'main').reverse()) {
+        const run = await sh('bash', ['-c', RUN_ON_MAIN_COPY, 'main-types', repo, head, host, need + mainTypesBun() + MAIN_TYPES_SCRIPT], { timeoutMs: 20 * 60_000 });
+        const verdict = mainTypesVerdict(run.out);
+        if (verdict !== 'next') return verdict && { ...verdict, host };
+      }
+      return undefined;
+    },
+  };
   return {
     gate,
+    landed: async () => (await import('./landed-red-live.js')).landedRedPass(paths),
     fixed: (key: string, pr: number) => closeFixed(repairIo(repo), key, pr),
     clock: () => new Date(),
     ready: () => sharedMainFresh(paths),
@@ -1892,6 +1972,15 @@ export function mainVerifier(root: string, prs: readonly PrInfo[], repo = liveTr
       });
       if (result.verdict === 'green' || result.verdict === 'red') return measured;
     },
+    /** MAIN-ASKS-FOR-A-GATE: every server with the gate role and why it does not run the check of main, asked at the placement itself. */
+    refusals(): Record<string, string> {
+      const policy = parseLandTrainPolicyText(loadLandTrainPolicyFile(undefined, root));
+      const asked = new Set(ratchetPool(paths, policy, [], liveGateFacts(), capacityHosts(), 'main').map(h => h.host));
+      const { resourceFacts } = require('../../kit/resource-facts/index.js') as typeof import('../../kit/resource-facts/index.js');
+      const gates = resourceFacts({ fresh: true }).hosts.filter(f => !f.hq && f.roles.includes('gate')).map(f => f.host), rooms: Record<string, PlacementRoom> = {};
+      gatePlacement(Date.now(), { event() {} }, root)({ kind: 'ratchet', purpose: 'tsc', action: 'test-shard', rooms, explain: true, candidates: gates.map(host => ({ host })) });
+      return Object.fromEntries(gates.map(h => [h, rooms[h]?.why ? [rooms[h]!.why, rooms[h]!.detail].filter(Boolean).join(': ') : asked.has(h) ? 'free now' : FREE_UNASKED]));
+    },
     web: {
       clock: () => new Date(),
       changed: (from: string, to: string) => { const r = git(repo, ['diff', '--no-renames', '--name-only', from, to]); return r.ok ? r.out.split('\n').filter(Boolean) : null; },
@@ -1899,10 +1988,11 @@ export function mainVerifier(root: string, prs: readonly PrInfo[], repo = liveTr
         const policy = parseLandTrainPolicyText(loadLandTrainPolicyFile(undefined, root));
         const host = ratchetPool(paths, policy, [], liveGateFacts(), capacityHosts(), 'main').at(-1)?.host; // the main check itself takes the first
         if (!host) return undefined;
-        const run = await sh('bash', ['-c', 'git -C "$1" archive --format=tar "$2" | ssh -o BatchMode=yes -o ConnectTimeout=10 "$3" "$4"', 'web-build', repo, head, host, WEB_BUILD_SCRIPT], { timeoutMs: 15 * 60_000 });
+        const run = await sh('bash', ['-c', RUN_ON_MAIN_COPY, 'web-build', repo, head, host, WEB_BUILD_SCRIPT], { timeoutMs: 15 * 60_000 });
         return webBuildVerdict(run.out);
       },
     } satisfies WebBuildIo,
+    types,
   };
 }
 
@@ -1910,7 +2000,7 @@ export function managerRatchetGate(root: string, prs: readonly PrInfo[], repo = 
   return mainRatchetGate(root, () => git(repo, ['rev-parse', '--verify', 'origin/main']).out, async () => prs, console.error, repo);
 }
 
-export function livePorts(policy: LandTrainPolicy, paths: LivePaths = livePaths(), log: (line: string) => void = (l) => console.error(l), d = defaultLandDeps()): TrainPorts & { mainRatchet: ReturnType<typeof mainRatchetGate> } {
+export function livePorts(policy: LandTrainPolicy, paths: LivePaths = livePaths(), log: (line: string) => void = (l) => console.error(l), d = defaultLandDeps()): TrainPorts & { mainRatchet: ReturnType<typeof mainRatchetGate>; asides(state: TrainAsides): void } {
   const mainRatchet = mainRatchetGate(paths.stateRoot, () => {
     const result = git(paths.repo, ['rev-parse', '--verify', 'origin/main']);
     return result.ok ? result.out : '';
@@ -1953,24 +2043,35 @@ export function livePorts(policy: LandTrainPolicy, paths: LivePaths = livePaths(
   };
   return {
     mainRatchet,
-    systemSharePct: () => sharePolicy().systemSharePct,
+    systemSharePct: car => car ? systemDoor(paths, car, sharePolicy()).sharePct : sharePolicy().systemSharePct,
+    unnamedKinds: car => systemDoor(paths, car, sharePolicy()).unnamed(),
+    landsLeft: (pr, car) => car ? systemDoor(paths, car, sharePolicy()).left() : systemLandings(paths.stateRoot).leftFor(pr),
     covers,
     headVerdict: car => (require('../../kit/gate-desk/cheap-check.js') as typeof import('../../kit/gate-desk/cheap-check.js')).headVerdict(liveDeskStore(paths.stateRoot), car.pr, car.head),
     fast: {
       cut: () => inCut(paths.stateRoot, new Date()),
       async check(commit, main, cars, signal, excluded) {
-        let carriedFrom: Record<number, string> | undefined;
+        let carriedFrom: Record<number, string> | undefined, ratchetsAtDesk: (() => CheckResult) | undefined;
         if (cars.length) {
           const { cheapChecks } = await import('../../kit/gate-desk/cheap-check.js');
-          const stage = cheapChecks(liveDeskStore(paths.stateRoot), loadJobKinds(), main, cars, Date.now(), {
-            repo: paths.repo, stateRoot: paths.stateRoot, maxAgeMs: sharePolicy().freshness.maxGreenAgeMs,
-          });
+          const ask = (newRatchetMs?: number) => cheapChecks(liveDeskStore(paths.stateRoot), loadJobKinds(), main, cars, Date.now(), {
+            repo: paths.repo, stateRoot: paths.stateRoot, maxAgeMs: sharePolicy().freshness.maxGreenAgeMs, newRatchetMs });
+          const stage = ask(sharePolicy().freshness.newRatchetGreenMs);
           carriedFrom = stage.carriedFrom;
-          if (stage.verdict !== 'green') return stage;
+          // The gates below run every ratchet on the new main. When they did not, the desk measures the new ratchet as before.
+          if (stage.overRatchet) ratchetsAtDesk = () => ask();
+          // with unmeasured_lands a desk check that ended without a result leaves the word to the shard below
+          if (stage.verdict !== 'green' && !(stage.verdict === 'unmeasured' && !stage.waiting && sharePolicy().check.unmeasuredLands)) return stage;
+          if (stage.verdict !== 'green') try { appendFileSync(paths.ledgerFile, JSON.stringify({ at: new Date().toISOString(), event: 'train.desk-unmeasured', cars: cars.map(c => c.pr), heads: cars.map(c => c.head), commit, detail: stage.detail.slice(0, 300) }) + '\n'); } catch { /* observation only */ }
         }
-        const result = await runShard(paths, policy, 'tsc', { host: '', spot: false }, commit, main, cars,
-          undefined, undefined, { fast: true, signal, excluded, baseline: mainRatchet });
-        return { ...result, carriedFrom, verdict: result.verdict === 'preempted' ? 'unmeasured' : result.verdict };
+        const shard = (kind: 'gates' | 'tsc', more: { typesOnly?: boolean; excluded?: ReadonlySet<string>; timeoutMs?: number } = {}) => runShard(paths, policy, kind, { host: '', spot: false }, commit, main, cars,
+          undefined, undefined, { fast: true, signal, excluded, baseline: mainRatchet, ...more });
+        // Kept apart from the verdict of the ride: with the gates unmeasured and main's own type error the ride is red, and the body lets that pass.
+        let gates: string | undefined;
+        const parts = sharePolicy().check.typesApart ? await fastParts({ gates: async () => { const r = await shard('gates'); gates = r.verdict; return r; }, types: left => shard('tsc', { typesOnly: true, ...left }), now: Date.now },
+          excluded ?? new Set(), policy.check.timeoutSec * 1000, signal) : await shard('tsc');
+        const result: CheckResult = { ...parts, carriedFrom, verdict: parts.verdict === 'preempted' ? 'unmeasured' : parts.verdict };
+        return withRatchets(result, sharePolicy().check.typesApart ? gates : result.verdict === 'green' ? 'green' : undefined, ratchetsAtDesk);
       },
       async post(car) {
         const { liveReviewIo } = await import('../../kit/stage-ledger/review-live.js');
@@ -1983,16 +2084,13 @@ export function livePorts(policy: LandTrainPolicy, paths: LivePaths = livePaths(
       },
     },
     deferredCheck: (car, sha) => checkLanded(car, sha, paths.repo, policy.check.timeoutSec * 1000, sh),
-    deferredFailure: (car, detail) => postFailure(car, detail, d.repairCell, liveIncidentIo(paths.stateRoot, msgStoreMail('LAND-GRAPH'))),
+    deferredFailure: (car, detail) => postFailure(car, detail, d.repairCell, liveIncidentIo(paths.stateRoot, msgStoreMail('LAND-GRAPH'), { intakeSender: 'LAND-GRAPH' })),
     postLand() {
       postLandState = liveSecurityReviewState(new Date(this.now()));
       return postLandState.advisory;
     },
     async main() {
-      if (!git(paths.repo, ['fetch', '-q', 'origin', 'main']).ok) throw new Error('could not fetch origin/main');
-      const m = git(paths.repo, ['rev-parse', 'origin/main']);
-      if (!m.ok) throw new Error('origin/main unreadable in ' + paths.repo);
-      return m.out;
+      return fetchedMain(paths.repo);
     },
     freshness: {
       mainStatus: main => mainStatus(paths.stateRoot, new Date(), main),
@@ -2141,10 +2239,10 @@ export function livePorts(policy: LandTrainPolicy, paths: LivePaths = livePaths(
         } catch (error) { log(`LAND_TRAIN #${car.pr} life ledger train write failed: ${String(error)}`); }
       }
       const file = join(paths.stateRoot, 'land-graph', 'train-receipts', `${receipt.commit.slice(0, 12)}.json`);
-      writeFileSync(file, JSON.stringify({ status: 'passed', main: receipt.main, commit: receipt.commit, epoch: Date.now() / 1000, prs: receipt.prs, checks: receipt.checks, by: 'land-train' }) + '\n');
+      writeFileSync(file, JSON.stringify({ status: 'passed', main: receipt.main, commit: receipt.commit, epoch: Date.now() / 1000, prs: receipt.prs, checks: receipt.checks, ...(receipt.unmeasured ? { unmeasured: receipt.unmeasured } : {}), by: 'land-train' }) + '\n');
       const extra = join(paths.stateRoot, 'land-graph', 'train-receipts', 'extra-empty.json');
       writeFileSync(extra, '{}\n');
-      const why = `land-train (12-04 05:57 bundled landing) — combined ${receipt.checks} passed on main ${receipt.main.slice(0, 12)} ⊕ train ${receipt.commit.slice(0, 12)} · ${car.receipt.startsWith('opwaiver-') ? 'pregate:post-land' : 'GREEN'} ${car.receipt}`;
+      const why = `land-train (12-04 05:57 bundled landing) — combined ${receipt.checks} ${receipt.unmeasured ? `NOT MEASURED (${receipt.unmeasured})` : 'passed'} on main ${receipt.main.slice(0, 12)} ⊕ train ${receipt.commit.slice(0, 12)} · ${car.receipt.startsWith('opwaiver-') ? 'pregate:post-land' : 'GREEN'} ${car.receipt}`;
       // Single writer: every lane that lands (this graph · other trains · the land graph) takes the same lock around the land command.
       const skipLine = skippedReviews.get(car.pr);
       const skipWhy = skipLine ? `${skipLine} · land-train` : null;
@@ -2152,7 +2250,7 @@ export function livePorts(policy: LandTrainPolicy, paths: LivePaths = livePaths(
         at: new Date().toISOString(), pr: car.pr, head: car.head, mode: 'live', event: 'post-land-review-intent', why: skipWhy,
       });
       const landArgv = receipt.checks === FAST_CHECKS
-        ? [process.execPath, resolve(import.meta.dir, '../../../bin/elanous.mjs'), 'land', 'direct', '--pr', String(car.pr),
+        ? [...(paths.landDirect ?? [process.execPath, resolve(import.meta.dir, '../../../bin/elanous.mjs'), 'land', 'direct']), '--pr', String(car.pr),
           '--head', car.head, '--reason', why, '--extra', extra, '--batch-receipt', file]
         : ['zsh', join(paths.tools, 'op-direct-land-v2.sh'), String(car.pr), car.head, skipLine ? `${why} · ${skipLine}` : why, extra];
       if (beforeLand && !beforeLand()) return { landed: false, held: true, detail: 'DR train admission expired before landing' };
@@ -2171,26 +2269,47 @@ export function livePorts(policy: LandTrainPolicy, paths: LivePaths = livePaths(
           (receipt.checks !== FAST_CHECKS || !inCut(paths.stateRoot, new Date()));
       };
       // Read once more under the merge lock: the tip re-check and the wait for this lock take minutes, and a review can end in them.
-      let reviewFail: string | null = null;
+      let reviewFail: string | null = null, heldNow: string | null = null;
       const failedReview = () => {
         const info = { number: car.pr, head: car.head, title: '', files: car.files ?? [] };
+        // a person can hold the PR in the same minutes (CANARY-DOORS)
+        heldNow = vetoFor(d, readHolds(paths.stateRoot), info as unknown as PrInfo);
+        if (heldNow) return true;
         const review = reviewHoldOf(d, info as unknown as PrInfo, null);
         reviewFail = review && !review.admit && review.cls === 'review-fail' ? review.why : null;
         return reviewFail !== null;
       };
+      let refused = '', fleet = null as ReturnType<typeof systemLandings> | null;
+      const takeLanding = () => {
+        if (drillAdmission) return true;
+        // An operator who writes 0 must stop a car that already waits here, so the share and the kinds are read under this lock too.
+        const door = systemDoor(paths, car, sharePolicy());
+        fleet = door.fleet ? door.count : null;
+        refused = notOurs(car, door.sharePct, door.unnamed, () => door.count.take(car.pr) || door.left());
+        return !refused;
+      };
       const merged = await landMergeLocked({
         governed: true,
         lockFile: paths.landLock, argv: guarded, timeoutMs: policy.check.timeoutSec * 1000, retryMs: policy.intake.idleSec * 1000, signal,
-        beforeLand: () => (!beforeLand || beforeLand()) && ((receipt.checks !== FAST_CHECKS && !car.boarding) || current()) && !failedReview(), // last: the tip check itself takes time
+        beforeLand: () => (!beforeLand || beforeLand()) && ((receipt.checks !== FAST_CHECKS && !car.boarding) || current()) && !failedReview() && takeLanding(), // last: the tip check itself takes time
         env: { ...process.env, LAND_BATCH_RECEIPT: file, ELANOUS_ACTOR: process.env.ELANOUS_ACTOR ?? 'land-train',
           ...(drillAdmission ? { ELANOUS_TRAIN_DR_ADMISSION: JSON.stringify(drillAdmission) } : {}) },
       });
+      if (refused) return { landed: false, held: true, detail: refused };
+      if (heldNow) {
+        this.ledger({ event: 'train.held-at-merge', pr: car.pr, head: car.head, why: String(heldNow).slice(0, 240) });
+        return { landed: false, held: true, stopTrain: true, detail: `held: ${String(heldNow)}` };
+      }
       if (reviewFail) {
         this.ledger({ event: 'train.review-fail-at-merge', pr: car.pr, head: car.head, why: String(reviewFail).slice(0, 240) });
         return { landed: false, held: true, stopTrain: true, detail: `${REVIEW_FAIL_AFTER_BOARDING}: ${String(reviewFail)}` };
       }
       if (!merged.landed) return receipt.checks === FAST_CHECKS && !/^REFUSE stale-base-revert:/m.test(merged.detail) ? { ...merged, held: true, stopTrain: true } : merged;
       const last = merged.detail;
+      if (fleet) {
+        this.ledger({ event: 'train.fleet-landed', pr: car.pr, head: car.head, left: fleet.left() });
+        if (!fleet.left()) this.ledger({ event: 'train.fleet-stopped', prs: fleet.took(), next: `read the wide checks of these, then eln ops-value set ${FLEET_LEFT_KEY}` });
+      }
       // Recording is observational: a ledger failure must not turn a completed merge into a failure.
       try { recordBatchLandOrder(taskAgentStatePath(paths.stateRoot), { pr: car.pr, head: car.head, base: receipt.main, at: new Date().toISOString() }); }
       catch (error) { log(`LAND_TRAIN #${car.pr} land-order ledger write failed: ${String(error)}`); }
@@ -2261,6 +2380,7 @@ export function livePorts(policy: LandTrainPolicy, paths: LivePaths = livePaths(
         .flatMap((l) => { try { return [JSON.parse(l) as Record<string, unknown>]; } catch { return []; } });
     },
     // LAND-TRAIN-HOLD-REVIEW-REQUIRED: the intake's admission says whether this head still needs a review (land-review-hold.yaml).
+    readPauseMs: () => githubPauseMs(paths.stateRoot),
     async verifyReceipt(car) {
       const current = await d.prNow(car.pr).catch(() => null);
       const head = await fetchPrHeadAsync(paths.repo, car.pr, policy.check.timeoutSec * 1000);
@@ -2351,6 +2471,7 @@ export function livePorts(policy: LandTrainPolicy, paths: LivePaths = livePaths(
     },
     savePredictor(p) { try { writeFileSync(paths.predictorFile, JSON.stringify(p) + '\n'); } catch { /* the next run starts from the previous file */ } },
     classifyMemory: trainClassifyMemory(join(dirname(landTrainQueuePath(paths.stateRoot)), 'classify-memory.json')),
+    asides(state) { const file = trainAsidesPath(paths.stateRoot); mkdirSync(dirname(file), { recursive: true }); writeFileSync(`${file}.tmp`, JSON.stringify(state)); renameSync(`${file}.tmp`, file); },
     situations: () => loadTrainSituations(),
     supervise: liveSupervise(paths.stateRoot),
     knobs: liveKnobs(paths.stateRoot),
@@ -2418,14 +2539,81 @@ export function placementFailureOf(stderr: string): string {
 function policySource(path = process.env.ELANOUS_LAND_TRAIN_POLICY ?? LAND_TRAIN_POLICY, stateRoot?: string) {
   const source = readFileSync(path, 'utf8');
   const doc = parseYaml(source);
+  // the imported parts have ledger values under their own file name; a changed part goes into the text in place of its import
+  const parts = (Array.isArray(doc?.imports) ? doc.imports as unknown[] : []).filter((f): f is string => typeof f === 'string' && /^land-train-[a-z0-9-]+\.yaml$/u.test(f))
+    .map(file => ({ file, own: parseYaml(readFileSync(join(LAND_TRAIN_POLICY, '..', file), 'utf8')) as Record<string, unknown> }));
   return () => {
     const effective = withOpsValues('land-train.yaml', doc, { stateRoot });
-    return effective === doc ? source : JSON.stringify(effective);
+    const changed = parts.map(p => ({ ...p, now: withOpsValues(p.file, p.own, { stateRoot }) })).filter(p => p.now !== p.own);
+    if (effective === doc && !changed.length) return source;
+    return JSON.stringify(Object.assign({}, effective, changed.length ? { imports: (doc.imports as string[]).filter(f => !changed.some(p => p.file === f)) } : {}, ...changed.map(p => p.now)));
   };
 }
 
 export function loadLandTrainPolicyFile(path?: string, stateRoot?: string): string {
   return policySource(path, stateRoot)();
+}
+
+/** SYSTEM-LANDS-NAMED-KINDS: what this head changes against its merge base, minus the kinds DIRECTOR named. No answer from git is not «nothing». */
+export function unnamedKindsOf(repo: string, head: string, lands: SystemLands | undefined): string[] | 'unread' {
+  const files = changedFiles(repo, head);
+  return files === 'unread' ? files : kindsOf(files, lands?.kinds ?? []).filter(kind => !lands?.named.includes(kind));
+}
+function changedFiles(repo: string, head: string): { path: string; removed: string }[] | 'unread' {
+  const diff = git(repo, ['diff', '--numstat', '-z', '--no-renames', `origin/main...${head}`]);
+  const files = diff.out.split('\0').filter(Boolean).map(row => { const [, removed = '', ...path] = row.split('\t'); return { path: path.join('\t'), removed }; });
+  return !diff.ok || !files.length ? 'unread' : files;
+}
+
+/** The terms of one PR now. A PR of the fleet that brings more than the named kinds, or whose number is outside the share, rides on the fleet's
+ *  own kinds and count, unless it touches a path a person lands. Everything else keeps the ordinary terms. */
+export function systemDoor(paths: Pick<LivePaths, 'stateRoot' | 'repo'>, car: Pick<Car, 'pr' | 'head'>, policy: Pick<LandTrainPolicy, 'systemSharePct' | 'systemLands'>) {
+  const { systemSharePct: sharePct, systemLands: lands } = policy, changed = changedFiles(paths.repo, car.head);
+  const unnamed = changed === 'unread' ? changed : kindsOf(changed, lands?.kinds ?? []).filter(kind => !lands?.named.includes(kind));
+  const own = systemLandings(paths.stateRoot), plain = { fleet: false, sharePct, unnamed: () => unnamed, count: own, left: () => own.leftFor(car.pr) };
+  if (!lands?.fleet || sharePct <= 0 || changed === 'unread' || unnamed === 'unread' || (systemOwns(car.pr, sharePct) && !unnamed.length)) return plain;
+  const over = unnamed.filter(kind => !lands.fleet!.kinds.includes(kind));
+  if (over.length || handPath(changed.map(f => f.path)) || !fleetHead(paths.stateRoot, car.pr, car.head)) return plain;
+  const count = systemLandings(paths.stateRoot, lands.fleet.open);
+  return { fleet: true, sharePct: 100, unnamed: () => [] as string[], count, left: () => count.leftFor(car.pr) || -1 };
+}
+
+/** Milliseconds until the governor lets a PR be read again; `pr view` is a GraphQL call. */
+export const githubPauseMs = (stateRoot: string, now = Date.now()): number => Math.max(0, (activeCooldown({ stateRoot, now: () => now }, 'graphql')?.until ?? 0) - now);
+
+/** SHARE-LEAVES-NO-PR-ALONE: may the system land this head now? '' = yes; else its words, and the PR is the hand line's. On 12-23 the hand line
+ *  read only the number (PR % 100 < 25) while the system took docs and tests, once: nine code PRs had no line for two minutes. */
+export function systemTakes(paths: Pick<LivePaths, 'stateRoot' | 'repo'>, pr: number, head: string): string {
+  const car = { pr, head }, door = systemDoor(paths, car, trainPolicyReader(paths.stateRoot)());
+  return notOurs(car, door.sharePct, door.unnamed, door.left);
+}
+
+/** SYSTEM-LANDS-LEFT: the PRs that took one of the counted landings. Only a ledger write opens landings, and each write starts a new
+ *  count: the value and its rev come from one row, read again under the merge lock. The PR is written before its merge command, so a
+ *  crash can cost a landing and never add one. */
+export function systemLandings(stateRoot: string, /** given = the fleet's own count: the policy opens it, a ledger write starts a new one */ fleetLeft?: number) {
+  const fleet = fleetLeft !== undefined, file = join(stateRoot, 'land-graph', fleet ? 'fleet-landings.json' : 'system-landings.json');
+  const now = (): { rev: number; prs: number[]; left: number } => {
+    const store = OpsValueStore.open(stateRoot, { readonly: true });
+    let row; try { row = store?.get(fleet ? FLEET_LEFT_KEY : 'land-train.yaml#system_lands.left'); } finally { store?.close(); }
+    const open = row && (!row.until || Date.parse(row.until) > Date.now()) ? { rev: row.rev, set: Number(row.value) } : { rev: 0, set: fleetLeft ?? 0 };
+    const saved = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) as { rev: number; prs: number[] } : null, prs = saved?.rev === open.rev ? saved.prs : [];
+    return { rev: open.rev, prs, left: Math.max(0, open.set - prs.length) };
+  };
+  return {
+    left: () => now().left,
+    /** The PRs that took a landing of this count. */
+    took: () => now().prs,
+    /** What this PR finds: a PR that already took one tries again for free. */
+    leftFor: (pr: number) => { const n = now(); return n.prs.includes(pr) ? 1 : n.left; },
+    take(pr: number): boolean {
+      const n = now();
+      if (n.prs.includes(pr)) return true;
+      if (!(n.left > 0)) return false;
+      mkdirSync(dirname(file), { recursive: true }); writeFileSync(`${file}.tmp`, JSON.stringify({ rev: n.rev, prs: [...n.prs, pr] })); renameSync(`${file}.tmp`, file);
+      return true;
+    },
+  };
 }
 
 /** Keep the boot YAML as the fallback for unset/expiry. Check the overlay even when expiry has not bumped the rev. */
@@ -2435,7 +2623,9 @@ export function trainPolicyReader(stateRoot: string) {
   return () => {
     const source = read();
     if (source !== previous?.source) previous = { source, policy: parseLandTrainPolicyText(source) };
-    return previous.policy;
+    const { policy } = previous;
+    return policy.systemLands ? { ...policy, systemLands: { ...policy.systemLands, left: systemLandings(stateRoot).left(),
+      ...(policy.systemLands.fleet && { fleet: { ...policy.systemLands.fleet, left: systemLandings(stateRoot, policy.systemLands.fleet.open).left() } }) } } : policy;
   };
 }
 

@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { runGraph, type GraphRunOptions } from '../../src/graph-runner/runner.js';
+import { decideGraphApproval, runGraph, type GraphRunOptions } from '../../src/graph-runner/runner.js';
 import { resetEffectiveInstanceRoot } from '../../src/instance/resolve.js';
 import { parseAlwaysIncludeList, LIGHT_RC_ALWAYS_FILE, runLightRc } from '../../src/release-loop/light-rc.js';
 import { runAutoApprove } from './auto-approve-node.js';
@@ -121,10 +121,14 @@ test('release graph uses the same-run emergency gate to publish after normal gat
   };
 
   try {
-    const run = await runGraph(GRAPH, { runId: 'emergency-publish-e2e-sim', input: {
+    let run = await runGraph(GRAPH, { runId: 'emergency-publish-e2e-sim', input: {
       version: '0.3.8', previousVersion: '0.3.7', emergencyPublish: { securityFix: true,
         hotfixCommits: [hotfixCommit], blockedSince: '1900-01-01T00:00:00.000Z', remote: 'aws2' },
     }, deps: { root, runBash } });
+    // WIN-AUTO-UPDATE-CHAIN-1218 (#46899): the release graph ends with an owner approval for the signed Windows upload.
+    expect(run.pending?.nodeId).toBe('approve-win-signed-upload');
+    decideGraphApproval(run.graphId, run.runId, 'approved', 'OP', root);
+    run = await runGraph(GRAPH, { resumeRunId: run.runId, deps: { root, runBash } });
     expect(run.path).toContain('emergency-switch');
     expect(run.path).toContain('emergency-gate');
     expect(run.path).toContain('traffic-gate-passed');

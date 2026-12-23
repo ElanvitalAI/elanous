@@ -1,5 +1,6 @@
 import { describe, it, expect, spyOn } from 'bun:test';
-import { DEFAULT_REVIEW_BACKEND, defaultAcpReviewTimeoutSec, isReadOnlyReviewTool, makeAcpReviewLLM, makeLazyAcpReviewLLM } from './acp-reviewer.js';
+import type { BrainCandidate, BrainChoice } from '../kit/brain-door/index.js';
+import { defaultJudge, defaultReviewer, defaultAcpReviewTimeoutSec, withReviewAccount, isReadOnlyReviewTool, makeAcpReviewLLM, makeLazyAcpReviewLLM } from './acp-reviewer.js';
 import { debug } from '../debug/log.js';
 import { AcpAgent, resolveAcpBinPath, type AcpAgentOpts } from '../acp/client.js';
 import { AcpAgentManager } from '../acp/agent-manager.js';
@@ -12,19 +13,64 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { getAcpBackend } from '../acp/backend-registry.js';
+import { effectiveCodexAccountName, withCodexAccountOverride } from '../oauth/codex-account-override.js';
 
-// ⛔⭐⭐ 기본 백엔드 회귀 가드 (2026-08-01 · JDG-S9).
-//   이 계약은 **아무 테스트도 안 걸고 있었다** — 기본값을 바꿔도 게이트가 초록이었다.
-//   ⇒ *"게이트가 초록이다" 가 "그 계약이 지켜진다" 가 아니다*(이 창 22차의 반복 교훈).
-//   claude-code-acp@0.16.2 가 -32602 로 툴콜 알림을 잃으므로 codex 가 기본이어야 한다.
-//   ⚠️ 이 단언을 바꾸려면 INCIDENT-2026-08-01-… 의 근본이 수리됐는지 먼저 확인한다.
-describe('DEFAULT_REVIEW_BACKEND', () => {
-  it('기본 리뷰 백엔드는 codex 다 (claude-code-acp -32602 회피 · JDG-S9)', () => {
-    expect(DEFAULT_REVIEW_BACKEND).toBe('codex');
+// The reviewer nobody named = the brain door's pick for `review`, never a fixed vendor. A payer without a review body is not asked.
+describe('defaultReviewer', () => {
+  const door = (order: string[]) => ({ ask: (q: { role: string; admit?: (c: BrainCandidate) => string | null }) => {
+    expect(q.role).toBe('review');
+    const p = order.find(provider => !q.admit?.({ id: provider, provider } as BrainCandidate));
+    return (p ? { ok: true, provider: p } : { ok: false, refused: order.map(o => `${o} out`).join(' · ') }) as BrainChoice;
+  } });
+  it('the door picks the vendor · GLM (zai) and OpenRouter never review', () => {
+    expect(defaultReviewer(undefined, door(['agy', 'codex'])).backend).toBe('agy');
+    expect(defaultReviewer(undefined, door(['zai', 'openrouter', 'claude'])).backend).toBe('claude');
+    expect(defaultReviewer(undefined, door(['codex'])).backend).toBe('codex');
+  });
+  it('the judge skips a backend its agent registry does not hold (agy)', () => {
+    expect(defaultJudge(door(['agy', 'claude'])).backend).toBe('claude');
+  });
+  it('none left → an error with the reasons, not codex', () => {
+    expect(() => defaultReviewer(undefined, door(['zai']))).toThrow('no review brain: zai out');
   });
 });
 
 // ★ 리뷰어 퍼미션 화이트리스트(#5171 셀프리뷰 지적 반영) — read-only 만 허가, 변경/실행 차단.
+describe('withReviewAccount', () => {
+  const door = (account: string | null) => ({ ask: (q: { admit?: (c: BrainCandidate) => string | null }) => {
+    expect(q.admit?.({ provider: 'agy' } as BrainCandidate)).toBeTruthy();
+    return (account ? { ok: true, provider: 'codex', account } : { ok: false, refused: 'codex out' }) as BrainChoice;
+  } });
+  it('a codex reviewer runs on the account the door ranked first, through to the account choice of the child', async () => {
+    const named = process.env.ELANOUS_CODEX_ACCOUNT?.trim();
+    const seen = await withReviewAccount({ backend: 'codex' }, async () => { await Bun.sleep(1); return effectiveCodexAccountName(); }, door('third'));
+    expect(seen).toBe(named || 'third');
+  });
+  it('an account already chosen for this call stays · another vendor and an empty door change nothing', () => {
+    expect(withCodexAccountOverride('team', () => withReviewAccount({ backend: 'codex' }, () => effectiveCodexAccountName({}), door('third')))).toBe('team');
+    expect(withReviewAccount({ backend: 'claude' }, () => effectiveCodexAccountName({}), door('third'))).toBeUndefined();
+    expect(withReviewAccount({ backend: 'codex' }, () => effectiveCodexAccountName({}), door(null))).toBeUndefined();
+  });
+  it('the reviewer that is run gets it', async () => {
+    let account: string | undefined;
+    const llm = makeAcpReviewLLM({ cwd: '.', backend: 'codex', door: door('third'), createAgent: () => { account = effectiveCodexAccountName({}); throw new Error('stop here'); } });
+    await expect(llm('x')).rejects.toThrow('stop here');
+    expect(account).toBe('third');
+  });
+  // The door ranks team first when the review starts and third a moment later: the run stays on what was chosen.
+  it('the account that was chosen is the account that runs, even when the ranking changes in between', async () => {
+    const ranked = ['team', 'third']; let asked = 0, account: string | undefined;
+    const moving = { ask: () => ({ ok: true, provider: 'codex', account: ranked[asked++] }) as BrainChoice };
+    const llm = makeAcpReviewLLM({ cwd: '.', door: moving, createAgent: () => { account = effectiveCodexAccountName({}); throw new Error('stop here'); } });
+    await expect(llm('x')).rejects.toThrow('stop here');
+    expect([account, asked]).toEqual(['team', 1]);
+    const { backend, account: chosen } = defaultReviewer(undefined, { ask: () => ({ ok: true, provider: 'codex', account: 'third' }) as BrainChoice });
+    const carried = makeAcpReviewLLM({ cwd: '.', backend, account: chosen, door: moving, createAgent: () => { account = effectiveCodexAccountName({}); throw new Error('stop here'); } });
+    await expect(carried('x')).rejects.toThrow('stop here');
+    expect([account, asked]).toEqual(['third', 1]);
+  });
+});
+
 describe('isReadOnlyReviewTool', () => {
   it('read-only kind 는 허가', () => {
     for (const k of ['read', 'search', 'fetch', 'think', 'switch_mode']) {
@@ -64,7 +110,7 @@ describe('isReadOnlyReviewTool', () => {
 //   ⇒ 한 곳만 고치고 "그 기능을 고쳤다" 로 읽지 않는다. 이 검사가 전수를 고정한다.
 describe('ACP 기본 백엔드 결속 (전수)', () => {
   const paths = [
-    ['../agent-mission/acp-judge.ts', 'input.backend ?? DEFAULT_REVIEW_BACKEND'],
+    ['../agent-mission/acp-judge.ts', 'defaultJudge(input.door)'],
   ] as const;
   for (const [rel, expected] of paths) {
     it(`${rel} 이 상수를 공유한다`, async () => {
@@ -407,7 +453,7 @@ describe('ACP review capability observation', () => {
     }) as never);
     try {
       await makeAcpReviewLLM({
-        cwd: process.cwd(),
+        cwd: process.cwd(), backend: 'codex',
         createAgent: (opts) => reviewAgent(opts, CODEX_APP_SERVER_CAPS),
       })('review prompt');
     } finally {

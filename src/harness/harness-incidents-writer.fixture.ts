@@ -8,6 +8,7 @@ if (!root || !json) throw new Error('root and exit are required');
 const exit = JSON.parse(json) as RunExit;
 if (mode === 'hold') {
   const db = new Database(join(root, '.incident-write-lock.sqlite'));
+  db.exec('PRAGMA busy_timeout = 60000');
   db.exec('BEGIN IMMEDIATE');
   process.stdout.write('locked\n');
   // Released by a file, not a signal: SIGUSR2 handlers are not delivered reliably under Bun on macOS.

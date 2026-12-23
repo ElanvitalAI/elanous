@@ -41,6 +41,15 @@ const strs = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is st
 const str = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v : null);
 const UNIVERSES: readonly ChaosUniverse[] = ['sim', 'test', 'live'];
 
+// Guardian and the drill loader must agree before any injection is allowed.
+export function missingChaosPairFields(expectation: unknown): string[] {
+  const fields = obj(expectation);
+  return ['detect_by', 'heal_by'].filter(field => {
+    const names = fields[field];
+    return !Array.isArray(names) || !names.length || !names.every(name => str(name) !== null);
+  });
+}
+
 export function parseChaosCatalog(text: string): { catalog: ChaosCatalog | null; errors: string[] } {
   const errors: string[] = [];
   let y: Record<string, unknown>;
@@ -66,14 +75,15 @@ export function parseChaosCatalog(text: string): { catalog: ChaosCatalog | null;
     const door = String(m.door ?? '') as ChaosDoor;
     if (!(CHAOS_DOORS as readonly string[]).includes(door)) errors.push(`${at}: unknown door ${door} (known: ${CHAOS_DOORS.join(', ')})`);
     const e = obj(m.expect);
-    const healBy = strs(e.heal_by);
-    if (!healBy.length) errors.push(`${at}: expect.heal_by is required (an owner for every monkey)`);
+    for (const field of missingChaosPairFields(e)) {
+      errors.push(`${at}: expect.${field} requires a nonempty list of names`);
+    }
     if (door === 'none' && !str(m.gap)) errors.push(`${at}: door none needs a gap line naming the missing organ`);
     const universes = strs(m.universes).filter((u): u is ChaosUniverse => (UNIVERSES as readonly string[]).includes(u));
     const l = obj(m.live);
     return {
       id, family: String(m.family ?? ''), stage: m.stage === 2 ? 2 : 1, title: String(m.title ?? ''), antigen: antigen ?? '', door,
-      inject: obj(m.inject), expect: { detectBy: strs(e.detect_by), healBy }, mttrBudgetMin: num(m.mttr_budget_min, `${at}.mttr_budget_min`),
+      inject: obj(m.inject), expect: { detectBy: strs(e.detect_by), healBy: strs(e.heal_by) }, mttrBudgetMin: num(m.mttr_budget_min, `${at}.mttr_budget_min`),
       gap: str(m.gap), universes: universes.length ? universes : ['sim'],
       live: { allowed: l.allowed === true, reversible: l.reversible !== false, undo: str(l.undo) },
     };

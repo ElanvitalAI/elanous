@@ -24,8 +24,10 @@ export type ReviewerSupplyRow = MemberSupplyRow<MixReviewer>;
 export interface AdaptiveMix { readonly mix: MixWeights; readonly rows: readonly ReviewerSupplyRow[]; readonly line: string }
 
 /** The review split = the common supply split (kit/llm-supply splitByPace) over the review allowed set → MixWeights. */
-export function adaptiveReviewMix(input: { base: MixWeights; supply: readonly ReviewerSupply[]; policy: AdaptivePolicy & Pick<AdaptiveConfig, 'equalPair'>; now: number }): AdaptiveMix {
-  const split = (policy: AdaptivePolicy) => splitByPace<MixReviewer>({ ...input, base: input.base as Readonly<Record<MixReviewer, number>>, policy });
+export function adaptiveReviewMix(input: { base: MixWeights; supply: readonly ReviewerSupply[]; policy: AdaptivePolicy & Pick<AdaptiveConfig, 'equalPair'>; now: number;
+  /** REVIEW-NO-HARDCODED-REVIEWERS B3a: the policy's reviewer order and its omit_at_zero rows (default = the shipped policy's) */
+  order?: readonly MixReviewer[]; omitAtZero?: (r: MixReviewer) => boolean }): AdaptiveMix {
+  const split = (policy: AdaptivePolicy) => splitByPace<MixReviewer>({ base: input.base as Readonly<Record<MixReviewer, number>>, supply: input.supply, policy, now: input.now });
   let s = split(input.policy);
   const pair = input.policy.equalPair;
   // Apply parity only after the quota and availability checks. Keep the account picks and ledger in sync with the split.
@@ -34,9 +36,16 @@ export function adaptiveReviewMix(input: { base: MixWeights; supply: readonly Re
     s = split({ ...input.policy, floorPercent: half, ceilingPercent: half });
   }
   const pct = (r: MixReviewer) => s.shares[r] ?? 0;
-  const grok = pct('grok');
-  const agyClaude = pct('agy-claude');
-  return { mix: { terra: pct('terra'), 'claude-acp': pct('claude-acp'), 'gemini-acp': pct('gemini-acp'), ...(agyClaude > 0 ? { 'agy-claude': agyClaude } : {}), ...(grok > 0 ? { grok } : {}) }, rows: s.rows, line: s.line };
+  const shipped = (): { order: MixReviewer[]; omit: (r: MixReviewer) => boolean } => {
+    try {
+      const p = (require('./index.js') as typeof import('./index.js')).loadReviewMixPolicy();
+      return { order: Object.keys(p.reviewers), omit: (r) => !!p.reviewers[r]?.omitAtZero };
+    } catch { return { order: Object.keys(input.base), omit: () => false }; }
+  };
+  const fallback = input.order && input.omitAtZero ? null : shipped();
+  const order = input.order ?? fallback!.order;
+  const omit = input.omitAtZero ?? fallback!.omit;
+  return { mix: Object.fromEntries(order.flatMap((r) => { const n = pct(r); return n > 0 || !omit(r) ? [[r, n]] : []; })), rows: s.rows, line: s.line };
 }
 
 

@@ -23,13 +23,15 @@ export type MailWakeMode = (typeof MAIL_WAKE_MODES)[number];
 
 export interface SeatQuietPolicy {
   readonly goalContinue: { readonly default: boolean; readonly seats: Readonly<Record<string, boolean>> };
-  readonly mailWake: { readonly default: MailWakeMode; readonly seats: Readonly<Record<string, MailWakeMode>>; readonly cosUrgentMinPriority: number; readonly carryMax: number };
+  readonly mailWake: { readonly default: MailWakeMode; readonly seats: Readonly<Record<string, MailWakeMode>>; readonly cosUrgentMinPriority: number; readonly carryMax: number;
+    /** ORGAN-WAKE-READS-TEST-WORLD: how many different seats may be knocked within one debounce window (5 min) */ readonly knockSeatsMax: number;
+    /** a pane whose person typed within this many minutes is not knocked */ readonly personIdleMin: number };
 }
 
 /** The built-in fallback when the YAML is missing or broken — the quiet side for OP (대표 12-19), the old rule elsewhere. */
 export const SEAT_QUIET_FALLBACK: SeatQuietPolicy = {
   goalContinue: { default: false, seats: {} },
-  mailWake: { default: 'all', seats: { OP: 'crown-urgent-cos' }, cosUrgentMinPriority: 1, carryMax: 20 },
+  mailWake: { default: 'all', seats: { OP: 'crown-urgent-cos' }, cosUrgentMinPriority: 1, carryMax: 20, knockSeatsMax: 6, personIdleMin: 30 },
 };
 
 type Obj = Record<string, unknown>;
@@ -51,7 +53,10 @@ export function parseSeatQuietPolicy(doc: unknown): SeatQuietPolicy {
     ? mw.cos_urgent_min_priority : SEAT_QUIET_FALLBACK.mailWake.cosUrgentMinPriority;
   const carryMax = typeof mw.carry_max === 'number' && Number.isInteger(mw.carry_max) && mw.carry_max >= 1 && mw.carry_max <= 200
     ? mw.carry_max : SEAT_QUIET_FALLBACK.mailWake.carryMax;
-  return { goalContinue: { default: gcDefault, seats: gcSeats }, mailWake: { default: mwDefault, seats: mwSeats, cosUrgentMinPriority: minP, carryMax } };
+  const int = (v: unknown, min: number, max: number, fallback: number): number => typeof v === 'number' && Number.isInteger(v) && v >= min && v <= max ? v : fallback;
+  const knockSeatsMax = int(mw.knock_seats_max, 0, 50, SEAT_QUIET_FALLBACK.mailWake.knockSeatsMax);
+  const personIdleMin = int(mw.person_idle_min, 1, 240, SEAT_QUIET_FALLBACK.mailWake.personIdleMin);
+  return { goalContinue: { default: gcDefault, seats: gcSeats }, mailWake: { default: mwDefault, seats: mwSeats, cosUrgentMinPriority: minP, carryMax, knockSeatsMax, personIdleMin } };
 }
 
 const repoRoot = (): string => resolve(import.meta.dir, '../..');

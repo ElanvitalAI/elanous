@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FLEET-HARVEST-RETRY-STALE-OWNER": {
+      "expect": "green",
+      "greenSince": "FLEET-HARVEST-RETRY-STALE-OWNER",
+      "reason": "A missing retry envelope cannot inherit an earlier failure's stage, reason or owner."
+    }
+  }
+}

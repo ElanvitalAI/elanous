@@ -26,6 +26,7 @@ import { readHolds } from '../hold-ledger/hold-ledger.js';
 import { namedByHold } from '../judge-butler/body.js';
 import { ageMin, HOUR_MS, inWindow } from '../kit/kpi/index.js';
 import { runGhCliWithResult } from '../git-fs/gh-cli.js';
+import { countGreenTransitions } from './greens-flow.js';
 import { boardLine, classifyCellLinkBoardScope, classifyRepairOwner, classifyVerdictDecision, decideThroughput, evaluateJudgeCandidateVerdicts, executeThroughput, FROZEN_MIN, LEVERS, renderThroughputBlock,
   type CellLinkBoardInput, type CellLinkBoardScope, type CellLinkBoardScopeInput, type CellLinkPrMeta, type CellLinkSourceError, type CellLinkSweepRecord,
   type JudgeVerdictLedgerState, type JudgeVerdictRecord, type ThroughputActuators, type ThroughputSnapshot, type TpOpenPr, type TpReceipt, type TpRefusal } from './throughput-controller.js';
@@ -33,13 +34,16 @@ import { hostsFor } from '../kit/resource-facts/index.js';
 import { liveLandSlots, liveThroughputTargets } from '../kit/stage-slots/live.js';
 import { headCommitTimes, livePrAgingPolicy, splitSupply } from '../kit/pr-aging/index.js';
 import { pregateLaneDir, scanRecentPregateReceipts } from '../kit/receipt/index.js';
+import { readOpenPrSnapshotFile } from '../kit/gh-governor/open-pr-snapshot.js';
+import { snapshotTargetOf } from '../kit/work-pull/autopark-live.js';
+import { liveGhTargetDeps, resolveGhTarget } from '../steward/space/sources.js';
 import { UNBOUNDED, type StepBudget } from './step-budget.js';
 
 const HOUR = HOUR_MS;
 const short = (e: unknown) => (e instanceof Error ? e.message : String(e)).replace(/\s+/gu, ' ').slice(0, 80);
 // 출처: OPS-RULES §착지 가속 · memory local-hosts-before-paid-vm — local first, paid VMs only on overflow.
 // RESOURCE-FACTS-FROM-LEDGER: the pregate hosts come from the world registry (an unhealthy/reserved host drops out).
-export const pregateHosts = (): string[] => hostsFor('pregate');
+export const pregateHosts = (probe?: NonNullable<Parameters<typeof hostsFor>[1]>['probe']): string[] => hostsFor('pregate', { probe });
 const SENT_WINDOW_MS = 6 * HOUR;
 
 export interface TpRoots { stateRoot: string; seatState: string }
@@ -474,12 +478,16 @@ export interface TpReadOptions {
   readonly panes?: () => Promise<readonly Record<string, unknown>[] | null>;
   /** The live doors (msg-store cards · dedupe ledger) — given by a scene; absent = liveThroughputActuators on the live stage. */
   readonly actuators?: ThroughputActuators;
+  /** SITUATION-READS-ONLY-WHAT-IT-WRITES: read only what situation.json holds. The verdict's own reads (other boards · merged PRs from GitHub ·
+   *  judge candidates · receipts · changed files) do not run, and the open PRs come from the shared list file. */
+  readonly situationOnly?: boolean;
 }
 
 /** The controller snapshot from live state. */
 export async function liveThroughputSnapshot(roots: TpRoots, now: Date, opts: TpReadOptions = {}): Promise<ThroughputSnapshot> {
   const nowMs = now.getTime(); const unmeasured: string[] = [];
   const budget = opts.budget ?? UNBOUNDED;
+  const full = !opts.situationOnly;
   const repo = resolveDevRepoRoot();
   if (!repo) unmeasured.push('repo(no git repo with origin/main: ELANOUS_REPO · repo.path · ~/elanous-hq/repo.git)');
   const cwd = repo ?? '';
@@ -488,6 +496,7 @@ export async function liveThroughputSnapshot(roots: TpRoots, now: Date, opts: Tp
 
   let version: string | null = null;
   let items: import('../release-loop/checklist.js').ChecklistItem[] | null = null;
+  let greensLastHour: number | null = null;
   let currentBoardReadError: string | undefined;
   const otherBoards: CellLinkBoardInput[] = [];
   try {
@@ -495,9 +504,11 @@ export async function liveThroughputSnapshot(roots: TpRoots, now: Date, opts: Tp
     const { releaseLedgerRoot } = await import('../instance/resolve.js');
     const ledgerRoot = releaseLedgerRoot();
     version = await throughputChecklistVersion(join(roots.seatState, '..'), ledgerRoot);
-    items = listChecklist(version, ledgerRoot).items;
+    const board = listChecklist(version, ledgerRoot);
+    items = board.items;
+    greensLastHour = countGreenTransitions(board.history, nowMs);
     // Core read done (lands · this board's greens): the other boards only refine «lands without a cell».
-    if (!budget.skip('other-boards', unmeasured)) try {
+    if (full && !budget.skip('other-boards', unmeasured)) try {
       const { assignedVersions } = await import('../release-loop/feature-store.js');
       const curBase = version.trim().replace(/-.*$/u, '').toLowerCase();
       for (const otherVer of assignedVersions(ledgerRoot)) {
@@ -515,28 +526,27 @@ export async function liveThroughputSnapshot(roots: TpRoots, now: Date, opts: Tp
     currentBoardReadError = short(e);
     unmeasured.push(`checklist(${currentBoardReadError})`);
   }
-  const greensLastHour = items ? items.filter(i => i.status === 'green' && inWindow(i.updatedAt, nowMs, HOUR)).length : null;
-  const sweep = readCellLinkSweepRowsStrict(roots.stateRoot);
-  const cellLinkScope = probeCellLinkBoardScope({
+  const sweep = full ? readCellLinkSweepRowsStrict(roots.stateRoot) : null;
+  const cellLinkScope = !full ? null : probeCellLinkBoardScope({
     currentVersion: version,
     landedPrs: landedData ? landedData.prs : null,
     ...(!repo ? { landedReadError: 'no dev repo' } : !landedData ? { landedReadError: 'git log failed' } : {}),
     currentBoardItems: items,
     ...(currentBoardReadError ? { currentBoardReadError } : {}),
     otherBoards,
-    sweepRows: sweep.rows,
-    ...(sweep.error ? { sweepReadError: sweep.error } : {}),
+    sweepRows: sweep?.rows ?? [],
+    ...(sweep?.error ? { sweepReadError: sweep.error } : {}),
     ...(landedData ? { localPrMeta: landedData.metaByPr } : {}),
     ...(repo && budget.left() > 0 ? { readMergedPrs: (pending) => fetchMergedPrMetaViaGh(cwd, pending) } : {}),
   });
-  const landsWithoutCell = cellLinkScope.currentBoardUnlinked;
-  if (cellLinkScope.sourceReadFailed.length > 0) unmeasured.push(`cell-link-source-read-failed(${cellLinkScope.sourceReadFailed.length})`);
-  if (cellLinkScope.missingBoards.length > 0) unmeasured.push(`cell-link-missing-boards(${cellLinkScope.missingBoards.map(m => m.version).join(',')})`);
-  if (cellLinkScope.boardUnknown.length > 0) unmeasured.push(`cell-link-board-unknown(${cellLinkScope.boardUnknown.length})`);
+  const landsWithoutCell = cellLinkScope?.currentBoardUnlinked ?? null;
+  if (cellLinkScope?.sourceReadFailed.length) unmeasured.push(`cell-link-source-read-failed(${cellLinkScope.sourceReadFailed.length})`);
+  if (cellLinkScope?.missingBoards.length) unmeasured.push(`cell-link-missing-boards(${cellLinkScope.missingBoards.map(m => m.version).join(',')})`);
+  if (cellLinkScope?.boardUnknown.length) unmeasured.push(`cell-link-board-unknown(${cellLinkScope.boardUnknown.length})`);
   let judgeReady: ThroughputSnapshot['judgeReady'] = null;
   let judgeVerdicts: JudgeVerdictLedgerState | undefined;
   try {
-    if (version && items && !budget.skip('judge-ready', unmeasured)) {
+    if (full && version && items && !budget.skip('judge-ready', unmeasured)) {
       const { createDiskReceiptProbe, PREGATE_GREEN_DIR, readGreenTriageSources, triageGreen } = await import('../release-loop/green-triage.js');
       const lanes = existsSync(PREGATE_GREEN_DIR) ? readdirSync(PREGATE_GREEN_DIR) : [];
       const baseProbe = createDiskReceiptProbe(PREGATE_GREEN_DIR);
@@ -592,11 +602,14 @@ export async function liveThroughputSnapshot(roots: TpRoots, now: Date, opts: Tp
   try {
     if (!repo) throw new Error('no repo');
     if (budget.skip('open-prs', unmeasured)) throw new SkippedProbe();
-    const gh = resolveCliBin('gh');
-    if (!gh) throw new Error('gh not found');
+    const shared = full ? null : readOpenPrSnapshotFile(roots.stateRoot, snapshotTargetOf(resolveGhTarget(cwd, liveGhTargetDeps())));
+    if (!full && !shared) throw new Error('shared open PR list unread');
+    if (shared && nowMs - shared.fetchedAt > HOUR / 2) throw new Error('shared open PR list is over 30 min old');   // same limit as the readers of situation.json
+    const gh = full ? resolveCliBin('gh') : null;
+    if (full && !gh) throw new Error('gh not found');
     // Source: one list per controller run · the cap is clamped to the step budget left (a slow gh never eats the hard kill).
-    const r = spawnSync(gh, ['pr', 'list', '--state', 'open', '--limit', '200', '--json', 'number,headRefOid,headRefName,body,author,files,isDraft,updatedAt'], { cwd, encoding: 'utf8', timeout: budget.timeout(60_000), maxBuffer: 64 * 1024 * 1024 });
-    if (r.status !== 0) throw new Error(`gh exit ${r.status}: ${String(r.stderr).trim().slice(0, 80)}`);
+    const r = shared ? null : spawnSync(gh!, ['pr', 'list', '--state', 'open', '--limit', '200', '--json', 'number,headRefOid,headRefName,body,author,files,isDraft,updatedAt'], { cwd, encoding: 'utf8', timeout: budget.timeout(60_000), maxBuffer: 64 * 1024 * 1024 });
+    if (r && r.status !== 0) throw new Error(`gh exit ${r.status}: ${String(r.stderr).trim().slice(0, 80)}`);
     const boardOwners = new Map<number, Set<string>>();
     for (const item of items ?? []) {
       if (!item.owner) continue;
@@ -606,8 +619,8 @@ export async function liveThroughputSnapshot(roots: TpRoots, now: Date, opts: Tp
         boardOwners.set(pr, owners);
       }
     }
-    openPrs = (JSON.parse(r.stdout) as Array<{ number: number; headRefOid: string; headRefName?: string; body?: string; author?: { login?: string }; files?: Array<{ path: string }>; isDraft: boolean; updatedAt?: string }>)
-      .map(p => ({ pr: p.number, head: p.headRefOid, author: cfg.authors[p.author?.login ?? ''] ?? p.author?.login ?? '', files: (p.files ?? []).map(f => f.path), draft: p.isDraft,
+    openPrs = ((shared?.prs ?? JSON.parse(r!.stdout)) as Array<{ number: number; headRefOid: string; headRefName?: string; body?: string; author?: { login?: string }; files?: Array<{ path: string }>; isDraft?: boolean; updatedAt?: string }>)
+      .map(p => ({ pr: p.number, head: p.headRefOid, author: cfg.authors[p.author?.login ?? ''] ?? p.author?.login ?? '', files: (p.files ?? []).map(f => f.path), draft: p.isDraft === true,
         ...(typeof p.body === 'string' ? { body: p.body } : {}), ...(typeof p.headRefName === 'string' ? { headRefName: p.headRefName } : {}),
         ...(boardOwners.get(p.number)?.size === 1 ? { boardOwner: [...boardOwners.get(p.number)!][0] } : {}),
         ...(p.updatedAt ? { updatedAt: p.updatedAt } : {}) }));
@@ -623,11 +636,11 @@ export async function liveThroughputSnapshot(roots: TpRoots, now: Date, opts: Tp
   type LastTick = { at?: string; mode?: string; readyNotLanded?: number; phases?: { longest?: string; decideMs?: number; landMs?: number; finisherMs?: number; postMs?: number } };
   const tick: LastTick | null = (() => { try { return JSON.parse(readFileSync(join(roots.stateRoot, 'land-graph', 'last-tick.json'), 'utf8')) as LastTick; } catch { unmeasured.push('land last-tick'); return null; } })();
   const filesOf = new Map<number, readonly string[]>((openPrs ?? []).map(p => [p.pr, p.files] as const));
-  const merged = repo ? mergedFiles(cwd, nowMs) : new Map<number, string[]>();
+  const merged = full && repo ? mergedFiles(cwd, nowMs) : new Map<number, string[]>();
   const churn: TpRefusal[] = ledger.churn.map(r => ({ ...r, files: filesOf.get(r.pr) ?? merged.get(r.pr) ?? [] }));
 
   let receipts: TpReceipt[] | null = null;
-  try {
+  if (full) try {
     const authorOf = new Map((openPrs ?? []).map(p => [p.pr, p.author] as const));
     // Scan both PREGATE-GREEN and PREGATE-RED so measured same-head RED receipts route to repair instead of pregate-wait.
     const greenReceipts = scanRecentPregateReceipts(pregateLaneDir('PREGATE-GREEN', roots.seatState), { nowMs, maxAgeMs: 2 * HOUR })
@@ -642,7 +655,7 @@ export async function liveThroughputSnapshot(roots: TpRoots, now: Date, opts: Tp
       });
   } catch (e) { unmeasured.push(`receipts(${short(e)})`); }
 
-  // One federated pane list in process serves the hand pool and the idle judges (was: a second list through an `els ls` child).
+  // One federated pane list in process serves the hand pool, the idle judges and the steward caps (was: a second list through an `els ls` child).
   let panesOnce: Promise<readonly Record<string, unknown>[] | null> | null = null;
   const panes = () => (panesOnce ??= (opts.panes ?? (async () => (await (await import('../els/federation-client.js')).federationPanesForPool()) as readonly Record<string, unknown>[] | null))());
   let hands: ThroughputSnapshot['hands'] = null;
@@ -650,14 +663,14 @@ export async function liveThroughputSnapshot(roots: TpRoots, now: Date, opts: Tp
     if (!budget.skip('hands', unmeasured)) {
       const { isJudgeHand } = await import('../seat/hand-pool.js');
       const pool = opts.handPool ? await opts.handPool()
-        : await (await import('../seat/hand-pool-live.js')).liveHandPool({ now: nowMs, ...(await (async () => { const p = await panes(); return p ? { panes: p } : {}; })()) });
+        : await (await import('../seat/hand-pool-live.js')).liveHandPool({ now: nowMs, panes: await panes() });
       hands = { free: pool.filter(h => h.state === 'idle' && !h.cell && !isJudgeHand(h.seat)).map(h => h.seat),
         holdingIdle: pool.filter(h => h.state === 'idle' && !!h.cell).map(h => h.seat), working: pool.filter(h => h.state === 'working').length };
     }
   } catch (e) { unmeasured.push(`hands(${short(e)})`); }
   let judgesIdle: ThroughputSnapshot['judgesIdle'] = null;
   try {
-    if (!budget.skip('judges-idle', unmeasured)) {
+    if (full && !budget.skip('judges-idle', unmeasured)) {
       const [{ isJudgeHand }, { idleSeatsFromPanes }] = await Promise.all([import('../seat/hand-pool.js'), import('../kit/els-idle/index.js')]);
       const p = await panes();
       if (!p) throw new Error('els panes unreadable');
@@ -705,7 +718,7 @@ export async function liveThroughputSnapshot(roots: TpRoots, now: Date, opts: Tp
   }
   const targets = liveThroughputTargets();
   return {
-    throughputCards: (await liveStewardCaps())?.throughputCards ?? null,
+    throughputCards: budget.skip('steward-caps', unmeasured) ? null : (await liveStewardCaps(panes))?.throughputCards ?? null,
     now: now.toISOString(), version, targets: { landsPerH: targets.landsPerHour, greensPerH: targets.greensPerHour },
     landsLastHour: landedData?.landsLastHour ?? null, landedByLane: landedData?.landedByLane, graphLandsLastHour: ledger.readFailed ? null : ledger.graphLands, greensLastHour, judgeReady, ...(judgeVerdicts ? { judgeVerdicts } : {}), landsWithoutCell, cellLinkScope,
     land: { conflictBacklog: ledger.conflictBacklog, readyToLand: typeof tick?.readyNotLanded === 'number' ? tick.readyNotLanded : null, slots: liveLandSlots()?.cap ?? cfg.slots, mode: tick?.mode ?? null,
@@ -769,6 +782,11 @@ export function appendVerdictRow(stateRoot: string, row: Record<string, unknown>
   const p = throughputLedgerPath(stateRoot);
   mkdirSync(dirname(p), { recursive: true });
   appendFileSync(p, `${JSON.stringify(row)}\n`);
+}
+
+/** Write situation.json and nothing else: no verdict, no card, no incident. */
+export async function writeSituationNow(roots: TpRoots, now: Date): Promise<void> {
+  (await import('../kit/liaison/live.js')).writeSituation(roots.stateRoot, await liveThroughputSnapshot(roots, now, { situationOnly: true }));
 }
 
 /**

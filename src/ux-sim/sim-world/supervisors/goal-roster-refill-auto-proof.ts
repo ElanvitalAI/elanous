@@ -14,14 +14,14 @@ import { simWorldFailure, type SimWorldScenario } from '../types.js';
 const current = '0.4.20', next = '0.4.21', after = '0.4.22';
 const expected = ['B', 'D', 'F', 'A', 'C'];
 
-async function scene(mode: 'next' | 'empty' | 'split' | 'candidate' | 'overflow' | 'tail' | 'breach') {
+async function scene(mode: 'next' | 'empty' | 'split' | 'candidate' | 'overflow' | 'tail' | 'breach' | 'long' | 'cut') {
   const root = mkdtempSync(join(process.platform === 'win32' ? tmpdir() : '/tmp', 'brd-refill-'));
   setElanousConfigDir(root);
   try {
     const now = new Date();
     const sizes = loadPullPolicy().roster!;
     const cap = sizes.main + sizes.reserve;
-    const ids = Array.from({ length: cap + Number(mode === 'tail') }, (_, i) => 'CELL-' + i);
+    const ids = Array.from({ length: cap + (mode === 'long' ? 20 : Number(mode === 'tail')) }, (_, i) => 'CELL-' + i);
     const item = (id: string): ChecklistItem => ({ id, title: id, updatedAt: now.toISOString(), updatedBy: 'OP', status: 'yellow' });
     for (const [i, v] of [current, next, after].entries()) {
       writeSchedule(v, { cutAt: new Date(now.getTime() + (i + 1) * 86400000).toISOString() }, 'OP');
@@ -41,7 +41,9 @@ async function scene(mode: 'next' | 'empty' | 'split' | 'candidate' | 'overflow'
         return true;
       });
     }
-    writeRoster(root, { version: current, cells: ids, by: 'OP', nowMs: now.getTime() });
+    // cut: the list was written for the board before this one, and an older list is still there
+    if (mode === 'cut') writeRoster(root, { version: '0.4.18', cells: ['A'], by: 'OP', nowMs: now.getTime() });
+    writeRoster(root, { version: mode === 'cut' ? '0.4.19' : current, cells: ids, by: 'OP', nowMs: now.getTime() });
     const mark = (v: string, id: string) => setMust(v, id, { version: v, reason: id, effect: id }, 'OP');
     if (mode === 'candidate' || mode === 'overflow') mark(next, 'B');
     if (mode === 'tail') mark(current, ids[cap]!);
@@ -68,6 +70,20 @@ async function scene(mode: 'next' | 'empty' | 'split' | 'candidate' | 'overflow'
       }
       return;
     }
+    if (mode === 'long') {
+      // five finished, fifteen more than the roster size still open: the order stays whole and nothing is pulled
+      await tickAgent(w.card, w.body, w.agentPorts, now);
+      assert.deepEqual(readRoster(root)!.cells, ids);
+      assert.equal(readRoster(root)!.by, 'OP');
+      assert.equal(rosterRank(readRoster(root), current)?.get(ids.at(-1)!), ids.length - 1);
+      assert(!listChecklist(current).history.some(e => e.field === 'move'));
+      // short again after fifteen more are done and one besides: BRD fills it as before
+      mutate(current, '', current, data => { for (const c of data.items) if (ids.slice(0, 21).includes(c.id)) c.status = 'done'; return true; });
+      await tickAgent(w.card, w.body, w.agentPorts, new Date(now.getTime() + 1));
+      assert.equal(readRoster(root)!.by, 'BRD');
+      assert.equal(readRoster(root)!.cells.length, cap);
+      return;
+    }
     for (const offset of [0, 1]) {
       const tick = await tickAgent(w.card, w.body, w.agentPorts, new Date(now.getTime() + offset));
       const ledger = readRoster(root)!;
@@ -86,14 +102,15 @@ async function scene(mode: 'next' | 'empty' | 'split' | 'candidate' | 'overflow'
       assert.equal(open.filter(c => c.must).length, sizes.must);
       assert.equal(open.filter(c => c.reserve).length, sizes.reserve);
       assert(!open.some(c => c.must && c.reserve));
-      assert.equal(rosterRank(ledger, current)?.size, sizes.main);
+      // cut: OP's own list for the board before still gives the order of all its cells
+      assert.equal(rosterRank(ledger, current)?.size, mode === 'cut' ? cap : sizes.main);
     }
   } finally { rmSync(root, { recursive: true, force: true }); }
 }
 
 // A separate process owns the config override so concurrent worlds never see this checklist.
 if (import.meta.main) {
-  for (const mode of ['next', 'empty', 'split', 'candidate', 'overflow', 'tail', 'breach'] as const) {
+  for (const mode of ['next', 'empty', 'split', 'candidate', 'overflow', 'tail', 'breach', 'long', 'cut'] as const) {
     try { await scene(mode); }
     catch (error) { console.error(mode, error); process.exitCode = 1; }
   }

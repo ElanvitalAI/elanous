@@ -55,6 +55,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         const trace = ledger.filter(e => ['train.check', 'train.main-probe', 'train.culprit'].includes(String(e.event)))
           .map(e => e.event === 'train.main-probe' ? e.verdict : e.event);
         return { status: result.status, ledger, ledgerFile, builds, mainProbes, holdAttempts, trace,
+          culpritRows: ledger.filter(e => e.event === 'train.culprit').length,
           culpritHeads: ledger.filter(e => e.event === 'train.culprit').map(e => [e.pr, e.head]),
           classifyHolds: ledger.filter(e => e.event === 'train.hold' && String(e.why).includes('classify-red')).length,
           culprits: result.culprits.map((c) => c.pr), holds: ledger.filter((e) => e.event === 'train.hold').length,
@@ -88,14 +89,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const checks = [
         ...[ts7, ts18].map((r, i) => ({
           reason: `solo ${i ? 'TS18004' : 'TS7053'} must be attributed immediately after green main`,
-          got: [r.builds, r.mainProbes, r.trace, r.culprits, r.culpritHeads, r.holds, r.status],
-          want: [1, 1, ['train.check', 'green', 'train.culprit'], [46892], [[46892, head]], 0, 'done'],
+          got: [r.builds, r.mainProbes, r.trace, r.culprits, r.culpritRows, r.culpritHeads, r.holds, r.status],
+          want: [1, 1, ['green', 'train.check', 'train.culprit'], [46892], 1, [[46892, head]], 0, 'done'],
         })),
         { reason: 'compiler option blamed', got: [ts5.status, ts5.culprits, culpritRows(ts5)], want: ['done', [], 0] },
-        { reason: 'shared red blamed', got: [shared.trace, shared.culprits, shared.status], want: [['train.check', 'red'], [], 'done'] },
+        { reason: 'shared red blamed', got: [shared.trace, shared.culprits, shared.status], want: [['red', 'train.check'], [], 'done'] },
         { reason: 'probe exception ignored', got: [probeThrow.mainProbes, probeThrow.culprits, culpritRows(probeThrow), probeThrow.status === 'done'], want: [1, [], 0, false] },
         { reason: 'unreadable probe must hold', got: [probeUnmeasured.trace, probeUnmeasured.culprits, probeUnmeasured.holds, probeUnmeasured.classifyHolds, probeUnmeasured.status],
-          want: [['train.check', 'unmeasured'], [], 1, 1, 'done'] },
+          want: [['unmeasured', 'train.check'], [], 1, 1, 'done'] },
         { reason: 'lost hold must fail', got: [holdLost.holdAttempts, holdLost.status, holdLost.holds, holdLost.culprits, culpritRows(holdLost)], want: [1, 'failed', 0, [], 0] },
         { reason: 'only the culprit head must be blocked', got: [concurrent, restarted, newHead], want: [[true, true], true, false] },
       ];

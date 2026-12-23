@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RECOVERY-CELL-CARRIES-ITS-RECORD": {
+      "expect": "green",
+      "reason": "A generated recovery cell carries its record id and stops being work once that record closed with proof.",
+      "greenSince": "2026-12-22 RECOVERY-CELL-CARRIES-ITS-RECORD"
+    }
+  }
+}

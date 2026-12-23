@@ -6,7 +6,7 @@ import { capacityAskOf } from '../../../kit/fleet-conductor/index.js';
 import { spotAskPath } from '../../../res-graphs/kpi-capacity.js';
 import { loadFleetConductorPolicy, nodeHarvest, nodePlace, nodeRead, readLedger, type ConductorDeps, type GoalRow } from '../../../kit/fleet-conductor/graph-nodes.js';
 import { repairDepth } from '../../../kit/fleet-conductor/spot-proof.js';
-import { nodeFacts, readHandProof, type StageSlots } from '../../../res-graphs/spot-workers.js';
+import { nodeFacts, readHandProof, saveFleet, type StageSlots } from '../../../res-graphs/spot-workers.js';
 import { spotWorld } from '../fleet/guardian-spot-workers.js';
 
 const policy = loadFleetConductorPolicy();
@@ -25,7 +25,7 @@ test('supervisors/GOAL-GUARDIAN-SPOT-DEMAND-FLEET-QUEUE-PROOF · idle pregate, 2
   let slots = 1;
   const hands = (): string[] => Object.keys(w.registry).filter(h => (w.registry[h]!.roles as string[]).includes('hand'));
   const w = spotWorld(dir, {
-    relayRoom: async () => ({ slots }), conductorDir: dir, launchHosts: hands, lease: async () => ({ ok: true, detail: 'leased' }),
+    relayRoom: async () => ({ slots }), conductorDir: dir, launchHosts: hands, lease: async () => ({ ok: true, detail: 'leased' }), keyRefusal: h => h === 'old-spot-off-the-relay' ? 'cannot reach the relay' : null,
     readBatch: () => output,
     stageSlots: (): StageSlots => stale
       ? { at: new Date(0).toISOString(), stages: { ratchet: { queueDepth: 30 } } }
@@ -63,7 +63,7 @@ test('supervisors/GOAL-GUARDIAN-SPOT-DEMAND-FLEET-QUEUE-PROOF · idle pregate, 2
     expect(w.events().filter(e => e.kind === 'hand-proof-request')).toMatchObject([{ host, repairs: 20 }]);
     const launches: string[][] = [];
     const d: ConductorDeps = { now: w.now, dir, runId: 'proof', policy, ports: {
-      hosts: (_, placement) => placement ? placement.candidates.map(c => c.host) : hands(), preemptible: h => w.registry[h]?.preemptible === true, proofAllowed: h => h === host,
+      hosts: (_, placement) => placement ? placement.candidates.map(c => c.host) : hands(), preemptible: h => w.registry[h]?.preemptible === true, proofAllowed: () => true,
       boards: () => [], throughput: () => ({ lands: null, target: null }), boardList: () => [], boardSet: () => true,
       brain: async () => null, accountPin: () => ({ account: null, why: 'leased' }),
       launch: (h, _, goals) => { launches.push([h, ...goals.map(g => g.id)]); return { ok: true, detail: 'started' }; },
@@ -95,6 +95,35 @@ test('supervisors/GOAL-GUARDIAN-SPOT-DEMAND-FLEET-QUEUE-PROOF · idle pregate, 2
     expect(w.events().filter(e => e.kind === 'hand-proof-request')).toHaveLength(1);
     expect(nodePlace({ ...d, now: w.now }).outcome).toBe('placed');
     expect(launches.at(-1)).toEqual([host, 'SECOND']);
+
+    // A second image: the working hand above must not keep it from asking for, and getting, its own first capsule.
+    const other = w.deps().policy.offers.find(o => o.market === 'spot' && o.imageFamily !== family)!;
+    const fleet = w.fleet(), peer = 'spot-of-another-image';
+    const twin = { ...fleet.workers[0]!, offerId: other.id, provider: other.provider, state: 'ready' as const, roles: ['gate', 'test'], handHeld: 'no fleet capsule PASS yet' };
+    // One spot of that image cannot get a key. It must not stop the other from being asked in the same round.
+    fleet.workers.push({ ...twin, host: 'old-spot-off-the-relay' }, { ...twin, host: peer });
+    saveFleet(w.deps(), fleet);
+    w.registry[peer] = { ...w.registry[host]!, roles: ['gate', 'test'] };
+    const now = readLedger({ dir });
+    now.goals.THIRD = row('THIRD', policy.board.defaultKind, at);
+    writeFileSync(join(dir, 'ledger.json'), JSON.stringify(now));
+    w.tick(1);
+    // The rest of the round uses up its time first. The image is asked for all the same.
+    const slow = w.deps(), factsS = 0.2;
+    await nodeFacts({ ...slow, gateMinutes: () => { Bun.sleepSync(factsS * 2_000); return slow.gateMinutes!(); }, policy: { ...slow.policy, launchWhen: { ...slow.policy.launchWhen, factsS } } });
+    expect(w.events().filter(e => e.kind === 'hand-proof-request').map(e => e.host)).toEqual([host, peer]);
+    // The conductor comes round only 51 min later (12-23). The request still stands.
+    w.tick(51);
+    expect(nodePlace({ ...d, now: w.now }).outcome).toBe('placed');
+    expect(launches.at(-1)).toEqual([peer, 'THIRD']);
+    output = JSON.stringify({ plan: { slots: { slots: 1 } }, envelopes: [
+      { id: 'THIRD', state: 'done', summary: 'CHILD_RESULT THIRD pr=43 head=bbbbbbbbbbbb expect=green' },
+    ] });
+    w.tick(1);
+    nodeHarvest({ ...d, now: w.now });
+    await nodeFacts(w.deps());
+    expect(hands().sort()).toEqual([host, peer].sort());
+    expect(readHandProof(w.deps(), other.imageFamily)?.envelopes).toEqual([{ id: 'THIRD', state: 'done', pr: 43 }]);
   } finally { w.restoreEnv(); rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -107,16 +136,19 @@ test('outstanding red rows and queued goals count once per PR, settled work does
   expect(repairDepth({ ...ledger, pregates: {} }, policy)).toBe(0);
 });
 
-test('lease refusal preserves demand and a mismatched capsule cannot confer hand', async () => {
+// The two refusals are separate steps: HQ names a spot that may get no key, and the lease port itself says no.
+test.each(['key', 'lease'] as const)('a refused %s preserves demand and a mismatched capsule cannot confer hand', async refusal => {
   const dir = mkdtempSync(join(tmpdir(), 'repair-proof-refused-'));
-  let leased = false;
+  let leased = false, asked = false;
   const w = spotWorld(dir, {
     stageSlots: () => ({ stages: { impl: { queueDepth: 0 } } }),
-    relayRoom: async () => ({ slots: 1 }), conductorDir: dir, lease: async () => ({ ok: leased, detail: 'lease' }),
+    relayRoom: async () => ({ slots: 1 }), conductorDir: dir, lease: async () => { asked = true; return { ok: leased, detail: 'lease' }; }, keyRefusal: () => refusal === 'lease' || leased ? null : 'no key for this spot',
     readBatch: () => JSON.stringify({ plan: { slots: { slots: 1 } }, envelopes: [
       { id: 'UNRELATED', state: 'done', summary: 'CHILD_RESULT UNRELATED pr=42 head=aaaaaaaaaaaa' },
     ] }),
   });
+  // The shipped policy leases no secret to a hand; the lease step is judged with one named.
+  const deps = () => { const d = w.deps(), hand = d.policy.onboard.hand!; return refusal === 'key' ? d : { ...d, policy: { ...d.policy, onboard: { ...d.policy.onboard, hand: { ...hand, secretLeases: ['sim-secret'] } } } }; };
   try {
     w.setPressure(false);
     const g = row(repair.prefix + 7, repair.kind, w.now.toISOString());
@@ -124,18 +156,20 @@ test('lease refusal preserves demand and a mismatched capsule cannot confer hand
     ledger.goals[g.id] = g;
     const save = () => writeFileSync(join(dir, 'ledger.json'), JSON.stringify(ledger));
     save();
-    await w.walk('guardian-spot-workers');
+    await w.walk('guardian-spot-workers', deps());
     const host = Object.keys(w.registry)[0]!;
     expect(w.events().filter(e => e.kind === 'hand-proof-request')).toHaveLength(0);
+    expect(asked).toBe(refusal === 'lease');
+    expect(readLedger({ dir }).goals[g.id]!.status).toBe('verified');
     leased = true;
     w.tick(1);
-    await nodeFacts(w.deps());
+    await nodeFacts(deps());
     const at = w.now.toISOString();
     expect(w.events().filter(e => e.kind === 'hand-proof-request')).toMatchObject([{ host, at }]);
     ledger.batches.probe = { host, id: 'probe', at, proofRequest: at, account: null, goals: ['EXPECTED'], state: 'harvested' };
     save();
     w.tick(1);
-    await nodeFacts(w.deps());
+    await nodeFacts(deps());
     expect(w.registry[host]!.roles).not.toContain('hand');
     expect(w.events().filter(e => e.kind === 'hand-proof')).toMatchObject([{ ok: false }]);
     expect(w.events().filter(e => e.kind === 'hand-proof-request')).toHaveLength(2);

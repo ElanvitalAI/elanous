@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-GATE-HOST-TOOLCHAIN-PARITY-PROOF": {
+      "expect": "green",
+      "greenSince": "GATE-HOST-TOOLCHAIN-PARITY",
+      "reason": "Hosts advertise toolchain facts in the world ledger, pregate placement matches required tools without quarantining hosts missing optional tools, and missing/unreadable tools end as infra naming the tool."
+    }
+  }
+}

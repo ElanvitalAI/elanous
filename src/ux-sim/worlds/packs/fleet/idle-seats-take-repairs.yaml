@@ -1,0 +1,25 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: IDLE-SEATS-ONLY-REPAIRS
+    module: src/ux-sim/sim-world/fleet/idle-seats-take-repairs.ts
+  - id: IDLE-SEATS-MIXED
+    module: src/ux-sim/sim-world/fleet/idle-seats-take-repairs.ts
+  - id: IDLE-SEATS-SHARE-COMES-BACK
+    module: src/ux-sim/sim-world/fleet/idle-seats-take-repairs.ts
+  - id: IDLE-SEATS-SILENT-HOST-LAST
+    module: src/ux-sim/sim-world/fleet/idle-seats-take-repairs.ts
+  - id: IDLE-SEATS-ONE-CONNECTION
+    module: src/ux-sim/sim-world/fleet/idle-seats-take-repairs.ts
+  - id: IDLE-SEATS-LENDING-OFF
+    module: src/ux-sim/sim-world/fleet/idle-seats-take-repairs.ts
+  - id: IDLE-SEATS-ASKS-ONCE
+    module: src/ux-sim/sim-world/fleet/idle-seats-take-repairs.ts
+  - id: IDLE-SEATS-ONE-SEAT
+    module: src/ux-sim/sim-world/fleet/idle-seats-take-repairs.ts
+  - id: IDLE-SEATS-LEASE-ONCE
+    module: src/ux-sim/sim-world/fleet/idle-seats-take-repairs.ts
+  - id: IDLE-SEATS-CLOCK-AT-FIRST-START
+    module: src/ux-sim/sim-world/fleet/idle-seats-take-repairs.ts
+  - id: IDLE-SEATS-SIGNED-IN-KEPT
+    module: src/ux-sim/sim-world/fleet/idle-seats-take-repairs.ts

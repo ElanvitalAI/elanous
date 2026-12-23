@@ -3,7 +3,7 @@ import { parse } from 'yaml';
 import { SIM_WORLD_IDS, type SimWorldPackId } from '../../ux-sim/sim-world/types.js';
 
 export interface GoalProof {
-  kind: 'sim' | 'synthetic' | 'test';
+  kind: 'sim' | 'synthetic' | 'test' | 'device';
   ref: string;
   command?: string;
   status: 'exists' | 'new';
@@ -27,7 +27,7 @@ export type ContractResult = { value: GoalContract; legacy?: true; incomplete?: 
 const record = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
 const text = (v: unknown): v is string => typeof v === 'string' && v.trim().length > 0;
 const oneOf = (v: unknown, choices: readonly string[]) => typeof v === 'string' && choices.includes(v);
-const proof = (v: unknown) => record(v) && oneOf(v.kind, ['sim', 'synthetic', 'test']) && text(v.ref) && (v.command === undefined || text(v.command)) && oneOf(v.status, ['exists', 'new']);
+const proof = (v: unknown) => record(v) && oneOf(v.kind, ['sim', 'synthetic', 'test', 'device']) && text(v.ref) && (v.command === undefined || text(v.command)) && oneOf(v.status, ['exists', 'new']);
 
 export type ContractBlock = 'sim' | 'edges' | 'universe';
 

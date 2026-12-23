@@ -47,10 +47,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const vm = failures(root).find(r => r.kind === 'vm')!;
       recordHealResult(root, vm.id, now + delay + 3, 'host ready synthetic', 'ready', vm.count);
       assert.equal(failures(root).find(r => r.id === vm.id)!.closed, undefined);
-      for (const row of failures(root)) {
-        await closeFailure(row.id, 'test green synthetic-handoff-repair', root, now + delay + 4);
-        assert.equal(store.list(row.handoffTo!).length, 0);
-      }
+      // IMMUNE-내부 문서: an unacknowledged attempt 1 moved attempt 2 to the shared fallback body.
+      assert.ok(failures(root).every(r => r.handoffTo === 'COS'));
+      for (const row of failures(root)) await closeFailure(row.id, 'test green synthetic-handoff-repair', root, now + delay + 4);
+      for (const r of routes) assert.equal(store.list(r.address).length, 0);
+      assert.equal(store.list('COS').length, 0);
       await sweepFailures(root, now + 3 * delay);
       assert.ok(failures(root).every(r => r.status === 'closed' && r.handoffAttempt === 2));
       const dir = loadPipelineCheckPolicy().sources.paths.conductor_dir!.replace('{stateRoot}', root);
@@ -62,7 +63,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       // An already-linked repair landing closes the same incident and its handoff card automatically.
       const linked = await submitFailure('Synthetic linked repair', { kind: 'loop', handoff: 'cell-supply',
         goalId: 'FU-SYNTHETIC-HANDOFF' }, root, now);
-      writeJsonAtomic(join(dir, 'ledger.json'), { goals: { 'FU-SYNTHETIC-HANDOFF': { pr: 17, status: 'done' } } });
+      writeJsonAtomic(join(dir, 'ledger.json'), { goals: { 'FU-SYNTHETIC-HANDOFF': { id: 'FU-SYNTHETIC-HANDOFF', pr: 17, status: 'done' } } });
       writeJsonAtomic(join(root, 'land-graph/cell-link-state.json'), { done: { '17': true } });
       writeJsonAtomic(join(root, 'loop-agents/judge-butler/pr-facts.json'), {});
       await sweepFailures(root, now + 1);

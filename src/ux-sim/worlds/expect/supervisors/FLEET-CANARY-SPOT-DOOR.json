@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FLEET-CANARY-SPOT-DOOR": {
+      "expect": "green",
+      "greenSince": "FLEET-CANARY-SPOT-DOOR",
+      "reason": "The installed rail canary reaches spot hosts and completes its implement and repair probes."
+    }
+  }
+}

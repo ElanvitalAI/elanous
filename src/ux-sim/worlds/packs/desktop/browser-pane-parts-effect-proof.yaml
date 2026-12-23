@@ -1,5 +1,0 @@
-schema: 1
-world: desktop
-scenarios:
-  - id: BROWSER-PANE-PARTS-EFFECT-PROOF
-    module: src/ux-sim/sim-world/desktop/browser-pane-parts-effect-proof.ts

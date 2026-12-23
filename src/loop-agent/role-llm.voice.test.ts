@@ -39,21 +39,24 @@ describe('loop voice model', () => {
     expect(voiceRouteChain('grok', POLICY, ROUTES).map(x => x.id)).toEqual(['grok', 'terra-default', 'terra-team', 'claude-acp', 'glm-openrouter']);
   });
 
-  // LOOP-VOICE-GRADES (CEO 11:5x): each agent's grade resolves to these models on the shipped pack (literals).
-  // route ids (the resource-facts route table names the model — RESOURCE-FACTS ratchet: no model literal in a test)
-  // LLM-COST-DOWN (CEO 12-01 23:1x «상을 grok 구독, 중을 glm 구독, 하를 luna 로»)
-  // LLM-HYDROGEN-SUB-FIRST (CEO 12-07 13:1x «agy 가 먼저 · 구독 먼저 → OpenRouter»): agy (gemini-acp) joins · OpenRouter routes last
-  const SUPER = ['grok', 'glm-plan', 'gemini-acp', 'glm-openrouter', 'luna-openrouter'];
-  const HIGH = ['glm-plan', 'grok', 'gemini-acp', 'glm-openrouter', 'luna-openrouter'];
-  const BASE = ['luna-default@subscription_only', 'glm-plan', 'gemini-acp', 'glm-openrouter', 'luna-openrouter'];
-  const SHIPPED: Record<string, string[]> = { guardian: SUPER, 'judge-butler': SUPER, 'review-loop': SUPER, brd: SUPER, cos: SUPER, dsp: SUPER,
-    'train-manager': HIGH, 'release-rocket': HIGH, 'run-doctor': SUPER, 'rail-canary': BASE, admin: BASE, 'memory-steward': BASE };
-  for (const [id, routeIds] of Object.entries(SHIPPED)) {
-    test(`grade: ${id} resolves to ${routeIds.join(' → ')}`, () => {
+  // BRAIN-TIERS (#44031), CLAUDE-OFF-PAID-CREDITS, BRAIN-APEX-DROP-SOL (#48143):
+  // independent grade assignments and ordered payer rules, not a snapshot per agent.
+  const SUBSCRIPTIONS = ['terra-default', 'terra-team', 'terra-third'].map(id => `${id}@subscription_only`);
+  const ROUTES_BY_GRADE: Record<string, string[]> = {
+    apex: [...SUBSCRIPTIONS, 'gemini-acp', 'grok', 'claude-acp'],
+    'brain-high': [SUBSCRIPTIONS[0]!, 'gemini-acp', 'grok', 'claude-acp'],
+    'brain-base': ['luna-default@subscription_only', 'luna-openrouter'],
+    super: ['grok', 'glm-plan', 'gemini-acp', 'glm-openrouter', 'luna-openrouter'],
+  };
+  const SHIPPED: Record<string, string> = { guardian: 'apex', 'judge-butler': 'brain-high', 'review-loop': 'super',
+    brd: 'brain-high', cos: 'apex', dsp: 'brain-high', 'train-manager': 'brain-high', 'release-rocket': 'brain-high',
+    'run-doctor': 'brain-high', 'rail-canary': 'brain-base', admin: 'brain-base', 'memory-steward': 'brain-base' };
+  for (const [id, grade] of Object.entries(SHIPPED)) {
+    test(`grade: ${id} resolves the ${grade} payer order`, () => {
       const pick = agentVoiceSteps(id, null, loopVoicePolicy());
+      expect(pick.grade).toBe(grade);
       const chain = voiceRouteChain(null, pick.steps, DEFAULT_LLM.routes);
-      expect(chain.map(r => (r.pay ? `${r.id}@${r.pay}` : r.id))).toEqual(routeIds);
-      // each step runs the model its route fact names (read from the route table, never a copy here)
+      expect(chain.map(r => (r.pay ? `${r.id}@${r.pay}` : r.id))).toEqual(ROUTES_BY_GRADE[grade]!);
       for (const r of chain) expect(r.model).toBe(DEFAULT_LLM.routes[r.id]!.model);
     });
   }
@@ -165,16 +168,20 @@ describe('loop voice super grade — grok at its weekly cap', () => {
   });
 });
 
-// LLM-HYDROGEN-SUB-FIRST (CEO 12-07 13:1x «구독 먼저 → 구독이 pace 상 막힌 몫만 OpenRouter»): review-loop · brd · steward-mail (COS) no
-// longer pin luna-openrouter in agent.yaml voice.model (was CEO 12-01 23:3x) — they ride their super grade, where OpenRouter is the
-// last stage (mix.yaml pacing.prepaid_last) · literals.
-test('super agents ride the super grade (no OpenRouter pin): grok → glm-plan → gemini-acp → OpenRouter last', () => {
+// BRAIN-TIERS (#44031): an un-pinned voice follows its own role's grade. The grade route order
+// is checked independently above; agent.yaml must not bypass it with an OpenRouter override.
+test('un-pinned agents ride their assigned grade: review super, BRD high, COS apex', () => {
   for (const id of ['review-loop', 'brd', 'steward-mail']) {
     const dir = join(REPO, 'graphs', 'loop-agents', id);
     const model = lintAgentYaml(readFileSync(join(dir, 'agent.yaml'), 'utf8'), dir).compiled?.voice.model;
     expect(model ?? null).toBeNull();
     const agent = id === 'steward-mail' ? 'cos' : id;
-    expect(agentVoiceSteps(agent, model ?? null, loopVoicePolicy()).steps).toEqual(['route:grok', 'route:glm-plan', 'route:gemini-acp', 'route:glm-openrouter', 'route:luna-openrouter']);
+    const grade = id === 'review-loop' ? 'super' : id === 'brd' ? 'brain-high' : 'apex';
+    const policy = loopVoicePolicy();
+    const pick = agentVoiceSteps(agent, model ?? null, policy);
+    expect(pick.grade).toBe(grade);
+    expect(pick.override).toBeNull();
+    expect(pick.steps).toEqual([...policy.grades[grade]!]);
   }
 });
 

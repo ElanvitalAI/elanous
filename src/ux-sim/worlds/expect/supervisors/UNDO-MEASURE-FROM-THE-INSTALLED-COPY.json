@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/UNDO-MEASURE-FROM-THE-INSTALLED-COPY": {
+      "expect": "green",
+      "greenSince": "2026-12-24 undo-measure",
+      "reason": "The package is packed and unpacked, its own command runs in a home with a checkout, and one red record of the current main comes back."
+    }
+  }
+}

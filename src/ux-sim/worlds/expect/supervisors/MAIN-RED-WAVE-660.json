@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MAIN-RED-WAVE-660": {
+      "expect": "green",
+      "greenSince": "2026-12-22 MAIN-RED-WAVE-660",
+      "reason": "PR #50712 review fixes: hand GREEN preserves pass time, mixed receipts use verified GREEN mtime only, and incomplete snapshots mark passed_waiting_1h unmeasured."
+    }
+  }
+}

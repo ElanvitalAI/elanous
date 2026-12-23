@@ -45,7 +45,28 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     writeFileSync(path, 'late receipt');
     const late = await measurePredicate(condition, { seat, sinceIso: mail.at }, deps);
     const replay = await evaluateWaker(seat, waker.id, deps);
-    return late.kind === 'met' && late.evidence === 'file exists ' + path && replay.outcome === 'closed' && notices.length === 1
-      ? { ok: true } : { ok: false, diff: 'late receipt must satisfy only a fresh check' };
+    if (late.kind !== 'met' || late.evidence !== 'file exists ' + path || replay.outcome !== 'closed' || notices.length !== 1)
+      return { ok: false, diff: 'late receipt must satisfy only a fresh check' };
+
+    // No waker tick occurs until after the deadline and after the receipt arrives.
+    clock = new Date(mail.at);
+    const delayedPath = join(ctx.universeRoot, 'delayed-receipt.md');
+    const delayedCondition = 'file:' + delayedPath;
+    const delayedLedger = new CommitmentLedger({ root: join(ctx.universeRoot, 'delayed-ledger'), now, emit, newId: () => 'c-delayed' });
+    const delayedEntry = delayedLedger.add({ seat, sessionId: 'op', text: 'Watch delayed receipt', evidence: 'msg:425266', doneWhen: delayedCondition }).entry;
+    const delayedNotices: string[] = [];
+    const delayedDeps = { ledger: delayedLedger, now, emit, root: join(ctx.universeRoot, 'delayed-wakers'), newId: () => 'w-delayed',
+      postNotice: async (_seat: string, body: string) => delayedNotices.push(body) };
+    const delayedWaker = armWaker({ seat, commitmentId: delayedEntry.id, condition: delayedCondition, autoClose: true }, delayedDeps).waker;
+    const before = await measurePredicate(delayedCondition, { seat, sinceIso: mail.at }, delayedDeps);
+    clock = new Date(Date.parse(delayedWaker.deadlineAt) + 1000);
+    writeFileSync(delayedPath, 'late receipt');
+    const delayedTick = await evaluateWaker(seat, delayedWaker.id, delayedDeps);
+    const fresh = await measurePredicate(delayedCondition, { seat, sinceIso: mail.at }, delayedDeps);
+    const delayedReplay = await evaluateWaker(seat, delayedWaker.id, delayedDeps);
+    return before.kind === 'not-met' && delayedTick.outcome === 'expired' &&
+      delayedLedger.get(seat, delayedEntry.id)?.status === 'open' && delayedNotices.length === 1 &&
+      fresh.kind === 'met' && delayedReplay.outcome === 'closed'
+      ? { ok: true } : { ok: false, diff: `delayed first tick: ${delayedTick.outcome}, commitment: ${delayedLedger.get(seat, delayedEntry.id)?.status}` };
   },
 }];

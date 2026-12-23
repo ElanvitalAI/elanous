@@ -1,0 +1,21 @@
+schema: 1
+world: land
+scenarios:
+  - id: TYPES-SAME-ERROR-OTHER-ORDER
+    module: src/ux-sim/sim-world/land/types-same-error.ts
+  - id: TYPES-SAME-ERROR-MOVED
+    module: src/ux-sim/sim-world/land/types-same-error.ts
+  - id: TYPES-SAME-ERROR-ONE-MORE
+    module: src/ux-sim/sim-world/land/types-same-error.ts
+  - id: TYPES-SAME-ERROR-OTHER-NUMBER
+    module: src/ux-sim/sim-world/land/types-same-error.ts
+  - id: TYPES-SAME-ERROR-OTHER-FILE
+    module: src/ux-sim/sim-world/land/types-same-error.ts
+  - id: TYPES-SAME-ERROR-PLAIN-TYPE
+    module: src/ux-sim/sim-world/land/types-same-error.ts
+  - id: TYPES-SAME-ERROR-WHOLE-ORDER
+    module: src/ux-sim/sim-world/land/types-same-error.ts
+  - id: TYPES-SAME-ERROR-OTHER-PROPERTY
+    module: src/ux-sim/sim-world/land/types-same-error.ts
+  - id: TYPES-SAME-ERROR-OTHER-TYPE
+    module: src/ux-sim/sim-world/land/types-same-error.ts

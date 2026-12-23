@@ -44,6 +44,10 @@ park_ledger_lock_file: ledger.db
 # receipt records progress. Final disposition needs a terminal or requeue receipt.
 lost_work:
   resolution_kinds: [terminal, requeue]
+# One row per install says what it stopped (rail-interruption.ts settleInterruptions). settle_min = the time the train and the fleet get to
+# change over before it is measured. Installs older than lookback_h are left alone. RELEASE hears of a cut run, hand turn or landing check,
+# and of a placement pause from tell_min on (a busy HQ alone delays a tick by a few minutes).
+interruption: { settle_min: 30, lookback_h: 24, tell_min: 10 }
 kpis:
   - { name: installs_24h,            kind: [rail, install, self-update, catch-up, auto, update-all], outcome: ok, agg: count, window_h: 24 }
   - { name: rollbacks_24h,           kind: [rollback],                                             agg: count, window_h: 24 }

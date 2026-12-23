@@ -8,6 +8,7 @@ import { fileAgentMemory } from '../../loop-agent/memory.js';
 import { resourceFacts } from '../resource-facts/index.js';
 import { liveReadinessGate, readinessBlocks, readinessCurrent } from '../host-readiness/index.js';
 import { eligibility } from '../resource-facts/route.js';
+import { lifecycleHold } from '../../res-graphs/machine-lifecycle.js';
 import type { ScaleTickReport } from '../gate-desk/live.js';
 import type { HostFact } from '../resource-facts/types.js';
 
@@ -15,7 +16,8 @@ type Policy = { queued: number; spread: number; maxAge: number; retry: number; r
 type Attempt = { action: string; count: number; at: number; evidence: number };
 type State = { attempts: Record<string, Attempt>; penalties: Record<string, number>; until: number };
 export type IdlePorts = { post(key: string, to: string, body: string): number | null; reprobe(): boolean; clearReady?(host: HostFact): boolean };
-export type IdleInput = { desk: ScaleTickReport | null; hosts: readonly HostFact[]; eligible(host: HostFact, lane: string): boolean; ready(host: HostFact): boolean };
+export type IdleInput = { desk: ScaleTickReport | null; hosts: readonly HostFact[]; eligible(host: HostFact, lane: string): boolean; ready(host: HostFact): boolean;
+  /** Why another graph keeps this host closed · null = nobody does. */ held?(host: HostFact): string | null };
 export function idlePolicy(root: string): Policy {
   const n = (key: string) => opsNumber(`guardian-idle-capacity.yaml#${key}`, root);
   const doc = parse(readFileSync(join(import.meta.dir, '../../../graphs/policies/guardian-idle-capacity.yaml'), 'utf8'));
@@ -26,7 +28,7 @@ const home = (root: string) => join(root, 'loop-agents/guardian');
 export function liveIdleInput(root: string, now: Date, p: Policy): IdleInput {
   const hosts = resourceFacts({ fresh: true, now }).hosts;
   const gate = liveReadinessGate(now.getTime(), hosts);
-  return { hosts, desk: read(join(root, 'gate-desk/last-scale.json'), null),
+  return { hosts, held: h => lifecycleHold(root, h.host), desk: read(join(root, 'gate-desk/last-scale.json'), null),
     ready: h => readinessCurrent(h)?.verdict === 'ready' && !!gate.policy && now.getTime() - Date.parse(h.readiness!.at) >= 0 && now.getTime() - Date.parse(h.readiness!.at) <= p.maxAge * 60_000,
     eligible: (h, lane) => { const purpose = p.purposes[lane]; return !!purpose && eligibility(h, purpose as Parameters<typeof eligibility>[1], undefined, gate, now.getTime()).ok && !readinessBlocks(h, purpose, gate.policy, gate.done, gate.contract, now.getTime()); } };
 }
@@ -79,7 +81,8 @@ export function runIdleCapacity(root: string, now: Date, ports: IdlePorts, input
         writeFileSync(`${path}.tmp`, JSON.stringify(weighted)); renameSync(`${path}.tmp`, path); return true;
       });
     }
-    for (const h of i.hosts.filter(h => h.registryHealth === 'degraded' && i.ready(h))) {
+    // A host its own graph closed is not a conflict: that graph reopens it when the cause is gone.
+    for (const h of i.hosts.filter(h => h.registryHealth === 'degraded' && i.ready(h) && !i.held?.(h))) {
       const key = `health:${h.host}`; const prev = state.attempts[key];
       const verified = prev && Date.parse(h.readiness?.at ?? '') > prev.at;
       act(key, verified ? 'health-clear' : 'readiness-reprobe', 'GUARDIAN', verified ? 0 : 1, `${h.host}: degraded health conflicts with fresh ready evidence`,

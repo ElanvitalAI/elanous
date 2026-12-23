@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-692C82427AE395754EC2-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "runPrLand passes scope-revert-guard with isolated diff --name-only stubs, defers frozen landing into landing-freeze-pending.json, and merges once on reasoned --force-freeze (#50110); and FU-MAIN-692C82427AE395754EC2 re-places after first capsule abort and harvests with PR #50110 open."
+    }
+  }
+}

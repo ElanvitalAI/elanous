@@ -24,6 +24,8 @@ import { tickHasTime, tickRead, tickTimeoutMs, withTickSlice, TickBudgetExpired,
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type { Message, MsgStore } from '../msg/msg-store.js';
+import { canonicalSeatId } from '../msg/msg-address.js';
+import { formerTitles } from './organ-id.js';
 import type { HandLadderDeps } from '../msg/hand-raise-ladder.js';
 import type { SeatBusSpace } from '../op-context-bus/spaces.js';
 import {
@@ -336,18 +338,24 @@ export interface ReceptorRead { readonly items: readonly ReceptorItem[]; readonl
 /** Every addressed item this tick's digest would ack (per space: after the seat's cursor · up to the block's ackTo) that someone
  *  else wrote — not only the 5 the digest text shows. Its own commitments echo back in the addressed view and are left out. A space
  *  that cannot be re-read is `failed` (never «nothing addressed»). */
-export function addressedUnseen(stateRoot: string, address: string, bus: OwnBusRead): ReceptorRead {
+export function addressedUnseen(stateRoot: string, address: string, bus: OwnBusRead, aliases?: readonly string[]): ReceptorRead {
   const b = require('../op-context-bus/bus.js') as typeof import('../op-context-bus/bus.js');
   const { addressedTo } = require('../op-context-bus/seat-turn.js') as typeof import('../op-context-bus/seat-turn.js');
-  const me = up(address);
+  const seats = [...new Set([up(address), ...(aliases ?? []).map(up)].filter(Boolean))];
   const items: ReceptorItem[] = []; const fresh = new Map<string, string[]>(); const failed: string[] = [];
   for (const blk of bus.blocks) {
     if (!blk.ackTo) continue;
     try {
-      const since = b.busSince(b.readBus(stateRoot, blk.space), b.ackCursor(b.readAcks(stateRoot, blk.space), me)).filter(i => i.id <= blk.ackTo!);
+      const acks = b.readAcks(stateRoot, blk.space);
+      let cursor: string | null = null;
+      for (const s of seats) {
+        const c = b.ackCursor(acks, s);
+        if (c !== null && (cursor === null || c > cursor)) cursor = c;
+      }
+      const since = b.busSince(b.readBus(stateRoot, blk.space), cursor).filter(i => i.id <= blk.ackTo!);
       fresh.set(blk.space, since.map(i => i.id));
       for (const i of since) {
-        if (!RECEPTOR_TYPES.has(i.type) || up(i.from) === me || !addressedTo(i, me) || items.some(o => o.id === i.id)) continue;
+        if (!RECEPTOR_TYPES.has(i.type) || seats.includes(up(i.from)) || !seats.some(s => addressedTo(i, s)) || items.some(o => o.id === i.id)) continue;
         items.push({ id: i.id, type: i.type, from: i.from, body: i.body, space: blk.space });
       }
     } catch { failed.push(blk.space); }
@@ -450,7 +458,7 @@ export interface OwnInboxPassDeps extends Omit<OwnInboxDeps, 'context'> {
   /** ELAN-CONTEXT-RECEPTOR switch — false = the digest rides mail turns only (the pre-receptor pass · sims prove the RED). */
   readonly receptor?: boolean;
   /** The receptor's bus re-read (default addressedUnseen) — the bus boundary, swappable in sims (an unreadable space). */
-  readonly receptorRead?: (stateRoot: string, address: string, bus: OwnBusRead) => ReceptorRead;
+  readonly receptorRead?: (stateRoot: string, address: string, bus: OwnBusRead, aliases?: readonly string[]) => ReceptorRead;
 }
 
 /** One pass of everything above, in order. Never throws (each step fail-soft). */
@@ -458,7 +466,7 @@ export async function runOwnInboxPass(d: OwnInboxPassDeps): Promise<OwnInboxPass
   const st = require('../op-context-bus/seat-turn.js') as typeof import('../op-context-bus/seat-turn.js');
   const timed = <T>(name: string, fn: () => T): T => d.phases ? d.phases.time(name, fn) : fn();
   let bus: OwnBusRead = { text: null, blocks: [] };
-  try { if (tickHasTime()) bus = timed('inbox.bus-read', () => st.seatBusDigests(d.stateRoot, { seat: d.address, now: d.now.getTime(), spaces: ownBusSpaces(d.space ?? d.l0), maxChars: OWN_BUS_MAX_CHARS })); } catch { /* fail-open */ }
+  try { if (tickHasTime()) bus = timed('inbox.bus-read', () => st.seatBusDigests(d.stateRoot, { seat: d.address, ...(d.aliases ? { aliases: d.aliases } : {}), now: d.now.getTime(), spaces: ownBusSpaces(d.space ?? d.l0), maxChars: OWN_BUS_MAX_CHARS })); } catch { /* fail-open */ }
   let disposition: DisposeInboxReport | undefined;
   const disposeMode = d.noFold || d.answerOnly ? 'off' : (d.disposeMode ?? 'auto');
   if (disposeMode !== 'off' && tickHasTime()) {
@@ -509,11 +517,20 @@ export async function runOwnInboxPass(d: OwnInboxPassDeps): Promise<OwnInboxPass
         body: `${d.address} 우편함 정리: 오래된 정보성 ${fold.info}통 · 이미 답한 ${fold.answered}통 · 닫힌 ✋ ${fold.handsClosed}통 접음 · 창 밖 질문 ${fold.questions}통(보낸 이에게 한 통씩 ${fold.notes.length}통)${d.undoCommand ? ` · 되돌리기 ${d.undoCommand(fold.run)}` : ''}` }, d.l0);
     } catch { /* context only */ }
   }
-  const read: ReceptorRead = d.receptor === false ? { items: [], fresh: new Map(), failed: [] } : (d.receptorRead ?? addressedUnseen)(d.stateRoot, d.address, bus);
+  const read: ReceptorRead = d.receptor === false ? { items: [], fresh: new Map(), failed: [] } : (d.receptorRead ?? addressedUnseen)(d.stateRoot, d.address, bus, d.aliases);
   const receptor = await timed('inbox.receptor', () => receiveContext(d, bus, read.items, inbox));
   let busAcked: string[] = [];
   try {
-    if (tickHasTime()) busAcked = receptorAckTo(bus, read, receptor.delivered).filter(a => st.ackSeatDigest(d.stateRoot, d.address, a.ackTo, a.space)).map(a => a.space);
+    if (tickHasTime()) {
+      const seats = [...new Set([up(d.address), ...(d.aliases ?? []).map(up)].filter(Boolean))];
+      busAcked = receptorAckTo(bus, read, receptor.delivered)
+        .filter(a => {
+          if (!st.ackSeatDigest(d.stateRoot, d.address, a.ackTo, a.space)) return false;
+          for (const s of seats) if (s !== up(d.address)) st.ackSeatDigest(d.stateRoot, s, a.ackTo, a.space);
+          return true;
+        })
+        .map(a => a.space);
+    }
   } catch { busAcked = []; }
   const busRead = bus.blocks.filter(b => b.ackTo).length;
   return { ...inbox, hands, fold, ...(disposition ? { disposition } : {}), busRead, busAcked, ...(receptor.via !== 'none' ? { receptor } : {}) };
@@ -548,7 +565,11 @@ export function ownInboxAgent(id: string, fallback: { address: string; l0: strin
     // a duty that names the agent itself (DEFAULT_ORG resource-supervision → GUARDIAN · release-supervision → RELEASE-ROCKET) is not
     // an L0 — the runtime's own supervisor (the caller's fallback) is
     const l0 = m.l0 && m.l0 !== m.address ? m.l0 : fallback.l0;
-    return { address: m.address, aliases: [...(agents[k]!.voices ?? [])], l0, space: m.l0 === m.address && !agents[k]!.space ? fallback.l0 : m.space };
+    // Mail writes resolve liaison aliases even when the installed roster keeps its old identity.
+    // Read the current owner's box and retain historical names for rows stored before the rename.
+    const address = canonicalSeatId(m.address);
+    const aliases = [...new Set([...formerTitles(address), m.address, ...(agents[k]!.voices ?? [])])].filter(a => a !== address);
+    return { address, aliases, l0, space: m.l0 === m.address && !agents[k]!.space ? fallback.l0 : m.space };
   } catch { return { address: fallback.address, aliases: [], l0: fallback.l0, space: fallback.l0 }; }
 }
 

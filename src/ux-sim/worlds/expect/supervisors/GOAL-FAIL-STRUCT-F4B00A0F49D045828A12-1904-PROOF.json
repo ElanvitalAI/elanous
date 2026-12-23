@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FAIL-STRUCT-F4B00A0F49D045828A12-1904-PROOF": {
+      "expect": "green",
+      "greenSince": "FAIL-STRUCT-F4B00A0F49D045828A12-1904",
+      "reason": "An unreadable stage-slots snapshot passes the live fleet rooms through unclipped; a fresh snapshot still clips to its caps."
+    }
+  }
+}

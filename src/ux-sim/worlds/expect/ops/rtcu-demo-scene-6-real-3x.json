@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/RTCU-DEMO-SCENE-6-REAL-3X": {
+      "expect": "green",
+      "reason": "Real CLI persists three distinct consecutive run receipts against synthetic devices; failure, roster change and safety edges remain enforced.",
+      "greenSince": "2026-12-22 RTCU-DEMO-SCENE-6-REAL-3X"
+    }
+  }
+}

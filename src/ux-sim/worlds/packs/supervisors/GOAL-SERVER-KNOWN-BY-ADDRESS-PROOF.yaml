@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-SERVER-KNOWN-BY-ADDRESS-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-SERVER-KNOWN-BY-ADDRESS-PROOF.ts }

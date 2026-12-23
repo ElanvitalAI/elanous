@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-52082-PROOF": {
+      "expect": "green",
+      "greenSince": "GOAL-LAND-REPAIR-52082-PROOF",
+      "reason": "The report judges yield as not measured when harvest events exist but the conductor ledger is corrupt."
+    }
+  }
+}

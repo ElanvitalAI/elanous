@@ -18,6 +18,19 @@ export function leverHistory(root: string, actor: string, door: 'rx-levers' | 's
     .map(id => join(root, 'elan', door, id + '.jsonl'));
 }
 
+/** How many times in a row the lever has failed in the TC-row hook for the rows `of` names, since it last worked for one of them, and when it
+ *  last failed. Counted per cause: a lever that did not help one jam can still be the right one for another. */
+export function leverFailsInRow(stateRoot: string, actor: string, lever: string, of: (rx: string) => boolean): { n: number; lastAt: string | null } {
+  const rows = leverHistory(stateRoot, actor, 'rx-levers').filter(path => existsSync(path)).flatMap(path => readFileSync(path, 'utf8').split('\n')).flatMap(line => {
+    try { const r = JSON.parse(line) as { at: string; rx?: string; lever?: string; result?: string }; return r.lever === lever && of(r.rx ?? '') && (r.result === 'failed' || r.result === 'pulled') ? [r] : []; }
+    catch { return []; } // a torn line is neither a failure nor a success
+  }).sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  let lastPulled = -1;
+  for (let i = rows.length - 1; i >= 0; i--) if (rows[i]!.result === 'pulled') { lastPulled = i; break; }
+  const failed = rows.slice(lastPulled + 1);
+  return { n: failed.length, lastAt: failed.at(-1)?.at ?? null };
+}
+
 function count(path: string, lever: string, nowMs: number): { n: number; lastAt: string | null } {
   if (!existsSync(path)) return { n: 0, lastAt: null };
   let n = 0; let lastAt: string | null = null;

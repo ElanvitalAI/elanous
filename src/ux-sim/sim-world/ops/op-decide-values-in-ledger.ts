@@ -38,10 +38,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const t = await tick();
       const row = await runCeoTick({ root, nowMs: Date.now(), version: '0.4.19', door: t.door,
         ports: { fedKpi: () => ({ landedPerHour: 1000, aux: { greens: 1000 } }), loadPerCpu: () => 3,
-          hqCauses: m => groupLoadCauses(m.hq_overload, [], [{ seat: 'OP', count: 164 }]) },
+          hqCauses: () => [{ cause: 'worktrees', subject: 'OP', value: 164, costPerRun: 4.1, runsPerHour: 40 }] },
         decide: { ...t.decide, worktrees: () => {
           probes++;
-          return { repo: root, list: ['a', 'b'].map(branch => ({ path: join(root, branch), branch, clean: true, lastUsedMs: 0, cwdInside: false, primary: false })) };
+          return { repo: root, list: ['a', 'b'].map(branch => ({ path: join(root, branch), branch, clean: true, lastUsedMs: 0, cwdInside: false, settled: true, primary: false })) };
         } } });
       return row.decide!;
     };
@@ -79,9 +79,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const sent: string[][] = [];
     const door = (argv: readonly string[]) => { sent.push([...argv]); return { rc: 0, out: 'ok' }; };
     const decide = { crownConflict: () => false, deputyOf: () => null, triggerOf: () => null,
-      worktrees: (seat: string) => ({ repo: proofRoot, list: [{ path: join(proofRoot, seat), branch: seat, clean: true, lastUsedMs: 0, cwdInside: false, primary: false }] }) };
+      worktrees: (seat: string) => ({ repo: proofRoot, list: [{ path: join(proofRoot, seat), branch: seat, clean: true, lastUsedMs: 0, cwdInside: false, settled: true, primary: false }] }) };
     const facts = { fedKpi: () => ({ landedPerHour: 1000, aux: { greens: 1000 } }), loadPerCpu: () => 3,
-      hqCauses: () => [{ cause: 'worktrees', subject: 'OP', value: 164 }, { cause: 'worktrees', subject: 'TC', value: 140 }, { cause: 'tests-gates', value: 3 }] };
+      hqCauses: () => [{ cause: 'worktrees', subject: 'OP', value: 164, costPerRun: 4.1, runsPerHour: 40 }, { cause: 'worktrees', subject: 'TC', value: 140, costPerRun: 3.5, runsPerHour: 40 }, { cause: 'tests-gates', value: 3, costPerRun: 0.3, runsPerHour: 10 }] };
     const first = await runCeoTick({ root: proofRoot, nowMs: proofNow, version: '0.4.19', door, ports: facts, decide });
     const second = await runCeoTick({ root: proofRoot, nowMs: proofNow + 60_000, version: '0.4.19', door, ports: { ...facts, loadPerCpu: () => 0 }, decide });
     const firstDecide = first.decide;

@@ -35,6 +35,12 @@ golden_roles:
     # checksum (SHASUMS256 of the release) — the guest refuses a download whose sha256 differs. libatomic1 = node 26 runtime dependency
     # absent from the Ubuntu 24.04 image (12-13 w1: «libatomic.so.1: cannot open shared object file»).
     node: { version: v26.15.0, lts: Lithium, platform: linux-x64, sha256: 8cca2e7a67e8e7d21ba7929638b18c5ad1c77a3229c1105b687dd1522b7c3fc6, apt: [libatomic1] }
+    # WORKER-IMAGE-COMPLETE (12-23): what a scene or a check asks for and no spot had. The sums are of the official linux-x64 files.
+    # playwright brings the browser of its own version (`chromium` on PATH).
+    scene_tools:
+      playwright: 1.66.1
+      pwsh: { version: 7.7.1, sha256: a65a8c81e51dbc4d4f492c737b0a0c635444107748bfb470b04819932dde79eb }
+      typst: { version: 0.15.1, sha256: a6d077d0a95eed5a2eba715b2dae06be954f624ccbf85758a03f389ded33118c }
   - role: hand
     family: golden-aws
     source: { cloud: aws, region: ap-northeast-2, vm_from: federation.yaml#hand-image }

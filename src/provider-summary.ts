@@ -18,7 +18,7 @@ import { loadTokens, isExpiringSoon } from './oauth/store.js';
 import { CODEX_REFRESH_BUFFER_MS } from './oauth/codex.js';
 import { findCodexModel } from './codex/models.js';
 import { getLocalLLMUrl } from './config.js';
-import { zaiCodingPlanAvailable, ZAI_CODING_DEFAULT_MODEL } from './llm/zai-coding-plan.js';
+import { zaiStandsBy, ZAI_CODING_DEFAULT_MODEL } from './llm/zai-coding-plan.js';
 import { ACP_LLM_BACKENDS, parseAcpModelRef } from './llm/acp-llm/backends.js';
 
 export type AuthKind = 'oauth' | 'apikey' | 'local' | 'none';
@@ -49,7 +49,7 @@ export function inspectActiveProvider(
   }
   if ((cfg.llm.provider as string) === 'glm') {
     const model = runtimeModel?.trim() || cfg.llm.model || ZAI_CODING_DEFAULT_MODEL;
-    const auth: AuthKind = zaiCodingPlanAvailable() ? 'apikey' : 'none';
+    const auth: AuthKind = zaiStandsBy() ? 'apikey' : 'none';
     return {
       provider: 'glm',
       model,
@@ -134,7 +134,7 @@ function authDetailForDecision(
   // GLM-NO-CREDENTIAL-FALLBACK (OP #28375 · 🩸 run-6c85c69f) — 종전엔 glm 칸이 없어 자격이 «있어도» 아래 일반 문면
   //   「no provider configured」가 찍혔고(자식 PTY 첫 줄), 부검이 그 줄을 «자격 결손» 원인으로 읽었다. 판정은 glm 직결이 서는 조건 그 함수다.
   if (provider === 'glm') {
-    return zaiCodingPlanAvailable()
+    return zaiStandsBy()
       ? 'GLM Coding Plan 키 (~/.cache/zai_api_key · env ZAI_API_KEY)'
       : 'not configured — ZAI_API_KEY 없음 (~/.cache/zai_api_key · env ZAI_API_KEY)';
   }

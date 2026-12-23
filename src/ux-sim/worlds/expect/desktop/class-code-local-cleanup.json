@@ -1,6 +1,0 @@
-{
-  "schema": 1,
-  "entries": {
-    "desktop/CLASS-CODE-LOCAL-CLEANUP": { "expect": "green", "reason": "Release the whole code and clear only its managed Codex credential when it ends.", "greenSince": "2026-12-16" }
-  }
-}

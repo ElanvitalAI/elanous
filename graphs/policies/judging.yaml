@@ -185,6 +185,9 @@ pr_facts_cache:
   # is not cached are asked of GitHub, many per call; the first refusal ends the pass (12-22 19:55 KST: 200 single reads, none answered).
   local_batch_sec: 120
   local_rest_max: 60
+  # JUDGE-FACTS-COLD-CACHE (12-23): a reader goes on with the same list while it is younger than this. A changed rule drops every fact,
+  # and one pass per tick needed about two hours to read 1,421 PRs again.
+  local_total_sec: 1800
 
 # JUDGE-POSTLAND-REVIEW-SUPPLY (src/judge-butler/postland-review.ts): each tick the judge requests the core review a waiting cell's
 # landed PR never had · at most this many new requests per tick · none while this many judge requests are still open.
@@ -199,8 +202,21 @@ postland_review:
 live_proof:
   #                  mac · windows = the device names of cell-hold.yaml · hq-live = one run on the installed HQ build · remote-union = a run
   #                  whose members work on more than one host
-  kinds: [mac, windows, hq-live, remote-union]
+  #                  · server = the shipped app or the real tool on a server, for a fact that does not depend on Windows or macOS
+  kinds: [mac, windows, hq-live, remote-union, server]
   doubt_markers: [live, 라이브, 실기, 실제 기기]
+  #   device_kinds   REAL-DEVICE-DONE-NEEDS-DEVICE-RECEIPT: these are met only by a receipt that names the device, the installed build, the
+  #                  time and its log (`eln loop butler device-receipt`); any other run or file proves nothing for them
+  #   device_ask     a sentence of the done-when, a core claim or a universe event that asks for a device run in so many words, with or without
+  #                  a number; a sentence that only mentions a device (a past observation, a list of hosts, the name of a tool) asks nothing
+  #   release_ask    the same for a check after the release; it does not say on which device
+  #   in_a_row       the number of runs in a row such a sentence asks for
+  device_kinds: [mac, windows]
+  #   receipt_kinds  met only by the same kind of receipt, but no answer to a sentence that asks for a real device
+  receipt_kinds: [server]
+  device_ask: '(?:실기|실제 기기|진짜 기기|실물 기기|real[- ]device)(?:(?:[^.;()]|\.\d){0,60}?\d+\s*(?:회|번|연속|consecutive)|\s*영수\s*(?:$|[0-9·,.])|\s*증명:|\s*기록\s*=|(?:에서|로)[^.;()]{0,60}(?:GREEN|초록|통과|성공|실행한|실행된|실행해|돌린다|돌려|확인한|확인된|재현한|재현된)|\s+(?:run|test|check|pass)(?:es|s)?\b)|\b(?:run|runs|pass|passes|works|tested|checked|verified|proven)\b[^.;()]{0,60}\bon (?:a|an|the|one|every) real (?:device|machine|phone|mac|pc)\b'
+  release_ask: '발행 (?:뒤|후)[^.;()]{0,20}(?:영수|실전|확인)'
+  in_a_row: '(\d+)\s*(?:회|번)?\s*(?:연속|consecutive|in a row)|연속\s*(\d+)'
   #   refs           scheme → the run's file under the state root ({ref} = the written id); a line whose file is missing or empty proves nothing
   refs:
     run: "graph-runs/{ref}.json"

@@ -134,6 +134,16 @@ test('non-TTY secret set --value-fd stores a typed slot from a real descriptor w
   expect(await getSecretAsync('cred:firecrawl.api_key')).toBe(FIRECRAWL);
 });
 
+test('secret set --stdin stores no byte-order mark', async () => {
+  setElanousConfigDir(targetDir);
+  // Bytes measured on Windows 11 x64: Windows PowerShell 5.1, code page 65001.
+  const marked = harness({ isInteractive: () => false, isTerminalFd: () => false, readValueFd: async () => `\uFEFF${FIRECRAWL}\r\n` });
+  expect(await getSecretAsync('cred:firecrawl.api_key')).toBeFalsy();
+  await marked.run('secret', 'set', 'cred:firecrawl.api_key', '--stdin');
+  expect(marked.exitCodes).toEqual([0]);
+  expect(await getSecretAsync('cred:firecrawl.api_key')).toBe(FIRECRAWL);
+});
+
 test('non-TTY secret set --stdin reads a pipe without echo; terminal, empty, both-flag and unknown-flag input are refused', async () => {
   setElanousConfigDir(targetDir);
   const piped = harness({ isInteractive: () => false, isTerminalFd: () => false, readValueFd: async (fd) => (fd === 0 ? `${BRAVE}\n` : '') });
@@ -149,7 +159,7 @@ test('non-TTY secret set --stdin reads a pipe without echo; terminal, empty, bot
   expect(terminal.exitCodes).toEqual([1]);
   expect(terminal.errors.join('\n')).toContain('refuses terminal input');
 
-  for (const raw of ['', '\n', '   \n', 'two\nlines\n', 'nul\0byte']) {
+  for (const raw of ['', '\uFEFF', '\n', '   \n', 'two\nlines\n', 'nul\0byte']) {
     const empty = harness({ isInteractive: () => false, isTerminalFd: () => false, readValueFd: async () => raw });
     await empty.run('secret', 'set', 'cred:firecrawl.api_key', '--stdin');
     expect(empty.exitCodes).toEqual([1]);

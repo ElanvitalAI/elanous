@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FU-RECOVERY-742D5823A31ACE9C8437-1403": {
+      "expect": "green",
+      "greenSince": "2026-12-23 FU-RECOVERY-742D5823A31ACE9C8437-1403",
+      "reason": "A second stalled hand-tab joins the open cause row, and a pair split before that fold closes into the older repair."
+    }
+  }
+}

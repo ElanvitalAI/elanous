@@ -21,6 +21,10 @@ export interface AcpTransportConnection {
   peerId: string;
   /** Who opened this connection, decided once by the server at the upgrade. Absent = 'unknown' (fail-closed). */
   audience?: AcpAudience;
+  /** True only for a direct loopback Electron desktop app connection (no proxy). Absent = false (fail-closed). */
+  localDesktop?: boolean;
+  /** True only for a web/WS bridge connection (PWA / webchat). Absent = false (native ACP). */
+  webClient?: boolean;
   /** Close the connection. Safe to call more than once. */
   close(): Promise<void>;
 }

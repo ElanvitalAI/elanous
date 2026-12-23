@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/IMMUNE-DECISION-CARD-STALE-SWEEP": {
+      "expect": "green",
+      "reason": "Expired pending-question cards are withdrawn and recorded in history.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

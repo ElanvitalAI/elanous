@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: CODE-SLICE-MISSING-IS-REFUSED, module: src/ux-sim/sim-world/supervisors/CODE-SLICE-MISSING-IS-REFUSED.ts }

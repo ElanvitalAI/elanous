@@ -1,4 +1,0 @@
-schema: 1
-world: browser
-scenarios:
-  - { id: BROWSER-DEMO-TO-RECIPE-CORRECTION-DIFF, module: src/ux-sim/sim-world/browser/BROWSER-DEMO-TO-RECIPE-CORRECTION-DIFF.ts, packages: [apps/desktop] }

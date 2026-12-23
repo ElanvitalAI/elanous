@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "entries": {
+    "memory/HQ-MEMORY-PRESSURE-GUARD": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "cell": "HQ-MEMORY-PRESSURE-GUARD",
+      "reason": "RES patrol detects 94% swap even with 87% macOS free memory, reclaims 74 exact orphan probe holder PIDs, migrates 4d+ working TUI seat via update-seat at turn boundary, caps heavy ticks to 1 and git ops to 2, and records all actions in the resource ledger on the same tick."
+    }
+  }
+}

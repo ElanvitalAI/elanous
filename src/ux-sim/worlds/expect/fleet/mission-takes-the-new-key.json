@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/MISSION-KEY-RENEWED": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The shipped mission worker goes on with the renewed copy; the machines and the brain are synthetic."
+    },
+    "fleet/MISSION-KEY-TAKEN-BACK": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A key taken back is refused twice, and the request reads its copy again once."
+    },
+    "fleet/MISSION-KEY-TAKEN-BACK-AFTER-RENEWAL": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A renewed copy whose lease was taken back is refused too."
+    }
+  }
+}

@@ -46,6 +46,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const mutated = judge(await runNetworkPreflight({ policy: bare, fetchImpl: firewall, env: {}, platform: 'linux' }));
     ctx.recorder.event('desktop.network-preflight.mutation', { verdict: mutated });
     if (!mutated) return { ok: false, diff: 'mutation (no alternatives) still judged right' };
+    // Korean Windows direct access must not be mistaken for a configured proxy.
+    const direct = await runNetworkPreflight({ fetchImpl: firewall, env: {}, platform: 'win32',
+      run: (cmd, args) => cmd === 'netsh' ? '직접 액세스(프록시 서버 없음).' :
+        args.includes('WinHttpSettings') ? 'WinHttpSettings    REG_BINARY    4600000000000000010000000000000000000000' : null });
+    ctx.recorder.event('desktop.network-preflight.windows-direct', { proxy: direct.proxy });
+    if (direct.proxy.detected || direct.proxy.winhttp !== null) {
+      return { ok: false, reason: 'Direct Windows access must not report a proxy', diff: JSON.stringify(direct.proxy) };
+    }
     return { ok: true };
   },
 }];

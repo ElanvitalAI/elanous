@@ -138,10 +138,10 @@ type Scenario = { id: string; expected: string; run: (seed: number) => Promise<s
 const h = (c: string) => c.repeat(40);
 
 export const SCENARIOS: Scenario[] = [
-  { id: 'clean-land', expected: 'landed · notice OP · COACH row', run: async s => {
+  { id: 'clean-land', expected: 'landed · notice 1 · rows 1', run: async s => {
     const w = new LandWorld(s); w.add({ number: 1 }); await w.tick();
     const r = `${w.merges.get(1) ? 'landed' : 'not'} · notice ${w.posts.filter(p => p.to === 'TC' && p.body.includes('후통보')).length} · rows ${w.records.length}`; w.dispose(); return r; } },
-  { id: 'head-moves-after-receipt', expected: 'refuse stale-head · card author', run: async s => {
+  { id: 'head-moves-after-receipt', expected: 'refuse stale-head · card TC', run: async s => {
     const w = new LandWorld(s); w.add({ number: 2, head: h('b'), receiptHead: h('a') }); await w.tick();
     const r = `${w.merges.size ? 'landed' : 'refuse'} ${w.lastClass(2)} · card ${w.cardsTo(2).join(',')}`; w.dispose(); return r; } },
   { id: 'head-moves-during-land', expected: 'not landed · head-moved', run: async s => {
@@ -154,7 +154,7 @@ export const SCENARIOS: Scenario[] = [
   { id: 'slot-cap', expected: 'landed 2 of 3 · then 1', run: async s => {
     const w = new LandWorld(s); w.add({ number: 6 }); w.add({ number: 7 }); w.add({ number: 8 }); await w.tick(); const a = w.merges.size; await w.tick();
     const r = `landed ${a} of 3 · then ${w.merges.size - a}`; w.dispose(); return r; } },
-  { id: 'main-moves-mid-land', expected: 'refuse merge-conflict · card author · no re-run same head', run: async s => {
+  { id: 'main-moves-mid-land', expected: 'refuse merge-conflict · card TC · landings 1', run: async s => {
     const w = new LandWorld(s, { landResult: () => ({ rc: 7, text: 'STOP merge rc=1' }) }); w.add({ number: 9 }); await w.tick(); await w.tick();
     const landings = w.ledger().filter(r => r.event === 'landing').length;
     const r = `refuse ${w.lastClass(9)} · card ${w.cardsTo(9).join(',')} · landings ${landings}`; w.dispose(); return r; } },
@@ -167,7 +167,7 @@ export const SCENARIOS: Scenario[] = [
   { id: 'jud-hold-mid-land', expected: 'not landed · held', run: async s => {
     const w = new LandWorld(s, { onPrNow: wd => setHold(wd.stateRoot, 12, 'JUD security re-check', 'JUD') }); w.add({ number: 12 }); await w.tick();
     const r = `${w.merges.size ? 'landed' : 'not landed'} · ${w.lastClass(12)}`; w.dispose(); return r; } },
-  { id: 'jud-hold-before', expected: 'hold · card OP', run: async s => {
+  { id: 'jud-hold-before', expected: 'hold · card TC', run: async s => {
     const w = new LandWorld(s); w.add({ number: 13 }); setHold(w.stateRoot, 13, 'NO-GO', 'JUD'); await w.tick();
     const r = `${w.merges.size ? 'landed' : 'hold'} · card ${w.cardsTo(13).join(',')}`; w.dispose(); return r; } },
   { id: 'terra-security-late', expected: 'refuse security-finding', run: async s => {
@@ -176,7 +176,7 @@ export const SCENARIOS: Scenario[] = [
   { id: 'receipt-missing', expected: 'wait no-receipt', run: async s => {
     const w = new LandWorld(s); w.add({ number: 15, receiptHead: undefined as unknown as string }); w.prs.get(15)!.receiptHead = undefined; await w.tick();
     const r = `${w.merges.size ? 'landed' : 'wait'} ${w.lastClass(15)}`; w.dispose(); return r; } },
-  { id: 'focused-unreadable', expected: 'wait focused-unreadable · card RES', run: async s => {
+  { id: 'focused-unreadable', expected: 'wait focused-unreadable · card TC', run: async s => {
     const w = new LandWorld(s); const p = w.add({ number: 16 }); p.focused = undefined; p.receiptHead = p.head;
     // receipt present (focused list non-empty) but raw unreadable
     const d = w.deps(); d.receipt = (n, head) => ({ dir: `/r/${n}-x-minim5`, head, host: 'minim5', focused: ['x.test.ts'], rawDir: '/raw' }); d.focused = () => 'unreadable';
@@ -191,7 +191,7 @@ export const SCENARIOS: Scenario[] = [
   { id: 'crash-after-merge-resume', expected: 'merges 1 · notices 1', run: async s => {
     const w = new LandWorld(s, { noticeThrowsOnce: true }); w.add({ number: 19 }); await w.tick(); await w.tick(); await w.tick();
     const r = `merges ${w.merges.get(19) ?? 0} · notices ${w.posts.filter(p => p.body.includes('후통보')).length}`; w.dispose(); return r; } },
-  { id: 'stacked-pr', expected: 'refuse base-not-main', run: async s => {
+  { id: 'stacked-pr', expected: 'refuse waits-on-base', run: async s => {
     const w = new LandWorld(s); w.add({ number: 20, base: 'feat/x' }); await w.tick();
     const r = `${w.merges.size ? 'landed' : 'refuse'} ${w.lastClass(20)}`; w.dispose(); return r; } },
   { id: 'revert-pr', expected: 'landed', run: async s => {
@@ -211,7 +211,7 @@ export const SCENARIOS: Scenario[] = [
   { id: 'focused-fail', expected: 'refuse baseline-failing-focused', run: async s => {
     const w = new LandWorld(s); w.add({ number: 25, focused: { pass: 64, fail: 4 } }); await w.tick();
     const r = `${w.merges.size ? 'landed' : 'refuse'} ${w.lastClass(25)}`; w.dispose(); return r; } },
-  { id: 'isolation-gate', expected: 'refuse isolation-gate · card author', run: async s => {
+  { id: 'isolation-gate', expected: 'refuse isolation-gate · card TC', run: async s => {
     const w = new LandWorld(s, { landResult: () => ({ rc: 9, text: 'STOP isolation-gate rc=1 (전체 트리 검사 — pr land 와 같은 검사)' }) }); w.add({ number: 26 }); await w.tick();
     const r = `refuse ${w.lastClass(26)} · card ${w.cardsTo(26).join(',')}`; w.dispose(); return r; } },
   { id: 'test-interference', expected: 'refuse test-interference', run: async s => {
@@ -242,7 +242,7 @@ export const SCENARIOS: Scenario[] = [
   { id: 'two-prs-one-slot', expected: 'tick1 1 · tick2 1 · double 0', run: async s => {
     const w = new LandWorld(s, {}, 1); w.add({ number: 33 }); w.add({ number: 34 }); await w.tick(); const a = w.merges.size; await w.tick();
     const r = `tick1 ${a} · tick2 ${w.merges.size - a} · double ${[...w.merges.values()].filter(v => v > 1).length}`; w.dispose(); return r; } },
-  { id: 'org-rollback-restores-routing', expected: 'split TC · rollback TC,JUD', run: async s => {
+  { id: 'org-rollback-restores-routing', expected: 'split TC · rollback TRAIN-MANAGER', run: async s => {
     const w = new LandWorld(s); w.add({ number: 35, files: ['src/oauth/x.ts'] }); await w.tick(); const a = w.cardsTo(35).join(',');
     w.setOrg('org: {}\n'); w.add({ number: 36, files: ['src/oauth/y.ts'] }); await w.tick();
     const r = `split ${a} · rollback ${w.cardsTo(36).join(',')}`; w.dispose(); return r; } },
@@ -292,7 +292,7 @@ export const SCENARIOS: Scenario[] = [
   { id: 'incident-same-pr-rerefused-once', expected: 'ticks 3 · requests 1 · cases 1', run: async s => {
     const w = new LandWorld(s, { incident: incidentPolicy(), landResult: () => ({ rc: 7, text: 'STOP merge rc=1' }) }); w.add({ number: 61, headRef: 'ux/one' }); await w.tick(); await w.tick(); await w.tick();
     const r = `ticks 3 · requests ${w.requests().length} · cases ${w.cases().length}`; w.dispose(); return r; } },
-  { id: 'incident-no-owner-coordinator', expected: 'owner TC · basis coordinator', run: async s => {
+  { id: 'incident-no-owner-coordinator', expected: 'owner TC · basis fallback', run: async s => {
     const w = new LandWorld(s, { incident: incidentPolicy(), landResult: () => ({ rc: 7, text: 'STOP merge rc=1' }) }); w.add({ number: 62 }); await w.tick();
     const c = w.cases()[0];
     const r = `owner ${c?.owner ?? '-'} · basis ${/owner by (\S+)/u.exec(c?.history[0]?.why ?? '')?.[1] ?? '-'}`; w.dispose(); return r; } },

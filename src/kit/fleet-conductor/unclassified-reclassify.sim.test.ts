@@ -22,6 +22,32 @@ const row = (id: string, over: Record<string, unknown>) => ({
 const events = (dir: string) => readFileSync(join(dir, 'events.jsonl'), 'utf8').trim().split('\n').map(x => JSON.parse(x) as Record<string, unknown>);
 
 describe('FLEET-UNCLASSIFIED-RECLASSIFY', () => {
+  test('capsule stage evidence names an otherwise unclassified failure, without inventing a diagnosis', () => {
+    const dir = conductorTestDir('fc-capsule-stage-');
+    try {
+      const goals = {
+        fresh: row('fresh', { status: 'autopsy', batch: 'capsule', summary: 'error TS2345' }),
+        old: row('old', { batch: 'capsule', summary: 'error TS2345' }),
+        unknown: row('unknown', { status: 'autopsy', batch: 'capsule', summary: 'unknown', reason: 'bogus/reason' }),
+        mission: row('mission', { status: 'autopsy', batch: 'mission', summary: 'error TS2345' }),
+        timeout: row('timeout', { status: 'autopsy', batch: 'capsule', summary: 'stopped: goal timeout: over 40 min' }),
+      };
+      const batches = {
+        capsule: { id: 'capsule', host: 'synthetic', goals: ['fresh', 'old', 'unknown', 'timeout'], at: NOW.toISOString(), state: 'harvested', account: null, executionPath: 'capsule' },
+        mission: { id: 'mission', host: 'synthetic', goals: ['mission'], at: NOW.toISOString(), state: 'harvested', account: null, executionPath: 'mission' },
+      };
+      writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals, batches, pregates: {} }));
+      const d = { dir, now: NOW, runId: 'stage', policy, ports: {} as ConductorPorts };
+      nodeAutopsy(d); nodeRoute(d); nodeRoute(d);
+      const l = readLedger(d);
+      expect(l.goals.fresh).toMatchObject({ cls: 'verify/tsc-red', status: 'card', stage: 'S6', owner: 'TC' });
+      expect(l.goals.old).toMatchObject({ cls: 'verify/tsc-red', status: 'carded', summary: 'error TS2345' });
+      expect(l.goals.unknown).toMatchObject({ cls: 'unclassified', status: 'autopsy', wait: { code: 'cause-unnamed' } });
+      expect(l.goals.mission).toMatchObject({ cls: 'unclassified', status: 'autopsy', wait: { code: 'cause-unnamed' } });
+      expect(l.goals.timeout).toMatchObject({ cls: 'goal-timeout', status: 'verified' });
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
   test('GOAL-LAND-REPAIR-45887-PROOF: autopsy retries a brain supply failure and route recovers an existing card', () => {
     const dir = conductorTestDir('fc-brain-supply-');
     try {
@@ -218,7 +244,7 @@ describe('FLEET-SPOT-IDLE-LOST-BATCH', () => {
           return { ok: true as const, pr: goalId === 'S1' ? 1 : 2, head: 'a'.repeat(40) };
         },
       } as unknown as ConductorPorts;
-      const out = nodeHarvest({ now: NOW, dir, runId: 'r1', policy, ports });
+      const out = nodeHarvest({ now: NOW, dir, runId: 'r1', policy, ports }, 'spot-a');
       expect(out.shipped).toEqual({ S1: '#1', S2: '#2' });
       expect(shippedSeen).toEqual(['', 'S1']);
       const l = readLedger({ dir });

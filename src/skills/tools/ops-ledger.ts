@@ -2,7 +2,10 @@ import { isProxySeat } from '../../msg/proxy-lane.js';
 import { routeAtEntrance } from '../../kit/mail-route/entrance.js';
 import { postUpwardStatus, readUpwardMailPolicy } from '../../kit/mail-route/upward-mail.js';
 import { handAskReference } from '../../kit/mail-route/hand-dedupe.js';
-import { randomUUID } from 'node:crypto';
+import tracks from '../../../scripts/coord-tracks.json';
+import type { AcpAudience } from '../../acp/transport/types.js';
+import { resolveAttachmentPath } from '../../boot/attachment-store.js';
+import { createHash, randomUUID } from 'node:crypto';
 import type { LLMToolSpec } from '../../llm/tool-spec.js';
 import { parseApplyField, recordAnnounceApply } from '../../msg/announce.js';
 // ── Ops-ledger native tools — 우편(msg) · 판(release checklist) ──
@@ -53,7 +56,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 import { ackDigestInputs, recordAckDigest, type AckDigestInput, type AckDigestPorts } from '../../msg/msg-ack-digest.js';
-import { canonicalMessageAddress, canonicalSeatId, openMsgStore, validateMessageEnvelope, type ConsumedDoorPost, type Message, type MessagePostResult, type MsgStore } from '../../msg/msg-store.js';
+import { canonicalMessageAddress, canonicalSeatId, defaultMsgStorePath, openMsgStore, openMsgStoreReadOnly, validateMessageEnvelope, type ConsumedDoorPost, type Message, type MessagePostResult, type MsgStore } from '../../msg/msg-store.js';
 import { armMessageFollowUp } from '../../msg/msg-follow-up.js';
 import { parseWatch, suggestWatch, withWatchFooter } from '../../commitment/condition-watch.js';
 import { formatWaitCondition } from '../../msg/self-timer-watch.js';
@@ -76,6 +79,7 @@ import {
   type ChecklistDispatchKind,
   requireChecklistContract,
 } from '../../release-loop/checklist.js';
+import { proofWaitCount, summarizeProven } from '../../release-loop/checklist-proof-wait.js';
 import * as checklistFeatures from '../../release-loop/feature-store.js';
 import { seatMove, type PlacementPriority } from '../../release-loop/placement.js';
 import { listSchedules } from '../../release-loop/release-schedule.js';
@@ -326,6 +330,56 @@ export async function dispatchMsgList(rawArgs: Record<string, unknown>, deps: Ms
 
 // ── MsgPost ─────────────────────────────────────────────────────────────────
 
+// ACP authenticates a single owner class. Never take a sender, thread or path from a client.
+const webSender = 'HUMAN-WEB';
+export const webSeats = tracks.tracks.filter(t => 'title' in t).map(t => ({ id: t.id, title: t.title }));
+export function requireWebRecipient(audience: AcpAudience | undefined, recipient: unknown): string {
+  if (audience !== 'operator' || typeof recipient !== 'string' || !webSeats.some(s => s.id === recipient)) {
+    debug.log('webchat.mail', 'refused', { audience: audience ?? 'unknown', reason: audience === 'operator' ? 'recipient' : 'operator' });
+    throw new Error(audience === 'operator' ? 'invalid recipient' : 'verified operator required');
+  }
+  return recipient;
+}
+
+export async function webMail(audience: AcpAudience | undefined, sessionId: string,
+  request: Record<string, unknown>, deps: MsgLedgerDeps = {}) {
+  const items: Array<{ id: number; from: string; to: string; body: string }> = [];
+  const thread = 'web-' + createHash('sha256').update(sessionId).digest('hex');
+  if (Object.hasOwn(request, 'recipientId')) {
+    const to = requireWebRecipient(audience, request.recipientId);
+    const attachments = request.attachmentIds ?? [];
+    if (!Array.isArray(attachments)) throw new Error('invalid attachments');
+    const paths = attachments.map(id => {
+      const path = typeof id === 'string' && resolveAttachmentPath(id);
+      if (!path) throw new Error('unknown attachment');
+      return '[attached] ' + path;
+    });
+    const body = [requiredString(request.body, 'body'), ...paths].join('\n');
+    const result = await postLedgerMessage({ from: webSender, to, body, noReplyTo: true }, deps, thread);
+    if (!result.message?.id) throw new Error('mail not delivered');
+    debug.log('webchat.mail', 'posted', { id: result.message.id, to });
+    const { id, from, body: storedBody } = result.message;
+    return { seats: webSeats, items: [{ id, from, to: result.message.to, body: storedBody }], id };
+  }
+  if (audience !== 'operator') return { seats: [], items };
+  if (!deps.openStore && !existsSync(defaultMsgStorePath())) return { seats: webSeats, items };
+  const store = deps.openStore?.() ?? openMsgStoreReadOnly();
+  try {
+    // Start with the indexed sender, then follow reply_to. Never scan unrelated bodies.
+    const rows = store.db.query(`WITH roots AS (
+        SELECT id, sender, recipient, body FROM msg_messages
+        WHERE sender = ? AND correlation_id = ? AND reply_to IS NULL
+      )
+      SELECT id, sender AS "from", recipient AS "to", body FROM roots
+      UNION ALL
+      SELECT m.id, m.sender, m.recipient, m.body FROM roots r JOIN msg_messages m ON m.reply_to = r.id
+        AND m.recipient = r.sender AND m.sender = r.recipient
+      ORDER BY id DESC LIMIT ?`).all(webSender, thread, MSG_LIST_COUNT_SCAN) as typeof items;
+    items.push(...rows.reverse());
+    return { seats: webSeats, items };
+  } finally { store.close(); }
+}
+
 export function buildMsgPostTool(): LLMToolSpec {
   return {
     name: 'MsgPost',
@@ -377,10 +431,15 @@ function senderAboveOf(from: string, to: string): { senderAbove?: boolean } {
 }
 
 export async function dispatchMsgPost(rawArgs: Record<string, unknown>, deps: MsgLedgerDeps = {}): Promise<MsgPostResult> {
+  return postLedgerMessage(rawArgs, deps);
+}
+
+async function postLedgerMessage(rawArgs: Record<string, unknown>, deps: MsgLedgerDeps, webThread?: string): Promise<MsgPostResult> {
   const apply = parseApplyField(rawArgs.apply);
   const refs = filledArray(rawArgs.refs, 'refs');
   if (apply !== null && (rawArgs.replyTo === undefined || rawArgs.replyTo === null || rawArgs.replyTo === 0)) throw new Error("'apply' needs 'replyTo' (the announce message ID)");
   const envelope = validateMessageEnvelope({
+    ...(webThread ? { correlationId: webThread } : {}),
     from: requiredString(rawArgs.from, 'from'),
     to: requiredString(rawArgs.to, 'to'),
     body: redactSecretText(requiredString(rawArgs.body, 'body')),
@@ -458,7 +517,8 @@ export async function dispatchMsgPost(rawArgs: Record<string, unknown>, deps: Ms
     if (gate.envelope.deadlineAt !== undefined) threaded.deadlineAt = gate.envelope.deadlineAt;
     // ELN-MSG-POST-IDEMPOTENT: the sender idempotency key — a retried identical post returns the stored message.
     let outcome: MessagePostResult;
-    try { outcome = store.post(threaded, { dedupe: true, attemptToken, outcome: true }); gate.laneCommit?.(); }
+    // Native deduplication ignores correlationId and could return another conversation's root.
+    try { outcome = store.post(threaded, { dedupe: !webThread, attemptToken, outcome: true }); gate.laneCommit?.(); }
     catch (error) {
       // Ambiguous write (lock/I-O around COMMIT): read by the key before calling it a failure. A validation refusal
       // stored nothing — rethrow it unread.
@@ -640,7 +700,7 @@ export async function dispatchChecklistList(rawArgs: Record<string, unknown>): P
   };
   const scopedHistory = id === undefined ? snapshot.history : snapshot.history.filter((entry) => entry.id === id);
   const history = historyLimit === 0 ? [] : scopedHistory.slice(-historyLimit);
-  const summary = summarizeChecklist(data);
+  const summary = summarizeProven(data);
   const parity = data.items.flatMap((item) => {
     const why = item.kind === 'screen' ? parityGap(item.evidence) : null;
     return why ? [{ id: item.id, why }] : [];
@@ -648,7 +708,7 @@ export async function dispatchChecklistList(rawArgs: Record<string, unknown>): P
   for (const { id, why } of parity) debug.log('release.checklist', 'parity-warning', { version, id, why });
   const codename = checklistCodenames()[version] ?? '';
   return {
-    output: `ChecklistList ${version}${codename ? ` (${codename})` : ''}: 🟢${summary.green} · 🟡${summary.yellow} · 🔴${summary.red} · ✅${summary.done} · 칸 ${data.items.length}`,
+    output: `ChecklistList ${version}${codename ? ` (${codename})` : ''}: 🟢${summary.green} · 🟡${summary.yellow} · 🔴${summary.red} · ✅${summary.done}${proofWaitCount(summary.proofWait)} · 칸 ${data.items.length}`,
     ok: true,
     version,
     codename,

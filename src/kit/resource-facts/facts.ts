@@ -120,7 +120,8 @@ function mergeLoad(row: MutableHost, actor: ActorLike, now: number, maxAge: numb
   if (load === null) return;
   const stamp = actor.meta.loadAt ?? actor.meta.factsAt;
   const at = typeof stamp === 'string' ? Date.parse(stamp) : NaN;
-  const invalid = !Number.isFinite(at) || at > now || load < 0;
+  // A reading newer than the reader's clock is the newest one; further ahead than its own lifetime it is a wrong clock.
+  const invalid = !Number.isFinite(at) || at - now > Math.max(0, maxAge) || load < 0;
   if (invalid || now - at > maxAge) {
     const reason = invalid ? 'invalid-source' : 'stale-source';
     row.loadIssues = [...(row.loadIssues ?? []), `${reason} ${actor.id}`];
@@ -239,6 +240,7 @@ export function resolveFacts(input: ResolveInput): ResourceFacts {
       ...(num(m.priority) !== null ? { priority: num(m.priority)! } : {}),
       ...(num(m.ncpu) !== null ? { ncpu: num(m.ncpu) } : {}),
       ...(num(m.diskFreeMb) !== null ? { diskFreeMb: num(m.diskFreeMb) } : {}),
+      ...(isObj(m.roomHold) && Array.isArray(m.roomHold.stops) && typeof m.roomHold.until === 'string' ? { roomHold: m.roomHold as unknown as NonNullable<HostFact['roomHold']> } : {}),
       // LAND-SLOTS-NO-FIXED-BOUNDS: the guardian's measured load (hosts.ts writeHostFacts) — the land lane's room per host.
       ...(rowActor.get(name) === a && typeof m.factsAt === 'string' ? { factsAt: m.factsAt } : {}),
       ...(num(m.memAvailGb) !== null ? { memAvailGb: num(m.memAvailGb) } : {}),
@@ -446,7 +448,9 @@ function liveHqHost(): string | null {
 }
 
 /** Tests / sims: drop the cache (and the once-per-message warning memory). */
-export function resetResourceFactsCache(): void { cache = null; warned.clear(); }
+let factsGeneration = 0;
+export function resourceFactsGeneration(): number { return factsGeneration; }
+export function resetResourceFactsCache(): void { cache = null; warned.clear(); factsGeneration++; }
 
 /** One named expiry as epoch ms (NaN when unknown). */
 export function expiryOf(name: string, facts: ResourceFacts = resourceFacts()): number {

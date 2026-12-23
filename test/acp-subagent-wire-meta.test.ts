@@ -112,8 +112,8 @@ describe('AcpSessionSpawnSub · wire meta', () => {
     expect(Object.keys(meta!)).toContain(SUBAGENT_SESSION_INFO_META_KEY);
     const parsed = readSubagentMeta(meta!);
     expect(parsed).not.toBeNull();
-    expect(parsed!.parentSessionId).toBe(root.sessionId);
-    expect(parsed!.sessionId).toBe(result.sessionId);
+    expect(parsed!.parentSessionId as string).toBe(root.sessionId);
+    expect(parsed!.sessionId as string).toBe(result.sessionId);
   });
 
   test('round-trip preserves parent link after wire ride', async () => {
@@ -126,7 +126,7 @@ describe('AcpSessionSpawnSub · wire meta', () => {
     const parsed = readSubagentMeta(captured[0]!);
     // Round-trip invariant: writeSubagentMeta → pass through wire → readSubagentMeta
     // yields the same parent / session ids the dispatcher intended.
-    expect(parsed).toEqual({
+    expect(parsed as unknown as { parentSessionId: string; sessionId: string }).toEqual({
       parentSessionId: root.sessionId,
       sessionId: result.sessionId,
     });
@@ -156,6 +156,7 @@ describe('AcpAgent.prompt · _meta forwarding', () => {
         },
       },
       pendingBySession: new Map(),
+      sessionModels: new Map(),
     };
     // Call the prompt method directly via Function.prototype.call on the
     // class prototype — this gives us a unit test of the method
@@ -179,6 +180,7 @@ describe('AcpAgent.prompt · _meta forwarding', () => {
         },
       },
       pendingBySession: new Map(),
+      sessionModels: new Map(),
     };
     // The actionable hint intentionally follows host capability: graphical
     // hosts receive OAuth, while headless Linux/WSL receives device auth.
@@ -205,6 +207,7 @@ describe('AcpAgent.prompt · _meta forwarding', () => {
         },
       },
       pendingBySession: new Map(),
+      sessionModels: new Map(),
     };
     const { AcpAgent } = await import('../src/acp/client.js');
     const metaBlob = { [SUBAGENT_SESSION_INFO_META_KEY]: { parentSessionId: 'p', sessionId: 'c' } };

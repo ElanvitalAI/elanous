@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DESIGN-CHAT-EDIT": {
+      "expect": "green",
+      "reason": "Chat edit previews, applies, warns and rejects out-of-frame edits",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

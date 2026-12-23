@@ -1,0 +1,5 @@
+schema: 1
+world: browser
+scenarios:
+  - id: BROWSER-RECIPE-OLD-FORMAT-GUIDE
+    module: src/ux-sim/sim-world/browser/BROWSER-RECIPE-OLD-FORMAT-GUIDE.ts

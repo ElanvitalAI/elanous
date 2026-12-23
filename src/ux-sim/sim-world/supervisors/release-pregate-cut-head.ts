@@ -27,21 +27,24 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const clock = { rehearsalAt: clockIso(13), cutAt: clockIso(19), publishAt: clockIso(21) };
       const files = { notesFile: join(ctx.universeRoot, 'notes.md'), prepDir: join(ctx.universeRoot, 'prep') };
 
+      const host = 'sim-release-worker';
+      const graphOptions = { seatState: join(ctx.universeRoot, 'seat'), pregateHosts: [host] };
+
       // 1. Release DAG & rehearsal DAG wire --release-ref and wait on cut-push.
-      const relPregate = releaseSteps(version, clock, files, { seatState: join(ctx.universeRoot, 'seat'), pregateHosts: ['sim-release-worker'] }).find((s) => s.id === 'pregate');
+      const relPregate = releaseSteps(version, clock, files, graphOptions).find((s) => s.id === 'pregate');
       if (!relPregate || JSON.stringify(relPregate.needs) !== JSON.stringify(['cut-push'])) {
         return fail('release-needs', `seed ${ctx.seed}: pregate needs=${JSON.stringify(relPregate?.needs)} want ["cut-push"]`);
       }
       if (!relPregate.cmd?.includes(`--release-ref ${releaseRef}`) || !relPregate.cmd.includes('--release-repo ')) {
         return fail('release-cmd', `seed ${ctx.seed}: pregate cmd missing --release-ref/--release-repo: ${relPregate.cmd}`);
       }
-      const rehPregate = rehearsalSteps(version, clock, files, { seatState: join(ctx.universeRoot, 'seat'), pregateHosts: ['sim-release-worker'] }).find((s) => s.id === 'pregate');
+      const rehPregate = rehearsalSteps(version, clock, files, graphOptions).find((s) => s.id === 'pregate');
       if (!rehPregate?.cmd?.includes(`refs/heads/rehearsal/${version}-`) || rehPregate.cmd.includes(releaseRef)) {
         return fail('rehearsal-cmd', `seed ${ctx.seed}: rehearsal pregate cmd did not isolate rehearsal ref: ${rehPregate?.cmd}`);
       }
 
       const cli = join(ctx.universeRoot, 'placement');
-      writeFileSync(cli, `#!/bin/sh\necho '["sim-release-worker"]'\n`, { mode: 0o700 });
+      writeFileSync(cli, `#!/bin/sh\necho '${JSON.stringify([host])}'\n`, { mode: 0o700 });
       const pyEnv = { ...process.env, RES_FACTS_CLI: cli };
       // 2. Real pregate.py --plan accepts PR-less cut head (base..head) with --release-ref (no pr-unresolved-from-head).
       const planRun = spawnSync('python3', [

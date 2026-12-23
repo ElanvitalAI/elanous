@@ -150,7 +150,14 @@ export type LLMStreamEvent =
  *  model from ever emitting a final text answer (loop never terminates). */
 export type ToolChoice = 'auto' | 'required' | 'none' | { name: string };
 
-export interface LLMOpts {
+/** Per physical attempt. The consumer closes a successful stream on completion
+ * or the next send. Failure closes it before any retry delay or compaction. */
+export interface LLMRequestHooks {
+  onRequestSent?(): void;
+  onRequestFailed?(): void;
+}
+
+export interface LLMOpts extends LLMRequestHooks {
   model?: string;
   /** REVIEW-NATIVE-ACP-CHANNELS — the call must run on the subscription only: a provider with a paid key route (grok: XAI/GROK
    *  API key · the 401 → key downgrade) refuses instead of paying. Providers with no paid route inside them ignore it. */
@@ -164,8 +171,16 @@ export interface LLMOpts {
   driveContinuation?: boolean;
   /** SEAT-TOOL-LOOP — override the seat-loop detection ({@link isSeatToolLoop}); tests and sims pass it explicitly. */
   seatLoop?: boolean;
+  /** This loop is a fleet body doing a whole goal (a child harness, a subagent), not a chat answer. Default = the ELANOUS_ELAN_BODY
+   *  mark its launcher sets. A body works through the shell, so rounds without a file read never end its turn, and
+   *  with no limit of its own it gets the seat's {@link SEAT_TOOL_LOOP_MAX_TURNS}, not the chat's. */
+  bodyLoop?: boolean;
   /** Reports the provider and model actually attempted, including fallbacks. */
   onResolvedProvider?(provider: string, model: string): void;
+  /** A provider whose answers normally carry the answering model got one without it: who answered is not known. */
+  onUnnamedAnswer?(provider: string): void;
+  /** Reports the name of the subscription account whose token this request uses (codex rotation). */
+  onResolvedAccount?(account: string): void;
   temperature?: number;
   /** OpenAI-compatible frequency penalty; omitted keeps the provider default. */
   frequencyPenalty?: number;

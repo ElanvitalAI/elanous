@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/HARD-GOAL-SHARE-TURN": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "The fifth and the tenth code subagent take a cell marked hard, the rest take ordinary cells."
+    },
+    "fleet/HARD-GOAL-SHARE-CAP": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "With the limit of hard cells still running, ordinary work goes on and the reason is written."
+    },
+    "fleet/HARD-GOAL-SHARE-NONE": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "With no hard cell ready, ordinary work goes on and the reason is written."
+    },
+    "fleet/HARD-GOAL-SHARE-OFF": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A share of zero gives a subagent no hard cell."
+    }
+  }
+}

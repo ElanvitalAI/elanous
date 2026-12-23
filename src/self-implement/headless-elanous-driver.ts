@@ -64,6 +64,8 @@ import { childToolProfile } from '../agent/tool-profile.js';
 import { escalationAllowedForProvider } from './rework-policy.js';
 import { getUserConfig, resolveActiveProvider, resolveRoleLlm } from '../user-config.js';
 import { planWorkRoute, recordLaunchRoute, resolveWorkRouteMode, windowAccountLaunch, type WindowAccountLaunch, type WorkRoutePlan } from './work-route.js';
+import { acpModelForTier } from '../llm/acp-llm/backends.js';
+import { SupervisorBrainGone } from './supervisor-brain.js';
 import { liveRelayBodyEnv } from '../llm/brain-relay/body-door.js';
 import { readAccountWindowSnapshot, readRouterMixSnapshot } from '../model-tier/account-window-snapshot.js';
 import type { AccountState, CoreMode } from '../model-tier/orchestration-core.js';
@@ -1092,6 +1094,8 @@ export function calculateBrainTimeoutMs(configuredTimeoutMs: number, hardBudgetM
 export type PollExitReason =
   | 'abort'
   | 'brain-stop'
+  /** the supervisor brain refused for good — the child was stopped, not left unwatched */
+  | 'supervisor-gone'
   | 'child-exit'
   | 'completion-marker'
   | 'soft-timeout'
@@ -1211,6 +1215,8 @@ export interface HeadlessGoalLoopPtyResult {
   exitCode: number | null;
   /** registry PTY id(PWA 노출·snapshot 대상). */
   ptyId: string;
+  /** why the supervisor brain could not go on (exitReason `supervisor-gone`) */
+  supervisorGone?: string;
 }
 
 function signalNameOf(signal: number | undefined): string | null {
@@ -1290,6 +1296,10 @@ export async function runHeadlessGoalLoopPty(opts: HeadlessGoalLoopPtyOptions): 
   // ⭐ B9 — 승급 판정에 쓸 «유효 provider»: 명시 자식 → 역할 → 런 env → config(auto 는 실제 결정으로).
   const effectiveChildProvider = childLlm?.provider ?? implementRole?.provider ?? process.env.ELANOUS_LLM_PROVIDER?.trim()
     ?? (() => { try { return resolveActiveProvider(getUserConfig()); } catch { return undefined; } })();
+  const ownModel = childLlm?.model ?? implementRole?.model ?? process.env.ELANOUS_LLM_MODEL;
+  const relayEnv = (opts.relayBodyEnv ?? liveRelayBodyEnv)('self-implement', ownModel);
+  // The model the child really thinks with. A subscription ref (hq:agy · agy:…) has no paid step above it.
+  const childOnSubscription = acpModelForTier((relayEnv.ELANOUS_LLM_MODEL ?? ownModel)?.trim(), 'best') !== null;
   if (implementRole) debug.log('self-implement.child-llm', 'implement-role', { provider: implementRole.provider, model: implementRole.model, tier: implementRole.tier ?? null, source: implementRole.source });
   const spawn = opts.spawn ?? startPty;
   const setBrainTimeout = opts.brainTimeoutTimers?.setTimeout ?? setTimeout;
@@ -1374,6 +1384,7 @@ export async function runHeadlessGoalLoopPty(opts: HeadlessGoalLoopPtyOptions): 
   let pendingWaitSupervisionCount = 0;
   let pendingWaitLatestJudgment: string | undefined;
   let consecutiveWaitDecisionCount = 0;
+  let supervisorGone: string | undefined;
   let waitStreakHandoffSent = false;
   let waitStreakIndex = 0;
   // Repetition identity is exact full instruction-text equality after the existing delivery trim;
@@ -1474,12 +1485,16 @@ export async function runHeadlessGoalLoopPty(opts: HeadlessGoalLoopPtyOptions): 
       ...windowAccount.env,
       // BRAIN-DOOR (WORKER-UNIFY §20-7): when mix.yaml hq_relay.bodies routes this body through the HQ relay here, the child thinks
       //   with `hq:<backend>` (no local subscription credential) and the model above becomes its fallback brain · else {} (as before).
-      ...(opts.relayBodyEnv ?? liveRelayBodyEnv)('self-implement', childLlm?.model ?? implementRole?.model ?? process.env.ELANOUS_LLM_MODEL),
+      ...relayEnv,
       // 결정 2026-09-23 — 명시 childLlm 은 «같은 provider» 사다리 안에서만 한 칸 승급한다(없으면 승급 안 함).
       //   미지정 경로는 기존 티어(codex sol 등)를 그대로 쓴다.
       // 대표 2026-09-25 (B9) — 유효 provider 가 codex·anthropic 이면 승급하지 않는다.
       ...((): Record<string, string> => {
         const tier = opts.escalateTier ?? 'none';
+        if (tier !== 'none' && childOnSubscription) {
+          debug.log('self-implement.escalation', 'suppressed', { provider: effectiveChildProvider, tier, reason: 'subscription-brain' });
+          return {};
+        }
         if (tier !== 'none' && !escalationAllowedForProvider(effectiveChildProvider)) {
           debug.log('self-implement.escalation', 'suppressed', { provider: effectiveChildProvider, tier, reason: 'codex-or-anthropic' });
           return {};
@@ -2038,6 +2053,13 @@ export async function runHeadlessGoalLoopPty(opts: HeadlessGoalLoopPtyOptions): 
                     roundContextPresent, durationMs: Date.now() - brainStartedMs,
                     error: String(e instanceof Error ? e.message : e).slice(0, 120),
                   });
+                  if (e instanceof SupervisorBrainGone) {
+                    supervisorGone = e.message;
+                    timedOut = false;
+                    exitReason = 'supervisor-gone';
+                    emitSurfaceProgress(`Stopped: ${e.message}`, 'supervision');
+                    break pollLoop;
+                  }
                 } finally {
                   if (timer) clearBrainTimeout(timer);
                   opts.signal?.removeEventListener('abort', onBrainAbort);
@@ -2166,7 +2188,8 @@ export async function runHeadlessGoalLoopPty(opts: HeadlessGoalLoopPtyOptions): 
     closeSelfDevRunParticipant(runId, ptyId, 'parent', selfDevRunsDir(opts.stateDir));
     phase = 'snapshot';
     const { transcript, toolCalls, chars } = transcriptMetrics(h.snapshot());
-    let reachedCompletion = hasCompletionMarker(transcript) || (h.exitCode === 0 && !timedOut);
+    // SUBSCRIPTION-BODY-NEVER-PAYS: stopped for want of a supervisor is a failure, whatever the child said or exited with meanwhile.
+    let reachedCompletion = supervisorGone === undefined && (hasCompletionMarker(transcript) || (h.exitCode === 0 && !timedOut));
     if (opts.outputArtifactWatchdog) {
       const artifactDecision = decideOutputArtifactWatchdog({
         previous: opts.outputArtifactWatchdog.initial,
@@ -2260,7 +2283,8 @@ export async function runHeadlessGoalLoopPty(opts: HeadlessGoalLoopPtyOptions): 
       ptyId, reachedCompletion, timedOut, exitReason, exit: h.exitCode, ...(exitSignal ? { signal: exitSignal } : {}), toolCalls, chars,
       markerMentionedOnly: mentionsMarkerWithoutDeclaring(transcript),
     });
-    return { ok: true, reachedCompletion, transcript, toolCalls, timedOut, exitReason: resultExitReason, exitCode: h.exitCode, ptyId };
+    return { ok: true, reachedCompletion, transcript, toolCalls, timedOut, exitReason: resultExitReason, exitCode: h.exitCode, ptyId,
+      ...(supervisorGone === undefined ? {} : { supervisorGone }) };
   } catch (error) {
     emitDone({
       ptyId, reachedCompletion: false, timedOut: false,

@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "browser/GOAL-BROWSER-OFFICE-WEBAPP-RECIPE-PACK-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "browser_act fill-form fills in the office form a person saved, through BrowserContract; the person sends it."
+    },
+    "browser/BROWSER-OFFICE-WEBAPP-LAYOUT-SELF-HEAL": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A field that moved is found by its form name in the selfHeal rung; a field that is gone stops the form unsent."
+    },
+    "browser/BROWSER-OFFICE-WEBAPP-SESSION-RELOGIN": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A sign-in page gets nothing typed; after the sign-in the same request fills the form."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-49345-1": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Explicit replay event on POST /v1/rtcu/output-card/action runs replayOutputCard while doors remain drafts-only."
+    }
+  }
+}

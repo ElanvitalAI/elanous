@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SCHEDULE-THREE-CADENCE-LATE-SIGNAL": {
+      "expect": "green",
+      "reason": "Overdue interval schedules alert once independently of position; boundary and stopped schedules do not.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

@@ -1,0 +1,45 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GOAL-BODY-REACHES-THE-BODY": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A goal of a cell that moved to the next version carries its body, the files of the PR it names and the review it came from."
+    },
+    "fleet/GOAL-BODY-NAMES-NO-FILE": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Files or a review HQ cannot read are said to be missing, never left out."
+    },
+    "fleet/GOAL-BODY-LEFT-BEHIND": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Both launch doors refuse a goal whose cell body was left behind, before any host is asked."
+    },
+    "fleet/GOAL-WRITER-READS-THE-BODY": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The brain that words the task sees the body and the review it came from."
+    },
+    "fleet/GOAL-BODY-ACROSS-A-ROLLOVER": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Five goals carry their bodies on both launch doors, before and after their cells move to the next version."
+    },
+    "fleet/GOAL-BODY-ONE-REFUSED-OTHERS-GO": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A goal that lost its body stays home alone with its reason; the others start, and the repeats are one incident."
+    },
+    "fleet/GOAL-BODY-CURRENT-VERSION": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A cell on two boards with two bodies: both launch doors send the current one, and an unreadable current board never lets the old one out."
+    },
+    "fleet/GOAL-BODY-UNREAD-ISOLATION": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A board that cannot be read for one cell does not excuse the next cell of the same tick that lost its body."
+    }
+  }
+}

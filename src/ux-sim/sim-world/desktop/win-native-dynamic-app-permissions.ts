@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { chmodSync, statSync, copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync,
-  realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+  realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createAppBuildRunAuthority, loadAppBuildRunAuthorityKey } from '../../../nexus/apps/app-build-run-authority.js';
 import { createDpapi, type Dpapi } from '../../../platform/dpapi.js';
 import { openToOthers } from '../../../platform/private-mode.js';
-import type { SimWorldScenario, SimWorldScenarioContext } from '../types.js';
+import { readTuiMemberSession } from '../../../tui/member-session-contract.js';
+import { writeSourceFileRaw } from '../../../graph-runner/app-build/source-file-json.js';
+import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
 
 // Only the OS profile boundary is simulated. Each user can open only its own opaque handles.
 function profile(): Dpapi {
@@ -44,12 +46,11 @@ const grant = { ownerId: 'member', userSlug: 'owner', runId: 'run-1', appSlug: '
   sourceHead: 'a'.repeat(40), issuerExpiresAt: '2099-01-01T00:00:00Z' };
 
 // Keep every fixture off SimKit's deep universe path, including the sibling used for escape checks.
-function withFixtures(run: (ctx: SimWorldScenarioContext, base: string) => void): SimWorldScenario['run'] {
+function withFixtures(run: (ctx: SimWorldScenarioContext, base: string) => void | SimWorldScenarioOutcome): SimWorldScenario['run'] {
   return async ctx => {
     const base = mkdtempSync(join(tmpdir(), 'da-'));
     try {
-      run(ctx, realpathSync(base));
-      return { ok: true };
+      return run(ctx, realpathSync(base)) ?? { ok: true };
     } finally {
       rmSync(base, { recursive: true, force: true });
     }
@@ -101,6 +102,34 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     title: 'Reject foreign, redirected and substituted keys and migrate a legacy key once',
     run: withFixtures((ctx, base) => {
       const { root, path, boot, warnings } = fixture(base);
+      const envelope = join(root, 'session.json');
+      const envelopeData = JSON.stringify({ nexusUrl: 'http://127.0.0.1', sessionToken: 'aps_fixture',
+        expiresAt: '2099-01-01T00:00:00Z' });
+      writeFileSync(envelope, envelopeData, { mode: 0o600 });
+      writeFileSync(envelope + '.next', envelopeData, { mode: 0o600 });
+      let swapped = false;
+      const replaced = readTuiMemberSession(envelope, 0, { platform: 'win32', profile: root, configDir: root,
+        realpath(file) {
+          const canonical = realpathSync(file);
+          if (file === envelope && !swapped) { renameSync(envelope + '.next', envelope); swapped = true; }
+          return canonical;
+        } });
+      assert.ok(swapped, 'the session file was replaced after its initial check');
+      if (replaced !== undefined) return { ok: false, diff: 'expected: replaced session rejected\nobserved: replaced session accepted' };
+      rmSync(envelope);
+      if (process.platform !== 'win32') {
+        const rawRoot = join(root, 'raw');
+        mkdirSync(rawRoot, { mode: 0o700 });
+        const rawAlias = join(root, 'raw-alias');
+        symlinkSync(rawRoot, rawAlias, 'dir');
+        let rawPath = '';
+        try { rawPath = writeSourceFileRaw(rawAlias, 'run', 'fixture', 'linux').path; }
+        catch { return { ok: false, diff: 'expected: POSIX symlink root accepted\nobserved: POSIX symlink root rejected' }; }
+        assert.equal(readFileSync(rawPath, 'utf8'), 'fixture');
+        assert.throws(() => writeSourceFileRaw(rawAlias, 'run', 'fixture', 'win32'), /BUILD_MODEL_RAW_INVALID/);
+        rmSync(rawAlias);
+        rmSync(rawRoot, { recursive: true });
+      }
       ctx.recorder.event('issuer.fixture', { length: root.length });
       const runs = openRuns(mkdtempSync(join(base, 'posix-')), ctx);
       ctx.recorder.event('issuer.fixture', { length: dirname(runs).length });

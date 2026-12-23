@@ -69,7 +69,8 @@ export const MSG_RECEIPTS_SCHEMA = `CREATE TABLE IF NOT EXISTS msg_receipts (
       source TEXT NOT NULL,
       UNIQUE(message_id, recipient, state)
     );
-    CREATE INDEX IF NOT EXISTS idx_msg_receipts_message ON msg_receipts(message_id, id);`;
+    CREATE INDEX IF NOT EXISTS idx_msg_receipts_message ON msg_receipts(message_id, id);
+    CREATE INDEX IF NOT EXISTS idx_msg_receipts_recipient ON msg_receipts(recipient, message_id);`;
 
 /** Progress rank. `overdue` is an annotation (§4a «상태 아님») and never moves the current state. */
 const RANK: Readonly<Record<Exclude<ReceiptState, 'overdue'>, number>> = {

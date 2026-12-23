@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { parse } from 'yaml';
 import { debug } from '../debug/log.js';
@@ -13,7 +14,10 @@ const policy = parse(readFileSync(join(import.meta.dir, '../../graphs/policies/t
   window_ms: number;
   p90_limit_ms: number;
   retry_ms: number;
+  restarts_per_day_max: number;
 };
+
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 export type LagTrigger = { p90: number; stallMs?: number } | { p90?: undefined; stallMs: number };
 
@@ -97,7 +101,11 @@ export async function repairInputLag(input: LagTrigger & {
   debug.log('tui.input-lag', 'repair', { ...row, p90, stallMs, receiptWritten });
   if (!outcome.fired) {
     try {
-      postFailure(`tui-input-lag:${sessionId}:${at}`, `${why}. ${what}. Inspect session ${sessionId}.`, deps.mailPath);
+      const restarts = restartsInDay(stateRoot, sessionId, Date.parse(at)), many = restarts > policy.restarts_per_day_max;
+      // One mail a day per session, and one more when it keeps being restarted. 12-23: a mail per stall went to OP and was folded
+      // away 1,679 times while 13 hands could not save their conversation; RUN-DOCTOR owns a hand that stops while it works.
+      postFailure(`tui-input-lag:${sessionId}:${at.slice(0, 10)}${many ? ':restarts' : ''}`,
+        `${many ? `This session was restarted ${restarts} times in 24 h (limit ${policy.restarts_per_day_max}). ` : ''}${why}. ${what}. Find why session ${sessionId} on ${hostname()} stops: is its conversation file still written, and who holds ${sessionId}.jsonl.lock?`, deps.mailPath);
     } catch (error) {
       debug.log('tui.input-lag', 'repair-alert-error', { sessionId, error: String(error) }, { level: 'warn' });
     }
@@ -105,14 +113,23 @@ export async function repairInputLag(input: LagTrigger & {
   return { ...outcome, receiptWritten };
 }
 
+/** Hard stalls that ended in a restart, from the watchdog's own file. Unreadable = 0: the plain alert still goes. */
+function restartsInDay(stateRoot: string, sessionId: string, now: number): number {
+  try {
+    return readFileSync(join(stateRoot, 'tui-loop-stall', 'loop-stall.jsonl'), 'utf8').split('\n').filter(line => {
+      if (!line.includes(sessionId)) return false;
+      try { const r = JSON.parse(line) as { at: string; restart?: string }; return r.restart === 'exec-resume' && now - Date.parse(r.at) <= DAY_MS; } catch { return false; }
+    }).length;
+  } catch { return 0; }
+}
+
 function postFailure(key: string, body: string, mailPath?: string): void {
-  const { liveEscalationTarget } = require('../kit/liaison/index.js') as typeof import('../kit/liaison/index.js');
   const { appendOnce } = require('../msg/append-once.js') as typeof import('../msg/append-once.js');
   const { openMsgStore } = require('../msg/msg-store.js') as typeof import('../msg/msg-store.js');
   const store = openMsgStore(mailPath);
   try {
     appendOnce(store, key, () => ({
-      from: 'GUARDIAN', to: liveEscalationTarget('GUARDIAN', 'GUARDIAN'), body: `🚨 ${body}`, kind: 'alert', intent: 'decision', refs: [key],
+      from: 'GUARDIAN', to: 'RUN-DOCTOR', body: `🚨 ${body}`, kind: 'alert', intent: 'request', refs: [key],
     }));
   } finally {
     store.close();

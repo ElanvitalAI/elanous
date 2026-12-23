@@ -197,6 +197,12 @@ test('gate error, changed bun, missing docs notes and missing dist fail closed',
     delete f.context.outputs.gate!.error;
     writeFileSync(join(f.repo, '.bun-version'), '0.0.0\n');
     expect(f.run().metrics[1]?.verdict).toBe('fail');
+    // Our machine runs the servers' pin while customers keep another version.
+    mkdirSync(join(f.repo, 'graphs/policies'), { recursive: true });
+    writeFileSync(join(f.repo, 'graphs/policies/server-bun.yaml'), `version: ${Bun.version}\ncheck: none\n`);
+    expect(f.run().metrics[1]?.verdict).toBe('pass');
+    writeFileSync(join(f.repo, 'graphs/policies/server-bun.yaml'), 'version: 0.0.1\ncheck: none\n');
+    expect(f.run().metrics[1]?.verdict).toBe('fail');
     writeFileSync(join(f.repo, '.bun-version'), Bun.version);
     delete f.context.outputs.docs!.notes;
     expect(f.run().metrics[6]?.verdict).toBe('unmeasured');

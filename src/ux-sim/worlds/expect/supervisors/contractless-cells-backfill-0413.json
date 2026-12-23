@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CONTRACTLESS-CELLS-BACKFILL-0413": {
+      "expect": "green",
+      "greenSince": "CONTRACTLESS-CELLS-BACKFILL-0413",
+      "reason": "Every yellow code cell without a complete goal-contract@1 either gets one through cell proof-gaps --retarget or is marked non-placeable (disposition: block), idempotently."
+    }
+  }
+}

@@ -1,0 +1,13 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: LOAD-READ-SECOND-START-SEES-45
+    module: src/ux-sim/sim-world/fleet/load-read-before-start.ts
+  - id: LOAD-READ-CORES-ADD-UP
+    module: src/ux-sim/sim-world/fleet/load-read-before-start.ts
+  - id: LOAD-READ-CALM-HOST-GOES-ON
+    module: src/ux-sim/sim-world/fleet/load-read-before-start.ts
+  - id: LOAD-READ-SILENT-HOST
+    module: src/ux-sim/sim-world/fleet/load-read-before-start.ts
+  - id: LOAD-READ-ROW-OF-THE-GUARDIAN
+    module: src/ux-sim/sim-world/fleet/load-read-before-start.ts

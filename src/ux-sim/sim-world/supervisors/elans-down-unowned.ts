@@ -152,7 +152,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       ] }, prev: [], nowMs: NOW, version: 'sim' }).deviations;
       const doctor = await scanTicks(join(ctx.universeRoot, 'core'), ctx.seed);
       const gate = admission();
-      const owned = rows.length === 2 && rows.every(row => row.severity === 1 && row.key === `elans-down:${row.owner}`);
+      const expectedOwners: Record<string, string> = { 'elans-down:RUN-DOCTOR': 'RUN-DOCTOR', 'elans-down:JUDGE-BUTLER': 'REVIEW-LOOP' };
+      const owned = rows.length === 2 && rows.every(row => row.severity === 1 && row.owner === expectedOwners[row.key]);
       const ok = owned && doctor.elapsed === 40 && doctor.beat === '2026-12-14T04:25:00.000Z'
         && !!doctor.deferred && gate.ordinaryBlocked && gate.judgeStart && gate.judgeSlot && gate.reserveStart;
       return ok ? { ok } : { ok, reason: 'organ deviation, doctor heartbeat or judge admission mismatch', diff: JSON.stringify({ rows, doctor, gate }) };
@@ -167,10 +168,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         facts: { ...healthy, elans: [{ address, tickAgeMin: 60, freshMin: 30 }] }, prev: [], nowMs: NOW, version: 'sim' }).deviations;
       const doctor = await scanTicks(join(ctx.universeRoot, 'edges'), ctx.seed);
       const gate = admission();
+      const shippedPolicy = loadRunTimeoutPolicy();
       const flap = await exerciseOrganFlap(join(ctx.universeRoot, 'flap'), 16);
       const ok = row?.severity === 0 && row.owner === undefined
         && doctor.resumed === 'host-a:hand-2' && doctor.rest === undefined
-        && gate.hqMax === 18 && gate.startMax === 14 && gate.fullBlocked
+        && gate.hqMax === shippedPolicy.hqMax && gate.startMax === shippedPolicy.startRate!.max && gate.fullBlocked
         && flap.row?.flap === true && flap.row.owner === 'RUN-DOCTOR'
         && flap.row.revived_at === '2026-12-14T04:35:00.000Z' && flap.row.down_again_at === '2026-12-14T04:51:00.000Z'
         && flap.row.cause === 'tick timeout 600000ms SIGTERM' && flap.cards.length === 1 && flap.cards[0]?.[5] === 'RUN-DOCTOR';

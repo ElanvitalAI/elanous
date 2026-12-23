@@ -6,7 +6,7 @@
 //
 // Ownership: the vault id is written only when it is empty or holds the key an earlier code put there (sha in the brain state file
 // next to the seats file) — a key the person saved themselves is never replaced (their brain already has that provider). Undo
-// removes only what a code put there. Relay delivery (a seat token, not a provider key) has no brain route yet → said in words.
+// removes only what a code put there. Relay delivery registers a fallback route and keeps its token in the seat file.
 //
 // 세 얼굴: 관측 = the result's `detail` (never a key) · 판단 근거 = ai-connect.yaml key rows ⊕ the brain state file / 수복과 인계 =
 // undoClassBrain (seat removed / released) · a key a person owns is left as it is.
@@ -14,6 +14,9 @@ import { createHash } from 'node:crypto';
 import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { ClassLlmSetup } from './codex-setup.js';
+import type { SeatEntry } from './seat-state.js';
+import { readSeats, seatsFile } from './seat-state.js';
+import { effectiveInstanceRoot } from '../../instance/resolve.js';
 
 export interface BrainVault {
   get(id: string): Promise<string | undefined>;
@@ -30,7 +33,26 @@ export interface BrainSetupDeps {
    *  (onboarding/brain-route.ts pointBrainAt) · returns the line for the person. Absent = config untouched. */
   pointBrain?(provider: string, opts?: { newKey?: boolean }): Promise<string>;
 }
-interface BrainState { entries: Array<{ grant: string; vaultId: string; sha256: string }> }
+interface RelayRoute { grant: string; seat: string; apiBase: string; model: string }
+interface BrainState { entries: Array<{ grant: string; vaultId: string; sha256: string }>; relay?: RelayRoute }
+
+/** Resolve only routes registered for a still-present, unexpired seat. The token stays in seats.json. */
+export function readRelayBrain(seatsPath = seatsFile(effectiveInstanceRoot())): (RelayRoute & { token: string }) | null {
+  const route = readBrainState(brainStatePath(seatsPath)).relay;
+  if (!route) return null;
+  const seat = readSeats(seatsPath).find((s) => s.grant === route.grant && s.seat === route.seat);
+  if (!seat || !seat.token?.startsWith('egs_') || !(Date.parse(seat.until) > Date.now()) || !validRelayBase(seat.relay, route.apiBase)) return null;
+  return { ...route, token: seat.token };
+}
+
+function validRelayBase(relay: string, apiBase: string): boolean {
+  try {
+    const r = new URL(relay);
+    const a = new URL(apiBase);
+    return (r.protocol === 'https:' || r.protocol === 'http:') && !r.username && !r.password && !r.search && !r.hash &&
+      a.href === `${r.href.replace(/\/$/, '')}/llm/openai/v1` && !a.username && !a.password;
+  } catch { return false; }
+}
 
 const sha = (s: string) => createHash('sha256').update(s).digest('hex');
 export const brainStatePath = (seatsPath: string) => join(dirname(seatsPath), 'brain.json');
@@ -38,7 +60,7 @@ export const brainStatePath = (seatsPath: string) => join(dirname(seatsPath), 'b
 function readBrainState(path: string): BrainState {
   try {
     const v = JSON.parse(readFileSync(path, 'utf8')) as Partial<BrainState>;
-    return { entries: Array.isArray(v.entries) ? v.entries : [] };
+    return { entries: Array.isArray(v.entries) ? v.entries : [], ...(v.relay ? { relay: v.relay } : {}) };
   } catch { return { entries: [] }; }
 }
 function writeBrainState(path: string, state: BrainState): void {
@@ -52,7 +74,14 @@ function writeBrainState(path: string, state: BrainState): void {
 export type BrainResult = { ok: true; vaultId: string; changed: boolean; detail: string } | { ok: false; detail: string };
 
 /** Connect the Elanous brain with a class code's key (the daemon reads it after its next restart). Never logs the key. */
-export async function applyClassBrain(llm: Pick<ClassLlmSetup, 'provider' | 'key'> & { via?: string }, grant: string, deps: BrainSetupDeps): Promise<BrainResult> {
+export async function applyClassBrain(llm: Pick<ClassLlmSetup, 'provider' | 'key'> & Partial<Pick<ClassLlmSetup, 'apiBase' | 'model'>> & { via?: string }, grant: string, deps: BrainSetupDeps, seat?: SeatEntry): Promise<BrainResult> {
+  if (llm.via === 'relay' && (llm.provider === 'openrouter-relay' || llm.provider === 'openrouter') && seat && seat.grant === grant && seat.token === llm.key && seat.token.startsWith('egs_') && llm.apiBase && llm.model && validRelayBase(seat.relay, llm.apiBase)) {
+    const state = readBrainState(deps.statePath);
+    const route = { grant, seat: seat.seat, apiBase: llm.apiBase, model: llm.model };
+    const changed = JSON.stringify(state.relay) !== JSON.stringify(route);
+    writeBrainState(deps.statePath, { ...state, relay: route });
+    return { ok: true, vaultId: '', changed, detail: 'Elanous brain relay registered; restart the daemon' };
+  }
   const r = await keyIntoBrain(llm, grant, deps);
   if (!r.ok || !deps.pointBrain) return r;
   // the key is in the vault (the code's or the person's own) — the configured provider must be one that can use a key here
@@ -76,7 +105,7 @@ async function keyIntoBrain(llm: Pick<ClassLlmSetup, 'provider' | 'key'> & { via
   const ours = current ? state.entries.some((e) => e.vaultId === vaultId && e.sha256 === sha(current)) : false;
   if (current && !ours) return { ok: true, vaultId, changed: false, detail: `You already have your own ${vaultId} — the Elanous brain keeps using it; the code is kept for your other tools` };
   await deps.vault.set(vaultId, key);
-  writeBrainState(deps.statePath, { entries: [...state.entries.filter((e) => e.vaultId !== vaultId), { grant, vaultId, sha256: sha(key) }] });
+  writeBrainState(deps.statePath, { ...state, entries: [...state.entries.filter((e) => e.vaultId !== vaultId), { grant, vaultId, sha256: sha(key) }] });
   return { ok: true, vaultId, changed: true, detail: `Elanous brain connected with the code (${vaultId})` };
 }
 
@@ -84,12 +113,13 @@ async function keyIntoBrain(llm: Pick<ClassLlmSetup, 'provider' | 'key'> & { via
 export async function undoClassBrain(grant: string, deps: Pick<BrainSetupDeps, 'vault' | 'statePath'>): Promise<{ removed: boolean }> {
   const state = readBrainState(deps.statePath);
   const mine = state.entries.filter((e) => e.grant === grant);
-  if (!mine.length) return { removed: false };
-  let removed = false;
+  const relayRemoved = state.relay?.grant === grant;
+  if (!mine.length && !relayRemoved) return { removed: false };
+  let removed = relayRemoved;
   for (const e of mine) {
     const v = await deps.vault.get(e.vaultId);
     if (v && sha(v) === e.sha256) removed = (await deps.vault.delete(e.vaultId)) || removed;
   }
-  writeBrainState(deps.statePath, { entries: state.entries.filter((e) => e.grant !== grant) });
+  writeBrainState(deps.statePath, { entries: state.entries.filter((e) => e.grant !== grant), ...(!relayRemoved && state.relay ? { relay: state.relay } : {}) });
   return { removed };
 }

@@ -1,0 +1,9 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: TRAIN-MAIN-FETCH-HELD-ONCE
+    module: src/ux-sim/sim-world/supervisors/train-main-fetch.ts
+  - id: TRAIN-MAIN-FETCH-HELD-ALL-ALONG
+    module: src/ux-sim/sim-world/supervisors/train-main-fetch.ts
+  - id: TRAIN-MAIN-FETCH-FREE
+    module: src/ux-sim/sim-world/supervisors/train-main-fetch.ts

@@ -1,0 +1,6 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: COREFIX-50375-3
+    module: src/ux-sim/sim-world/supervisors/COREFIX-50375-3.ts
+    packages: [src/res-graphs, src/kit/fleet-conductor]

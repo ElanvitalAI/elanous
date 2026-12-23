@@ -11,14 +11,14 @@
 import { classifyFinding, loadReviewTriagePolicy, triageFindings } from '../../../land-graph/review-finding-triage.js';
 import type { SimWorldScenario } from '../types.js';
 import { runTriageTick, type TriageSample } from './review-fail-auto-classify.js';
-import { EDGE_ONLY, fakeBrain } from './review-triage-default-not-edge.js';
+import { EDGE_ONLY } from './review-triage-default-not-edge.js';
 import { CARRIED_47446, CLAIM_47446 } from './GOAL-REVIEW-TRIAGE-CORE-LABEL-NOT-LOWERED-PROOF.js';
 
 const OVER_STRICT = 'DELEGATION:CROWN-1205-1143-OVER-STRICT';
 const REPAIRED: TriageSample = { pr: 47468, expect: 'repair', findings: [CARRIED_47446] };
 
 export async function landRepair47468Case() {
-  const r = await runTriageTick([REPAIRED, EDGE_ONLY], { recheckLlm: fakeBrain('edge', 2) });
+  const r = await runTriageTick([REPAIRED, EDGE_ONLY]);
   const gate = (pr: number) => { const a = r.admissionAfter.get(pr); return a ? (a.admit ? `admit:${a.via}` : a.cls) : null; };
   const policy = loadReviewTriagePolicy();
   const observed = {

@@ -8,10 +8,12 @@
 import { brainKey } from './account-pin.js';
 import type { StaticLeaseRecord } from '../../secret/static-lease.js';
 import type { BodySpec } from '../body-login/index.js';
-import type { BrainCandidate, BrainDoor, BrainNeeds } from '../brain-door/index.js';
+import { catalogCandidate, type BrainCandidate, type BrainDoor, type BrainNeeds } from '../brain-door/index.js';
 
 /** Which doors this goal may use on this host · `agent` = the goal's own or a resumed mission's agent, never swapped. */
 export interface MissionAsk { readonly host: string; readonly native: boolean; readonly relay: boolean; readonly agent?: string; readonly named?: boolean; readonly needs?: BrainNeeds;
+  /** runs already on each `<payer>:<account>` (BrainAsk.running) */ readonly running?: Readonly<Record<string, number>>;
+  /** goals running now per payer, in the body asked for (BrainAsk.inBody) */ readonly inBody?: Readonly<Record<string, number>>;
   /** a capsule thinks in the elan's own loop, so a provider without a mission body (a key plan) is a candidate too */ readonly capsule?: boolean;
   /** subscriptions (`payer` or `payer:account`) left out of this draw */ readonly avoid?: readonly string[] }
 export interface MissionBrain { readonly door: 'native' | 'relay'; /** `eln mission run --agent`, or the hq_relay backend */ readonly agent: string;
@@ -19,7 +21,7 @@ export interface MissionBrain { readonly door: 'native' | 'relay'; /** `eln miss
   /** the native routes ranked after it, in order, that need no account pin — the worker's ladder when its tool ping fails */ readonly next?: readonly string[] }
 export interface MissionBodies {
   /** hq_relay backends (graphs/policies/llm/mix.yaml) in use now: id ⊕ the usage provider it burns. */
-  readonly backends: readonly { readonly id: string; readonly provider: string }[];
+  readonly backends: readonly { readonly id: string; readonly provider: string; readonly route?: string }[];
   readonly hqHost: string;
   /** Can this agent run on the host now (binary · login · mission door)? null = yes. Codex is the native door's own bundle. */
   readonly probe: (host: string, agent: string) => string | null;
@@ -28,7 +30,7 @@ export interface MissionBodies {
   /** Capsules: the worker's own answer for this exact route (kit/brain-door/capsule-ready) · undefined = it did not answer, `probe` decides. */
   readonly ready?: (host: string, c: BrainCandidate) => string | null | undefined;
   /** The relay door of the host: its URL, or why it is shut (quota · not serving · no lease). Asked only when a relay brain is next. */
-  readonly relay: (host: string) => { readonly url: string } | { readonly why: string };
+  readonly relay: (host: string, backend?: string) => { readonly url: string } | { readonly why: string };
 }
 type Door = Pick<BrainDoor, 'policy' | 'candidatesFor' | 'ask' | 'signin'>;
 const RELAY = 'hq-relay/';
@@ -46,19 +48,21 @@ export function missionBrainFor(door: Door, bodies: MissionBodies, ask: MissionA
     if (ask.agent && agent !== ask.agent) return [];
     const out: BrainCandidate[] = [];
     // A route of a named account is the native door's own guardian bundle (B-MISSION: binary · login · mirror); every other agent is probed.
-    if (ask.native) out.push(agent ? { ...c, probed: !c.accounts.length } : { ...c, unresolved: `${c.provider} has no mission body (brain-door.yaml providers.*.mission)` });
-    // A relay turn runs on HQ's login of that vendor; it cannot be held to one named account, so an account route never goes there.
-    if (ask.relay && !ask.agent && backend && !c.accounts.length) out.push({ ...c, id: `${RELAY}${c.id}`, route: c.id, host: bodies.hqHost });
+    if (ask.native && !c.relayOnly) out.push(agent ? { ...c, probed: !c.accounts.length } : { ...c, unresolved: `${c.provider} has no mission body (brain-door.yaml providers.*.mission)` });
+    // A relay turn runs on HQ's login of that vendor; it cannot be held to one named account, so an account route never goes there from a
+    // host with logins of its own. A host without them has the relay only: there an account route stands for the relay's brain while that
+    // account is allowed and has room (as in nextRelayBrain), and the relay picks the account. A relay-only account goes there from every host.
+    if (ask.relay && !ask.agent && backend && (!c.accounts.length || !ask.native || c.relayOnly)) out.push({ ...c, id: `${RELAY}${c.id}`, route: c.id, host: bodies.hqHost });
     return out;
   });
   // An agent outside the chain (a goal that names `subagent`) is the goal's own choice: nothing to pick, nothing to measure.
   if (ask.named && ask.agent && !candidates.length) return { door: 'native', agent: ask.agent, route: null, payer: null, model: null, account: null, pace: null, why: 'named by the goal' };
   const spread = (c: BrainCandidate): string | null => ask.avoid?.includes(brainKey(c.provider, c.accounts[0])) ? `${brainKey(c.provider, c.accounts[0])} already thinks for the code subagents that are out` : null;
   let relayUrl: string | undefined;
-  const choice = door.ask({ role: MISSION_ROLE, host: ask.host, candidates, ...(ask.needs ? { needs: ask.needs } : {}), admit: c => {
+  const choice = door.ask({ role: MISSION_ROLE, host: ask.host, candidates, ...(ask.needs ? { needs: ask.needs } : {}), ...(ask.running ? { running: ask.running } : {}), ...(ask.inBody ? { inBody: ask.inBody } : {}), admit: c => {
     const taken = spread(c); if (taken) return taken;
     if (c.host) {
-      const r = bodies.relay(ask.host);
+      const r = bodies.relay(ask.host, backendOf(c.provider) ?? undefined);
       if ('why' in r) return `HQ relay: ${r.why}`;
       relayUrl = r.url;
       return null;
@@ -66,7 +70,7 @@ export function missionBrainFor(door: Door, bodies: MissionBodies, ask: MissionA
     const pinned = !c.probed && c.accounts[0] ? bodies.account?.(ask.host, c.provider, c.accounts[0]) ?? null : null;
     if (pinned) return pinned;
     const ready = ask.capsule ? bodies.ready?.(ask.host, c) : undefined;
-    if (ready !== undefined) return ready;
+    if (ready) return ready;
     if (!c.probed) return null;
     return bodies.probe(ask.host, agentOf(c.provider)!);
   } });
@@ -79,7 +83,7 @@ export function missionBrainFor(door: Door, bodies: MissionBodies, ask: MissionA
   const next = choice.skipped.filter(s => s.why.startsWith('ranked after')).map(s => s.id)
     .filter(id => candidates.some(c => c.id === id && !c.host && !c.accounts.length));
   return { door: relay ? 'relay' : 'native', agent: relay ? backendOf(choice.provider)! : agentOf(choice.provider)!, route: choice.id.replace(RELAY, ''), payer: choice.provider,
-    model: choice.model, account: choice.account, pace: choice.pace ?? null, ...(relay ? { relayUrl } : {}), ...(ask.capsule ? { next } : {}),
+    model: choice.model, account: relay ? null : choice.account, pace: choice.pace ?? null, ...(relay ? { relayUrl } : {}), ...(ask.capsule ? { next } : {}),
     why: [lead, choice.why, reasons ? `skipped: ${reasons}` : null, later ? `ranked after: ${later}` : null].filter(Boolean).join(' | ') };
 }
 
@@ -131,25 +135,31 @@ export function keyReady(host: string, provider: string, here: string): string |
 }
 
 /** Live: the relay backends of llm/mix.yaml hq_relay.order that are enabled, with the usage provider each burns. */
-export function liveRelayBackends(door: Door): { id: string; provider: string }[] {
+export function liveRelayBackends(door: Door): { id: string; provider: string; route: string }[] {
   /* eslint-disable @typescript-eslint/no-require-imports */
   const { policy } = (require('../../llm/brain-relay/policy.js') as typeof import('../../llm/brain-relay/policy.js')).liveRelayPolicy();
   const { usageOf } = require('../brain-door/index.js') as typeof import('../brain-door/index.js');
   /* eslint-enable @typescript-eslint/no-require-imports */
   const own = door.policy().policy;
-  return own && policy.enabled ? policy.order.map(id => policy.backends[id]!).filter(b => b.enabled).map(b => ({ id: b.id, provider: usageOf(own, b.payer.split(':')[0]!) })) : [];
+  return own && policy.enabled ? policy.order.map(id => policy.backends[id]!).filter(b => b.enabled).map(b => ({ id: b.id, provider: usageOf(own, b.payer.split(':')[0]!), route: b.route })) : [];
 }
 
 /** The next HQ relay session for a turn whose brain had no room: the brain door's order and reasons, only over the relay's own brains. */
 export function nextRelayBrain(tried: readonly { id: string; why: string }[],
-  door: Door = (require('../brain-door/index.js') as typeof import('../brain-door/index.js')).liveBrainDoor(), relays = liveRelayBackends(door), host?: string): { id: string; why: string } | null { // eslint-disable-line @typescript-eslint/no-require-imports
+  door: Door = (require('../brain-door/index.js') as typeof import('../brain-door/index.js')).liveBrainDoor(), relays: readonly { id: string; provider: string; route?: string }[] = liveRelayBackends(door), host?: string): { id: string; why: string } | null { // eslint-disable-line @typescript-eslint/no-require-imports
   const { policy } = door.policy();
   if (!policy) return null;
   // The relay picks the account itself, by the same account policy the door judges here — so an account route stands for the relay's
-  // brain when that account is allowed and has room, and an account the policy bans (codex `default`) never opens it.
+  // brain when that account is allowed and has room, and an account the policy bans never opens it.
+  // Match each relay backend by its actual catalog route (model and quota pool), not provider alone, so a full pool never passes under another pool's name.
   const candidates = door.candidatesFor(MISSION_ROLE).flatMap((c): BrainCandidate[] => {
-    const r = c.unresolved ? undefined : relays.find(x => x.provider === c.provider);
-    return r ? [{ ...c, id: r.id, route: c.route ?? c.id }] : [];
+    if (c.unresolved) return [];
+    return relays.flatMap((r): BrainCandidate[] => {
+      if (r.provider !== c.provider) return [];
+      const actual = r.route ? catalogCandidate(policy, r.route) : null;
+      if (actual && (actual.model !== c.model || (actual.pool ?? null) !== (c.pool ?? null))) return [];
+      return [{ ...c, relayOnly: false, id: r.id, route: r.route ?? c.route ?? c.id, ...(actual ? { model: actual.model, pool: actual.pool } : {}) }];
+    });
   });
   const choice = door.ask({ role: MISSION_ROLE, ...(host ? { host } : {}), candidates, tried: tried.map(t => ({ id: t.id, error: t.why })), quiet: true });
   return choice.ok ? { id: choice.id, why: choice.why } : null;

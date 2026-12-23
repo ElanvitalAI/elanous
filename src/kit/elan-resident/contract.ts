@@ -176,11 +176,13 @@ export interface LastPicks { readonly at: string; readonly demand: number | null
 
 /** Pure: what became of the last turn's picks. `acted` / `failStreak` = the runtime state · `results` = a body's own result per
  *  key (a pulse body that ran them) · an act that ran OK but left demand and KPI no better = no-effect. */
-export function pickOutcomes(last: LastPicks, now: { demand: number | null; kpi: number | null; at: string }, acted: Readonly<Record<string, string>>,
+export function pickOutcomes(last: LastPicks, now: { demand: number | null; kpi: number | null; at: string; kpiDir?: 'at_most' | 'at_least' }, acted: Readonly<Record<string, string>>,
   failStreak: Readonly<Record<string, number | { readonly n: number }>>, results: Readonly<Record<string, { ok: boolean; line: string }>> = {}): PickOutcome[] {
   const since = Date.parse(last.at);
   const better = (a: number | null, b: number | null): boolean => a !== null && b !== null && b < a;
-  const improved = better(last.demand, now.demand) || better(last.kpi, now.kpi);
+  // an at_least KPI (greens_per_hour) improves UP; demand is always «lower is better»
+  const kpiBetter = now.kpiDir === 'at_least' ? better(now.kpi, last.kpi) : better(last.kpi, now.kpi);
+  const improved = better(last.demand, now.demand) || kpiBetter;
   return last.picks.map(key => {
     const r = results[key];
     if (r && !r.ok) return { at: now.at, key, result: 'blocked' as const, reason: r.line.slice(0, 160) || 'blocked' };

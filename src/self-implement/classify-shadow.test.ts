@@ -87,3 +87,21 @@ describe('classifyReworkBudgetShadow', () => {
     expect(prompts).toEqual(['production judgment', 'shadow classification']);
   });
 });
+
+test('preparation calls run on the preparation brain, judgment stays on the reviewer', async () => {
+  const at: string[] = [];
+  const seams = defaultSeams({ llmReview: async () => { at.push('review'); return 'x'; }, prepareLLM: async p => { at.push(`prepare:${p}`); return 'x'; } });
+  await seams.classifyCallLLM?.({ prompt: 'c' });
+  await seams.elaborateCallLLM?.({ prompt: 'e', systemPrompt: 's' });
+  await seams.judgmentCallLLM?.({ prompt: 'j' });
+  expect(at).toEqual(['prepare:c', 'prepare:s\n\ne', 'review']);
+});
+
+test('a run pinned to one brain judges between rounds on it, not on the reviewer', async () => {
+  const at: string[] = [];
+  const say = (who: string) => async () => { at.push(who); return 'TRIAGE: x'; };
+  const seams = defaultSeams({ llmReview: say('review'), prepareLLM: say('pinned'), judgmentLLM: say('pinned') });
+  await seams.judgmentCallLLM?.({ prompt: 'j' });
+  await seams.diagnose?.({ runId: 'r', note: 'gate failed', kind: 'gate', round: 1, goal: 'g', history: [], effectiveMax: 2, purpose: 'escalation-triage' } as never);
+  expect(at).toEqual(['pinned', 'pinned']);
+});

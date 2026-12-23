@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MAIN-RED-GH-GOVERNOR-HEAVY-READERS": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "land-graph-cli.ts pr view calls stay inside named non-open readers, landReadDeps respects local reads and gh budget, and gh-governor.test.ts passes with 0 failures."
+    }
+  }
+}

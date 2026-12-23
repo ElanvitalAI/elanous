@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "worker/GOAL-MISSION-SEVEN-VERBS-PROOF": {
+      "expect": "green",
+      "reason": "Real relay mission worker, real shell, real CLI and run receipts. Four units cannot finish in a mission's shell; the scene pins their reasons.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

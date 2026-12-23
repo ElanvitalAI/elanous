@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/M5-DSP-RX-TO-ELAN-RENT": {
+      "expect": "green",
+      "reason": "A prescribed repair moves from a stopped body to a committing body.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

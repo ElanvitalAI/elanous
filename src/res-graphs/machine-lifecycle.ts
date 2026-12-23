@@ -4,9 +4,10 @@ import { parse } from 'yaml';
 import { tryAdvisoryFileLock } from '../storage/advisory-file-lock.js';
 import { redactSecretText } from '../debug/secret-redaction.js';
 import { liveReadinessGate, readinessRemedy } from '../kit/host-readiness/index.js';
-import { opsNumber } from '../kit/ops-values/reader.js';
+import { opsNumber, policiesDir, withOpsValuesText } from '../kit/ops-values/reader.js';
 import { runGraph } from '../graph-runner/runner.js';
 import type { HostFact } from '../kit/resource-facts/types.js';
+import { disposable } from './spot-retire-guard.js';
 const graph = resolve(import.meta.dir, '../../graphs/guardian/machine-lifecycle.yaml');
 export const policy = parse(readFileSync(resolve(import.meta.dir, '../../graphs/policies/machine-lifecycle.yaml'), 'utf8'));
 function limit(key: string, max: number) {
@@ -28,6 +29,8 @@ export interface MachineDoors {
   withdraw(fresh?: string): void | Promise<void>; busy(): boolean | Promise<boolean>; wait?(ms: number): Promise<void>;
   retire(): void; deleteDevice(): Promise<void>; terminate(): Promise<void>; reuse(host: string): Promise<void>;
   escalate(step: string): void;
+  /** The replaced machine is not drained or deleted by this run. */
+  keepsOld?: boolean;
   /** One ladder step of the root volume: finish an unexpanded guest first, else resize to `next(volumeGb)` and expand. */
   growDisk?(next: (volumeGb: number) => number | null): Promise<DiskGrowth>;
   /** The workspace cleaner on the host · free GB afterwards, null = unmeasured. */
@@ -57,8 +60,15 @@ export function diskReplaces(root: string, growth: DiskGrowth, rootGb: number | 
   return size !== null && size >= opsNumber('machine-lifecycle.yaml#disk_replace_from_gb', root);
 }
 /** A fleet row is the guardian's own billed VM whatever its billing tag says (12-22: aws3·8·10 were billing:owned → never swept). */
-export const lifecycleHost = (h: HostFact, worker?: { market: string }): HostFact =>
-  worker ? { ...h, paid: true, preemptible: worker.market === 'spot' } : h;
+export const lifecycleHost = (h: HostFact, worker?: { market: string; fixed?: boolean }): HostFact =>
+  worker ? { ...h, paid: true, preemptible: disposable(worker) } : h;
+/** The disk lines have one table, host-room.yaml: under the line where disk-heavy work stops, a fixed machine's disk grows. */
+function growBelowGb(root: string): number {
+  // Read here, not through host-room.ts: that file is a program too, and with it the installed bundle does not build.
+  const gb: unknown = parse(withOpsValuesText('host-room.yaml', readFileSync(join(policiesDir(), 'host-room.yaml'), 'utf8'), { stateRoot: root })).classes?.fixed?.less_gb;
+  if (typeof gb !== 'number' || !(gb > 0)) throw Error('host-room.yaml#classes.fixed.less_gb is not a size');
+  return gb;
+}
 /** Disk plan: low = readiness disk failure or free below the pre-emptive mark · rootGb = the guest size estimate, a fallback only. */
 export function diskPlan(root: string, h: Pick<HostFact, 'diskFreeMb' | 'preemptible'>, event: MachineEvent): { low: boolean; rootGb: number | null } {
   const freeGb = typeof h.diskFreeMb === 'number' && h.diskFreeMb > 0 ?  // 0 reads as unmeasured, never as a full disk
@@ -66,12 +76,39 @@ export function diskPlan(root: string, h: Pick<HostFact, 'diskFreeMb' | 'preempt
   const pct = event.diskPercent;
   const rootGb = freeGb !== null && typeof pct === 'number' && pct > 0 && pct < 100 ? Math.round(freeGb / (1 - pct / 100)) : null;
   // The pre-emptive mark is for fixed VMs (a spot is replaced, not grown) · the readiness floor applies to every host.
-  const low = diskShort(event) || (pct ?? 0) >= limit('disk_percent', 100) || !h.preemptible && freeGb !== null && freeGb < opsNumber('machine-lifecycle.yaml#disk_grow_free_gb', root);
+  const low = diskShort(event) || (pct ?? 0) >= limit('disk_percent', 100) || !h.preemptible && freeGb !== null && freeGb < growBelowGb(root);
   return { low, rootGb };
 }
-/** preparing = a replacement is wanted ('' until launched, then its name) · successor = the live replacement of a host still
+/** asked = questions already sent and still open.
+ *  preparing = a replacement is wanted ('' until launched, then its name) · successor = the live replacement of a host still
  *  finishing its work · held = placement stopped at the cap (one alarm sent). */
-interface MachineState { at: string; failures: number; preparing?: string; successor?: string; held?: boolean }
+interface MachineState { at: string; failures: number; preparing?: string; successor?: string; held?: boolean; asked?: string[];
+  /** why the hand-over to `successor` began */ cause?: string }
+/** HOLD-RELEASED-BY-ITS-CAUSE (12-23: aws9 held at its disk cap, reopened 16 min later by the idle-capacity probe): why this graph
+ *  keeps a host out of placement, or null. Only the graph that closed the host opens it again. An unreadable state counts as held. */
+export function lifecycleHold(root: string, host: string): string | null {
+  try {
+    const s = JSON.parse(readFileSync(join(root, 'machine-lifecycle', host + '.json'), 'utf8')) as MachineState;
+    return s.held ? 'disk at the cap' : s.successor ? 'handing over to ' + s.successor : null;
+  } catch (e) { return (e as NodeJS.ErrnoException).code === 'ENOENT' ? null : 'lifecycle state unreadable'; }
+}
+/** REPLACED-MACHINE-DELETE-ASKS: buying a machine beside a fixed one, deleting the one it replaced and cleaning a full disk are three
+ *  separate values, all off by default. Growing a disk depends on none of them. A spot replaced for a failed check is not covered: it is
+ *  disposable. One that ran out of disk is, for it can hold work that is nowhere else (12-23: 12 commits on one server). */
+export function machineMay(root: string, h: Pick<HostFact, 'preemptible'>, diskLow: boolean): { buy: boolean; remove: boolean; clean: boolean } {
+  const on = (key: string) => opsNumber('machine-lifecycle.yaml#' + key, root) === 1;
+  const covered = !h.preemptible || diskLow;
+  return { buy: !covered || on('buy_fixed'), remove: !covered || on('replace_deletes'), clean: on('disk_clean') };
+}
+/** Is a hand-over of this host under way in some process now, and who takes over? A claim older than a drain may take is left over. */
+export function handover(root: string, host: string): { running: boolean; successor?: string } {
+  const file = join(root, 'machine-lifecycle', host + '.json');
+  const claim = statSync(file + '.pending', { throwIfNoEntry: false });
+  let successor: string | undefined;
+  try { successor = (JSON.parse(readFileSync(file, 'utf8')) as MachineState).successor; }
+  catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
+  return { running: !!claim && Date.now() - claim.mtimeMs <= drainMs(), successor };
+}
 export function machinePlan(root: string, h: HostFact, event: MachineEvent) {
   const dir = join(root, 'machine-lifecycle'), old = h.host;
   if (!/^[a-z0-9][a-z0-9.-]*$/i.test(old) || h.hq) throw Error('Invalid worker');
@@ -87,6 +124,10 @@ export function machinePlan(root: string, h: HostFact, event: MachineEvent) {
   const roles = new Set([...h.roles, ...(h.tags ?? []).filter(t => t.startsWith('role:')).map(t => t.slice(5))]);
   const blocked = event.passed && roles.size > 0 && [...roles].every(role =>
     gate.policy?.roleChecks?.[role]?.some(check => !event.passed!.includes(check)));
+  const may = machineMay(root, h, disk.low || prev.preparing !== undefined
+    || prev.successor !== undefined && prev.cause !== 'readiness'); // a hand-over that does not say why may be one for disk
+  // A replacement that was wanted but never launched is not wanted any more once buying is off.
+  if (prev.preparing === '' && !may.buy) prev = { ...prev, preparing: undefined };
   const reason = prev.successor ? 'succeeded' : event.outcome === 'idle' ? 'idle' : disk.low ? 'disk'
     // A fixed VM back to ready recovers even when its remedy is «replace» (12-21: aws6·7 ready again after a disk bridge stayed
     // degraded forever — every test lane closed). A spot is still replaced, not restored.
@@ -94,12 +135,14 @@ export function machinePlan(root: string, h: HostFact, event: MachineEvent) {
       && (h.registryHealth === 'degraded' || prev.failures > 0 && h.registryHealth === 'ready') ? 'recover'
     : prev.preparing !== undefined ? 'disk' // the growth bought time; the preparation goes on until the fresh machine serves
     : failures >= opsNumber('machine-lifecycle.yaml#readiness_failures', root) ? (replace ? 'readiness' : 'repair') : 'keep';
-  return { dir, old, file, claim, failures, reason, disk, prev };
+  // Retiring deletes the machine and its disk for good. A fixed one that stands idle is asked about, like one that was replaced (REPLACED-MACHINE-DELETE-ASKS).
+  const asks = !h.preemptible && !may.remove && reason === 'idle';
+  return { dir, old, file, claim, failures, reason, disk, prev, may, asks };
 }
 export async function machineLifecycle(root: string, h: HostFact, event: MachineEvent, doors: MachineDoors) {
   const plan = machinePlan(root, h, event);
   if (!plan) return;
-  const { dir, old, file, claim, failures, reason, disk, prev } = plan;
+  const { dir, old, file, claim, failures, reason, disk, prev, may, asks } = plan;
   mkdirSync(dir, { recursive: true });
   const log = (step: string, row: object) => appendFileSync(join(dir, 'ledger.jsonl'),
     JSON.stringify({ at: new Date(), actor: 'GUARDIAN', old, fresh: '', reason, step, fault: '', error: '', ...row }) + '\n');
@@ -112,6 +155,9 @@ export async function machineLifecycle(root: string, h: HostFact, event: Machine
     writeFileSync(tmp, JSON.stringify(state));
     renameSync(tmp, file);
   };
+  // Each question goes to a person once per machine; nothing is bought or deleted while it is open.
+  const ask = (about: string, text: string) => { if (!state.asked?.includes(about)) { doors.escalate(text); state.asked = [...state.asked ?? [], about]; } };
+  if (reason === 'keep') state.asked = state.asked?.filter(about => about === 'idle'); // «idle» comes from the spot guard, between two healthy checks
   let replace = true;
   if (reason === 'disk' && disk.low && !successor && h.paid && !h.preemptible) {
     let growth: DiskGrowth = { outcome: 'no-door', volumeGb: null };
@@ -119,37 +165,52 @@ export async function machineLifecycle(root: string, h: HostFact, event: Machine
     catch (caught) { growth = { outcome: 'error', volumeGb: null, error: shortError(caught) }; }
     log('grow', { ...growth, error: growth.error ? shortError(growth.error) : '', fault: growth.outcome === 'error' ? 'grow' : '' });
     replace = prev.preparing !== undefined || diskReplaces(root, growth, disk.rootGb);
-    if (growth.outcome === 'capped' && doors.reclaim) {
-      let freeGb: number | null = null, error = '';
-      try { freeGb = await doors.reclaim(); } catch (caught) { error = shortError(caught); }
-      const enough = freeGb !== null && freeGb >= opsNumber('machine-lifecycle.yaml#disk_grow_free_gb', root);
+    if (growth.outcome === 'error' && !may.buy) ask('grow', 'grow: the disk did not grow: ' + (growth.error ? shortError(growth.error) : 'no reason given'));
+    if (growth.outcome === 'capped' || growth.outcome === 'no-door' && !may.buy) {
+      let freeGb: number | null = null, error = may.clean ? '' : 'cleaning is off';
+      if (may.clean && doors.reclaim) try { freeGb = await doors.reclaim(); } catch (caught) { error = shortError(caught); }
+      const enough = freeGb !== null && freeGb >= growBelowGb(root);
       log('reclaim', { outcome: error ? 'error' : enough ? 'ok' : 'short', freeGb, error });
-      if (!enough && !state.held) {
+      // A host someone reopened while the disk is still short is closed again, without a second alarm.
+      if (!enough && (!state.held || h.registryHealth === 'ready')) {
         await doors.hold?.();
-        doors.escalate('disk: ' + growth.volumeGb + ' GB is the cap and cleaning was not enough — new work held');
-        log('hold', { outcome: 'ok' });
+        if (!state.held) doors.escalate('disk: ' + (growth.volumeGb === null ? 'it cannot be grown from here' : growth.volumeGb + ' GB is the cap') + ' and ' + (may.clean ? 'cleaning was not enough' : 'cleaning is off') + ' — new work held');
+        log('hold', { outcome: state.held ? 'again' : 'ok' });
         state.held = true;
       }
     }
   }
-  if (reason === 'disk' && replace && h.paid && !h.preemptible) state.preparing ??= '';
+  if (reason === 'disk' && replace && may.buy && h.paid && !h.preemptible) state.preparing ??= '';
   save();
   let claimed = false;
   let release: (() => void) | null = null;
   try {
     // The successor is on record before the old worker stops taking work: an interrupted drain resumes, never launches another.
-    const handover: MachineDoors = { ...doors,
+    const handover: MachineDoors = { ...doors, keepsOld: reason !== 'idle' && !may.remove,
       async provision() {
         const fresh = await doors.provision();
-        if (state.preparing !== undefined) { state.preparing = fresh; save(); }
+        if (state.preparing !== undefined || !may.remove) { state.preparing = fresh; save(); } // the old one stays: remember what was bought for it
         return fresh;
       },
-      async withdraw(fresh) { if (fresh) { state.successor = fresh; save(); } await doors.withdraw(fresh); },
-      retire() { doors.retire(); delete state.successor; delete state.preparing; save(); } };
+      async withdraw(fresh) { if (fresh) { state.successor = fresh; state.cause ??= reason; save(); } await doors.withdraw(fresh); },
+      retire() { doors.retire(); delete state.successor; delete state.preparing; delete state.cause; save(); } };
     await executeMachine(root, old, reason, handover, () => {
       if (!h.paid || reason === 'keep' || reason === 'disk' && !replace) return 'keep';
       if (successor && doors.serving && !doors.serving(successor)) {
         doors.escalate('drain: replacement ' + successor + ' is not serving — the old worker stays');
+        return 'keep';
+      }
+      if (asks) {
+        ask('idle', 'delete: ' + old + ' stands idle — deleting it needs a yes'); save();
+        return 'keep';
+      }
+      if (successor && reason !== 'idle' && !may.remove) {
+        ask('delete:' + successor, 'delete: ' + successor + ' serves in its place — deleting ' + old + ' needs a yes'); save();
+        return 'keep';
+      }
+      if (!successor && !['idle', 'repair', 'recover'].includes(reason) && !may.buy) {
+        // A fixed machine held at the cap has already raised its alarm above.
+        if (!state.held) { ask('buy', 'replace: ' + old + (reason === 'disk' ? ' is short of disk' : ' keeps failing its check') + ' — buying a replacement needs a yes'); save(); }
         return 'keep';
       }
       // The kernel releases this lock on exit. Serialize stale cleanup with acquisition.
@@ -177,7 +238,7 @@ export async function executeMachine(root: string, old: string, reason: string |
   decide: () => 'repair' | 'recover' | 'salvage' | 'cleanup' | 'scale-out' | 'replace' | 'idle' | 'keep', preemptible = false, successor = '') {
   const dir = join(root, 'machine-lifecycle');
   let fresh = successor, fault = '', error = '', decision = '', cause: unknown;
-  const result = await runGraph(graph, { quiet: true, deps: { root, inProcessHandlers: { machine: async ({ nodeId: step }) => {
+  const result = await runGraph(graph, { quiet: true, deps: { root, startedBy: 'machine-lifecycle', inProcessHandlers: { machine: async ({ nodeId: step }) => {
     let outcome = 'ok';
     try {
       switch (step) {
@@ -192,7 +253,9 @@ export async function executeMachine(root: string, old: string, reason: string |
         case 'verify': if (!await doors.verify(fresh)) throw Error('Not ready'); break;
         case 'live':
           await doors.live(fresh || old);
+          // Without leave to delete, the new machine is simply one more: the old one is asked about on the next pass.
           if (decision !== 'replace') outcome = decision;
+          else if (doors.keepsOld) outcome = 'scale-out';
           break;
         case 'drain': {
           await doors.withdraw(fresh);

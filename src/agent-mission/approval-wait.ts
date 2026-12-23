@@ -8,12 +8,15 @@ import type { MissionOutRecord } from './mission-out.js';
 
 const REFUSED = /rejected due to unacceptable risk\.(?:\s|\\+n)*Reason:\s*(.*?)(?:\\+n|\n|\\*"\)|$)/gs;
 
+/** The reason of the last refusal a body's own reviewer wrote to stderr, else null. */
+export const approvalRefusal = (stderr: string | undefined): string | null => [...(stderr ?? '').matchAll(REFUSED)].at(-1)?.[1]?.trim() || null;
+
 /** The reviewer's reason when this ended mission stopped on it, else null. */
 export function approvalWait(m: Pick<MissionOutRecord, 'status' | 'tried' | 'result'>): string | null {
   if (m.status !== 'completed') return null;
   const result = (m.result ?? '').split(/\r?\n/).filter(line => line.startsWith('RESULT:')).at(-1);
   if (!result || !/\sblocked=\s*\S/.test(result)) return null;
-  return [...(m.tried?.at(-1)?.why ?? '').matchAll(REFUSED)].at(-1)?.[1]?.trim() || null;
+  return approvalRefusal(m.tried?.at(-1)?.why);
 }
 
 export interface WaitingMission { missionId: string; at: string; cwd: string; result: string; why: string }

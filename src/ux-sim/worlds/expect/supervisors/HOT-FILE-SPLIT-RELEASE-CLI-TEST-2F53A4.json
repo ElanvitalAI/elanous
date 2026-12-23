@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOT-FILE-SPLIT-RELEASE-CLI-TEST-2F53A4": {
+      "expect": "green",
+      "greenSince": "2026-12-17",
+      "reason": "Release suites are independently discoverable and yank refuses to remove the last stable release."
+    }
+  }
+}

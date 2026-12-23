@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-AGY-RELAY-QUOTA-LEGACY-MARKER-MIGRATE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Usage evidence migrates the parent marker to the exhausted pool; sibling and parent remain routable."
+    },
+    "supervisors/GOAL-AGY-RELAY-QUOTA-LEGACY-MARKER-MIGRATE-EMPTY": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Empty evidence cools all pools and records the conservative reason."
+    },
+    "supervisors/GOAL-AGY-RELAY-QUOTA-LEGACY-MARKER-MIGRATE-REPLAY": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A second uncached read leaves the marker bytes and migration row count unchanged."
+    },
+    "supervisors/GOAL-AGY-RELAY-QUOTA-LEGACY-MARKER-MIGRATE-WRITE": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Write entry migrates once, preserves a longer pool cooldown and adds the new quota."
+    }
+  }
+}

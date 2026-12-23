@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-TICK-SPAWN-REFLEX-STARVATION-PROOF": {
+      "expect": "green",
+      "reason": "Six live think runners leave gate dispatch and sensors their own seven slots.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/FLEET-READY-GOAL-IN-REFILL": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "FLEET-READY-GOAL-IN-REFILL: a goal that brings its own text and contract (or waits in the goal queue) is taken in, made ready without a brain, and placed by the next refill; contractless goals are refused once; brain-needing goals stay routed; refill and round never launch twice."
+    }
+  }
+}

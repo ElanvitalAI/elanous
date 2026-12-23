@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/LATE-WEAK-PROOF-REMEASURES-CELL": {
+      "expect": "green",
+      "reason": "A cell signed before a review doubted its proof keeps its green, says so once, and gets one ownerless goal. A sound, ruled, reread or unsigned cell gets none.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

@@ -341,6 +341,15 @@ export function executeDirectLandGitFirst(opts: DirectLandGitFirstOpts): DirectL
   const timeoutMs = opts.timeoutMs ?? 120_000; // 출처: #41508 — bounded gh merge write timeout.
   const ghCommands: string[] = [];
 
+  if (opts.stateRoot) {
+    const row = lookupSnapshotRow(opts);
+    if (row) try {
+      (require('../kit/pr-facts/snapshot-meta.js') as typeof import('../kit/pr-facts/snapshot-meta.js')).preserveSnapshotMeta(opts.stateRoot, [row]);
+    } catch (e) {
+      (require('../debug/log.js') as typeof import('../debug/log.js')).debug.log('land.snapshot-meta', 'preserve-failed', { pr: opts.pr, error: String(e) });
+    }
+  }
+
   const meta = readPrMetaViaGit(opts);
   if (!meta.ok) {
     return {

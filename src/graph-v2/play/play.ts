@@ -33,6 +33,7 @@ import type {
 } from '../../nexus/api/weave-play-wire.js';
 import { parseGraphTemplateYaml, type GraphTemplateSpec } from '../../self-implement/graph-yaml.js';
 import { lowerGraphV2 } from '../lower.js';
+import { MANAGED_POD } from '../managed-pod-port.js';
 import { loadWeavePlayPolicy, type WeavePlayPolicy } from './policy.js';
 import { createFakeClock, createSimWorld, type SimBoundaryCall, type SimWorld } from './sim-world.js';
 import type { ScreenRecording } from './screen-recording.js';
@@ -416,34 +417,58 @@ export async function playWeave(input: PlayWeaveInput): Promise<PlayWeaveOutcome
   const playId = prior ? input.continuePlayId! : input.playId ?? `play-${randomUUID()}`;
   if (!PLAY_ID.test(playId)) return { ok: false, error: `invalid play id: ${playId}` };
   const dir = playDir(input.root, playId);
-  mkdirSync(dir, { recursive: true });
   const stateRoot = join(dir, 'state');
   // clock absent = the policy's fixed time (two Plays → the same hash) · `now` only when the set says so (kept in receipt.json).
   const clockStart = prior ? new Date(prior.clockMs).toISOString() : set.clock === 'now' ? new Date().toISOString() : set.clock ?? policy.sim.defaultClock;
   const clock = createFakeClock(clockStart);
   const contracts = template.nodes.map(n => (n as { requires?: string }).requires).filter((c): c is string => typeof c === 'string');
-  const world: SimWorld = createSimWorld({ set, policy, clock, contracts, stateRoot, ...(input.cassettePath ? { cassettePath: input.cassettePath } : {}),
-    ...(input.screenRecordings ? { screenRecordings: input.screenRecordings } : {}) });
+  const baseYaml = prior ? readFileSync(prior.graphFile, 'utf8') : withOverrides(yaml, format, set.vars ?? {});
+  const runYaml = input.override
+    ? withOverrides(baseYaml, format, { [input.override.node]: input.override.with }) : baseYaml;
+  let world: SimWorld;
+  try {
+    const devices = new Map<string, string>();
+    const podNodes = new Set<string>();
+    if (set.grid !== undefined) {
+      const doc = parseYaml(runYaml) as { nodes?: Obj[] };
+      for (const node of doc.nodes ?? []) {
+        const values = node[withKey(format)];
+        const id = String(node[nodeKey(format)]);
+        if (isObj(values) && typeof values.device === 'string') devices.set(id, values.device);
+        const computer = format === 'v2' ? node.computer : isObj(values) ? values.computer : undefined;
+        if (computer === MANAGED_POD || (isObj(computer) && computer.kind === MANAGED_POD)) podNodes.add(id);
+      }
+      if (!Object.keys(set.grid).length && devices.size) {
+        const [node, name] = devices.entries().next().value!;
+        throw new Error(`unknown-grid-device: ${node} requests ${name.replace(/\s+/g, ' ')}`);
+      }
+    }
+    world = createSimWorld({ set, policy, clock, contracts, stateRoot, devices, podNodes, priorGrid: prior?.result.grid,
+      ...(input.cassettePath ? { cassettePath: input.cassettePath } : {}),
+      ...(input.screenRecordings ? { screenRecordings: input.screenRecordings } : {}) });
+  } catch (error) {
+    return { ok: false, error: (error instanceof Error ? error.message : String(error)).replace(/[\r\n]+/g, ' ') };
+  }
+  mkdirSync(dir, { recursive: true });
   const by = input.by ?? 'canvas';
 
   // The run-local graph copy: the set's vars ⊕ (on continue) every earlier live edit ⊕ this one.
   const interventions: PlayIntervention[] = [...(prior?.result.interventions ?? [])];
   let graphFile: string;
   if (prior && input.override) {
-    const priorYaml = readFileSync(prior.graphFile, 'utf8');
-    const before = nodeWith(priorYaml, format, input.override.node);
+    const before = nodeWith(baseYaml, format, input.override.node);
     const after = { ...before, ...input.override.with };
     const row: PlayIntervention = { seq: interventions.length + 1, node: input.override.node, by, at: clock.now().toISOString(), before, after,
       ...(input.override.why ? { why: input.override.why.slice(0, 500) } : {}) };
     interventions.push(row);
     ledgerRow(dir, { kind: 'intervention', playId, ...row });
     graphFile = join(dir, `graph.edit-${row.seq}.yaml`);
-    writeFileSync(graphFile, withOverrides(priorYaml, format, { [input.override.node]: input.override.with }));
+    writeFileSync(graphFile, runYaml);
   } else if (prior) {
     graphFile = prior.graphFile;
   } else {
     graphFile = join(dir, 'graph.yaml');
-    writeFileSync(graphFile, withOverrides(yaml, format, set.vars ?? {}));
+    writeFileSync(graphFile, runYaml);
     // An IR graph reads its command sidecar beside it; in sim every command is stubbed (runBash), so names are enough.
     if (recipesText !== undefined) writeFileSync(join(dir, 'recipes.yaml'), recipesText);
     ledgerRow(dir, { kind: 'start', playId, graphId, graphHash, universe, set: set.name, at: clock.now().toISOString(),
@@ -522,6 +547,7 @@ export async function playWeave(input: PlayWeaveInput): Promise<PlayWeaveOutcome
   const steps = [...priorSteps, ...stepsOf(state.nodes, startIdx, [], times, seq0, clock.now().toISOString())];
   const lastNode = state.path.at(-1) ?? null;
   const pausedAt = status === 'paused' ? (stopBefore ?? undefined) : undefined;
+  const grid = world.grid?.snapshot();
   let chaos: PlayResult['chaos'];
   if (input.chaosCards) {
     try {
@@ -541,7 +567,8 @@ export async function playWeave(input: PlayWeaveInput): Promise<PlayWeaveOutcome
     steps,
     outputs: [...(prior?.result.outputs ?? []), ...(prior ? [] : recipeWarnings), ...world.outputs],
     interventions,
-    costUsd: 0,
+    costUsd: grid?.costUsd ?? 0,
+    ...(grid ? { grid } : {}),
     llmCalls: { replayed: (prior?.result.llmCalls.replayed ?? 0) + world.llm.replayed, stubbed: (prior?.result.llmCalls.stubbed ?? 0) + world.llm.stubbed, live: 0 },
   };
   const record: PlayRecord = { result, graphFile, setUsed: set, clockMs: clock.nowMs(), runGraphId: state.graphId };
@@ -550,7 +577,7 @@ export async function playWeave(input: PlayWeaveInput): Promise<PlayWeaveOutcome
   writeFileSync(join(dir, 'receipt.json'), JSON.stringify({ schema: 'weave-play-receipt@1', playId, graphId, graphHash,
     setName: set.name, setHash: sha256(JSON.stringify(set)), seed: set.seed ?? policy.sim.defaultSeed,
     clockStart: prior ? (readReceipt(dir)?.clockStart ?? clockStart) : clockStart, status, path: state.path,
-    outputsHash: sha256(JSON.stringify(result.outputs)) }, null, 2));
+    ...(grid ? { grid } : {}), outputsHash: sha256(JSON.stringify(result.outputs)) }, null, 2));
   ledgerRow(dir, { kind: 'result', playId, status, ...(pausedAt ? { pausedAt } : {}), path: state.path, outputs: world.outputs.length, at: clock.now().toISOString() });
 
   const visits: Record<string, number> = {};
@@ -558,6 +585,76 @@ export async function playWeave(input: PlayWeaveInput): Promise<PlayWeaveOutcome
   const visitCaps: Record<string, number> = {};
   for (const node of template.nodes) visitCaps[node.nodeId] = node.maxVisits;
   return { ok: true, play: result, detail: { calls: world.calls, visits, visitCaps, terminals, lastNode, stubbedHandlers: [...world.stubbedHandlers], screenInputs: world.screenInputs() } };
+}
+
+/** Compare two actual Plays through the SimKit A/B graph, using identical seeds and edge counts. */
+export async function comparePlayWeaves(input: {
+  readonly root: string;
+  readonly a: { readonly yaml: string; readonly set: PlayAssumptionSet; readonly recipes?: string };
+  readonly b: { readonly yaml: string; readonly set: PlayAssumptionSet; readonly recipes?: string };
+  readonly seeds: readonly number[];
+  readonly edgeCount: number;
+}) {
+  const policy = loadWeavePlayPolicy();
+  if (!input.seeds.length || new Set(input.seeds).size !== input.seeds.length ||
+      input.seeds.some(seed => !Number.isSafeInteger(seed) || seed < 0)) throw new Error('invalid A/B seeds');
+  if (!Number.isSafeInteger(input.edgeCount) || input.edgeCount < 0 || input.edgeCount > policy.edges.maxCount)
+    throw new Error('invalid A/B edge count');
+  for (const side of [input.a, input.b]) {
+    loadPlayGraph(side.yaml);
+    if (side.set.clock === 'now') throw new Error('A/B requires a fixed clock');
+  }
+  const { runEdgeScenarios } = await import('./edges.js');
+  const { runSimKitAb } = await import('../../ux-sim/simkit/ab.js');
+  type SimKitReceipt = import('../../ux-sim/simkit/receipt.js').SimKitReceipt;
+  type SimKitRunRow = import('../../ux-sim/simkit/receipt.js').SimKitRunRow;
+  const runSide = async (which: 'a' | 'b'): Promise<SimKitReceipt> => {
+    const side = input[which];
+    const rows: SimKitRunRow[] = [];
+    const add = (scene: string, seed: number, play: PlayResult, pass: boolean, lastNode: string | null) => {
+      const dir = playDir(input.root, play.playId);
+      const record = JSON.parse(readFileSync(join(dir, 'play.json'), 'utf8')) as PlayRecord;
+      const receipt = JSON.parse(readFileSync(join(dir, 'receipt.json'), 'utf8')) as { clockStart: string };
+      const timeMs = record.clockMs - Date.parse(receipt.clockStart);
+      if (!Number.isFinite(timeMs) || timeMs < 0 || !Number.isFinite(play.costUsd)) throw new Error('invalid Play measurements');
+      const ok = pass && play.status === 'done' && lastNode !== 'failed';
+      rows.push({ seed, scene, runId: '', summaryPath: '', status: ok ? 'pass' : 'fail', ok,
+        verdicts: {}, firstDiff: null, wallMs: 0, metrics: { timeMs, costUsd: play.costUsd, hints: play.status === 'needs-human' ? 1 : 0 }, published: null });
+    };
+    for (const seed of input.seeds) {
+      const set = { ...side.set, seed };
+      const out = await playWeave({ yaml: side.yaml, root: input.root, setOverride: set, recipes: side.recipes });
+      if (!out.ok) throw new Error(`A/B Play ${which}: ${out.error}`);
+      add('play', seed, out.play, true, out.detail.lastNode);
+      if (input.edgeCount) {
+        const lastNodes = new Map<string, string | null>();
+        const edges = await runEdgeScenarios({ yaml: side.yaml, root: input.root, set, seed, count: input.edgeCount, recipes: side.recipes,
+          onPlayed: (scenario, detail) => lastNodes.set(scenario.id, detail.lastNode) });
+        for (const [index, row] of edges.rows.entries()) {
+          if (row.error) throw new Error(`A/B edge ${which}: ${row.error}`);
+          const play = readPlay(input.root, row.playId);
+          if (!play) throw new Error(`A/B edge ${which}: missing Play`);
+          add(`edge-${index + 1}`, seed, play, row.pass, lastNodes.get(row.id) ?? null);
+        }
+      }
+    }
+    const totals = { runs: rows.length, pass: rows.filter(row => row.ok).length, xfail: 0,
+      failures: rows.filter(row => !row.ok).length, wallMs: 0,
+      metrics: { timeMs: rows.reduce((n, row) => n + row.metrics.timeMs!, 0), costUsd: rows.reduce((n, row) => n + row.metrics.costUsd!, 0) } };
+    return { schema: 'simkit-receipt@1', ref: which, world: 'weave-play', scenes: [...new Set(rows.map(row => row.scene))],
+      seeds: input.seeds, engine: 'play', sandbox: 'inline', sourceHead: null, pr: null, cell: null, runs: rows, totals,
+      verdict: totals.failures ? 'red' : 'green', why: [], events: [], digest: sha256(JSON.stringify({ rows, totals })), e4: null };
+  };
+  const { receipt } = await runSimKitAb({ pack: 'weave-play', a: { ref: input.root }, b: { ref: input.root },
+    seeds: input.seeds, engine: 'both', parent: input.root,
+    git: () => ({ status: 1, stdout: '', stderr: '' }), runSide });
+  if (receipt.verdict === 'error' || !receipt.axes || !receipt.decision) throw new Error(`A/B failed: ${receipt.a.error ?? receipt.b.error ?? receipt.graphStatus}`);
+  // Eliminate host paths, random run IDs and wall time; the measured rows and decision remain intact.
+  const stableSide = (which: 'a' | 'b') => ({ graphHash: sha256(input[which].yaml), set: input[which].set,
+    receipt: receipt[which].receipt });
+  const stable = { schema: 'simkit-ab@1' as const, pack: 'weave-play', seeds: [...input.seeds], edgeCount: input.edgeCount,
+    a: stableSide('a'), b: stableSide('b'), axes: receipt.axes, decision: receipt.decision, verdict: receipt.verdict };
+  return { ...stable, digest: sha256(JSON.stringify(stable)) };
 }
 
 function validateChaosCards(nodes: ReadonlySet<string>, cards: readonly ChaosCard[], catalog: ReturnType<typeof loadChaosCatalog>) {

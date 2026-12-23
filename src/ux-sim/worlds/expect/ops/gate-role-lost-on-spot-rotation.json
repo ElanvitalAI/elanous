@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/GATE-ROLE-LOST-ON-SPOT-ROTATION": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "After four role:gate spots rotate out, the guardian onboard of a host whose role:gate lives only in the tag YAML records its tags and health ready in the OP ledger (GREEN; fix off = RED); an injected ledger write failure leaves no success record; input size and concurrent onboard/restart outcomes hold."
+    }
+  }
+}

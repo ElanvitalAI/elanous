@@ -26,17 +26,27 @@ export function dispatchRefusal(universe: UniverseCapture, env: Readonly<Record<
   return pair ? `${BRAIN_PAIR_REFUSAL}: ${pair}` : null;
 }
 
+/** The first matching environment-error pattern from policy, or undefined. */
+export const environmentMatch = (text: string, p: FleetConductorPolicy['environment']): string | undefined =>
+  p.patterns.find(r => r.test(text))?.exec(text)?.[0];
+
+/** DEAD-CHILD-NOT-IMPLEMENTED: the brain of this body went away and git counts nothing changed: the goal itself was never tried. */
+export const BRAIN_GONE = /\bimplement-abort=brain-call-failed\b/;
+export const brainGone = (e: BatchEnvelopeLite): boolean => e.state !== 'done' && BRAIN_GONE.test(e.summary) && noChange(e);
+
+/** The body left its account at the account's line, or could not learn how much is used (oauth/codex-own-line.ts): said of an account, not of a kind of body. */
+const LEFT_ACCOUNT = /so this body stopped before its (?:next answer|paid credits)/;
+
 /** goal → why, for the goals of a finished batch that never had a working environment. */
 export function environmentErrors(b: BatchRow, died: string | null, envelopes: readonly BatchEnvelopeLite[], p: FleetConductorPolicy['environment']): Map<string, string> {
-  const match = (text: string) => p.patterns.find(r => r.test(text))?.exec(text)?.[0];
-  const dead = died === null ? undefined : match(died);
+  const dead = died === null ? undefined : environmentMatch(died, p);
   if (dead) return new Map(b.goals.map(id => [id, dead]));
   const own = envelopes.filter(e => b.goals.includes(e.id));
   // Several goals that all ended at once with nothing changed say something about the body, not about each goal.
   const burst = b.goals.length >= p.burstGoals && b.goals.every(id => own.some(e => e.id === id && noChange(e)
     && typeof e.measurement?.minutes === 'number' && e.measurement.minutes < p.burstMinutes));
   return new Map(own.flatMap(e => {
-    const why = e.state === 'done' ? undefined : match(e.summary) ?? (burst ? `all ${b.goals.length} goals ended within ${p.burstMinutes} min without a change` : undefined);
+    const why = e.state === 'done' ? undefined : environmentMatch(e.summary, p) ?? (burst ? `all ${b.goals.length} goals ended within ${p.burstMinutes} min without a change` : undefined);
     return why ? [[e.id, why] as const] : [];
   }));
 }
@@ -47,7 +57,8 @@ export function bodyGate(batches: readonly BatchRow[], path: ExecutionPath, now:
   const ended = own.filter(b => b.finishedAt && b.outcomes?.length).sort((a, b) => b.finishedAt!.localeCompare(a.finishedAt!));
   let streak = 0;
   for (const b of ended) {
-    if (!b.outcomes!.every(o => o.class === 'environment')) break;
+    // A brain that went away says something about that brain, not about this kind of body.
+    if (!b.outcomes!.every(o => o.class === 'environment' && !BRAIN_GONE.test(o.reason) && !LEFT_ACCOUNT.test(o.reason))) break;
     streak += b.outcomes!.length;
     if (streak >= p.burstGoals) break;
   }

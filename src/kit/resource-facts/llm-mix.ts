@@ -625,8 +625,35 @@ export function loadMix(dir?: string): { policy: MixPolicy | null; errors: strin
 function relayQuotas(path: string): Map<string, number> {
   try {
     const data = JSON.parse(readFileSync(path, 'utf8'));
-    return new Map(Object.entries(data).filter((pair): pair is [string, number] => Number.isFinite(pair[1])));
+    if (!isObj(data)) return new Map();
+    const windows = new Map<string, number>();
+    for (const [key, value] of Object.entries(data)) {
+      const until = typeof value === 'string' ? Date.parse(value) : num(value);
+      if (until !== null && Number.isFinite(until)) windows.set(key, until);
+    }
+    return windows;
   } catch { return new Map(); }
+}
+
+// COMPAT(parent-relay-quota) · introduced: #49914 · remove when parent-only markers have drained.
+function migrateRelayQuotas(path: string, windows: Map<string, number>, policy: MixPolicy, rows: readonly PaceRow[]): void {
+  const migrated = new Map(windows);
+  const events: { parent: string; pools: string[]; until: number; reason: string }[] = [];
+  for (const [parent, pools] of payerPools(policy)) {
+    const until = migrated.get(parent);
+    if (until === undefined) continue;
+    const hit = rows.filter(r => pools.includes(r.id) && r.usedPercent !== null && r.usedPercent >= r.capPercent).map(r => r.id);
+    const targets = hit.length ? hit : pools;
+    for (const pool of targets) migrated.set(pool, Math.max(migrated.get(pool) ?? 0, until));
+    migrated.delete(parent);
+    events.push({ parent, pools: targets, until, reason: hit.length ? 'usage-at-limit' : 'no-limit-evidence-all-pools' });
+  }
+  if (!events.length) return;
+  try { writeRelayQuotas(path, migrated); }
+  catch { debug.log('llm-mix', 'relay-quota-migration-deferred', { parents: events.map(e => e.parent) }, { level: 'warn' }); return; }
+  windows.clear();
+  for (const [key, until] of migrated) windows.set(key, until);
+  for (const event of events) debug.log('llm-mix', 'relay-quota-migrated', event);
 }
 
 export function recordRelayQuota(payer: string, until: number): void {
@@ -634,6 +661,13 @@ export function recordRelayQuota(payer: string, until: number): void {
   const path = us.llmUsageCachePath() + '.relay-quota';
   const windows = relayQuotas(path);
   windows.set(payer, Math.max(windows.get(payer) ?? 0, until));
+  const policy = loadMix().policy;
+  if (policy) {
+    const snap = us.readLlmUsageSnapshot(us.llmUsageCachePath());
+    const { caps, prepaidBudgets } = packPacingCaps();
+    const rows = snap ? paceRowsWithBudgets(snap.accounts, caps, policy, Date.now(), snap.ts, prepaidBudgets) : [];
+    migrateRelayQuotas(path, windows, policy, rows);
+  }
   writeRelayQuotas(path, windows);
   liveMemo = null;
 }
@@ -713,21 +747,7 @@ export function livePacing(nowMs = Date.now(), packDir?: string): LivePacing | n
       const factors = payerFactors(rows, policy, opPhase, nowMs);
       const exhausted = new Set<string>();
       const quotas = relayQuotas(quotaPath);
-      // COMPAT(parent-relay-quota) · introduced: #49914 · remove when parent-only markers have drained.
-      for (const [parent, pools] of payerPools(policy)) {
-        const until = quotas.get(parent);
-        const hit = rows.filter(r => pools.includes(r.id) && r.usedPercent !== null && r.usedPercent >= r.capPercent);
-        if (until === undefined || hit.length !== 1) continue; // Ambiguous evidence must not guess a pool.
-        const pool = hit[0]!.id;
-        const migrated = new Map(quotas);
-        migrated.set(pool, Math.max(migrated.get(pool) ?? 0, until));
-        migrated.delete(parent);
-        try { writeRelayQuotas(quotaPath, migrated); }
-        catch { debug.log('llm-mix', 'relay-quota-migration-deferred', { parent, pool }, { level: 'warn' }); continue; }
-        quotas.set(pool, migrated.get(pool)!);
-        quotas.delete(parent);
-        debug.log('llm-mix', 'relay-quota-migrated', { parent, pool, until });
-      }
+      migrateRelayQuotas(quotaPath, quotas, policy, rows);
       for (const [payer, until] of quotas) {
         if (until <= nowMs) continue;
         exhausted.add(payer);
@@ -906,7 +926,7 @@ export function evaluateWeeklySubscriptionPacing(
     id: r.id,
     provider: r.provider,
     account: r.id.includes(':') ? r.id.slice(r.id.indexOf(':') + 1) : r.id,
-    remainingPercent: r.usedPercent === null ? null : Math.round((r.capPercent - r.usedPercent) * 10) / 10,
+    remainingPercent: r.usedPercent === null ? null : Math.max(0, Math.round((r.capPercent - r.usedPercent) * 10) / 10),
     resetsAtMs: r.hoursLeft === null ? null : Math.round(nowMs + r.hoursLeft * 3_600_000),
     hoursLeft: r.hoursLeft,
     pace: r.pace,

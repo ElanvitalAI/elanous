@@ -26,6 +26,7 @@ import { execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { localGitLatestPath, type LocalGitLatestState } from '../../../kit/gh-governor/open-pr-snapshot.js';
+import { OpsValueStore } from '../../../kit/ops-values/store.js';
 import { writePregateReceipt } from '../../../kit/receipt/index.js';
 import type { LandDeps, PrInfo } from '../../../land-graph/land-graph.js';
 import { createReviewIndex, loadReviewHoldPolicy, readReviewWaivers, reviewAdmission } from '../../../land-graph/review-hold.js';
@@ -166,6 +167,11 @@ async function underLock(w: World, fail: boolean) {
   writeFileSync(join(w.paths.tools, 'op-direct-land-v2.sh'), `touch '${ran}'\necho 'OK batch-preflight'\n`);
   mkdirSync(join(w.paths.stateRoot, 'land-graph', 'train-receipts'), { recursive: true });
   const events: Record<string, unknown>[] = [];
+  const store = OpsValueStore.open(w.paths.stateRoot)!;
+  try {
+    for (const [key, value] of [['system_share_pct', 100], ['system_lands.named', 'source'], ['system_lands.left', 9]] as const)
+      store.set(`land-train.yaml#${key}`, value, 'OP', 'sim', null, new Date().toISOString());
+  } finally { store.close(); }
   let asked = 0;
   const live = livePorts(parseLandTrainPolicy(loadLandTrainPolicyFile()), w.paths, () => {}, w.deps);
   const head = w.heads.get(CODE)!;

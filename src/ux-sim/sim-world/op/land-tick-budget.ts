@@ -2,6 +2,7 @@
 // entry point runAudit (src/kit/landing-audit/live.ts) on a temp state root. The eln door is the external boundary: a recorder.
 // Expectations are literals: each class heals itself with an owner row, the next audit verifies the first class, the succession
 // climbs owner → up when it does not shrink, and a dead receiver gets a succession row instead of a prescription.
+import { appendRepairRow } from '../../../kit/smart-merge/repair-lane.js';
 import { mkdirSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { loadAuditPolicy } from '../../../kit/landing-audit/index.js';
@@ -51,7 +52,13 @@ function tick(root: string, agent: string, file: string, atMs: number) {
 
 export function runLandTickBudget(root: string) {
   const calls: string[][] = [];
-  const run: ActRunner = argv => { calls.push([...argv]); return { rc: 0, out: 'ok' }; };
+  let at = T0;
+  const run: ActRunner = argv => {
+    calls.push([...argv]);
+    // the repair lane answers what it was asked for; a silent lane is OP-ELAN-LANDING-AUDITOR-4
+    if (argv.slice(0, 3).join(' ') === 'land repair one') appendRepairRow(root, { at: iso(at + 60_000), pr: Number(argv[3]), head: argv[5]!, result: 'rework', why: 'needs a person' });
+    return { rc: 0, out: 'ok' };
+  };
   const policy = loadAuditPolicy();
   // {branch} of repair-one: the ratchet car's head is a remote branch tip · the repair-lane car's head is not (branch-unknown edge)
   const branchOf = (head: string) => (head === 'c'.repeat(40) ? 'OP/ratchet-car' : null);
@@ -63,16 +70,17 @@ export function runLandTickBudget(root: string) {
   };
   const audits = [];
   // Audit 1..3: classify-red hold stays first (12 → 12 → 12).
-  for (const [n, at] of [T0, T0 + H, T0 + 2 * H].entries()) {
+  for (const [n, hour] of [T0, T0 + H, T0 + 2 * H].entries()) {
+    at = hour;
     writeLedgers(root, hourRows(at, { classifyHolds: 12 }));
     live(at, n > 0);
-    audits.push(runAudit({ stateRoot: root, nowMs: at, run, policy, branchOf }));
+    audits.push(runAudit({ stateRoot: root, nowMs: at, run, policy, branchOf, incidents: null }));
   }
   // Audit 4: it shrank (12 → 2) → verified, no succession.
   const at4 = T0 + 3 * H;
   writeLedgers(root, hourRows(at4, { classifyHolds: 2 }));
   live(at4, true);
-  audits.push(runAudit({ stateRoot: root, nowMs: at4, run, policy, branchOf }));
+  audits.push(runAudit({ stateRoot: root, nowMs: at4, run, policy, branchOf, incidents: null }));
   // Edge: empty-recipient cards receive a durable COS assignment before refusal ranking.
   // Incident-backed cards already have an owner and are not reassigned.
   const edgeRoot = join(root, 'ownerless-edge');
@@ -81,7 +89,7 @@ export function runLandTickBudget(root: string) {
     { at: iso(T0 - 5 * 60_000), event: 'card', cls: 'needs-finisher', pr: 43722, head: '9'.repeat(40), to: [], why: 'incident mail (case pr-43722-needs-finisher)' },
   ] });
   for (const a of ['train-manager', 'guardian', 'review-loop', 'run-doctor', 'fed-auditor']) tick(edgeRoot, a, a === 'train-manager' ? 'train-supervision.json' : 'last-tick.json', T0 - 60_000);
-  const ownerless = runAudit({ stateRoot: edgeRoot, nowMs: T0, run, policy, branchOf });
+  const ownerless = runAudit({ stateRoot: edgeRoot, nowMs: T0, run, policy, branchOf, incidents: null });
   return { audits, calls, stored: readAudits(root).length, ownerless };
 }
 

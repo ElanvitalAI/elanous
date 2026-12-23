@@ -1,0 +1,23 @@
+schema: 1
+world: land
+scenarios:
+  - id: PREGATE-PUBLIC-IMPORTS-NEW-IMPORT
+    module: src/ux-sim/sim-world/land/pregate-public-imports.ts
+  - id: PREGATE-PUBLIC-IMPORTS-UNPUBLISHED-TARGET
+    module: src/ux-sim/sim-world/land/pregate-public-imports.ts
+  - id: PREGATE-PUBLIC-IMPORTS-MAIN-HAS-IT
+    module: src/ux-sim/sim-world/land/pregate-public-imports.ts
+  - id: PREGATE-PUBLIC-IMPORTS-MAIN-MOVED-TARGET
+    module: src/ux-sim/sim-world/land/pregate-public-imports.ts
+  - id: PREGATE-PUBLIC-IMPORTS-TYPES-ONLY
+    module: src/ux-sim/sim-world/land/pregate-public-imports.ts
+  - id: PREGATE-PUBLIC-IMPORTS-GATE-REMOVED
+    module: src/ux-sim/sim-world/land/pregate-public-imports.ts
+  - id: PREGATE-PUBLIC-IMPORTS-LIST-BROKEN
+    module: src/ux-sim/sim-world/land/pregate-public-imports.ts
+  - id: PREGATE-PUBLIC-IMPORTS-TYPE-TARGET-LEFT
+    module: src/ux-sim/sim-world/land/pregate-public-imports.ts
+  - id: PREGATE-PUBLIC-IMPORTS-REPLACEMENT
+    module: src/ux-sim/sim-world/land/pregate-public-imports.ts
+  - id: PREGATE-PUBLIC-IMPORTS-UNREADABLE
+    module: src/ux-sim/sim-world/land/pregate-public-imports.ts

@@ -15,10 +15,13 @@ import { foldWorld } from '../resource-ledger/world-registry.js';
 import { seedGateMirror } from './heal-gate-mirror.js';
 import { readinessCurrent } from '../kit/host-readiness/index.js';
 import { busyHosts } from './heal-body.js';
-import type { Finding, Sources } from './host-sanity.js';
+import { within, type Finding, type Sources } from './host-sanity.js';
+import { raise, readIncidents, resolve, type IncidentIo } from '../kit/incident/index.js';
+import { OVER_BUDGET, UNBOUNDED, type StepBudget } from '../loops/step-budget.js';
 
 export type RepairPorts = {
   mirror?: typeof seedGateMirror;
+  io?: IncidentIo | null;
   busy?: (host: string) => boolean;
   census?: () => Promise<CloudCensus>;
   seats?: string;
@@ -85,40 +88,44 @@ function declare(s: Sources, host: string, path: string, add: boolean, root: str
   return add ? 'declared' : 'retired-declaration';
 }
 
-export async function repairSanity(s: Sources, findings: Finding[], root: string, ledger: string, now: Date, ports: RepairPorts, errors: string[]) {
+export async function repairSanity(s: Sources, findings: Finding[], root: string, ledger: string, now: Date, ports: RepairPorts, errors: string[], budget: StepBudget = UNBOUNDED, total = Infinity) {
   const schema = loadHostTagSchema(), rows = s.registry ?? [];
   const retired = rows.filter(h => h.state === 'retired' || h.state === 'removed');
   const active = rows.filter(h => !retired.includes(h));
-  const inventory = !findings.some(f => f.kind.includes('declared') || f.kind === 'shadow-actor') ? undefined : await (ports.census ?? (() => liveCloudCensus(schema)))().catch(e => {
-    errors.push(String(e)); return undefined;
+  const isMirror = (f: Finding) => f.kind === 'readiness-gap' && f.detail.split(', ').includes('gate_mirror');
+  const measure = async () => !findings.some(f => f.kind.includes('declared') || f.kind === 'shadow-actor') ? undefined : await within((ports.census ?? (() => liveCloudCensus(schema)))(), budget, 'cloud-census').catch(e => {
+    errors.push('cloud census: ' + String(e)); return undefined;
   });
-  const complete = inventory && !inventory.unavailable.length && schema.reconcile.providers.every(p => inventory.measured.includes(p));
-  const drift = inventory ? detectDrift({ active, retired, schema, ...inventory }) : [];
+  let inventory: CloudCensus | undefined;
   const act = async (f: Finding) => {
     const { host, kind, detail } = f;
-    if (kind === 'readiness-gap' && detail.split(', ').includes('gate_mirror')) {
+    if (isMirror(f)) {
       const row = active.find(h => h.host === host);
       const measured = row && readinessCurrent(row);
       const age = measured ? +now - Date.parse(measured.at) : NaN;
       if (!row || row.hq || row.state !== 'active' || row.health === 'unhealthy'
         || !(age >= 0 && age <= s.policy.max_age_min * 60000) || (ports.busy ?? (h => busyHosts(root).has(h)))(host)) return 'mirror-repair-held';
-      return (ports.mirror ?? seedGateMirror)(host);
+      // One copy at a time, from the start of the run: a copy that has less than half a run left starts in the next one, so a policy
+      // that allows a copy longer than the run cuts the copy instead of putting it off forever.
+      if (budget.left() < Math.min(s.policy.mirror_seed_timeout_ms, total / 2)) return 'deferred';
+      return (ports.mirror ?? seedGateMirror)(host, { timeoutMs: Math.min(s.policy.mirror_seed_timeout_ms, budget.left()) });
     }
     if (kind === 'seat-ambiguous') return duplicates(f, s, root, ports);
     if (!['registered-not-declared', 'declared-not-registered', 'shadow-actor'].includes(kind)) return f.action ?? 'incident';
-    if (!complete || !inventory || !s.actors) return 'inventory-incomplete';
+    const seen = inventory;
+    if (!seen || seen.unavailable.length || !schema.reconcile.providers.every(p => seen.measured.includes(p)) || !s.actors) return 'inventory-incomplete';
     const row = rows.find(h => h.host === host);
-    const hits = inventory.instances.filter(i => registryHostFor(i, rows, schema) === host);
+    const hits = seen.instances.filter(i => registryHostFor(i, rows, schema) === host);
     if (kind === 'shadow-actor') {
       const vm = s.actors.find(a => a.id === 'vm:' + host);
       const canonical = s.actors.find(a => a.id === 'host:' + host);
       const provider = (vm?.meta.tags as string[] | undefined)?.find(t => t.startsWith('cloud:'))?.slice(6);
       const id = vm?.meta.instanceId ?? vm?.meta.providerRef;
-      if (hits.length || inventory.instances.some(i => i.id === id)) {
-        const live = inventory.instances.filter(i => i.id === id || hits.includes(i));
+      if (hits.length || seen.instances.some(i => i.id === id)) {
+        const live = seen.instances.filter(i => i.id === id || hits.includes(i));
         return 'retire-review ' + live.map(i => [i.provider, i.id, i.state].join('/')).join(' ');
       }
-      if (!vm || !canonical?.registered || !provider || !inventory.measured.includes(provider) || typeof id !== 'string' || !id || vm.present) return 'identity-unconfirmed';
+      if (!vm || !canonical?.registered || !provider || !seen.measured.includes(provider) || typeof id !== 'string' || !id || vm.present) return 'identity-unconfirmed';
       let removed = false;
       recordWorldEventsWith(ledger, events => {
         const actors = foldWorld(events, now).actors;
@@ -131,24 +138,39 @@ export async function repairSanity(s: Sources, findings: Finding[], root: string
     }
     const path = [s.federation?.path, s.els?.path].find(p => p && (p === detail || detail.startsWith(p + ' ')));
     if (!path || host === 'local' || !/^[a-z0-9][a-z0-9._-]*$/i.test(host)) return 'invalid-source';
-    const plans = drift.filter(d => d.host === host);
+    const plans = detectDrift({ active, retired, schema, ...seen }).filter(d => d.host === host);
     const plan = plans.length === 1 ? plans[0] : undefined;
-    if (plan?.safe && !inventory.instances.some(i => i.id === row?.guardian?.instanceId) && (plan.kind === 'cloud-unregistered' && !row ||
+    if (plan?.safe && !seen.instances.some(i => i.id === row?.guardian?.instanceId) && (plan.kind === 'cloud-unregistered' && !row ||
       plan.kind === 'registry-missing' && row?.tags?.includes('cloud:' + plan.provider) && !row.tags.includes('billing:owned'))) {
       return writeHost({ ...plan.heal, by: 'GUARDIAN' }, { ledgerPath: ledger, now, guard: current =>
         plan.kind === 'cloud-unregistered' ? !current : current?.state === 'active' && current.health !== 'ready' &&
           current.tags.includes('cloud:' + plan.provider) && !current.tags.includes('billing:owned') }).result;
     }
     if (!row || hits.length > 1 || plans.length || (hits.length && row.tags?.includes('billing:owned'))) return 'inventory-conflict';
-    if (retired.includes(row) && !hits.length && !inventory.instances.some(i => i.id === row.guardian?.instanceId) && !Object.values(s.federation?.seats ?? {}).includes(host))
+    if (retired.includes(row) && !hits.length && !seen.instances.some(i => i.id === row.guardian?.instanceId) && !Object.values(s.federation?.seats ?? {}).includes(host))
       return declare(s, host, path, false, root, ledger);
     if (active.includes(row) && (hits.length === 1 || row.tags?.includes('billing:owned') || !row.paid && row.health === 'healthy'))
       return declare(s, host, path, true, root, ledger);
     return 'identity-unconfirmed';
   };
-  for (const f of findings) {
+  // A copy starts from nothing each run. One that needs more than a run can give would be cut forever, so the first cut has an owner.
+  const cutKey = (host: string) => 'heal:mirror-cut:' + host;
+  const cut = (host: string, e: unknown) => {
+    if (ports.io && ((e as { killed?: boolean }).killed || String(e).includes(OVER_BUDGET) || String(e).includes('deadline exceeded')))
+      raise(ports.io, { key: cutKey(host), by: 'HEAL', owner: 'HEAL', severity: 'P1', detail: `The mirror copy to ${host} did not fit in its time `
+        + `(mirror_seed_timeout_ms ${s.policy.mirror_seed_timeout_ms}, run ${total} ms). Seed it by hand or give it more time in guardian-host-sanity.yaml` }, now);
+  };
+  const copied = (host: string, why: string) => {
+    if (ports.io && readIncidents(ports.io).some(i => i.key === cutKey(host) && i.state !== 'resolved')) resolve(ports.io, cutKey(host), { by: 'HEAL', why }, now);
+  };
+  const run = async (rows: Finding[]) => { for (const f of rows) {
     let action: string;
-    try { action = await act(f); } catch (e) { errors.push(f.host + ': ' + String(e)); action = 'failed'; }
+    try {
+      action = budget.left() > 0 ? await within(act(f), budget, f.kind) : 'deferred';
+      if (isMirror(f) && !['mirror-repair-held', 'deferred'].includes(action)) copied(f.host, action);
+    } catch (e) { errors.push(f.host + ': ' + String(e)); action = 'failed'; if (isMirror(f)) cut(f.host, e); }
     appendFileSync(join(root, 'host-registry', 'heal.jsonl'), JSON.stringify({ at: now, by: 'HEAL', kind: f.kind, host: f.host, detail: f.detail, action }) + '\n');
-  }
+  } };
+  // A copy takes minutes and needs no census, so it runs beside the rest.
+  await Promise.all([run(findings.filter(isMirror)), (async () => { inventory = await measure(); await run(findings.filter(f => !isMirror(f))); })()]);
 }

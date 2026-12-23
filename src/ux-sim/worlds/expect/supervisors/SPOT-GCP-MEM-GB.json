@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SPOT-GCP-MEM-GB": {
+      "expect": "green",
+      "greenSince": "SPOT-GCP-MEM-GB",
+      "reason": "Spot policy offers carry their real memory matching the saved cloud machine table, so GCP check room is counted accurately."
+    }
+  }
+}

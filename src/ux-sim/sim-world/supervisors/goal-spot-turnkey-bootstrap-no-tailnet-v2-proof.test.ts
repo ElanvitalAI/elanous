@@ -8,8 +8,8 @@ import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { bootstrapPolicy, spotUserData, type BootstrapRelay } from '../../../kit/compute-grant/spot-bootstrap.js';
-import { activateSpotLeases } from '../../../kit/compute-grant/spot-bootstrap-runtime.js';
+import { bootstrapPolicy, spotUserData, validateLeases, type BootstrapRelay, type RuntimeLease } from '../../../kit/compute-grant/spot-bootstrap.js';
+import { activateSpotLeases, spotRuntimeReady } from '../../../kit/compute-grant/spot-bootstrap-runtime.js';
 import { createSpotHeal } from '../../../kit/compute-grant/spot-heal.js';
 import { runSpotHeartbeat } from '../../../kit/compute-grant/spot-cell.js';
 import { makeGrantRelay } from '../../../kit/compute-grant/relay.js';
@@ -75,7 +75,7 @@ for (const scenario of ['ready', 'denied', 'unready', 'late']) test(`real outbou
     leases: async (_, until) => {
       events.push('leases');
       if (denied) throw Error('private-provider-error');
-      return ['codex-mirror', 'github-read'].map(scope => ({ scope: scope as 'github-read', token: 'private-access', expires: until }));
+      return [{ scope: 'github-read', token: 'private-access', expires: until }];
     },
     nexus: async (_, port, kind) => { expect(port).toBe(bootstrapPolicy().nexusPort); events.push(kind); },
     retireOnce: async (_, step) => { events.push('retire:' + step); },
@@ -115,15 +115,35 @@ for (const scenario of ['ready', 'denied', 'unready', 'late']) test(`real outbou
 
 linuxOnly('access-only leases use memory and are erased; expired or overlong leases cannot activate', () => {
   const expires = Date.now() + 60000, previous = process.env.CODEX_HOME;
-  const leases = (['codex-mirror', 'github-read'] as const).map(scope => ({ scope, token: 'synthetic-access', expires }));
+  const leases = (['github-read'] as const).map(scope => ({ scope, token: 'synthetic-access', expires }));
   const close = activateSpotLeases(leases, expires);
   const home = process.env.CODEX_HOME!;
   try {
     expect(home).toStartWith('/dev/shm/spot-');
-    expect(JSON.parse(readFileSync(home + '/auth.json', 'utf8')).tokens.refresh_token).toBe('');
+    expect(() => readFileSync(home + '/auth.json', 'utf8')).toThrow();
   } finally { close(); }
   expect(() => readFileSync(home + '/auth.json')).toThrow();
   expect(process.env.CODEX_HOME).toBe(previous);
   expect(() => activateSpotLeases(leases, expires - 1)).toThrow('Scoped leases refused');
   expect(() => activateSpotLeases(leases.map(l => ({ ...l, expires: 0 })), expires)).toThrow('Scoped leases refused');
+});
+
+test('spot leases fail closed for extra, unknown, empty and expired credentials', () => {
+  const now = Date.now(), until = now + bootstrapPolicy().leaseMs;
+  const allowed: RuntimeLease = { scope: 'github-read', token: 'synthetic', expires: until };
+  expect(validateLeases([allowed], now, until)).toEqual([allowed]);
+  for (const leases of [[], [allowed, allowed], [{ ...allowed, scope: 'codex-mirror' as const }],
+    [{ ...allowed, scope: 'unknown' as RuntimeLease['scope'] }], [{ ...allowed, token: '' }],
+    [{ ...allowed, expires: now }], [{ ...allowed, expires: until + 1 }]])
+    expect(() => validateLeases(leases, now, until)).toThrow('Scoped leases refused');
+});
+
+test('runtime readiness fails closed on command errors and empty version output', () => {
+  const pins = bootstrapPolicy().pins;
+  const run = (bad: string, empty = false) => (cmd: string, args: string[]) => ({
+    status: cmd === bad && !empty ? null : 0,
+    stdout: args.includes('--version') && cmd !== bad ? pins[cmd as keyof typeof pins] ?? '' : '',
+  });
+  for (const cmd of ['eln', 'bun', 'codex', 'gh']) expect(() => spotRuntimeReady(run(cmd))).toThrow();
+  expect(() => spotRuntimeReady(run('codex', true))).toThrow('Runtime pin mismatch');
 });

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ONE-FLEET-ASK-BUSY-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A busy fleet conductor neither spends the launch receipt nor drops a plain goal."
+    }
+  }
+}

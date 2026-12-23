@@ -2,9 +2,13 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { buildDesignSourceMap, validateDesignBoard, type DesignBoard } from './design-model.js';
+import { noteRename } from '../../../../src/rtcu/recipe-renames.js';
+import { effectiveInstanceRoot } from '../../../../src/instance/resolve.js';
+import { noteStep } from '../../../../src/rtcu/run-undo.js';
+import { editToCode, layerFromCode, type RoundtripPorts } from '../../../../src/design/live-roundtrip.js';
 
 export interface StylePatch { selector: string; properties: Record<string, string> }
-export interface ApplyFile { project: string; file: string }
+export interface ApplyFile { project: string; file: string; undo?: { runId: string; note: (row: { id: string; runId: string; kind: 'file'; target: string; beforeHash: string; afterHash: string; handle: string; at: string }) => void } }
 export interface ApplyResult { status: 'applied' | 'reverted' | 'unmatched' | 'rejected' | 'error'; reason: string; nextAction: string; id?: string; unmatched?: string[]; changedLines?: number[] }
 export interface CssPlan { cssText: string; changedLines: number[]; unmatched: string[] }
 
@@ -162,7 +166,7 @@ export function previewDesignApply(project: string, board: DesignBoard, dataEl: 
   }
 }
 
-export function applyToCode(input: ApplyFile, patches: StylePatch[]): ApplyResult {
+export function applyToCode(input: ApplyFile, patches: StylePatch[], expected?: string): ApplyResult {
   try {
     validate(patches);
     if (!input || !isAbsolute(input.project) || !isAbsolute(input.file)) throw new Error('absolute project and file required');
@@ -172,6 +176,7 @@ export function applyToCode(input: ApplyFile, patches: StylePatch[]): ApplyResul
     if (!file.endsWith('.css') || !lstatSync(file).isFile()) throw new Error('target must be a CSS file');
     const original = readFileSync(file); const text = original.toString('utf8');
     if (!Buffer.from(text).equals(original)) throw new Error('CSS must be UTF-8');
+    if (expected !== undefined && text !== expected) return { status: 'rejected', reason: 'CSS conflict: file changed since preview', nextAction: 'Review the latest code before applying.' };
     const plan = planCssApply(text, patches);
     if (plan.unmatched.length) return { status: 'unmatched', reason: 'selector not found', nextAction: 'Choose a selector present in the file.', unmatched: plan.unmatched, changedLines: [] };
     if (plan.cssText === text) return { status: 'unmatched', reason: 'no changes', nextAction: 'Choose a different value.', unmatched: [], changedLines: [] };
@@ -179,9 +184,39 @@ export function applyToCode(input: ApplyFile, patches: StylePatch[]): ApplyResul
     const backup = checked(root, `${base}.css`, true); const metadata = checked(root, `${base}.json`);
     writeFileSync(backup, original, { flag: 'wx', mode: 0o600 });
     writeFileSync(metadata, JSON.stringify({ file: relative(root, file), appliedHash: createHash('sha256').update(plan.cssText).digest('hex') }), { flag: 'wx', mode: 0o600 });
+    if (input.undo) input.undo.note({
+      id, runId: input.undo.runId, kind: 'file', target: file,
+      beforeHash: createHash('sha256').update(original).digest('hex'),
+      afterHash: createHash('sha256').update(plan.cssText).digest('hex'),
+      handle: JSON.stringify({ project: root, id }), at: new Date().toISOString(),
+    });
     atomic(file, Buffer.from(plan.cssText));
     return { status: 'applied', reason: 'CSS updated', nextAction: 'Use the backup ID to revert if needed.', id, unmatched: [], changedLines: plan.changedLines };
   } catch (error) { return failure(error); }
+}
+
+/** Re-read only the source-mapped CSS file inside the linked project. */
+export function rereadDesignLayer(project: string, board: DesignBoard, dataEl: string): DesignBoard {
+  if (!isAbsolute(project)) throw new Error('absolute project required');
+  const validated = validateDesignBoard(board);
+  if (!validated.ok) throw new Error('invalid design board');
+  const source = buildDesignSourceMap(validated.board)[dataEl]?.source;
+  if (!source) throw new Error('element has no source anchor');
+  const file = checked(realpathSync(project), source.file);
+  if (!file.endsWith('.css') || !lstatSync(file).isFile()) throw new Error('target must be a CSS file');
+  const next = layerFromCode(validated.board, dataEl, readFileSync(file, 'utf8'));
+  if (next === validated.board) throw new Error('CSS radius could not be read unambiguously');
+  return next;
+}
+
+/** Use the existing file writer and preview, with a caller-provided browser device. */
+export function applyDesignRoundtrip(project: string, board: DesignBoard, dataEl: string, properties: Record<string, string>, browser: Pick<RoundtripPorts, 'reload' | 'computed'>) {
+  return editToCode({
+    read: file => readFileSync(file, 'utf8'),
+    preview: (current, element, styles) => previewDesignApply(project, current, element, styles),
+    apply: (file, patches, expected) => applyToCode(file, patches, expected),
+    ...browser,
+  }, project, board, dataEl, properties);
 }
 
 export function revertApply(project: string, id: string): ApplyResult {
@@ -201,9 +236,11 @@ export function revertApply(project: string, id: string): ApplyResult {
   } catch (error) { return failure(error); }
 }
 
-export function handleApplyToCodeEvent(event: unknown): ApplyResult {
+export function handleApplyToCodeEvent(event: unknown, undoRoot = join(effectiveInstanceRoot(), 'rtcu')): ApplyResult {
   if (!event || typeof event !== 'object' || !('type' in event) || event.type !== 'design.apply.code.requested' || !('project' in event) || typeof event.project !== 'string' || !('file' in event) || typeof event.file !== 'string' || !('patches' in event)) return failure(new Error('invalid event'));
-  return applyToCode({ project: event.project, file: event.file }, event.patches as StylePatch[]);
+  const runId = 'runId' in event ? event.runId : undefined;
+  if (runId !== undefined && (typeof runId !== 'string' || !runId.trim() || runId.length > 256)) return failure(new Error('invalid run id'));
+  return applyToCode({ project: event.project, file: event.file, ...(typeof runId === 'string' ? { undo: { runId, note: row => noteStep(undoRoot, row) } } : {}) }, event.patches as StylePatch[]);
 }
 
 export interface PickBounds { x: number; y: number; width: number; height: number }
@@ -243,6 +280,34 @@ export function applyPickedEdit(project: string, pick: PickResult, properties: R
   return applyToCode({ project, file: pick.sourceAnchor.file }, [{ selector: pick.sourceAnchor.selector, properties }]);
 }
 
+// Explicit, narrow text edit: only a single literal button with this data-el is supported.
+// CSS source anchors do not identify markup, so callers must supply the markup file and old text.
+export function previewTextRename(project: string, board: DesignBoard, dataEl: string, raw: unknown): { file: string; before: string; after: string; oldName: string; newName: string } {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('invalid text edit');
+  const { file: source, oldName } = raw as Record<string, unknown>;
+  const newName = buildDesignSourceMap(board)[dataEl]?.layerText;
+  if (typeof source !== 'string' || typeof oldName !== 'string' || !newName || oldName === newName ||
+      !/^[\w.-]+$/.test(dataEl) || !oldName.trim() || /[<>&]/.test(oldName + newName)) throw new Error('invalid text edit');
+  const root = realpathSync(project);
+  const file = checked(root, source);
+  if (!file.endsWith('.html') || !lstatSync(file).isFile()) throw new Error('text source must be an HTML file');
+  const original = readFileSync(file);
+  const text = original.toString('utf8');
+  if (!Buffer.from(text).equals(original)) throw new Error('HTML must be UTF-8');
+  const before = `<button data-el="${dataEl}">${oldName}</button>`;
+  if (text.split(`data-el="${dataEl}"`).length !== 2 || text.split(before).length !== 2) throw new Error('text source is missing or ambiguous');
+  return { file, before: text, after: text.replace(before, `<button data-el="${dataEl}">${newName}</button>`), oldName, newName };
+}
+
+function applyTextRename(project: string, board: DesignBoard, dataEl: string, raw: unknown): void {
+  const root = realpathSync(project);
+  const plan = previewTextRename(root, board, dataEl, raw);
+  checked(root, '.elanous/design/renames.json', true);
+  atomic(plan.file, Buffer.from(plan.after));
+  try { noteRename(root, { dataEl, oldName: plan.oldName, newName: plan.newName, boardId: board.id, at: new Date().toISOString() }); }
+  catch (error) { atomic(plan.file, Buffer.from(plan.before)); throw error; }
+}
+
 export function handleDesignPickEvent(event: unknown): DesignPickEventResult {
   const reject = (reason: string): DesignPickEventResult => ({ pick: { status: 'rejected', reason, nextAction: 'Send a design.pick.requested event with project, board, dataEl and bounds.', sourceAnchor: null } });
   if (!event || typeof event !== 'object' || !('type' in event) || event.type !== 'design.pick.requested' || !('project' in event) || typeof event.project !== 'string' || !('dataEl' in event) || typeof event.dataEl !== 'string' || !('bounds' in event) || !('board' in event)) return reject('invalid event');
@@ -250,5 +315,14 @@ export function handleDesignPickEvent(event: unknown): DesignPickEventResult {
   if (!board.ok) return reject(`invalid design board: ${board.errors.join('; ')}`);
   const pick = pickDesignElement({ project: event.project, board: board.board }, { dataEl: event.dataEl, bounds: event.bounds as PickBounds });
   if (!('properties' in event) || event.properties === undefined) return { pick };
-  return { pick, apply: applyPickedEdit(event.project, pick, event.properties as Record<string, string>) };
+  const apply = applyPickedEdit(event.project, pick, event.properties as Record<string, string>);
+  if (apply.status === 'applied' && 'textEdit' in event && event.textEdit !== undefined) {
+    try { applyTextRename(event.project, board.board, event.dataEl, event.textEdit); }
+    catch (error) {
+      const reverted = apply.id ? revertApply(event.project, apply.id) : null;
+      if (reverted?.status !== 'reverted') return { pick, apply: { status: 'error', reason: `Text edit failed and CSS rollback failed: ${reverted?.reason ?? 'missing backup'}`, nextAction: 'Review the CSS and backup before retrying.', id: apply.id } };
+      return { pick, apply: failure(error) };
+    }
+  }
+  return { pick, apply };
 }

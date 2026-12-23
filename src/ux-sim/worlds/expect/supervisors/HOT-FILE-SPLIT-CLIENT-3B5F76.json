@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOT-FILE-SPLIT-CLIENT-3B5F76": {
+      "expect": "green",
+      "greenSince": "2026-12-23 HOT-FILE-SPLIT-CLIENT-3B5F76",
+      "reason": "compute-grant client.ts delegates seat persistence, locking, device identity and adoption to seat-state.ts with 0 local cycles, preserves behavior across valid and corrupt inputs, and answers through the real redeemOnDevice entry point."
+    }
+  }
+}

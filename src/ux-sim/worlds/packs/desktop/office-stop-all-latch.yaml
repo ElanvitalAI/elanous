@@ -7,3 +7,5 @@ scenarios:
     module: src/ux-sim/sim-world/desktop/GOAL-OFFICE-STOP-ALL-LATCH-PROOF.ts
   - id: OFFICE-STOP-ALL-LATCH-OWNER
     module: src/ux-sim/sim-world/desktop/GOAL-OFFICE-STOP-ALL-LATCH-PROOF.ts
+  - id: OFFICE-STOP-ALL-LATCH-REPAIR
+    module: src/ux-sim/sim-world/desktop/OFFICE-STOP-ALL-LATCH-REPAIR.ts

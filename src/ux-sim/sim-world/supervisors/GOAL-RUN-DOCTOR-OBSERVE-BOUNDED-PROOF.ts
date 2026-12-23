@@ -98,12 +98,12 @@ export const simWorldScenarios = [
     assert.equal(report.acted.length, 4);
     assert.equal(report.planned, 4);
     assert.equal(w.deps.diagnoses().length, 4);
-    assert.equal(report.budget?.phases.observe, 90);
-    assert.equal(report.phaseMs?.redGates, 90_000);
-    assert.equal(marks?.['pending:red-receipts']?.split('\n').length, 523);
-    for (let i = 1; i < 7; i++) await w.tick(i);
+    assert.equal(report.budget?.phases.observe, 45);
+    assert.equal(report.phaseMs?.redGates, 45_000);
+    assert.equal(marks?.['pending:red-receipts']?.split('\n').length, 568);
+    for (let i = 1; i < 14; i++) await w.tick(i); // half of each tick belongs to the acts
     assert.deepEqual(w.receipts, Array.from({ length: count }, (_, i) => i + 1));
-    return { covered: w.receipts.length, ticks: 7, acted: report.acted.length };
+    return { covered: w.receipts.length, ticks: 14, acted: report.acted.length };
   }),
   scene('RUN-DOCTOR-LEDGER-CURSOR', 'New arrivals wait behind unfinished runs', async w => {
     for (let i = 1; i <= count; i++) w.run(i);

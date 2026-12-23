@@ -8,6 +8,11 @@ fleet-spot-idle:
   domain: ~
   owner: GUARDIAN
   subscribers: [TC]
+fleet-spot-advised-idle:
+  match: '^fleet-spot-advised-idle:'
+  domain: ~
+  owner: GUARDIAN
+  subscribers: [TC]
 # Operational maintenance incidents: release rail, rollout, and infrastructure health.
 rail-actor-missing:   # RAIL-ACTOR-LEDGER — an install/rollback/update request with no actor (graphs/policies/stage-ledger/rail.yaml)
   match: '^rail-actor-missing:'

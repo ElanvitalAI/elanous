@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-48674-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21 POST-LAND-CORE-48674",
+      "reason": "Real detached worker handles and an in-memory registry fence late state updates and successful or failed completion from a replaced generation while the current generation remains functional."
+    }
+  }
+}

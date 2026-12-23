@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: SPOT-UTIL-ONDEMAND-METRIC, module: src/ux-sim/sim-world/supervisors/SPOT-UTIL-ONDEMAND-METRIC.ts }

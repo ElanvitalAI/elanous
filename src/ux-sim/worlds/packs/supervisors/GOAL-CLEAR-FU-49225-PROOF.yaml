@@ -1,0 +1,21 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-CLEAR-FU-49225-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-CLEAR-FU-49225-PROOF.ts
+  - id: CLEAR-FU-49225-PLACED-AGAIN
+    module: src/ux-sim/sim-world/supervisors/GOAL-CLEAR-FU-49225-PROOF.ts
+  - id: CLEAR-FU-49225-HARVEST-PR-OPEN
+    module: src/ux-sim/sim-world/supervisors/GOAL-CLEAR-FU-49225-PROOF.ts
+  - id: WATCH-SURVIVES-A-CLOSED-INCIDENT
+    module: src/ux-sim/sim-world/supervisors/WATCH-SURVIVES-A-CLOSED-INCIDENT.ts
+  - id: WATCH-SURVIVES-REPAIR-OFF
+    module: src/ux-sim/sim-world/supervisors/WATCH-SURVIVES-A-CLOSED-INCIDENT.ts
+  - id: WATCH-SURVIVES-SYNTHETIC-LEDGER
+    module: src/ux-sim/sim-world/supervisors/WATCH-SURVIVES-A-CLOSED-INCIDENT.ts
+  - id: ONE-ITEM-NEVER-ENDS-THE-TICK
+    module: src/ux-sim/sim-world/supervisors/ONE-ITEM-NEVER-ENDS-THE-TICK.ts
+  - id: ONE-ITEM-REPAIR-OFF
+    module: src/ux-sim/sim-world/supervisors/ONE-ITEM-NEVER-ENDS-THE-TICK.ts
+  - id: ONE-ITEM-SYNTHETIC-LEDGER
+    module: src/ux-sim/sim-world/supervisors/ONE-ITEM-NEVER-ENDS-THE-TICK.ts

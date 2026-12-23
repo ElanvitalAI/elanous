@@ -1,5 +1,0 @@
-schema: 1
-world: desktop
-scenarios:
-  - id: WIN-AU-CONFIG-URL-MISMATCH
-    module: src/ux-sim/sim-world/desktop/WIN-AU-CONFIG-URL-MISMATCH.ts

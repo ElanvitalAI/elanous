@@ -12,6 +12,18 @@
 #    Hosts are not named here: placement and pregate hosts come from the resource facts by route purpose (RESOURCE-FACTS-RATCHET).
 schema: 1
 
+# Closed cells are reconsidered on a newer installation, never on an unknown cause.
+closed_comeback:
+  max_per_tick: 20
+  causes:
+    hold: [device, hardware, money, cost, secret, credential, human, decision, approval, payment]
+    split: [needs-decompose, asks-to-split]
+    reauthor: [contract, goal-format, goal format, goal-shape, goal-without-facts]
+    # Second line: names of fleet-failure-causes.yaml that no word above matches. 12-24 01:44, first rounds: 180 closed cells were held as «unknown», 96 of them
+    # green-said-not-run. Nearly all are old test failures whose record is closed or whose test is gone, so a return ends them. Not here: push-refused (may be a branch of another owner), fake-llm, isolation-refusal.
+    retry: [environment, infra, timeout, timed-out, time-out, seat, slot, tool, relay, ship, delivery, unnamed, no-cause, unclassified,
+      said-not-run, no-change, already-green, not-on-main, checkout-race, time-limit, ended-waiting, left-unfinished, cooldown, repository-incomplete, gate-failed, hq-identity-unknown]
+
 # ── board (read) ────────────────────────────────────────────────────────────────────────────────────────────────────
 board:
   # boards = the release line, never a fixed list: the working board, then the next `lookahead` scheduled boards in release order
@@ -48,13 +60,25 @@ board:
   # ids of follow-up work (failure and recovery follow-ups): placed after the release line's own cells even on the same board and
   # priority · Source: 12-22 — 293 of the 384 waiting 0.4.24 implement goals were P0 follow-ups, ahead of the release cells by age
   follow_up_prefixes: ['FU-']
+  # BROKEN-MAIN-GETS-A-GOAL: these goals repair main as a whole (rules, build, types). They go before every other goal, and the
+  # limits for repairs of single red tests do not hold them. On 12-23, 230 such repairs waited behind 4 places, one of these for 7 hours.
+  # A pattern, not a prefix: MAIN-RED- also starts the names of repairs of one test or scene, and those stay inside the limits.
+  main_broken_ids: ['^MAIN-BROKEN-', '^MAIN-RED-[0-9A-F]{12}$', '^MAIN-TYPES-']
   # CAUSE-FIRST-HOLD: a goal that names only a repeated failure is not repair work yet: its cause has to be found first. While `on` is
   # true no such goal is taken from the board or placed. A running one ends as usual, and a dispatched one still goes out.
   # Source: 12-22 10:31-17:24 — 105 of these goals took 30.6 hours and 1 landed; 95 product cells took 30.2 hours and 13 landed.
   cause_first: { on: false, prefixes: ['FU-RECOVERY-', 'FAIL-STRUCT-'] }
+  # BOARD-FIRST: an order from the CEO or DIRECTOR («build these tonight»). `cells` = ids or prefixes («DESIGN-*») by commas: they are taken
+  # from the board and placed before other new work until they hold `share` of the running new work. Repairs and a red main keep their
+  # part, and the others use every place no named cell takes. The operating value carries the end time; after it this empty list stands.
+  # Source: 12-23 20:39 — the CEO's list for the night could only go ahead of 412 waiting goals by a launch outside the fleet.
+  first: { cells: '', share: 0.5 }
   evidence_marker: 'eln sim run'            # a cell whose done-criterion already names this has evidence → not a candidate
   skip: ['WIN-', 'DOCS', 'QA-UP', 'BACKLOG', 'AINUC', 'MEMORY-BACKFILL', 'SIGN-UPDATE', 'LOWSPEC', 'SITUATION-CACHE-VERIFY',
-         'INCIDENT-MODE', 'UMBRELLA', 'WORKER-UNIFY-V2', 'FLEET-CONDUCTOR']   # id substrings never auto-goaled
+         'INCIDENT-MODE', 'UMBRELLA', 'WORKER-UNIFY-V2', 'FLEET-CONDUCTOR',
+         # Their done line asks for a real call of a paid tool (3D, video, rented GPU): the owner starts these, never the fleet.
+         'BOOTH-EDIT-SAMPLE-APP', 'BOOTH-STUDIO-M', 'KD-RUNPOD-AUTOWARM', 'KD-3D-PROGRESSIVE', 'PAVILION-TOUR-VIDEO', 'VIDEO-AUTOMATION-PIPELINE',
+         'GRANT-MESHY-IN-CODEX', 'ATELIER-VIDEO-GEN-PRODUCT', 'MEMBER-POD-RENTAL']   # id substrings never auto-goaled
   # goal kind by id prefix (first match) · the rest = sim-scene (a done-when scene for a cell without evidence)
   kinds:
     - { prefix: 'REVIEW-', kind: review }
@@ -63,6 +87,7 @@ board:
     - { prefix: 'JUDGE-EVIDENCE-', kind: judge-evidence }
     - { prefix: 'LAND-REPAIR-', kind: land-repair, repairs_pr: true }   # id = LAND-REPAIR-<pr> · the capsule works on that PR's branch
     - { prefix: 'MAIN-RED-', kind: main-red }
+    - { prefix: 'MAIN-BROKEN-', kind: main-red } # main does not build (land-graph/train/broken-main.ts)
     - { prefix: 'FU-MAIN-', kind: main-red }   # a failing test of the failure inbox
     - { prefix: 'SCENE-AUTHOR-', kind: sim-scene } # Judge scene authoring shares the evidence stage.
     - { prefix: 'SIM-SCENE-', kind: sim-scene }                         # a cell that asks only for a done-when scene
@@ -128,7 +153,6 @@ cards:
 # ── write (llm · brain layer only) ──────────────────────────────────────────────────────────────────────────────────
 write:
   role: review                              # the authoring door's role (src/kit/authoring-llm · same as the goal author)
-  brief_lines_max: 4
   # FLEET-WRITE-PER-TICK (12-06): 71 routed goals × one unbounded brain turn each, in series, outran the 600 s write recipe every tick
   # since 12-05 21:04Z — nothing reached place. Per tick: per_tick goals (P0 first = board.goals_per_tick_max), concurrency brain
   # turns at a time, each past brain_timeout_sec = the template brief. 24 ÷ 6 waves × 60 s = 240 s < the 600 s recipe bound; the
@@ -136,9 +160,12 @@ write:
   per_tick: 24
   concurrency: 6
   brain_timeout_sec: 60
-  # FLEET-GOAL-CARRIES-CELL: the most characters of a cell body, and of a failure's evidence, a goal takes to its host (12-22: the
-  # median body is 208 characters, the 10 longest are 3.7k–8.4k).
+  # How many characters of failure lines one failure goal takes over from others that share its test file (failure-inbox/close-evidence.ts).
+  # A goal's own text is never cut: the body sizes it to its brain (worker-fleet.yaml brief.inline).
   facts_max_chars: 6000
+  # OLD-GOAL-TEXT-STOPS-BODIES (12-23: #51285 changed step 2, yet 44 waiting goals still told their body to stop when a cell covers
+  # several areas; 7 of the 11 missions of one round did, with no code). A waiting goal whose step says this gets the template's step.
+  old_step: { starts: '2. Make the smallest real change', says: needs-decompose }
   instruction: >-
     Rewrite this release-board cell as a concrete task statement for a coding agent, in English, 2 to 4 lines.
     Say what must be true when it is done. No steps, no commands, no markdown.
@@ -148,6 +175,9 @@ verify:
   # FLEET-AUTOPSY-RECARD: a land-repair goal no longer checks out a branch (the capsule starts on the PR head) — the trailer is the
   # line every template carries instead.
   must_contain: ['CHILD_RESULT {{id}} pr=', 'Co-authored-by: fleet-batch', 'Run FOCUSED tests only', 'do not hand it to background subagents']
+  # `after` goals refused for one cause inside the window → one incident to its owner; it closes when fewer are left. 12-20 → 12-23
+  # this node refused 410 repair goals for one cause and nobody was told.
+  rejected: { after: 2, window_hours: 24, owner: TC, severity: P1 }
 
 # ── capacity (read) ─────────────────────────────────────────────────────────────────────────────────────────────────
 # FLEET-YIELD-CAPACITY (12-04 22:0x: candidates.json said lands null · deficit null · freeHosts 0 · want 0 all evening — the
@@ -167,6 +197,10 @@ capacity:
 mix:
   feature_share: 0.5
   stage_share: {}  # TC replaces the whole map for one council interval
+  # FLEET-SHARE-BOUNDS (12-23): the map follows the queues, inside these two lines. New work ⊕ repairs keep at least the first,
+  # cleanup gets at most the second. A lane without waiting goals still gives its turns to the others.
+  work_share_min: 0.6
+  cleanup_share_max: 0.1
 
 # ── place (one node · today the fleet batch path · later runFleetPool) ──────────────────────────────────────────────
 placement:
@@ -194,15 +228,20 @@ placement:
   # resource-facts DEFAULT_HQ_REPO_SEGMENTS) when it has one, else a clone of repo_url (12-04 a hand host had no ~/fleet-repo —
   # every launch there died «cd: no such file or directory» and ended the placement).
   repo_url: https://github.com/joosung80/elanous-agent.git
-  place_budget_sec: 600                     # a failed launch moves to the next host; no new host is started past this
+  place_budget_sec: 600                     # a failed launch moves to the next host; no new host is started past this, counted from the first start
+  prep_max_sec: 180                         # what a pass reads before its first start (12-23: 60 to 100 s of it left 160 goals behind a budget of 90)
+  load_max_age_min: 3                       # before a start on a host whose load was read longer ago, that host alone is read again (1 to 2 s)
+  last_read_max_min: 60                     # a stage cap that cannot be read: the value read last counts this long, then only each host's room
   same_failure_wait_hours: 12               # one goal per failure cause; an open PR older than this no longer holds the others
   # Host admission and batch limits belong to resource-readiness.yaml placement.actions.fleet-goal. Spot RAM room = fleet-goal spot_gib_per_batch (SPOT-HAND-FLEET-BODY).
   remote_work: { host: work, owner: fleet }  # HOST-LAYOUT-YAML: elan-workdir.yaml host_layout decides the path
   ssh_argv: [ssh, -n, -o, ConnectTimeout=15, -o, BatchMode=yes]
   scp_argv: [scp, -q, -o, ConnectTimeout=15, -o, BatchMode=yes]
   launch_timeout_sec: 300
+  launch_concurrency: 6                     # launches run side by side outside the ledger turn, at most one per host at a time
   spawn_max_buffer_bytes: 268435456 # large board/batch output; avoid spawnSync ENOBUFS
   read_timeout_sec: 60
+  read_ahead: { per_host: 4, budget_sec: 120 } # the harvest asks all hosts at once before it holds the ledger: questions at a time on one host · no new question after this long
   # FLEET-SPOT-IDLE-LOST-BATCH (12-06 18:3x: three batches on spots the guardian had already reclaimed — one since 12-04 — stayed
   # `placed`, their 18 goals never came back and every harvest spent an ssh timeout on each). A placed batch older than this whose
   # host is no longer in the placement purpose is lost: its goals are placed again (no attempt) and the host is not read again.
@@ -219,6 +258,9 @@ placement:
   # FLEET-ROOM-EXCLUDE-STUCK (#49261): a place-stuck list (verified goals the last place tick left behind while a host had room)
   # older than this no longer counts — the goals take room again
   stuck_ttl_min: 20
+  # LAUNCH-WAIT: a goal nobody launched for this long carries the reason on its ledger row, and its waiting caller reads it there. At most
+  # first_max goals that a caller waits for (and only hosts hold) go first in the queue at a time.
+  launch_wait: { say_after_min: 10, first_max: 1 }
   # BODY-WRAP-SHIP: the minute node asks each host with running bodies which of them ended; one read may take this long.
   # One host is read even when spot-checkpoint.yaml hq.budget_sec (30 s, its last fetch 20 s) is used up, so the three stay under the
   # recipe's 55 s.
@@ -243,8 +285,10 @@ placement:
     board-unread: { owner: TRAIN-MANAGER, door: 'eln release checklist list on the named board' }
     launch-closed: { owner: DSP, door: 'open the freeze or bulk hold (eln fleet status)' }
     repair-refused: { owner: TRAIN-MANAGER, door: 'the PR owner repairs it, or hands the branch over (delegates:fleet)' }
+    launch-failed: { owner: DSP, door: 'read detail on the launch-failed event of the named host' }
     cause-first: { owner: TC, door: 'find the cause and write a repair cell that names its files and test, or eln ops-value set fleet-conductor.yaml#board.cause_first.on' }
     body-environment: { owner: TC, door: 'repair the launch path of that body (fleet-conductor events environment-error); one goal probes it again after environment.hold_min' }
+    goal-hold: { owner: TRAIN-MANAGER, door: 'goal hold door (goal-holds.json): wait for its release condition or expiry' }
 
 # ── ship (a preemptible capsule's branch → HQ push ⊕ draft PR) ──────────────────────────────────────────────────────
 # SPOT-SHIP-VIA-HQ (12-04 live: spot capsule spot-aws-…-imux · batch fc-202612041328-1spot passed implement · gate · judge on the
@@ -257,6 +301,8 @@ placement:
 # other capsule. A permanent host is untouched (its capsule still opens its own PR).
 ship:
   env: { ELANOUS_CAPSULE_SHIP: hq }
+  repair_main_wait_min: 60 # a conflict that the main of the hosts does not show yet waits this long for a newer main there (an install brings it), then any body may take it
+  repair_seed_max_bytes: 20971520 # the commits of one pull request that HQ sends to a host for a light repair; a bigger one stays on a mission
   # group 1 = the branch to ship, first match on the envelope summary. Line 1 = the capsule's own ship line (done · committed on a
   # local branch). Line 2 = the self-implement open-pr step's «PR failed, worktree and branch kept» line (orchestrator openPrStep —
   # reached only after implement · gate · judge passed): a capsule on an older build that still tried its own PR is shipped too.
@@ -307,6 +353,17 @@ ship:
   # next tick) · the ledger is saved before the first ship and after each one.
   timeout_sec: 120
   budget_sec: 240
+  loop_sec: 540                             # graphs/triggers/fleet-ship.yaml runs for this long, then the next minute starts the next window
+  every_sec: 5                              # how often ship-round checks for waiting ship goals
+  concurrency: 4                            # how many goals ship side by side (one slow or failing goal holds up no other)
+  ticket_stale_sec: 900                     # a ticket whose process is gone, or older than this, may be taken over (a ship is up to six git and gh calls of timeout_sec)
+  gate_every_sec: 30                        # FLEET-GATE-IN-A-MINUTE: how often the ship loop starts gates and reads their answers; before, only a full round did (10 rounds in 5 h on 12-23)
+  gate_hold_sec: 8                          # one such look holds the ledger for about this long; what is left waits for the next look
+  retry_wait_sec: 240                       # a failed or held ship is tried again after this: retry_max tries in one minute would card a goal for one bad minute of GitHub
+
+scene_followup:
+  read_max_per_harvest: 3
+  unread_retry_min: 30
 
 # ── foreign PR (a repair on a PR another seat owns) ─────────────────────────────────────────────────────────────────
 # FLEET-NO-PUSH-FOREIGN-PR (0.4.13 P0 · 12-13 08:2x KST): repair missions pushed to the branches of PRs other seats were still
@@ -325,7 +382,10 @@ foreign_pr:
   auto_accept_owners: [capsule, fleet]
   sweep_limit: 150  # 12-16 backlog fits in one tick
   open_scan_limit: 1500
+  register_max_age_h: 24   # FLEET-PR-REGISTERS-ITSELF: a fleet PR without a goal of its own gets ready, review and check; older ones stay as they are
+  register_per_tick: 10
   own_branch: '^(fleet|capsule)/'          # fleet goal PRs (index.ts branchOf) · capsule salvage drafts (worker-fleet.yaml salvage_push)
+  own_body: '^Written on \S+ by a fleet (subagent|child harness|mission)\b'  # a fleet body's PR on a seat's branch says so in its body: it is registered too, never pushed to
   delegate_labels: ['delegates:fleet']     # the owner hands the branch to the fleet with this label
   owner_title: '^\[([A-Za-z][A-Za-z0-9-]*)\]'  # group 1 = the owner seat in the PR title ([OP] · [HAND-07])
   hq_lane_queue: land-graph/train/hq-lane.queue   # under the instance state root (the train's own queue file)
@@ -335,7 +395,7 @@ foreign_pr:
     that branch belongs to {owner}, and a pre-push hook refuses it. Commit your repair here, then
     run this as one command (stop on refusal, never bypass the hook):
     `git push origin HEAD:refs/heads/{proposal} && gh pr create --draft --base main --head {proposal} --title "fleet proposal for #{pr}"`
-    (body: what you changed and the focused test lines). Do not comment on #{pr} yourself: the conductor does that.
+    (body: first line `Continues #{pr}.`, then what you changed and the focused test lines). Do not comment on #{pr} yourself: the conductor does that.
     Your CHILD_RESULT names the proposal PR and its head.
   goal_rewrite:
     - match: 'Behind main or conflicting: `bun bin/elanous\.mjs land smart-merge-graph <pr> --json` \(it merges main, verifies and pushes the PR branch itself\)\.'
@@ -347,16 +407,25 @@ foreign_pr:
   comment: >-
     Fleet repair proposal for #{pr} (head {head}): #{proposal_pr} (branch `{proposal}`, based on main with this PR merged).
     The fleet did not push to this PR (FLEET-NO-PUSH-FOREIGN-PR), so its receipt and review still hold.
-    {owner}: close #{proposal_pr} to decline. After a sealed GREEN check the conductor can fast-forward an unchanged,
-    idle or auto-accept branch outside the train and request fresh checks.
+    {owner}: close #{proposal_pr} to decline. After a GREEN check it leaves draft, gets its review and lands. This PR is then closed if it is
+    still at {head}.
 
 # ── autopsy (failed envelopes) ──────────────────────────────────────────────────────────────────────────────────────
 # class by summary regex (first match) → action: retry (place the same goal again ≤ placement.retry_max) · organ (an organ
 # evidence row for the named cell, goal dropped) · human (a card) · next (drop, take the next goal). No match = unclassified → human.
 implement_retry: { multiplier: 2, max_multiplier: 4 }
 
+# FLEET-CANDIDATES-TRUTH: harvest-funnel.json, one row an hour (harvested → finished → PR opened → light check passed → landed).
+harvest_funnel:
+  recount_hours: 24   # a PR lands hours after its harvest: rows this young are counted again at every harvest
+  keep_hours: 336
+
 autopsy:
+  # CLOSE-NAMES-ITS-CAUSE: ask again after a silent doctor, without holding the round.
+  cause_unnamed_retry_hours: 6
   classes:
+    # A brain wrote the line of a green test. Only the launcher's or the mission worker's own run closes a goal: the next launch runs the test first.
+    - { class: green-said-not-run, match: 'pr=none test-green [a-f0-9]{40}', action: retry }
     - { class: tool-budget-no-change, match: 'implement-abort=tool-budget-no-change\b', action: human }
     - { class: commit-unmerged, match: 'implement-abort=commit-unmerged\b', action: human }
     - { class: fake-llm, match: 'implement-abort=fake-llm\b', action: human }
@@ -382,7 +451,18 @@ autopsy:
     # ended `aborted` with that verdict and were retried with the same text) — a person's card when the words reach the summary,
     # never the same goal again. Before `aborted`.
     # RELAY-LAST-ANSWER-IN-REASON (12-22): brains also write «needs-decompose — why» (5 cards «unclassified» in one hour).
-    - { class: child-needs-decompose, match: '(?i)CHILD_RESULT \S+ pr=none\b.*needs-decompose|needs-decompose(?::| [—–-])', action: human }
+    # BODY-DOES-ONE-PIECE (12-22 21:00~03:00: 26 of 109 failures were «needs decomposition» with no code; 3 of them had no class
+    # because the body wrote it in words). `needs-decision` is the one answer that goes to a person, with the question and who answers.
+    # CLOSE-NAMES-ITS-CAUSE: the failure head alone names the cause; PR-only means the entire summary.
+    - { class: child-needs-decompose, match: '(?i)\bneeds-decompose\b', action: human }
+    - { class: already-on-main, match: '(?i)\balready-on-main\b', action: human }
+    - { class: relay-no-tool, match: '(?i)\bno tool ran\b', action: retry }
+    - { class: brain-relay-unauthorized, match: '(?i)\bbrain relay unauthorized\b', action: retry }
+    - { class: git-worktree, match: '(?i)git status: must be run in a work tree', action: retry }
+    - { class: last-message-file, match: '(?i)last[- ]message[- ]file[^\n]*(error|fail|missing)|(?:error|fail|missing)[^\n]*last[- ]message[- ]file', action: retry }
+    - { class: pr-only, match: '(?i)^\s*PR\s*#([0-9]+)\s*$', action: repair }
+    - { class: child-needs-decision, match: '(?i)CHILD_RESULT \S+ pr=none\b.*needs-decision', action: human }
+    - { class: child-needs-decompose, match: '(?i)CHILD_RESULT \S+ pr=none\b.*needs-decompose|needs-decompose(?::| [—–-])|\bneeds decomposition\b', action: human }
     - { class: aborted, match: '(?i)terminal aborted', action: retry }
     - { class: ungrounded, outcome: preflight, match: 'goal-elaboration-ungrounded-path', action: retry }
     - { class: goal-conflict, outcome: preflight, match: 'goal-elaboration-(fixed-layer|scope)-conflict', action: retry }
@@ -401,8 +481,9 @@ autopsy:
     # RELAY-MISSION-BACKEND-FAILOVER (12-12 02:2x KST: 36 relay hand missions carded «unclassified» — 25 «no tool ran on this host»
     # (agy answered turn 1 with no tool call) · 7 «max turns» (claude at the old 48-turn bound) · 4 «HQ relay returned no final
     # answer»). Brain/turn-bound faults, not a person's decision — retried (≤ placement.retry_max); the worker now fails over backends.
-    - { class: relay-no-tool, match: 'no tool ran on this host', action: retry }
     - { class: relay-max-turns, match: 'agent exited with code 1: max turns', action: retry }
+    # MISSION-BLOCKED-IS-A-CLAIM (12-23): a body kept saying «blocked» without one checkable reason: the body's fault, not a person's decision.
+    - { class: blocked-unproven, match: 'blocked-unproven (after|at)', action: retry }
     - { class: relay-no-answer, match: 'HQ relay returned no final answer', action: retry }
     # AUTOPSY-BRAIN-SUPPLY-NONE (OP 경로 감사 12-13 07:4x KST: 12-12 06:35Z~ 지휘자 원장 carded 298 «unclassified» 중 259 = capsule
     # «brain supply: no brain supplied for code (…): agy:gemini-4-hydrogen-medium — tool calls 0 — the brain answered but never called
@@ -424,7 +505,7 @@ autopsy:
     #   needs-decompose      = the decompose graph asked for a person (13) — a real card, now named.
     - { class: repair-target-gone, match: 'repair target #\d+ is (MERGED|CLOSED)', action: next }
     - { class: repair-pr-unreadable, match: 'repair target #\d+: the PR could not be read|repair: the head of \S+ could not be read', action: retry }
-    - { class: needs-decompose, match: 'decompose \S+: needs a person', action: human }
+    - { class: needs-decompose, match: 'decompose \S+: (?:needs a person|split into)', action: human }
     # FLEET-SALVAGE-TO-REPAIR (12-06 23:2x 대표 «공급도 무한하게 · 플릿 연합»): 17 salvaged drafts sat carded to a person and nobody
     # continued them (3 h funnel: 8 of 78 capsule runs ended this way). `repair` = the first group is the PR the work now lives on →
     # a `LAND-REPAIR-<pr>` goal on that PR (the repair template · a non-preemptible hand host) → pregate → ready → the train.
@@ -461,6 +542,9 @@ autopsy:
   # FLEET-UNCLASSIFIED-RECLASSIFY: carded goals the current classes send back per tick (route node · P0 first). A `retry` class with
   # attempts left = routed again · a `next` class = dropped · a person's class over an «unclassified» row = the row named, still carded.
   recard_per_tick: 24
+  # CUT-BODY-GOES-ON (CEO order of 2026-12-23 08:16): a body cut by a limit or by death is followed by another brain that starts from its
+  # saved files, at most this often; then the goal is a repair item that names every cut. Remove when bodies no longer end cut.
+  takeover_max: 2
   # CARDED-NO-PR-RECARD: main commit subjects an on_main class reads for the cell's name (the mission harvest's landed_scan scale)
   on_main_scan: 400
   # FLEET-DECOMPOSE-FLEET-FAILURES (12-06 23:5x: 163 carded · 47 goal-timeout ⊕ 20 graph-error ⊕ 9 no-commit ⊕ 8 aborted «retries
@@ -534,10 +618,14 @@ infra_failure:
 environment:
   patterns:
     - '^environment: '
+    - '^mission startup failed before receipt: (?:.* · )?environment: '
     - 'no-measure: fake brain in a test universe'
     - 'implement-abort=fake-llm'
     - 'production capsule refused: fake-llm or unavailable credential'
     - '^remote batch exit 87 '                # remote-universe.yaml exit credentialMirrorFailed: refused before the body started
+    - '^HQ ship refused: .*Executable not found'   # HQ could not run its own ship step; the work is on the preserved branch
+    - 'brain relay (saturated|stream-broken|session-lost|client-timeout|unreachable)'   # HQ's relay had no seat for the body or went away
+    - 'so this body stopped before its (?:next answer|paid credits)'   # codex-own-line.ts: the account is at its line, or nobody could say
     - 'brain: relay URL missing'               # the body was sent without the address of the HQ relay it thinks through
   burst_goals: 3
   burst_minutes: 1
@@ -575,6 +663,58 @@ notify:
 # ── concurrency ─────────────────────────────────────────────────────────────────────────────────────────────────────
 lock:
   stale_min: 30                             # a conductor lock older than this (or held by a dead pid) is taken over
+  turn_wait_sec: 420                        # a ledger node waits this long for a refill pass (its budget ⊕ one launch) · recipes.yaml timeouts include it
+# FLEET-PLACE-IN-TWO-MINUTES (12-22: a seat waited for the next run, 8.5 min at the median and 41 at worst, then 3.5 min more inside it).
+# graphs/triggers/fleet-refill.yaml looks at the hosts every every_sec for loop_sec, then the next window starts it with the new build.
+refill:
+  loop_sec: 540
+  every_sec: 20                             # one question per host over a connection that stays open
+  room_sec: 120                             # room and new goals cost a whole ledger read, so they are looked at less often
+  place_budget_sec: 90                      # no new launch past this in one pass; the conductor's nodes wait meanwhile
+  turn_wait_sec: 120                        # a pass stands in line for the ledger this long (12-23: it only peeked, and got in two or three times an hour)
+  launch_wait_sec: 45                       # a pass waits so long for its starts (5 to 12 s each on 12-23); a slower one goes on by itself
+  leaving_sec: 60                           # one question to the cloud for all servers with work it may take back (0.7 s on 12-22)
+  probe_timeout_sec: 20
+  probe_max_wait_sec: 300                   # a silent host is asked again after 20 s, 40 s, … up to this
+  ahead_wait_sec: 12                        # before its turn a pass waits so long for the hosts (2.5 s for all on 12-23); a later one misses this pass only
+  ahead_side: 12                            # so many hosts are asked at the same time (2 to 3 s of HQ's CPU for all of them)
+  jobs_sec: 40                              # the gateway's queue is asked this often: one command per job, for at most placement.ended_read_sec
+
+# GRID-CAPTAIN-BORROWS-RESIDENCES (src/kit/fleet-conductor/seat-lease.ts): seats on several servers for one captain.
+grid:
+  seat_min: 15                              # a captain that says nothing for so long has no seats any more
+  captain_share: 0.25                       # of all light seats, for one captain
+  all_share: 0.5                            # of all light seats, for all captains together
+  residence_places: 4                       # bodies of one captain on one server, so a lost server costs a part of the chunk only
+
+# SPOT-RECLAIM-SIGNAL-MOVES-WORK-NOW (src/kit/fleet-conductor/spot-move.ts): the work of a server that is being taken back goes on elsewhere while
+# that server still runs. A move stops only bodies that are about to be lost, so a bad one costs one server that ends anyway.
+move:
+  loop_sec: 580                             # graphs/triggers/fleet-spot-move.yaml starts the next window at the next minute, with the new build
+  handover_sec: 60                          # so long before its end a window starts the listener that hears notices until the next window (41-137 s on 12-23), and waits for it
+  save_sec: 60                              # the work of every server a cloud can take back is copied to HQ this often, for one that goes without a notice
+  retry_sec: 2                              # between two looks at a leaving server, until its work has moved
+  after_sec: 60                             # past the time the cloud gave; then the minute nodes have it
+  turn_sec: 120                             # wait for the ledger, in turns of five retries with a try beside the round between them; other nodes stop at their next batch
+  silent_sec: 120                           # nobody listened or no answer of the AWS queue for so long (spot-move-heard.json): the minute node starts a new listener
+  per_hour: [1, 3, 0]                       # servers moved in an hour, step by step · 0 = all
+  good_to_widen: 1                          # moves that brought work elsewhere before the next step
+  restart: 1                                # raise it by one to start again after it switched itself off
+  # AWS says a reclaim itself: the EventBridge rule and the SQS queue of this name (made 12-23), read with the login HQ has. About 0.1 USD a month.
+  aws:
+    region: ap-northeast-2
+    queue: elanous-spot-reclaim             # only that rule may write to it
+    wait_sec: 20                            # one long poll, the longest SQS allows
+    retry_sec: 5
+    lost_sec: 120                           # no answer for so long is one line in the events
+    stale_sec: 300                          # an older notice does nothing: that machine is gone
+    notice_sec: 120                         # EC2 leaves two minutes
+    advice_min: 90                          # advice keeps new work away for so long, as spot_key.notice.advice_min in llm/mix.yaml
+
+# ── rolling window of goal outcomes (NO-FLEET-WIDE-HOLD: it tells, it never stops a launch) ─────────────────────────
+breaker:
+  window: 10                                # rolling window of harvested goal outcomes
+  fail_ratio: 0.5                           # above it the failure that repeats is named to the owner; launches go on
 
 # ── yield (the owner's KPI) ─────────────────────────────────────────────────────────────────────────────────────────
 # FLEET-YIELD-KPI (대표 12-06 23:4x «공급·구현 단계가 엘라누스 연방에 의해 돌아가게끔»): every report writes the implement funnel —
@@ -582,13 +722,18 @@ lock:
 # into the owner's agent home (liaison-map 구현-공급 · A = DSP · graphs/loop-agents/dsp/agent.yaml kpis fleet_*).
 yield:
   window_min: 180
+  pr_window_min: 2880 # 48-hour same-kind PR comparison for capsule and mission paths.
   short_window_min: 30
   # FLEET-ROUTE-MISSION-FIRST (OP 12-13 · 48 h ledger: capsule 928 goals → 9 % PR · mission 693 → 54 % · same goals, same hosts):
-  # exploration 0.15 → 0.05 keeps the capsule yield measured (≈ 1 in 20 goals per door host) without spending 15 % of the fleet on it.
-  exploration_share: 0.05
+  # Pause exploratory capsules while their measured PR yield trails missions; previously measured preferences remain intact.
+  exploration_share: 0
   subagent_share: 0 # Fraction of capsule goals; raise only against measured subagent yield.
+  subagent_hard_every: 5 # One of this many code subagents takes a cell marked `Difficulty: hard`; 0 = never on purpose.
+  subagent_hard_max: 2 # Hard cells out in subagents at once.
   subagent_code_max: 4 # Code subagents out at once across the fleet; a goal beyond it takes a heavier body.
   subagent_batch_max: 2 # Code subagents one batch may carry: a batch is one host and one brain, so a small batch is what mixes them.
+  spot_subagent_first: true # On a spot of the fleet every small goal is a subagent; subagent_share draws only for the other hosts. To stop subagents everywhere, set this to false and subagent_share to 0.
+  spot_batch_max: 1 # Goals in one subagent batch on a spot: 1 = a seat is free as soon as its own goal ends.
   subagent_host_max: 2 # Code subagents one host may run at once; with no other host free the goal waits.
   subagent_brain_max: 2 # Code subagents one subscription may think for at once; with no other subscription free the goal waits.
   subagent_kinds: [review, sim-scene, research, decide] # Light work enters the measured ramp first.
@@ -606,8 +751,48 @@ yield:
   home: dsp
   file: fleet-yield.json
 
+# FLEET-MILESTONE-JUDGED-BY-CONDUCTOR: the fleet conductor judges its own hourly milestones from measured results (no Claude command).
+milestones:
+  fresh_min: 60 # Measurements older than this are treated as not measured.
+  ledger_file: milestone-judgements.jsonl
+  last_file: last-milestone-judgement.json
+  items:
+    - id: goals_to_pr_ratio
+      source: yield
+      metric: goals_to_pr_ratio
+      op: at_least
+      target: 0.25
+      when_met: Keep current dispatch mix and cadence
+      when_not_met: Inspect top_drops in last-tick.json and route failing classes
+      when_not_measured: Restore batch harvest / event measurement before judging yield
+    - id: fleet_goals_done_per_hour
+      source: fleet_lead
+      metric: fleet_goals_done_per_hour
+      op: at_least
+      target: 3
+      when_met: Keep current host placement and refill cadence
+      when_not_met: Check fleet-lead stall/hold state and refill idle hosts
+      when_not_measured: Restore fleet-lead last-tick.json measurement
+    - id: fleet_fail_ratio
+      source: fleet_lead
+      metric: fleet_fail_ratio
+      op: at_most
+      target: 0.5
+      when_met: Keep current brain and pregate routing
+      when_not_met: Run autopsy on top failure classes and hold broken hosts
+      when_not_measured: Restore fleet-lead failure ratio measurement
+    - id: lands_per_hour
+      source: throughput
+      metric: lands
+      op: at_least
+      target: 50
+      when_met: Maintain current fleet landing rate
+      when_not_met: Prioritize review/pregate/land-repair flow to raise landings
+      when_not_measured: Restore throughput measurement port before judging landings
+
 mission_door:
   probe_timeout_sec: 25 # Timeout for the single SSH capability probe. It asks the vendor CLI itself (agy took 7 s on a busy Mac 12-22); a slow answer must not read as «cannot».
+  launch_wait_sec: 5 # A launch looks this long for the mission's receipt. A checkout takes longer; the next pass reads it then.
   deps_timeout_sec: 300 # One mission folder's dependencies: a link when the host has a store for the lockfile, else one install.
   history_days: 30 # A repair whose PR left main before this host's history begins gets this much more of it, once, before it starts.
   lease_argv: [eln, secret, lease, brain-relay, --to, "{host}", --renew] # Renew the worker's relay token before dispatch.
@@ -623,13 +808,13 @@ templates:
 
     SimKit (docs/conductor/SIMKIT.md — read §1 and §4 first):
     1. `git fetch origin main && git checkout -B {{branch}} origin/main`.
-    2. `bun bin/elanous.mjs sim new {{world}}/{{id}} --title "<one line: what this scene proves>"` — creates the pack, expect and scene files.
+    2. `bun bin/elanous.mjs sim new {{scene_ref}} --title "<one line: what this scene proves>"` — creates the pack, expect and scene files.
     3. Fill `run(ctx)`: drive the REAL code paths this cell is about against fake devices in `ctx.universeRoot`; record with `ctx.recorder`; compare against independent literals. One check per done-when line.
     4. Expect row: behaviour on main → green (`greenSince`); not yet implemented → `expect: red` with the exact missing behaviour as `redReason` (it runs as xfail).
-    5. `bun bin/elanous.mjs sim run {{world}}/{{id}} --cell {{id}}` — exit 0 for green; a registered red exits 1 when its pack has no pass, which is expected.
-    6. Commit `test(sim): {{world}}/{{id}} — done-when scene for {{id}}` + trailer `Co-authored-by: fleet-batch <fleet-batch@elanous.local>`; push `git push -u origin {{branch}}`; `gh pr create --draft --base main --head {{branch}} --label elanous:keep` (body: done-when lines · expect · raw sim lines · evidence command · `지도 갱신 메모: none`).
+    5. `bun bin/elanous.mjs sim run {{scene_ref}} --cell {{id}}` — exit 0 for green; a registered red exits 1 when its pack has no pass, which is expected.
+    6. Commit `test(sim): {{scene_ref}} — done-when scene for {{id}}` + trailer `Co-authored-by: fleet-batch <fleet-batch@elanous.local>`; push `git push -u origin {{branch}}`; `gh pr create --draft --base main --head {{branch}} --label elanous:keep` (body: done-when lines · expect · raw sim lines · evidence command · `Draft reason: awaiting parent pregate` · `지도 갱신 메모: none`).
     {{rules}}
-    Last line exactly: `CHILD_RESULT {{id}} pr=<number> head=<12-char sha> expect=<green|red> evidence=eln sim run {{world}}/{{id}} --cell {{id}} <one-line reason>`.
+    Last line exactly: `CHILD_RESULT {{id}} pr=<number> head=<12-char sha> expect=<green|red> evidence=eln sim run {{scene_ref}} --cell {{id}} <one-line reason>`.
   main-red: |-
     {{id}} — a test fails on main itself ({{title}}). Make it green.
 
@@ -652,9 +837,9 @@ templates:
     Cell done-when: {{done}}
 
     1. `git fetch origin main && git checkout -B {{branch}} origin/main`. Find where the behaviour lives (`rg`), read the nearby code and tests first. If main already does it, do not change code. If a green scene on main (`src/ux-sim/worlds/expect`) already drives it, make no commit, open no PR and end with `CHILD_RESULT {{id}} pr=none already-on-main <world/scene>` instead of the last line below. Otherwise write only the scene (step 3) and say so in the result line.
-    2. Make the smallest real change that makes every done-when line true (product code, not a shim). Keep it inside one area; if the cell needs several areas or a design decision, stop and end with `CHILD_RESULT {{id}} pr=none … needs-decompose <why>`.
-    3. Evidence: `bun bin/elanous.mjs sim new {{scene_ref}} --title "<one line>"` (docs/conductor/SIMKIT.md §1 §4) — `run(ctx)` drives the REAL code path against fake devices in `ctx.universeRoot` and checks each done-when line against independent literals; expect row `green`. `bun bin/elanous.mjs sim run {{scene_ref}} --cell {{id}}` must exit 0.
-    4. Commit `feat|fix(<area>): <what is now true> ({{id}})` + trailer `Co-authored-by: fleet-batch <fleet-batch@elanous.local>`; push `git push -u origin {{branch}}`; `gh pr create --draft --base main --head {{branch}} --label elanous:keep` (body: done-when lines · what changed · raw focused-test and sim lines · evidence command · `지도 갱신 메모: none`).
+    2. Make the smallest real change that makes every done-when line true (product code, not a shim). Several areas, or more than one session of work, is not a reason to stop: pick the smallest piece that is true and useful on its own, finish it through step 4, say in the PR body that the cell is only partly done, and name each remaining piece on its own line right before the last line: `REST: <SHORT-NAME> — <what must be true when that piece is done>`. Only when a person must choose something this cell and the docs do not settle (two done-when lines contradict, a policy or a price is missing), change nothing and end with `CHILD_RESULT {{id}} pr=none needs-decision: <the question> — who: <the owner who can answer>`.
+    3. Evidence in the same PR: if the cell already has a scene on main, extend that scene rather than requiring a new one; otherwise `bun bin/elanous.mjs sim new {{scene_ref}} --title "<one line>"` (docs/conductor/SIMKIT.md §1 §4). `run(ctx)` drives the REAL code path against fake devices in `ctx.universeRoot` and adds one independent literal check for each done-when line. Run the scene green, remove the fix once and record the red output, then restore it. Put a «done-when line → scene check» table and that red line in the PR body. `bun bin/elanous.mjs sim run {{scene_ref}} --cell {{id}}` must exit 0.
+    4. Commit `feat|fix(<area>): <what is now true> ({{id}})` + trailer `Co-authored-by: fleet-batch <fleet-batch@elanous.local>`; push `git push -u origin {{branch}}`; `gh pr create --draft --base main --head {{branch}} --label elanous:keep` (body: done-when lines · what changed · raw focused-test and sim lines · evidence command · `Draft reason: awaiting parent pregate` · `지도 갱신 메모: none`).
     {{rules}}
     Last line exactly: `CHILD_RESULT {{id}} pr=<number> head=<12-char sha> expect=green evidence=eln sim run {{scene_ref}} --cell {{id}} <one-line reason>`.
   review: *board_work
@@ -677,16 +862,26 @@ templates:
     If main already has the change: merge main into the PR branch and commit a proof scene or test that shows it on the real entrypoint (the same-head GREEN receipt is the evidence) — ending with no commit is a failed repair.
     {{rules}}
     Last line exactly: `CHILD_RESULT {{id}} pr=<number> head=<12-char sha> tests=<pass>/<fail> <one-line reason>`.
+  # The five checks: 2026-12-23, only 35 % of PRs passed the first review; these are its five most frequent findings.
+  # They change when the review rows show other top findings.
+  # The 30 minutes: 2026-12-23 04:32 msb1, a finished fix of a red test (c008424e) stayed on the host because the shell of its body cut
+  # the push after 120 s. Goes when the push check no longer reads the whole tree.
   rules: |-
     Rules (read AGENTS.md and .rules/README.md first):
     - For each failure reproduced on main include a separate line before CHILD_RESULT: MAIN_FAIL: <test file> > <exact test name>.
     - No shadow mode: make the real change and the real push.
     - Smallest correct change. No new CLI options/flags/switches. Brain layer only — no raw `claude -p` / `codex exec` in product code. Never touch src/dashboard. User-facing strings in English.
-    - Run FOCUSED tests only (`bun test <files>`); no full suite, no whole-repo tsc on this host. Expected values are independent literals.
+    - Run FOCUSED tests only (`bun test <files>`); no full suite, and start no whole-repo tsc of your own on this host. The push hook may widen its type check to the whole repository: that is the hook's own work, so let it finish and never stop it. If it refuses because this host has no memory room, keep the commit, do not try again, and name the commit in your last answer. Expected values are independent literals.
     - Before every push (a repair capsule: before your last commit): `git diff --check origin/main` · `git add -A` then `ELANOUS_GATE_BASE_SHA=$(git merge-base origin/main HEAD) bun test test/rules-contract.test.ts` (a «규칙 재검토» failure = append the printed review lines to `.rules/reviews/<fragment>.md`) · `bun run scripts/ci-typecheck-changed.ts --local` (no memory room on this host: say so in your last answer).
-    - Before pushing, `bun test scripts/ratchets/always-ratchets.test.ts` and `bun scripts/ci-isolation-hardcode-gate.ts` must be GREEN.
+    - Before pushing, run `bun test scripts/ratchets/always-ratchets.test.ts` and `bun scripts/ci-isolation-hardcode-gate.ts`. A failure that your change makes is yours to fix. A failure in a file you did not change is main's: change nothing there, write its MAIN_FAIL line and push. One main repair fixes it; on 2026-12-23 two goals each fixed the same file of main in their own PR, and both PRs then conflicted.
     - New sim/pack scenes MUST ship their expect JSON row. Use $TMPDIR for scratch and delete your own temporary copies.
-    - Never force-push, never `gh pr merge`, never pkill, never print secrets. Never switch the pre-push check off (`--no-verify`, `core.hooksPath`): if it refuses or cannot run, keep your commit and name the refusal in your last answer.
+    - Five checks before your last commit; in your last answer say what you saw for each:
+      1. Repeated state: the same thing twice in a row, from two processes at once, and again after a cut in the middle. It must not run twice, hang or lose a record.
+      2. A failure is not a success: a failed read, a timeout, an empty answer, a broken line and «unknown». None may become 0, «passed» or «done».
+      3. Edges: 0, empty, the cap, the expiry time, several hosts and accounts, another operating system.
+      4. The test runs the real path: enter by the real door and fake only the outside (network, clock, brain). It must not write the answer it checks. Take the fix out once and see it go red.
+      5. The other paths too: find every caller of what you changed (retry, --json, missions, capsules, subagents, cleanup). What you add must be wired to a real caller.
+    - Never force-push, never `gh pr merge`, never pkill, never print secrets. Never switch the pre-push check off (`--no-verify`, `core.hooksPath`): if it refuses or cannot run, keep your commit and name the refusal in your last answer. The push runs those checks first and can take several minutes on a busy host: give the command 30 minutes, or run it in the background and read its log. A push that was cut short is not a refusal: push again.
     - Do the work in this session yourself — do not hand it to background subagents and end your turn while they run.
     - If your tool calls run out: commit+push what is verified and end with an interim progress line — not «blocked».
     - Pregate is run by the parent; do not run pregate.py here.

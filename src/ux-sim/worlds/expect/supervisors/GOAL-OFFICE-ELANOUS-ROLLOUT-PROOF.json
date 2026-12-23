@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/OFFICE-ROLLOUT-MIXED": {
+      "expect": "green",
+      "reason": "Real rollout entry with synthetic mixed events; persistent receipt and fail-closed verdicts.",
+      "greenSince": "OFFICE-ELANOUS-ROLLOUT (this PR)"
+    },
+    "supervisors/OFFICE-ROLLOUT-SCREEN-MISMATCH": {
+      "expect": "green",
+      "reason": "Real rollout entry with synthetic screen-mismatch events; persistent receipt and fail-closed verdicts.",
+      "greenSince": "OFFICE-ELANOUS-ROLLOUT (this PR)"
+    },
+    "supervisors/OFFICE-ROLLOUT-CONCURRENT": {
+      "expect": "green",
+      "reason": "Real rollout entry with synthetic concurrent events; persistent receipt and fail-closed verdicts.",
+      "greenSince": "OFFICE-ELANOUS-ROLLOUT (this PR)"
+    },
+    "supervisors/OFFICE-ROLLOUT-RECEIPT-EMPTY": {
+      "expect": "green",
+      "reason": "Real rollout entry with synthetic empty events; persistent receipt and fail-closed verdicts.",
+      "greenSince": "OFFICE-ELANOUS-ROLLOUT (this PR)"
+    },
+    "supervisors/OFFICE-ROLLOUT-SHIPPED-PORTS": {
+      "expect": "green",
+      "reason": "The shipped feed read and install, with only the network and PowerShell as stand-ins; red without either import.",
+      "greenSince": "OFFICE-ELANOUS-ROLLOUT (this PR)"
+    }
+  }
+}

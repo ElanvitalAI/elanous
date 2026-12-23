@@ -1,3 +1,5 @@
+import { simCli } from '../ux-sim/in-process-cli.js';
+import { LESSON_CAP, addCandidate, addLesson, fileAgentMemory } from '../loop-agent/memory.js';
 import { expect, spyOn, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -272,3 +274,32 @@ test('real private command registration routes lesson under an isolated CLI inst
     expect(JSON.parse(run('show', 'L2', '--json').stdout).status).toBe('promoted');
   } finally { rmSync(stateDir, { recursive: true, force: true }); }
 }, 180_000);
+
+test('steward-mail approval retains the candidate even when the active ledger is full', async () => {
+  const stateDir = root();
+  try {
+    const memory = fileAgentMemory(stateDir, 'steward-mail', 'OP');
+    const now = new Date('2026-12-11T00:00:00Z');
+    for (let i = 0; i < LESSON_CAP; i++) {
+      addLesson(memory, 'Frequently recalled lesson', `used:${i}`, 'OP', now);
+    }
+    memory.writeLessons(memory.lessons().map(lesson => ({ ...lesson, hits: 1 })));
+    const candidate = addCandidate(memory, 'brief:hand:handover-wait', 'A recurring handover request', now)!;
+    const result = await simCli(
+      ['--config-dir', stateDir, 'loop', 'agent', 'steward-mail', 'lesson', 'approve', candidate.id, '--by', 'OP'],
+      {
+        mode: 'spawn',
+        stateRoot: stateDir,
+        configRoot: stateDir,
+        allowPaths: [['loop', 'agent', 'steward-mail']],
+        timeoutMs: 60_000,
+      },
+    );
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(result.stdout).toContain(`${candidate.id} → active`);
+    expect(memory.lessons().find(lesson => lesson.id === candidate.id)?.status).toBe('active');
+    expect(memory.lessons().filter(lesson => lesson.status === 'active')).toHaveLength(LESSON_CAP);
+  } finally {
+    rmSync(stateDir, { recursive: true, force: true });
+  }
+}, 70_000);

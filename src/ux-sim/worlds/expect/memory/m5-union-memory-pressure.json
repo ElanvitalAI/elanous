@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "memory/M5-UNION-MEMORY-PRESSURE": {
+      "expect": "green",
+      "greenSince": "M5-UNION-MEMORY-PRESSURE",
+      "reason": "Single-machine union under memory pressure admits within headroom, evicts lowest isolation level first on RSS spike, and completes all members."
+    }
+  }
+}

@@ -1,0 +1,19 @@
+schema: 1
+world: land
+scenarios:
+  - id: TRAIN-WAITS-OUT-GITHUB-GOES-ON-IN-PLACE
+    module: src/ux-sim/sim-world/land/train-waits-out-github.ts
+  - id: TRAIN-WAITS-OUT-GITHUB-AT-THE-MERGE
+    module: src/ux-sim/sim-world/land/train-waits-out-github.ts
+  - id: TRAIN-WAITS-OUT-GITHUB-TOO-LONG
+    module: src/ux-sim/sim-world/land/train-waits-out-github.ts
+  - id: TRAIN-WAITS-OUT-GITHUB-JUST-TOO-LONG
+    module: src/ux-sim/sim-world/land/train-waits-out-github.ts
+  - id: TRAIN-WAITS-OUT-GITHUB-STILL-UNREADABLE
+    module: src/ux-sim/sim-world/land/train-waits-out-github.ts
+  - id: TRAIN-WAITS-OUT-GITHUB-RE-READS-SPENT-THEN-CLOSED
+    module: src/ux-sim/sim-world/land/train-waits-out-github.ts
+  - id: TRAIN-WAITS-OUT-GITHUB-EACH-TRAIN-WAITS
+    module: src/ux-sim/sim-world/land/train-waits-out-github.ts
+  - id: TRAIN-WAITS-OUT-GITHUB-STOPPED-WHILE-WAITING
+    module: src/ux-sim/sim-world/land/train-waits-out-github.ts

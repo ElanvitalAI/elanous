@@ -37,6 +37,8 @@ import {
   type BusQosPolicy,
 } from '../op-context-bus/qos.js';
 import { saveBusDecision } from '../op-context-bus/decision-memory.js';
+import { BusIndex } from './bus-index.js';
+import { StreamTail } from './tail.js';
 
 export const BUS_TYPES = ['ceo-request', 'decision', 'commitment', 'status', 'handoff', 'opinion', 'consult'] as const;
 export type BusType = typeof BUS_TYPES[number];
@@ -317,18 +319,22 @@ export function readAcks(stateRoot: string, space = BUS_DEFAULT_SPACE): BusAck[]
  * so the new line never glues onto it (the torn fragment is then skipped by readers, the new line parses).
  */
 function appendLine(file: string, line: string): void {
-  if (existsSync(file)) {
-    const fd = openSync(file, 'r');
-    try {
-      const size = fstatSync(fd).size;
-      if (size > 0) {
-        const last = Buffer.alloc(1);
-        readSync(fd, last, 0, 1, size - 1);
-        if (last[0] !== 0x0a) appendFileSync(file, '\n');
-      }
-    } finally { closeSync(fd); }
-  }
+  closeTornLine(file);
   appendFileSync(file, `${line}\n`, { mode: 0o600 });
+}
+
+/** Under the lock nobody is in the middle of a line, so a last line without its newline is one whose writer died. */
+function closeTornLine(file: string): void {
+  if (!existsSync(file)) return;
+  const fd = openSync(file, 'r');
+  try {
+    const size = fstatSync(fd).size;
+    if (size > 0) {
+      const last = Buffer.alloc(1);
+      readSync(fd, last, 0, 1, size - 1);
+      if (last[0] !== 0x0a) appendFileSync(file, '\n');
+    }
+  } finally { closeSync(fd); }
 }
 
 const pidAlive = (pid: number): boolean => {
@@ -402,6 +408,28 @@ export function busPostError(input: BusPostInput): string | null {
   return null;
 }
 
+let known: { readonly file: string; readonly index: BusIndex } | null = null;
+
+/**
+ * This process's index of the stream (./bus-index.ts): only the lines added since the last call are read. Throws when they
+ * cannot be read, also on a second try: with an old index a post could repeat a CEO line or take an id before the last one.
+ */
+function busIndex(stateRoot: string): BusIndex {
+  const file = contextBusStreamFile(stateRoot);
+  if (known?.file !== file) known = { file, index: new BusIndex(file, contextBusAckFile(stateRoot), entrySpace, FOLDABLE) };
+  try { known.index.refresh(); }
+  catch (error) {
+    log('bus.read-failed', { file, error: String(error).slice(0, 160) });
+    known.index.refresh();
+  }
+  return known.index;
+}
+
+/** The first read of a long stream, before the lock so that the others do not wait for it. The read under the lock decides. */
+function warmBusIndex(stateRoot: string): void {
+  try { busIndex(stateRoot); } catch { /* logged; read again under the lock */ }
+}
+
 /**
  * Append one item into the unified context-bus stream under the lock. Every space writes to the single stream tagged
  * with `space`; dedupe, conflict detection, and rollup stay scoped to that space's filter view.
@@ -413,33 +441,29 @@ export function busPost(stateRoot: string, input: BusPostInput, opts: { space?: 
   const file = contextBusStreamFile(stateRoot);
   const now = opts.now ?? Date.now();
   const maxLines = opts.maxLines ?? loadContextBusStreamPolicy().maxLines;
+  warmBusIndex(stateRoot);
   const result = withBusLock(file, (): BusPostResult => {
-    const allItems = readContextBus(stateRoot);
-    const items = allItems.filter((i) => entrySpace(i) === space);
+    closeTornLine(file);
+    const index = busIndex(stateRoot);
     const at = new Date(now).toISOString();
     const refs = [...new Set((input.refs ?? []).map((r) => r.trim()).filter(Boolean))];
     let dedupeKey: string | undefined;
     if (input.type === 'ceo-request') {
       dedupeKey = ceoDedupeKey(input.body);
-      const first = items.find((i) => i.type === 'ceo-request' && i.dedupeKey === dedupeKey);
-      if (first) {
+      const first = index.byKey(space, dedupeKey);
+      if (first?.type === 'ceo-request') {
         const source = input.source ?? 'unknown';
-        if (first.source === source || first.alsoFrom.includes(source)) return { kind: 'duplicate', id: first.id };
+        if (first.sources.includes(source)) return { kind: 'duplicate', id: first.id };
         appendLine(file, JSON.stringify({ also: first.id, at, source, from: input.from, space } satisfies BusAlso));
         return { kind: 'also', id: first.id, source };
       }
     }
     if (input.type !== 'ceo-request' && input.key?.trim()) {
       dedupeKey = `k:${input.key.trim().slice(0, 200)}`;
-      const same = items.find((i) => i.dedupeKey === dedupeKey);
+      const same = index.byKey(space, dedupeKey);
       if (same) return { kind: 'duplicate', id: same.id };
     }
-    let conflictsWith: string | undefined;
-    if (input.type === 'decision' && refs.length) {
-      const norm = (s: string) => s.replace(/\s+/gu, ' ').trim().toLowerCase();
-      const clash = [...items].reverse().find((i) => i.type === 'decision' && i.refs.some((r) => refs.includes(r)) && norm(i.body) !== norm(input.body));
-      if (clash) conflictsWith = clash.id;
-    }
+    const conflictsWith = input.type === 'decision' ? index.conflictOf(space, refs, input.body) : undefined;
     const provenance: BusCrownProvenance | undefined = input.humanProvenance
       ? {
         verified: input.humanProvenance.verified === true,
@@ -452,7 +476,7 @@ export function busPost(stateRoot: string, input: BusPostInput, opts: { space?: 
       }
       : undefined;
     const entry: BusEntry = {
-      id: busId(now, allItems.at(-1)?.id), at, type: input.type, from: input.from.trim().toUpperCase(), body: input.body, refs, space,
+      id: busId(now, index.lastId), at, type: input.type, from: input.from.trim().toUpperCase(), body: input.body, refs, space,
       ...(input.source ? { source: input.source } : {}), ...(dedupeKey ? { dedupeKey } : {}), ...(conflictsWith ? { conflictsWith } : {}),
       ...(input.owner ? { owner: input.owner } : {}), ...(input.due ? { due: input.due } : {}), ...(input.doneWhen ? { doneWhen: input.doneWhen } : {}),
       ...(provenance ? { provenance } : {}),
@@ -463,7 +487,10 @@ export function busPost(stateRoot: string, input: BusPostInput, opts: { space?: 
       try { undoCard?.(); } catch (undoError) { log('bus.decision-card-undo-failed', { space, id: entry.id, error: String(undoError).slice(0, 160) }); }
       throw error;
     }
-    try { rollupLocked(stateRoot, space, maxLines, now); }
+    try {
+      const today = new Date(now).toISOString().slice(0, 10);
+      if (busIndex(stateRoot).wouldFold(space, maxLines, today, space === BUS_DEFAULT_SPACE ? BUS_READERS : null)) rollupLocked(stateRoot, space, maxLines, now);
+    }
     catch (error) { log('bus.rollup-failed', { space, error: String(error).slice(0, 160) }); }
     return { kind: 'posted', entry, ...(conflictsWith ? { conflict: conflictsWith } : {}) };
   });
@@ -525,8 +552,10 @@ function rollupLocked(stateRoot: string, space: string, maxLines: number, nowMs:
 export function busAck(stateRoot: string, id: string, by: string, opts: { space?: string; now?: number } = {}): BusAck {
   const space = safeSpace(opts.space ?? BUS_DEFAULT_SPACE);
   const ack: BusAck = { id, by: by.trim().toUpperCase(), at: new Date(opts.now ?? Date.now()).toISOString(), space };
+  warmBusIndex(stateRoot);
   withBusLock(contextBusStreamFile(stateRoot), () => {
-    if (!readContextBus(stateRoot, { space }).some((i) => i.id === id)) throw new Error(`bus ack: no item ${id}`);
+    closeTornLine(contextBusStreamFile(stateRoot));
+    if (!busIndex(stateRoot).has(space, id)) throw new Error(`bus ack: no item ${id}`);
     appendLine(contextBusAckFile(stateRoot), JSON.stringify(ack));
   });
   log('bus.ack', { space, by: ack.by });
@@ -624,23 +653,31 @@ export function captureCeoLine(surface: string, text: string): BusPostInput | nu
   return { type: 'ceo-request', from: 'CEO', body, source: surface.trim().toLowerCase() || 'unknown' };
 }
 
+/** The items in some whole lines, with every other surface named in the same lines. */
+function parseTail(text: string): { space: string; item: BusItem }[] {
+  const byId = new Map<string, { space: string; item: BusEntry; also: string[] }>();
+  for (const line of text.split('\n')) {
+    if (!line.trim()) continue;
+    let l: BusLine;
+    try { l = JSON.parse(line) as BusLine; } catch { continue; } // a torn line is skipped
+    if (!l || typeof l !== 'object') continue;
+    if ('also' in l) { byId.get(l.also)?.also.push(l.source); continue; }
+    if (typeof l.id === 'string' && typeof l.body === 'string') byId.set(l.id, { space: entrySpace(l), item: l, also: [] });
+  }
+  return [...byId.values()].map(({ space, item, also }) => ({ space, item: { ...item, refs: item.refs ?? [], alsoFrom: also } }));
+}
+
+const tails = new Map<string, StreamTail<BusItem>>();
+
 /**
  * Event-driven reader: call `onItems` with the new items in `space`'s filter view each time the unified context-bus
- * stream changes (fs.watch on the context-bus directory). Returns a stop function. No polling loop.
+ * stream changes. Returns a stop function. No polling loop. All watchers of this process share one reader (./tail.ts).
  */
 export function watchBus(stateRoot: string, onItems: (items: BusItem[]) => void, opts: { space?: string; fromId?: string | null } = {}): () => void {
-  const { watch } = require('node:fs') as typeof import('node:fs');
-  const space = safeSpace(opts.space ?? BUS_DEFAULT_SPACE);
-  const dir = contextBusDir(stateRoot);
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  let cursor: string | null = opts.fromId === undefined ? (readContextBus(stateRoot, { space }).at(-1)?.id ?? null) : opts.fromId;
-  const flush = () => {
-    const fresh = busSince(readContextBus(stateRoot, { space }), cursor);
-    if (fresh.length) { cursor = fresh.at(-1)!.id; onItems(fresh); }
-  };
-  const watcher = watch(dir, (_event, file) => { if (!file || String(file) === 'stream.jsonl') flush(); });
-  flush();
-  return () => watcher.close();
+  const file = contextBusStreamFile(stateRoot);
+  let tail = tails.get(file);
+  if (!tail) { tail = new StreamTail<BusItem>(file, parseTail, () => { tails.delete(file); }, { log }); tails.set(file, tail); }
+  return tail.subscribe(safeSpace(opts.space ?? BUS_DEFAULT_SPACE), onItems, opts.fromId);
 }
 
 function log(event: string, data: Record<string, unknown>): void {

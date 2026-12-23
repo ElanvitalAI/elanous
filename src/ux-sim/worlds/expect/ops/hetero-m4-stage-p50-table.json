@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/HETERO-M4-STAGE-P50-TABLE": {
+      "expect": "green",
+      "reason": "Eight queue medians and two live resize rows match the CLI run IDs.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

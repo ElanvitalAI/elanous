@@ -25,6 +25,8 @@ test('agy silent sign-in failure becomes a host-scoped login block; a timeout st
   ]);
   expect(door.status({ host: 'host-a' }).find(r => r.provider === 'agy')?.signedIn).toBe(false);
   expect(readFileSync(ledgerPath, 'utf8')).toContain('"signedIn":false');
+  error = 'Antigravity is not signed in on this machine. To use it, run agy, then try again.'; // what our ACP client says (12-22, 12 probes unread)
+  expect((await probeHere(door, policy, 'host-c', ports, { ping: true, nowMs: now }))[0]!.signedIn).toBe(false);
   error = 'ACP handshake timeout (60000ms)';
   const second = await probeHere(door, policy, 'host-b', ports, { ping: true, nowMs: now });
   expect(second.map(r => [r.signedIn, r.ping, r.detail])).toEqual([[null, 'fail', error]]);

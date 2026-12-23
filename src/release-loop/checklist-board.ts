@@ -1,16 +1,17 @@
 import { debug } from '../debug/log.js';
 import { listChecklist, summarizeChecklist, type Checklist } from './checklist.js';
+import { proofWaitCount, summarizeProven } from './checklist-proof-wait.js';
 import { boardVersion } from './board-version.js';
 
 /** One text board shared by the Telegram and TUI slash surfaces. */
 export function renderChecklistBoard(checklist: Checklist): string {
-  const { green, yellow, red, done, blocked } = summarizeChecklist(checklist);
+  const { green, yellow, red, done, blocked, proofWait } = summarizeProven(checklist);
   const { bySeat } = summarizeChecklist({
     ...checklist,
     items: checklist.items.filter((item) => item.status === 'yellow'),
   });
   return [
-    `판 ${checklist.version} · 초록 ${green} · 노랑 ${yellow} · 빨강 ${red} · 끝 ${done}`,
+    `판 ${checklist.version} · 초록 ${green} · 노랑 ${yellow} · 빨강 ${red} · 끝 ${done}${proofWaitCount(proofWait)}`,
     `빨강 칸: ${blocked.join(', ') || '-'}`,
     `자리별 노랑: ${Object.entries(bySeat).sort(([a], [b]) => a.localeCompare(b)).map(([seat, count]) => `${seat} ${count}`).join(' · ') || '-'}`,
   ].join('\n');

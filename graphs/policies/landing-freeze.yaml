@@ -1,0 +1,4 @@
+# LANDING-FREEZE — how long `eln land freeze on` lasts when no end is named. Reader: src/release-loop/landing-freeze.ts.
+# S: a freeze was written without an end. C: it held every landing until a person came back. A: it ends by itself after default_min.
+version: 1
+default_min: 60

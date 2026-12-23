@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: DR-REQUEST-EVIDENCE-KEPT
+    module: src/ux-sim/sim-world/ops/dr-request-evidence-kept.ts

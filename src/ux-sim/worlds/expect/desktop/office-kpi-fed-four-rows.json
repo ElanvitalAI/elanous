@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/OFFICE-KPI-FED": {
+      "expect": "green",
+      "greenSince": "2026-12-23 OFFICE-KPI-FED",
+      "reason": "eln fed kpi prints and returns JSON for all four office KPI rows, handles empty windows with a window note, and excludes clock-skewed rows with a count."
+    }
+  }
+}

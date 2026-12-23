@@ -225,17 +225,20 @@ test('Ctrl+C queued human reaches actual fake provider with default interruption
         { label: 'reply', timeoutMs: 30000, until: s => s.includes('REASON-REPLY') && !s.includes('Thinking') },
         { label: 'subsequent human', text: 'later human', timeoutMs: 30000, until: () => existsSync(capture) && readFileSync(capture, 'utf8').includes('later human') },
       ] });
-    const requests = readFileSync(capture, 'utf8').trim().split('\n').map(line => JSON.parse(line));
-    const inputs = requests.map(req => req.messages.at(-1)?.content).filter((x): x is string => typeof x === 'string');
-    console.log('provider inputs', JSON.stringify(inputs));
+    type Msg = { role: string; content: unknown };
+    const requests: { messages: Msg[] }[] = readFileSync(capture, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    // The ordinary core turn now sends the person's line as a user message inside the history (a routing/context
+    // block follows it) and a research preparation call quotes the request as its only message; only the model
+    // turns (more than one message) are checked, by the user messages they carry.
+    const turnUsers = requests.filter(req => req.messages.length > 1).map(req => req.messages.filter(m => m.role === 'user').map(m => (typeof m.content === 'string' ? m.content : JSON.stringify(m.content))));
+    const userMessages = turnUsers.flat();
+    console.log('provider user messages', JSON.stringify(userMessages.map(x => x.slice(0, 160))));
     expect(result.exitCode).toBe(0);
-    expect(inputs.filter(x => x === `${INTERRUPTED_ON_PURPOSE_NOTE}\n\nqueued human`)).toHaveLength(1);
-    expect(inputs.some(x => x.includes('Esc로') && x.includes('queued human'))).toBe(false);
-    expect(inputs.filter(x => x === 'later human')).toHaveLength(1);
-    // CHAT-GOAL-LOOP-DEFAULT-OFF — a seat turn is now the ordinary core turn (no seat goal loop), whose research
-    // preparation call quotes the request; only the model turns (not that planning call) must carry the note once.
-    const turnInputs = inputs.filter(x => !x.startsWith('Prepare the result contract'));
-    expect(turnInputs.filter(x => x.includes(INTERRUPTED_ON_PURPOSE_NOTE))).toHaveLength(1);
+    expect(userMessages.filter(x => x === `${INTERRUPTED_ON_PURPOSE_NOTE}\n\nqueued human`)).toHaveLength(1);
+    expect(userMessages.some(x => x.includes('Esc로') && x.includes('queued human'))).toBe(false);
+    expect(userMessages.filter(x => x.includes('later human'))).toHaveLength(1);
+    // the note rides the interrupted line once — a later person line does not repeat it
+    expect(turnUsers.at(-1)!.filter(x => x.includes(INTERRUPTED_ON_PURPOSE_NOTE))).toHaveLength(1);
   } catch (error) { keep = true; console.error('artifacts', base); throw error; }
   finally { if (!keep) rmSync(base, { recursive: true, force: true }); }
 }, 100_000);

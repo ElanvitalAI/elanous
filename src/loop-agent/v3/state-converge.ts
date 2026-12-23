@@ -80,7 +80,7 @@ export interface ConvergeSpec {
   /** who gets an in-policy card (no fix declared · fix failed) — a denied change goes to its category's decider */
   readonly cardTo: string;
   readonly targets: { readonly self: string | null; readonly ledger: string | null; readonly hosts: readonly string[] };
-  readonly ledger: string; readonly probeTimeoutSec: number; readonly retryMin: number; readonly cardEveryH: number;
+  readonly ledger: string; readonly probeTimeoutSec: number; readonly selfItemTimeoutSec: number; readonly retryMin: number; readonly cardEveryH: number;
   readonly items: readonly Item[]; readonly rights: RightsProfile;
 }
 
@@ -223,7 +223,7 @@ export function parseStateConverge(raw: unknown, dir: string, num: (v: unknown, 
   });
   if (!items.length) errors.push(`${at}.spec.items needs at least one item (what should be so)`);
   const n = (k: string, d: number) => (raw[k] === undefined ? d : num(raw[k], `${at}.${k}`) ?? d);
-  const spec: ConvergeSpec = { action, cardAction, cardTo: s(raw.card_to) || 'OP', targets, ledger, probeTimeoutSec: n('probe_timeout_sec', 20), retryMin: n('retry_min', 30), cardEveryH: n('card_every_h', 6), items, rights };
+  const spec: ConvergeSpec = { action, cardAction, cardTo: s(raw.card_to) || 'OP', targets, ledger, probeTimeoutSec: n('probe_timeout_sec', 20), selfItemTimeoutSec: n('self_item_timeout_sec', 60), retryMin: n('retry_min', 30), cardEveryH: n('card_every_h', 6), items, rights };
   return { spec, errors };
 }
 
@@ -509,7 +509,7 @@ export interface ConvergePorts {
   /** Decision storage for quarantine approval (default: the local decision ledger). */
   readonly quarantineDecisions?: Pick<DecisionLedger, 'list' | 'raise'>;
 }
-export type ItemStatus = 'ok' | 'converged' | 'pending-restart' | 'deferred' | 'denied' | 'no-fix' | 'fix-failed' | 'retry-wait';
+export type ItemStatus = 'ok' | 'converged' | 'pending-restart' | 'deferred' | 'denied' | 'no-fix' | 'fix-failed' | 'retry-wait' | 'not-measured';
 export interface ItemResult { readonly target: string; readonly item: string; readonly status: ItemStatus; readonly before: unknown; readonly after: unknown; readonly why: string }
 export interface ConvergeReport { readonly targets: number; readonly unreachable: readonly string[]; readonly results: readonly ItemResult[]; readonly kpi: { readonly value: string; readonly ok: boolean | null }; readonly actions: readonly string[] }
 export interface LedgerEntry {
@@ -549,8 +549,8 @@ export function runStateConverge(spec: ConvergeSpec, ports: ConvergePorts): Conv
   const self = targets.find(t => t.self) ?? { id: 'self', self: true };
   const day = ports.at.slice(0, 10); const stamp = ports.at.replace(/[^0-9]/gu, '').slice(0, 14);
   const ledgerPath = spec.ledger.replace('{stateRoot}', ports.stateRoot);
-  const call = (t: ConvergeTarget, args: unknown): Record<string, unknown> | null => {
-    let out: string | null; try { out = ports.exec(t, convergeProgram(args), spec.probeTimeoutSec); } catch { out = null; }
+  const call = (t: ConvergeTarget, args: unknown, sec = t.self ? spec.selfItemTimeoutSec : spec.probeTimeoutSec): Record<string, unknown> | null => {
+    let out: string | null; try { out = ports.exec(t, convergeProgram(args), sec); } catch { out = null; }
     if (out === null) return null;
     try { const j = JSON.parse(out.trim().split('\n').pop() ?? ''); return isObj(j) ? j : null; } catch { return null; }
   };
@@ -611,14 +611,22 @@ export function runStateConverge(spec: ConvergeSpec, ports: ConvergePorts): Conv
     // one round trip reads every item of this target (a target that does not answer = an incident, never drift)
     const mine = spec.items.filter(it => applies(it, t));
     const sensed = mine.map(it => fillSense(it.sense, ctxOf(t)));
-    const first = call(t, { op: 'senses', senses: sensed });
-    const values = first && Array.isArray(first.values) && first.values.length === mine.length ? first.values as unknown[] : null;
+    const first = call(t, { op: 'senses', senses: sensed }, spec.probeTimeoutSec);
+    let values = first && Array.isArray(first.values) && first.values.length === mine.length ? first.values as unknown[] : null;
+    // BASELINE-READS-ONE-BY-ONE: this machine is up, so a late answer means one slow item. Each is asked alone; only one that stays late is not
+    // measured. (12-24: HQ under load read as «not answering» two rounds in a row, and nothing on it was judged.)
+    const late = new Set<number>();
+    if (!values && t.self) {
+      const alone = sensed.map((sn, i) => { const v = sense(t, sn); if (!v) late.add(i); return v?.value ?? null; });
+      if (late.size < mine.length) values = alone;
+    }
     if (!values) { unreachable.push(t.id); continue; }
     for (const [i, it] of mine.entries()) {
       const before = { value: values[i] ?? null };
       const other = it.expect.equalsOn ? refOf(it.expect.equalsOn) : undefined;
       if (it.expect.equalsOn && (other === null || other === undefined)) { results.push({ target: t.id, item: it.id, status: 'ok', before: before.value, after: before.value, why: 'reference not measured — not judged' }); continue; }
       const push = (status: ItemStatus, after: unknown, why: string) => results.push({ target: t.id, item: it.id, status, before: before.value, after, why });
+      if (late.has(i)) { push('not-measured', null, `no answer in ${spec.selfItemTimeoutSec} s, asked alone — no drift claimed`); continue; }
       if (it.sense.kind === 'dirs' && before.value === null) { push('deferred', null, 'directory scan not measured'); continue; }
       if (it.sense.kind === 'dirs') purgeQuarantine(t, it);
       if (expectHolds(it.expect, before.value, other)) { push('ok', before.value, `${show(before.value)}`); continue; }
@@ -667,15 +675,16 @@ export function runStateConverge(spec: ConvergeSpec, ports: ConvergePorts): Conv
       if (it.notify) { const k = `notify:${t.id}:${it.id}`; if (!ports.sent[k] || ports.sent[k]!.slice(0, 10) !== day) { ports.mark(k, ports.at); ports.post(`state-converge:${k}:${day}`, it.notify.to, fillT(it.notify.body, { ...ctx, item: it.id, status, why })); } }
     }
   }
-  const open = results.filter(r => r.status !== 'ok' && r.status !== 'converged' && r.status !== 'pending-restart');
+  const unread = results.filter(r => r.status === 'not-measured');
+  const open = results.filter(r => r.status !== 'not-measured' && r.status !== 'ok' && r.status !== 'converged' && r.status !== 'pending-restart');
   const conv = results.filter(r => r.status === 'converged' || r.status === 'pending-restart');
   const denies = results.filter(r => r.status === 'denied');
   const uniqUn = [...new Set(unreachable)];
-  ports.ladder?.('baseline-drift', results.map(r => ({ subject: `${r.target}:${r.item}`, normal: r.status === 'ok' || r.status === 'converged' || r.status === 'pending-restart', why: r.why,
+  ports.ladder?.('baseline-drift', results.filter(r => r.status !== 'not-measured').map(r => ({ subject: `${r.target}:${r.item}`, normal: r.status === 'ok' || r.status === 'converged' || r.status === 'pending-restart', why: r.why,
     ...(r.status === 'converged' || r.status === 'fix-failed' ? { acted: { action: spec.action, ok: r.status === 'converged', line: r.why.slice(0, 160) } } : {}),
-    ...(r.status === 'denied' || r.status === 'no-fix' || r.status === 'fix-failed' ? { escalated: 'card' } : {}) })), { complete: uniqUn.length === 0, ownCard: true });
+    ...(r.status === 'denied' || r.status === 'no-fix' || r.status === 'fix-failed' ? { escalated: 'card' } : {}) })), { complete: uniqUn.length === 0 && unread.length === 0, ownCard: true });
   ports.ladder?.('baseline-probe', targets.map(t => ({ subject: t.id, normal: !uniqUn.includes(t.id), why: uniqUn.includes(t.id) ? 'not reachable — not measured (no drift claimed)' : 'answered' })), { complete: true, ownCard: false });
-  const value = `호스트 ${targets.length - uniqUn.length}/${targets.length}${uniqUn.length ? ` (미응답 ${uniqUn.join(',')})` : ''} · 어긋남 남음 ${open.length}${open.length ? ` (${open.slice(0, 4).map(r => `${r.target}:${r.item}`).join(' ')})` : ''} · 수렴 ${conv.length}${denies.length ? ` · 거부 ${denies.length}` : ''}`;
+  const value = `호스트 ${targets.length - uniqUn.length}/${targets.length}${uniqUn.length ? ` (미응답 ${uniqUn.join(',')})` : ''}${unread.length ? ` · 못 잼 ${unread.map(r => `${r.target}:${r.item}`).join(' ')}` : ''} · 어긋남 남음 ${open.length}${open.length ? ` (${open.slice(0, 4).map(r => `${r.target}:${r.item}`).join(' ')})` : ''} · 수렴 ${conv.length}${denies.length ? ` · 거부 ${denies.length}` : ''}`;
   return { targets: targets.length, unreachable: uniqUn, results, kpi: { value, ok: open.length === 0 }, actions };
 }
 

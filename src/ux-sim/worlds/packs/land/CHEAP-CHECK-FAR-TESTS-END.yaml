@@ -1,0 +1,8 @@
+schema: 1
+world: land
+scenarios:
+  - { id: CHEAP-CHECK-FAR-LATE, module: src/ux-sim/sim-world/land/cheap-check-far-late.ts }
+  - { id: CHEAP-CHECK-OWN-LATE, module: src/ux-sim/sim-world/land/cheap-check-far-late.ts }
+  - { id: CHEAP-CHECK-OWN-RED, module: src/ux-sim/sim-world/land/cheap-check-far-late.ts }
+  - { id: CHEAP-CHECK-FAR-RED-FIRST, module: src/ux-sim/sim-world/land/cheap-check-far-late.ts }
+  - { id: CHEAP-CHECK-ROOM-FOR-MAIN, module: src/ux-sim/sim-world/land/cheap-check-far-late.ts }

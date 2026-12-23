@@ -1,6 +1,7 @@
 # Signed step gives direction. Bounds constrain TC further than the ops registry.
 # Only Guardian launches workers, subject to live money-ledger pace, quota and fleet caps.
 failures: 3
+bar_h: 24   # a step that was set back is not taken again for this long · Source: 12-21~23 local_headroom_max 0.75 → 0.8 was taken five times and set back each time
 stages:
   supply:
     - { key: fleet-conductor.yaml#board.goals_per_tick_max, step: 24, floor: 1, ceiling: 48, cost: ledger, guard: land }

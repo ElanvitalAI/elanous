@@ -18,6 +18,22 @@ function env() {
 }
 const slot = (r: { left: number; top: number; width: number; height: number }) => ({ getBoundingClientRect: () => ({ ...r }) }) as unknown as HTMLElement;
 
+test('refresh waits for the matching computed response and disconnect fails closed', async () => {
+  const x = env();
+  const b = createDesktopBrowserBridge(x.e);
+  b.mount!(slot({ left: 0, top: 0, width: 9, height: 9 }));
+  x.fire(DESIGN_BROWSER_EVENT, { kind: 'ready', browserOpen: false });
+  const url = new URL('/preview', 'http://example.test').href;
+  const answer = b.refreshComputed!('.button', 'border-radius', url);
+  expect(x.said.at(-1)).toContain('"kind":"refresh"');
+  x.fire(DESIGN_BROWSER_EVENT, { kind: 'refreshed', id: 1, value: '16px' });
+  expect(await answer).toBe('16px');
+  const interrupted = b.refreshComputed!('.button', 'border-radius', url);
+  x.fire(DESIGN_BROWSER_EVENT, { kind: 'gone' });
+  expect(await interrupted).toBeNull();
+  b.dispose();
+});
+
 test('mount speaks the cells wire (hello · rect · open) and the design hello; connected only after main answers ready', () => {
   const x = env();
   const b = createDesktopBrowserBridge(x.e);

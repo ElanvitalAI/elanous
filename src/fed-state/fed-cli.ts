@@ -4,6 +4,7 @@ import { readJudgeStage, judgeStageLine } from '../kit/judge-queue/stage-owner.j
 import { readMainLandings } from './main-landings.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
 import { readFleetLandingKpi, formatFleetLandingKpi } from './fleet-landing-kpi.js';
+import { measuredGbHoursFromKpi } from './capsule-output-kpi.js';
 import { harvestKpiLine } from './harvest-kpi.js';
 import { policiesDir } from '../kit/ops-values/reader.js';
 import { formatOutputPerGbh, loadOutputPerGbhPolicy, outputPerGbhFromRoot } from './output-per-gbh.js';
@@ -14,6 +15,7 @@ import { type Fact, isFactType, readFacts, recordFact } from './ledger.js';
 import { countIdleHands, readKpiHandTable, type KpiHand } from '../fed-observe/kpi-definitions.js';
 import { aggregateLandAttribution, buildAttributedLandFact, formatLandContributions } from '../kit/land-attribution/index.js';
 import { fedKpi, formatFedKpi, parseWindow, computeHandsPerLand, withSimulationKpi, showFed, type FedKpi } from './kpi.js';
+import { readSubagentSharePromotionKpi } from './subagent-share-kpi.js';
 
 export function runFedRecordCli(type: string, opts: { seat?: string; cell?: string; state?: string; from?: string; to?: string; kind?: string; ref?: string; workReady?: boolean; at?: string; source?: string }): number {
   if (!isFactType(type)) { console.error(`fed record: unknown type ${type}`); return 2; }
@@ -29,6 +31,8 @@ export function runFedRecordCli(type: string, opts: { seat?: string; cell?: stri
 /** The optional advanced result cache covers ledger fields. The two live KPIs are read fresh. */
 export async function runFedKpiCli(opts: { window?: string; json?: boolean; advanced?: boolean; section?: string }, deps?: {
   now?: () => Date;
+  factsPath?: string;
+  print?: (text: string) => void;
   readFleet?: () => import('./fleet-kpi.js').FleetEvidence;
   observeIdle: (now: Date) => Promise<import('./idle-live.js').IdleLiveResult | null>;
   readHands?: (now: Date) => Promise<readonly KpiHand[] | null>;
@@ -53,18 +57,18 @@ export async function runFedKpiCli(opts: { window?: string; json?: boolean; adva
       const dir = rc.fedSnapshotDir();
       const cachePath = join(dir, `kpi-${safe}.json`);
       const read = (): { at: number; value: FedKpi } | null => {
-        try { const c = JSON.parse(readFileSync(cachePath, 'utf8')) as { at: number; value: FedKpi }; return typeof c.at === 'number' ? c : null; } catch { return null; }
+        try { const c = JSON.parse(readFileSync(cachePath, 'utf8')) as { at: number; value: FedKpi }; return typeof c.at === 'number' && c.value?.office ? c : null; } catch { return null; }
       };
       const r = await sf.singleFlight(join(dir, `kpi-${safe}.lock`), policy, read, () => {
-        const v = fedKpi({ window, now, gitLands: false });
+        const v = fedKpi({ window, now, gitLands: false, path: deps?.factsPath });
         try { mkdirSync(dir, { recursive: true }); const tmp = `${cachePath}.${process.pid}.tmp`; writeFileSync(tmp, JSON.stringify({ at: Date.now(), value: v })); renameSync(tmp, cachePath); } catch { /* served once */ }
         return v;
       });
       if (r.value) { k = r.value; if (r.source !== 'computed') note = `(advanced result reused · ${Math.round(r.ageMs / 1000)}s old · ${r.source})`; }
-      else { k = fedKpi({ window, now, gitLands: false }); note = '(advanced run busy · ledger fields read directly)'; }
+      else { k = fedKpi({ window, now, gitLands: false, path: deps?.factsPath }); note = '(advanced run busy · ledger fields read directly)'; }
     } finally { disarm(); }
   } else {
-    k = fedKpi({ window, now, gitLands: false });
+    k = fedKpi({ window, now, gitLands: false, path: deps?.factsPath });
   }
   k = withSimulationKpi(k);
   const fleetLandings = readFleetLandingKpi(effectiveInstanceRoot(), now.getTime());
@@ -125,8 +129,14 @@ export async function runFedKpiCli(opts: { window?: string; json?: boolean; adva
   const supplyPickable = savedSupplyPickable();
   const { readTriggerHealthKpi, formatTriggerHealthKpi } = await import('../ops/overview-owner.js');
   const triggerHealth = readTriggerHealthKpi(effectiveInstanceRoot(), now);
+  const reSuccess = (await import('../kit/immune/re-success.js')).reSuccessRatioKpi(
+    effectiveInstanceRoot(),
+    process.env.ELANOUS_SEAT_STATE?.trim() || defaultSeatStateRoot(),
+    now.getTime(),
+  );
   // PR-INVENTORY-KPI: the «PR 재고» stage (A = TC) as the situation reads it (pr-triage.json inventory · wants from the KPI tree)
   const repairReady = (await import('../kit/immune/repair-ready.js')).repairReadyKpi(effectiveInstanceRoot(), now.getTime());
+  const selfHealRate = (await import('../kit/immune/self-heal-rate.js')).selfHealRateKpi(effectiveInstanceRoot(), now.getTime());
   const prInv = await (async () => {
     try {
       const inv = await import('../kit/pr-aging/inventory.js');
@@ -166,7 +176,9 @@ export async function runFedKpiCli(opts: { window?: string; json?: boolean; adva
   board.push(bodyRoom);
   if (stageSlots) board.push('Stage slots | queue | wait p50 min | latest change',
     ...stageSlots.map(s => `${s.stage} | ${s.queue ?? '-'} | ${s.waitP50Min ?? '-'} | ${s.change}`));
-  console.log(opts.json ? JSON.stringify({ ...k, ...(elsewhere ? { hqLedger: elsewhere } : {}), fleetLandings, fleetSpot, subagentDensity, smartMerge, capability, pipeline, bodyRoom, stageSlots, judgeStage, landed, landedPerHour, landedSource, landedByLane, ...idleFields, closedWithoutOp, supplyWatermark, supplyPickable: supplyPickable.line, pickablePerIdle: supplyPickable.value, triggerHealth, prInventory: prInv.measures, outputPerGbh, repair_to_ready_ratio: repairReady.repair_to_ready_ratio, ...(bundle ? { landTrain: bundle.kpi, upgradeGap: bundle.upgradeGap ?? null } : { upgradeGap: null }), mode: opts.advanced ? 'advanced' : 'light', ...(note ? { note } : {}) }) : [...top, ...board, smartLine, judgeStageLine(judgeStage), formatJointKpi(fleetSpot), subagentDensity.line, formatFedKpi(k).replace(/^idle-with-work hands: .*$/m, idleLine).replace(/^landed\/h: .*$/m, landedLine), ...capabilityLines(capability), contributionTable, noPaneLine, stalledLine, formatFleetLandingKpi(fleetLandings), harvestKpiLine(effectiveInstanceRoot(), now.getTime(), k.hours), outputPerGbhLine, supplyWatermark, supplyPickable.line, formatTriggerHealthKpi(triggerHealth), prInv.line, repairReady.line, ...(bundle ? [bundle.line] : []), bundle?.upgradeGapLine ?? 'upgrade gap: UNMEASURED', ...(note ? [note] : [])].join('\n'));
+  const subagentSharePromotion = readSubagentSharePromotionKpi(effectiveInstanceRoot());
+  const measuredGbHours = measuredGbHoursFromKpi(outputPerGbh);
+  (deps?.print ?? console.log)(opts.json ? JSON.stringify({ ...k, ...(elsewhere ? { hqLedger: elsewhere } : {}), fleetLandings, fleetSpot, subagentDensity, subagentSharePromotion, smartMerge, capability, pipeline, bodyRoom, stageSlots, judgeStage, landed, landedPerHour, landedSource, landedByLane, ...idleFields, closedWithoutOp, supplyWatermark, supplyPickable: supplyPickable.line, pickablePerIdle: supplyPickable.value, triggerHealth, prInventory: prInv.measures, outputPerGbh, measuredGbHours, repair_to_ready_ratio: repairReady.repair_to_ready_ratio, self_healing_rate_pct: selfHealRate.pct, immune_self_heal_rate: selfHealRate.rate, re_success_ratio: reSuccess.re_success_ratio, ...(bundle ? { landTrain: bundle.kpi, upgradeGap: bundle.upgradeGap ?? null } : { upgradeGap: null }), mode: opts.advanced ? 'advanced' : 'light', ...(note ? { note } : {}) }) : [...top, ...board, smartLine, judgeStageLine(judgeStage), formatJointKpi(fleetSpot), subagentDensity.line, ...subagentSharePromotion.rows, formatFedKpi(k).replace(/^idle-with-work hands: .*$/m, idleLine).replace(/^landed\/h: .*$/m, landedLine), ...capabilityLines(capability), contributionTable, noPaneLine, stalledLine, formatFleetLandingKpi(fleetLandings), harvestKpiLine(effectiveInstanceRoot(), now.getTime(), k.hours), outputPerGbhLine, supplyWatermark, supplyPickable.line, formatTriggerHealthKpi(triggerHealth), prInv.line, repairReady.line, selfHealRate.line, reSuccess.line, ...(bundle ? [bundle.line] : []), bundle?.upgradeGapLine ?? 'upgrade gap: UNMEASURED', ...(note ? [note] : [])].join('\n'));
 
   return 0;
 }

@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: SPOT-CATCHUP-FROM-BUNDLE, module: src/ux-sim/sim-world/supervisors/SPOT-CATCHUP-FROM-BUNDLE.ts, tools: [zstd, git, python3, jq] }

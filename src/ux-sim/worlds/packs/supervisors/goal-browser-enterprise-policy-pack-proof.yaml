@@ -1,0 +1,9 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-BROWSER-ENTERPRISE-POLICY-PACK-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-BROWSER-ENTERPRISE-POLICY-PACK-PROOF.ts
+  - id: BROWSER-ENTERPRISE-POLICY-PACK-MALFORMED-OVERSIZED
+    module: src/ux-sim/sim-world/supervisors/GOAL-BROWSER-ENTERPRISE-POLICY-PACK-PROOF.ts
+  - id: BROWSER-ENTERPRISE-POLICY-PACK-CONCURRENT-REVOKE
+    module: src/ux-sim/sim-world/supervisors/GOAL-BROWSER-ENTERPRISE-POLICY-PACK-PROOF.ts

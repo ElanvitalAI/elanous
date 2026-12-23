@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ELAN-TRAIN-MANAGER-CLEAR-49212-9AF1FBC89E01-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22 CLEAR-49212-9AF1FBC89E01",
+      "reason": "The registered desktop supervisor DESKTOP-BUILD-CAUSE-TAIL passes on both legacy and graph engines through the real kernel, and each engine fails on the missing ENOSPC cause when desktop-daily.ts tail selection (slice(-500)) is rewritten to slice(0, 500); a second placement on a new seed reproduces the pinned rows."
+    }
+  }
+}

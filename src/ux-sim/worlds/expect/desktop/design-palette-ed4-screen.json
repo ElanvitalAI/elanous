@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESIGN-PALETTE-ED4-SCREEN": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Palette selection, contrast confirmation, and shared board and canvas tokens."
+    }
+  }
+}

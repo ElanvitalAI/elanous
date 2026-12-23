@@ -1,0 +1,5 @@
+schema: 1
+world: hands
+scenarios:
+  - id: WORK-RELEASE-RESIDUE-39960
+    module: src/ux-sim/sim-world/hands/work-release-residue.ts

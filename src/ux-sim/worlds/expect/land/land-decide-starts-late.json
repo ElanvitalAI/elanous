@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/LAND-DECIDE-STARTS-LATE-LONG-PREPARATION": {
+      "expect": "green",
+      "reason": "12-23: 172 s of preparation used the 180 s before the first PR; 2 decided, 605 put off.",
+      "greenSince": "2026-12-23 LAND-DECIDE-STARTS-LATE"
+    },
+    "land/LAND-DECIDE-STARTS-LATE-BUDGET-STILL-ENDS-IT": {
+      "expect": "green",
+      "reason": "The budget still ends the pass; the rest waits for the next tick.",
+      "greenSince": "2026-12-23 LAND-DECIDE-STARTS-LATE"
+    },
+    "land/LAND-DECIDE-STARTS-LATE-LEDGER-GROWS": {
+      "expect": "green",
+      "reason": "12-23: 1,678 review rows an hour made a 10 MB ledger be parsed 490 s in one tick.",
+      "greenSince": "2026-12-23 LAND-DECIDE-STARTS-LATE"
+    },
+    "land/LAND-DECIDE-STARTS-LATE-RULES-CHANGE": {
+      "expect": "green",
+      "reason": "A kept answer must not outlive the rule it was judged by.",
+      "greenSince": "2026-12-23 LAND-DECIDE-STARTS-LATE"
+    }
+  }
+}

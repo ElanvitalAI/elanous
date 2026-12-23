@@ -31,6 +31,7 @@ function scene() {
         return { pid: ++pid, pidStartedAt: now.toISOString() };
       },
     } }, root, repo);
+  deps.tickShort = undefined; // these loops stand for long runs: one queue
   deps.vars.seatState = root;
   async function fire(graphId: string, lane: 'think' | 'reflex' = desk.lane ?? 'think') {
     registerTrigger(db, { ...desk, graphId, lane: lane === 'reflex' ? lane : undefined }, { now, packageRoot: repo });

@@ -6,9 +6,11 @@
 // Older destinations (Overview · Work · Copilot · Project · Agents · Space) are kept INSIDE their rail item (`inside:`) and
 // list under it while you are in that item; the Utilities registry lists under Utilities the same way.
 // Stable ids: data-el="desktop.rail.<id>" on every row · data-el="desktop.rail.<id>.inside.<child id>" on what is inside.
+import { useSyncExternalStore } from 'react';
 import Link from 'next/link';
 import { LayoutGrid, type LucideIcon } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { useWords } from '@/lib/screen-words';
 import { DESKTOP_MENU_TREE } from '@/lib/desktop-menu-tree';
 import { DESKTOP_UTILITIES } from '@/lib/desktop-utilities';
 import { desktopModeView, DESKTOP_MODE_QUERY, SELECT_DESKTOP_MODE_EVENT, type DesktopSpace } from '@/lib/desktop-space';
@@ -37,8 +39,27 @@ interface Props {
 const plainClick = (event: { button: number; metaKey: boolean; ctrlKey: boolean; shiftKey: boolean; altKey: boolean }): boolean =>
   event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey;
 
+function subscribeBrowserTurn(onChange: () => void): () => void {
+  if (typeof window === 'undefined') return () => {};
+  const on = (e: Event) => {
+    const turn = (e as CustomEvent<{ turn?: unknown }>).detail?.turn;
+    (window as unknown as Record<string, unknown>).__elanousBrowserTurn = typeof turn === 'string' ? turn : null;
+    onChange();
+  };
+  window.addEventListener('elanous:browser-turn', on);
+  return () => window.removeEventListener('elanous:browser-turn', on);
+}
+
+function readBrowserTurn(): string | null {
+  if (typeof window === 'undefined') return null;
+  const v = (window as unknown as Record<string, unknown>).__elanousBrowserTurn;
+  return typeof v === 'string' && v ? v : null;
+}
+
 export function DesktopRail({ current, search, compact, advanced, enterprise, desktopMode, needsYou, onNavigate, onAction }: Props) {
+  const t = useWords();
   const limited = useLimitedMode();
+  const browserTurn = useSyncExternalStore(subscribeBrowserTurn, readBrowserTurn, () => null);
   const badgeFor = (route: string, capability?: string) => wslBadgeText(limited.mode, limited.locale, route, capability);
   const context = { advanced, enterprise };
   const rows = desktopRailRows(DESKTOP_MENU_TREE, context);
@@ -70,7 +91,8 @@ export function DesktopRail({ current, search, compact, advanced, enterprise, de
     const badge = (entry.id === 'home' || entry.route === '/work') && needsYou > 0;
     // Action rows use their policy ID as the capability ID (Browser shares the Chat route).
     const wslBadge = badgeFor(entry.route, entry.action ? entry.id : undefined);
-    const title = entry.disabled ? `${entry.label} — coming soon` : entry.shortcut ? `${entry.label} (${entry.shortcut})` : entry.label;
+    const name = t(entry.label);
+    const title = entry.disabled ? t('{name} — coming soon', { name }) : entry.shortcut ? `${name} (${entry.shortcut})` : name;
     let control;
     if (entry.disabled) {
       // Inert: drawn and focusable (it is on the canonical screen) but a click or Enter does nothing.
@@ -78,25 +100,32 @@ export function DesktopRail({ current, search, compact, advanced, enterprise, de
         <button type="button" data-el={`desktop.rail.${entry.id}`} aria-disabled="true" title={title} aria-label={title}
           onClick={(event) => event.preventDefault()} className={rowClass(false, true)}>
           {glyph(entry, false)}
-          {!compact && entry.label}
+          {!compact && name}
         </button>
       );
     } else if (wslBadge) {
       control = (
         <a href={WSL_SETUP_URL} target="_blank" rel="noreferrer" data-el={`desktop.rail.${entry.id}`} title={`${title} · ${wslBadge}`}
-          aria-label={`${entry.label} · ${wslBadge}`} onClick={onNavigate} className={rowClass(active)}>
+          aria-label={`${name} · ${wslBadge}`} onClick={onNavigate} className={rowClass(active)}>
           {glyph(entry, active)}
-          {!compact && entry.label}
+          {!compact && name}
           <WslBadge label={wslBadge} compact={compact} />
         </a>
       );
     } else if (entry.action) {
+      const turn = entry.id === 'browser' ? browserTurn : null;
+      const actionTitle = turn ? `${title} · ${t(turn)}` : title;
       control = (
-        <button type="button" data-el={`desktop.rail.${entry.id}`} data-elanous-rail-action={entry.id} onClick={() => onAction(entry)} title={title} aria-label={title}
+        <button type="button" data-el={`desktop.rail.${entry.id}`} data-elanous-rail-action={entry.id} data-browser-turn={turn ? '1' : undefined} onClick={() => onAction(entry)} title={actionTitle} aria-label={turn ? `${name}, ${t('My turn')}` : title}
           aria-keyshortcuts={entry.shortcut === '⌘⇧B' ? 'Meta+Shift+B' : undefined} className={rowClass(false)}>
           {glyph(entry, false)}
-          {!compact && entry.label}
-          {!compact && entry.shortcut && <kbd className="ml-auto text-[10px] text-sidebar-foreground/50">{entry.shortcut}</kbd>}
+          {!compact && name}
+          {turn && (
+            <span data-browser-turn-badge className={cn('rounded-full bg-primary px-1.5 py-0.5 text-[10px] font-semibold leading-none text-primary-foreground', compact ? 'ml-1' : 'ml-auto')}>
+              {compact ? '!' : t('My turn')}
+            </span>
+          )}
+          {!compact && !turn && entry.shortcut && <kbd className="ml-auto text-[10px] text-sidebar-foreground/50">{entry.shortcut}</kbd>}
         </button>
       );
     } else {
@@ -113,9 +142,9 @@ export function DesktopRail({ current, search, compact, advanced, enterprise, de
           }}
           className={rowClass(active)}>
           {glyph(entry, active)}
-          {!compact && entry.label}
+          {!compact && name}
           {badge && (
-            <span data-elanous-rail-badge="work" aria-label={`${needsYou} need you`} title={`${needsYou} need you`}
+            <span data-elanous-rail-badge="work" aria-label={t('{count} need you', { count: needsYou })} title={t('{count} need you', { count: needsYou })}
               className={cn('rounded-full bg-amber-500 px-1.5 text-[10px] font-semibold leading-4 tabular-nums text-black', compact ? 'absolute right-0.5 top-0.5' : 'ml-auto')}>
               {needsYou}
             </span>
@@ -125,8 +154,8 @@ export function DesktopRail({ current, search, compact, advanced, enterprise, de
     }
     const open = active && !compact;
     const insideLinks = entry.id === 'utilities'
-      ? utilities.map((u) => ({ id: u.id, label: u.title, href: utilityHref(u), on: current === '/utility' ? new URLSearchParams(search).get('id') === u.id : current === utilityHref(u).replace(/\/+$/, '') }))
-      : inside.map((child) => ({ id: child.id, label: child.label, href: child.route, on: current === child.route }));
+      ? utilities.map((u) => ({ id: u.id, label: t(u.title), href: utilityHref(u), on: current === '/utility' ? new URLSearchParams(search).get('id') === u.id : current === utilityHref(u).replace(/\/+$/, '') }))
+      : inside.map((child) => ({ id: child.id, label: t(child.label), href: child.route, on: current === child.route }));
     return (
       <li key={entry.id} className="group/nav relative" data-rail-row={entry.id}>
         {control}

@@ -20,7 +20,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
-import { oldAddressesOf, readMailAddressBook } from '../mail-door/addresses.js';
+import { oldAddressesOf, readMailAddressBook, type MailAddressBook } from '../mail-door/addresses.js';
 
 const ADDRESS = /^[A-Z][A-Z0-9_-]{1,63}$/u;
 export const PACKAGE_ROOT = resolve(import.meta.dir, '../../..');
@@ -94,40 +94,65 @@ export function deriveSystemSenders(sources: SystemSenderSources, root: string =
 
 // The coordinator lane needs immediate card changes without enumerating the card tree for every mail.
 // Track directories as well as files: directory metadata catches additions, removals and renames.
-let loopCardCache: { root: string; stamps: Map<string, string>; set: ReadonlySet<string> } | null = null;
+let loopCardCache: { root: string; stamps: Map<string, string>; cardSet: ReadonlySet<string>; book: MailAddressBook; set: ReadonlySet<string> } | null = null;
 const stamp = (path: string): string => {
   const s = statSync(path, { bigint: true });
   return `${s.dev}:${s.ino}:${s.mode}:${s.size}:${s.mtimeNs}:${s.ctimeNs}`;
+};
+const withAliases = (cardSet: ReadonlySet<string>, book: MailAddressBook): ReadonlySet<string> => {
+  const set = new Set(cardSet);
+  for (const a of cardSet) for (const old of oldAddressesOf(a, book)) set.add(old);
+  return set;
 };
 
 export function liveLoopCardSenders(root: string = PACKAGE_ROOT): ReadonlySet<string> {
   const dir = join(root, 'graphs/loop-agents');
   try {
-    if (loopCardCache?.root === root && [...loopCardCache.stamps].every(([path, previous]) => stamp(path) === previous)) return loopCardCache.set;
+    if (loopCardCache?.root === root && [...loopCardCache.stamps].every(([path, previous]) => stamp(path) === previous)) {
+      const book = readMailAddressBook();
+      if (book === loopCardCache.book) return loopCardCache.set;
+      const set = withAliases(loopCardCache.cardSet, book);
+      loopCardCache = { ...loopCardCache, book, set };
+      return set;
+    }
   } catch { /* an entry disappeared or became unreadable; rebuild rather than use stale senders */ }
   const stamps = new Map<string, string>();
-  const set = new Set<string>();
+  const cardSet = new Set<string>();
+  let complete = true;
   try {
     const visit = (path: string, depth: number): void => {
-      stamps.set(path, stamp(path));
-      for (const name of readdirSync(path)) {
+      let entries: string[];
+      try {
+        stamps.set(path, stamp(path));
+        entries = readdirSync(path);
+      } catch {
+        complete = false;
+        return;
+      }
+      for (const name of entries) {
         const child = join(path, name);
-        const s = statSync(child);
-        if (s.isDirectory()) { if (depth > 0) visit(child, depth - 1); }
+        let isDir = false;
+        try { isDir = statSync(child).isDirectory(); } catch { complete = false; continue; }
+        if (isDir) { if (depth > 0) visit(child, depth - 1); }
         else if (/\.ya?ml$/u.test(name)) {
-          stamps.set(child, stamp(child));
-          // Do not cache a partial snapshot when a file cannot be read.
-          const content = readFileSync(child, 'utf8');
-          let doc: unknown;
-          try { doc = parseYaml(content) as unknown; } catch { doc = null; }
-          for (const a of cardAddresses(doc)) set.add(a);
+          try {
+            const fileStamp = stamp(child);
+            const content = readFileSync(child, 'utf8');
+            stamps.set(child, fileStamp);
+            let doc: unknown;
+            try { doc = parseYaml(content) as unknown; } catch { doc = null; }
+            for (const a of cardAddresses(doc)) cardSet.add(a);
+          } catch {
+            complete = false;
+          }
         }
       }
     };
     visit(dir, 2);
     const book = readMailAddressBook();
-    for (const a of [...set]) for (const old of oldAddressesOf(a, book)) set.add(old);
-    loopCardCache = { root, stamps, set };
+    const set = withAliases(cardSet, book);
+    // Do not cache a partial snapshot when a file or directory cannot be read.
+    loopCardCache = complete ? { root, stamps, cardSet, book, set } : null;
     return set;
   } catch {
     loopCardCache = null;

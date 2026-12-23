@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: M5-ARG-BUDGET-CARD
+    module: src/ux-sim/sim-world/ops/m5-arg-budget-card.ts

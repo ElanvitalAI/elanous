@@ -148,7 +148,7 @@ describe('lever 1 · a backlog no longer ends a healthy thread', () => {
       '});',
     ].join('\n'));
     const ended: string[] = [];
-    const r = createWorkerRunner(() => ({ ...FALLBACK_HQ_GATE_POLICY, workerWedgeMs: 600 }), { url: new URL(`file://${file}`), log: (e, f) => { ended.push(`${e}:${String(f.why)}`); } });
+    const r = createWorkerRunner(() => ({ ...FALLBACK_HQ_GATE_POLICY, workerWedgeMs: 600 }), { url: new URL(`file://${file}`), log: (e, f) => { if (e !== 'walk-timeout') ended.push(`${e}:${String(f.why)}`); } });
     try {
       const slow = r.run({ query: 'work-next', seat: 'SLOW', json: false }, 2000);
       // Ten hands queue behind the slow walk with a 100 ms budget: all give up (503 → CLI) and none is computed later.

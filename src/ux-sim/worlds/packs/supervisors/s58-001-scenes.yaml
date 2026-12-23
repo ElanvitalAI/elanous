@@ -1,0 +1,6 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: higgsfield-seat-cap-configurable-budget, module: src/ux-sim/sim-world/supervisors/s58-001-scenes.ts }
+  - { id: higgsfield-policy-duration-15, module: src/ux-sim/sim-world/supervisors/s58-001-scenes.ts }
+  - { id: S58-001-SCENES, module: src/ux-sim/sim-world/supervisors/s58-001-scenes.ts }

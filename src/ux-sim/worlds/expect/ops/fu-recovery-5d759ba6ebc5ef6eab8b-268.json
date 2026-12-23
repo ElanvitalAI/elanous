@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FU-RECOVERY-5D759BA6EBC5EF6EAB8B-268": {
+      "expect": "green",
+      "reason": "Relay authentication is independent of unused local mirrors.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

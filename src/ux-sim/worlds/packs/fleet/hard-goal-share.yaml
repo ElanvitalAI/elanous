@@ -1,0 +1,11 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: HARD-GOAL-SHARE-TURN
+    module: src/ux-sim/sim-world/fleet/hard-goal-share.ts
+  - id: HARD-GOAL-SHARE-CAP
+    module: src/ux-sim/sim-world/fleet/hard-goal-share.ts
+  - id: HARD-GOAL-SHARE-NONE
+    module: src/ux-sim/sim-world/fleet/hard-goal-share.ts
+  - id: HARD-GOAL-SHARE-OFF
+    module: src/ux-sim/sim-world/fleet/hard-goal-share.ts

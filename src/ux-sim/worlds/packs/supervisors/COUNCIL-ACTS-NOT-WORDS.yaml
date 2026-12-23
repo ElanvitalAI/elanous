@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: COUNCIL-ACTS-NOT-WORDS
+    module: src/ux-sim/sim-world/supervisors/COUNCIL-ACTS-NOT-WORDS.ts

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVIEW-LOOP-READS-CHECK-LINE-GREEN": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Live proactive discovery feeds the review loop a current-head receipt while excluding a stale receipt."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/CLEAR-TYPECHECK-170504C16B13": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The recorded type errors reproduce at the finding revision and are absent from the repaired declarations."
+    }
+  }
+}

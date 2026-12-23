@@ -92,7 +92,7 @@ test('COS-RENAME: the OP chief of staff answers at COS — a seat post to the ol
 // post (a body's own self-addressed incident too), and route/wake answer the owner's loop, not the voiceless body.
 test('ALIAS-OWNER-WAKE scene: alias post → owner box · self-post moves too · route/wake = the owner loop', () => {
   const live = readMailAddressBook([BUILTIN_MAIL_ADDRESSES_FILE]);
-  const owners: Record<string, string> = { AUD: 'JUDGE-BUTLER', AUTOPSY: 'RUN-DOCTOR', 'RUN-SUPERVISOR': 'RUN-DOCTOR', MACROPHAGE: 'GUARDIAN', 'SILENCE-WATCH': 'GUARDIAN', 'WATCHERS-CHECK': 'GUARDIAN', 'FED-ANALYST': 'GUARDIAN' };
+  const owners: Record<string, string> = { AUD: 'REVIEW-LOOP', AUTOPSY: 'RUN-DOCTOR', 'RUN-SUPERVISOR': 'RUN-DOCTOR', MACROPHAGE: 'GUARDIAN', 'SILENCE-WATCH': 'GUARDIAN', 'WATCHERS-CHECK': 'GUARDIAN', 'FED-ANALYST': 'GUARDIAN' };
   const dir = mkdtempSync(join(tmpdir(), 'mail-alias-owner-'));
   const store = new MsgStore(join(dir, 'm.db'), { addressBook: live });
   try {
@@ -105,7 +105,7 @@ test('ALIAS-OWNER-WAKE scene: alias post → owner box · self-post moves too ·
       expect(r?.msgAddress).toBe(owner);
       expect(r?.wake).toBe('cron');
     }
-    expect(currentAddressOf('SUPERVISOR-AUDITOR', live)).toBe('JUDGE-BUTLER');
+    expect(currentAddressOf('SUPERVISOR-AUDITOR', live)).toBe('REVIEW-LOOP');
   } finally { store.close(); }
   // a non-alias self-post still passes as addressed
   expect(addressVerdict(live, { from: 'GUARDIAN', to: 'GUARDIAN', seatTurn: false })).toEqual({ action: 'pass' });

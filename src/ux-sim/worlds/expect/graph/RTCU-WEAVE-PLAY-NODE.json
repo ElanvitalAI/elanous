@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/GRAPH-RTCU-WEAVE-PLAY-NODE": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "The weave palette's Screen Action card (capability computer-use.run@1) plays through playWeave as a recorded dry-run replay: plan command lines and frame thumbnails titled plan preview, costUsd 0, freefall_act 0, ledger mode dry-run; pending badge, node-only Play, target_app swap, locked live run, live-universe refusal and tampered recording hold."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PR-LEAD-ELAN": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Live PR-LEAD triage records a disposition for each open head and removes only the closed PR from inventory."
+    }
+  }
+}

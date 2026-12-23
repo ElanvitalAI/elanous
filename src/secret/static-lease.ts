@@ -15,6 +15,7 @@
  * 새 상주 프로세스 0 — 갱신은 한 번(`--renew`) 또는 끝나는 until 고리(`--renew --until`)뿐.
  */
 import { spawnTailnetStatus } from '../kit/tailnet-status.js';
+import { acquireLockAsync, acquireLockSync } from '../storage/file-lock.js';
 import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import {
@@ -71,7 +72,7 @@ export interface StaticLeaseRecord {
   /** Keep revocation aimed at the guest that received the copy even after a policy edit. */
   wslGuest?: WslGuest;
   /** SPOT-AGY-RELAY: this lease is the spot's own relay key, not a copy of ours. The relay matches the hash. */
-  spotKey?: { sha256: string; backend: string };
+  spotKey?: { sha256: string; backends: readonly string[] };
   /** sha256(값) 앞 8자 — 회전 대조용(설계 §3.5). 값 자체는 없다. */
   fingerprint8: string;
   targetIdentity?: { tailnetName: string; nodeKeyFingerprint8?: string };
@@ -116,8 +117,8 @@ export interface StaticLeaseDeps {
   spotHost?: (host: string) => boolean;
   /** The target machine no longer exists: there is no copy to remove. */
   gone?: boolean;
-  /** The backend and lifetime of a spot's own relay key · null = spots get none (default: mix.yaml hq_relay.spot_key) */
-  spotKey?: () => { backend: string; ttlMs: number } | null;
+  /** The backends and lifetime of a spot's own relay key · null = spots get none (default: mix.yaml hq_relay.spot_key) */
+  spotKey?: () => { backends: readonly string[]; ttlMs: number } | null;
   /** `tailscale status --json` 의 산출(JSON 파싱 전 문자열 또는 객체) · 못 물었으면 null. */
   tailnetStatus?: () => unknown;
   ssh?: StaticLeaseSshRunner;
@@ -125,6 +126,9 @@ export interface StaticLeaseDeps {
   knownConfigRoots?: () => readonly string[];
   log?: (category: string, event: string, data: Record<string, unknown>, level: 'info' | 'warn' | 'error') => void;
   sleep?: (ms: number) => Promise<void>;
+  ledgerPath?: string;
+  retiredHost?: (host: string) => boolean;
+  onPolicySaved?: () => void;
 }
 
 // ── 항목 ────────────────────────────────────────────────────────────────────
@@ -266,10 +270,15 @@ export function defaultSpotHost(host: string): boolean {
   // A machine with no HQ state at all (a customer's own computers) rents nothing, so there is no ledger to miss. With HQ state, a
   // missing or unreadable ledger throws and the caller refuses.
   try { statSync(seat); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false; throw error; }
-  const { workers } = JSON.parse(readFileSync(join(resRoot(seat), 'spot-workers', 'fleet.json'), 'utf8')) as { workers: { host: string; market?: string; tailnetIp?: string | null; publicIp?: string | null }[] };
-  // A machine answers to its name, its tailnet name and its addresses. All of them are the same machine.
-  const row = workers.filter((w) => [w.host.toLowerCase(), w.tailnetIp, w.publicIp].some((n) => !!n && (n === host || host.startsWith(`${n}.`)))).at(-1);
-  return !!row && row.market !== 'on-demand';
+  const { workers } = JSON.parse(readFileSync(join(resRoot(seat), 'spot-workers', 'fleet.json'), 'utf8')) as { workers: { host: string; market?: string; tailnetIp?: string | null; publicIp?: string | null; notice?: unknown; endedAt?: string }[] };
+  // A machine answers to its name, its tailnet name and its addresses. All of them are the same machine. An address can be handed on, so
+  // the machine that still runs comes first.
+  const rows = workers.filter((w) => [w.host.toLowerCase(), w.tailnetIp, w.publicIp].some((n) => !!n && (n === host || host.startsWith(`${n}.`))));
+  const row = rows.filter((w) => !w.endedAt).at(-1) ?? rows.at(-1);
+  if (!row || row.market === 'on-demand') return false;
+  // The relay refuses a key of a machine that is being reclaimed or is gone, so do not write one there either.
+  if (row.notice || row.endedAt) throw new Error(`${host} is leaving`);
+  return true;
 }
 
 function isWslGuest(value: unknown): value is WslGuest {
@@ -353,17 +362,99 @@ async function defaultReadSourceValue(item: StaticLeaseItem): Promise<string | u
   } catch { return undefined; }
 }
 
+function defaultRetiredHost(host: string, ledgerPath: string | undefined, nowMs: number, tailnetStatus?: () => unknown): boolean {
+  const rl = require('../resource-ledger/resource-ledger.js') as typeof import('../resource-ledger/resource-ledger.js');
+  const path = ledgerPath ?? rl.resourceLedgerPath();
+  if (!existsSync(path)) return false;
+  const wr = require('../resource-ledger/world-registry.js') as typeof import('../resource-ledger/world-registry.js');
+  const hr = require('../resource-ledger/host-registry.js') as typeof import('../resource-ledger/host-registry.js');
+  const events = rl.readResourceLedgerShared(path);
+  const actors = wr.foldWorld(events, new Date(nowMs)).actors;
+  const want = host.toLowerCase();
+  const candidates = new Set<string>([want]);
+  const isRetiredName = (name: string): boolean => {
+    const lower = name.toLowerCase();
+    const match = actors.find((a) => (a.kind === 'host' || a.kind === 'vm') && a.host?.toLowerCase() === lower);
+    const row = match?.host ? hr.hostRowOf(actors, match.host) : hr.hostRowOf(actors, name);
+    return row !== null && row.registered && row.state !== 'active';
+  };
+  if (isRetiredName(want)) return true;
+
+  // Resolve spot IPs / MagicDNS names via fleet.json (same matching as defaultSpotHost) and tailnetStatus.
+  let workers: { host: string; tailnetIp?: string | null; publicIp?: string | null; endedAt?: string }[] = [];
+  try {
+    const { seatStateRoot } = require('../seat/seat-identity.js') as typeof import('../seat/seat-identity.js');
+    const { resRoot } = require('../res-graphs/burst.js') as typeof import('../res-graphs/burst.js');
+    const seat = process.env.ELANOUS_SEAT_STATE ?? seatStateRoot();
+    const fleetPath = join(resRoot(seat), 'spot-workers', 'fleet.json');
+    if (existsSync(fleetPath)) {
+      const parsed = JSON.parse(readFileSync(fleetPath, 'utf8')) as {
+        workers?: { host: string; tailnetIp?: string | null; publicIp?: string | null; endedAt?: string }[];
+      };
+      if (Array.isArray(parsed.workers)) workers = parsed.workers;
+    }
+  } catch { /* fleet.json absence/unreadable does not hide direct registry matches */ }
+
+  const addFleetMatches = (needle: string): void => {
+    if (!workers.length) return;
+    const rows = workers.filter((w) => [w.host.toLowerCase(), w.tailnetIp?.toLowerCase(), w.publicIp?.toLowerCase()].some((n) => !!n && (n === needle || needle.startsWith(`${n}.`))));
+    const row = rows.filter((w) => !w.endedAt).at(-1) ?? rows.at(-1);
+    if (!row) return;
+    for (const alias of [row.host, row.tailnetIp, row.publicIp]) {
+      if (alias) candidates.add(alias.toLowerCase());
+    }
+  };
+  addFleetMatches(want);
+
+  if (tailnetStatus) {
+    try {
+      const peers = parseTailnetIdentities(tailnetStatus());
+      if (peers) {
+        const snapshot = [...candidates];
+        for (const p of peers) {
+          const pHost = p.hostName.toLowerCase();
+          const pDns = p.dnsName.toLowerCase();
+          const pShortDns = pDns.split('.')[0] ?? '';
+          const matched = snapshot.some((c) =>
+            p.ips.some((ip) => ip.toLowerCase() === c) || pDns === c || (pShortDns !== '' && pShortDns === c) || (pHost !== '' && pHost === c),
+          );
+          if (!matched) continue;
+          if (pHost) candidates.add(pHost);
+          if (pDns) candidates.add(pDns);
+          if (pShortDns) candidates.add(pShortDns);
+          for (const ip of p.ips) if (ip) candidates.add(ip.toLowerCase());
+        }
+      }
+    } catch { /* tailnet status failure handled below if needed */ }
+  }
+
+  for (const c of [...candidates]) addFleetMatches(c);
+
+  for (const candidate of candidates) {
+    if (isRetiredName(candidate)) return true;
+  }
+  return false;
+}
+
 function resolveDeps(deps: StaticLeaseDeps) {
   const configDir = (deps.configDir ?? defaultConfigDir)();
+  const now = deps.now ?? Date.now;
+  let cachedTailnet: { value: unknown } | undefined;
+  const rawTailnetStatus = deps.tailnetStatus ?? defaultTailnetStatus;
+  const tailnetStatus = (): unknown => {
+    if (!cachedTailnet) cachedTailnet = { value: rawTailnetStatus() };
+    return cachedTailnet.value;
+  };
   return {
     configDir,
-    now: deps.now ?? Date.now,
+    now,
     newLeaseId: deps.newLeaseId ?? (() => `sl_${randomBytes(8).toString('hex')}`),
     readSourceValue: deps.readSourceValue ?? defaultReadSourceValue,
     policy: deps.policy ?? defaultPolicy(configDir),
     spotHost: deps.spotHost ?? defaultSpotHost,
+    retiredHost: deps.retiredHost ?? ((host: string) => defaultRetiredHost(host, deps.ledgerPath, now(), tailnetStatus)),
     spotKey: deps.spotKey ?? (() => (require('../llm/brain-relay/policy.js') as typeof import('../llm/brain-relay/policy.js')).liveRelayPolicy().policy.spotKey ?? null),
-    tailnetStatus: deps.tailnetStatus ?? defaultTailnetStatus,
+    tailnetStatus,
     ssh: deps.ssh ?? defaultStaticLeaseSsh,
     knownConfigRoots: deps.knownConfigRoots ?? (() => {
       const roots = defaultKnownConfigRoots();
@@ -514,7 +605,7 @@ function eventFields(record: StaticLeaseRecord): Record<string, unknown> {
 
 export interface StaticLeaseRequest { id: string; to: string; ttlMs?: number }
 
-interface CheckedTarget { type: StaticLeaseTargetType; target: string; root?: string; sshDest?: string; sshPeer?: StaticLeaseSshPeer; identity?: StaticLeaseRecord['targetIdentity']; wslGuest?: WslGuest; spotBackend?: string }
+interface CheckedTarget { type: StaticLeaseTargetType; target: string; root?: string; sshDest?: string; sshPeer?: StaticLeaseSshPeer; identity?: StaticLeaseRecord['targetIdentity']; wslGuest?: WslGuest; spotBackends?: readonly string[] }
 
 /** 쓰기 전 확인 — 매 발급·갱신마다 다시 한다(그 사이 허용 목록·tailnet 이 바뀌었을 수 있다). */
 async function checkBeforeWrite(r: Resolved, req: StaticLeaseRequest): Promise<{ item: StaticLeaseItem; target: CheckedTarget; ttlMs: number } | StaticLeaseResult> {
@@ -532,6 +623,12 @@ async function checkBeforeWrite(r: Resolved, req: StaticLeaseRequest): Promise<{
     if (!checked.ok) return refuse(r, item.id, parsed.value, checked.reason, checked.reason === 'config-dir-missing' ? 'config-dir 이 없다(오타로 새 디렉터리를 만들지 않는다)' : 'config-dir 이 알려진 뿌리 밖이다');
     return { item, ttlMs, target: { type: 'config-dir', target: checked.path, root: checked.path } };
   }
+  // A retired or removed registry host never receives a new or renewed lease, even if fleet still lists it as spot.
+  let retired: boolean;
+  try { retired = r.retiredHost(parsed.value); } catch {
+    return refuse(r, item.id, parsed.value, 'not-allowlisted', `${parsed.value} 의 호스트 레지스트리 상태를 읽지 못했다`);
+  }
+  if (retired) return refuse(r, item.id, parsed.value, 'not-allowlisted', `${parsed.value} 는 호스트 레지스트리에서 폐기되었다`);
   // SPOT-NO-SHARED-HQ-KEY: every issue and renewal passes here, whichever command or loop asked.
   let spot: boolean;
   // An unread ledger tells neither kind of host apart: no shared key and no key of its own.
@@ -557,7 +654,7 @@ async function checkBeforeWrite(r: Resolved, req: StaticLeaseRequest): Promise<{
   return {
     item, ttlMs,
     target: {
-      type: 'host', target: parsed.value, sshDest, wslGuest, ...(own ? { spotBackend: own.backend } : {}), ...(address ? { sshPeer: { host: parsed.value, address, dnsName: peer.dnsName } } : {}),
+      type: 'host', target: parsed.value, sshDest, wslGuest, ...(own ? { spotBackends: own.backends } : {}), ...(address ? { sshPeer: { host: parsed.value, address, dnsName: peer.dnsName } } : {}),
       identity: { tailnetName: peer.dnsName || peer.hostName, ...(peer.nodeKey ? { nodeKeyFingerprint8: sha8(peer.nodeKey) } : {}) },
     },
   };
@@ -565,7 +662,7 @@ async function checkBeforeWrite(r: Resolved, req: StaticLeaseRequest): Promise<{
 
 async function writeLease(r: Resolved, checked: { item: StaticLeaseItem; target: CheckedTarget; ttlMs: number }, leaseId: string, issuedAtMs: number, prior?: StaticLeaseRecord): Promise<StaticLeaseResult> {
   const { item, target, ttlMs } = checked;
-  const source = target.spotBackend ? `esk_${randomBytes(32).toString('hex')}` : await r.readSourceValue(item);
+  const source = target.spotBackends ? `esk_${randomBytes(32).toString('hex')}` : await r.readSourceValue(item);
   if (source && typeof source === 'object') return refuse(r, item.id, target.target, 'source-is-lease', '이 호스트의 키 캐시는 임대 사본이다 — 임대의 임대 금지');
   if (!source || /[\r\n\0]/.test(source)) return refuse(r, item.id, target.target, 'source-missing', '금고 호스트에 원천 값이 없다');
   const nowMs = r.now();
@@ -575,7 +672,7 @@ async function writeLease(r: Resolved, checked: { item: StaticLeaseItem; target:
     issuedAt: new Date(issuedAtMs).toISOString(), expiresAt: new Date(nowMs + ttlMs).toISOString(), ttlMs,
     ...(prior ? { renewedAt: new Date(nowMs).toISOString() } : {}),
     fingerprint8: sha8(source),
-    ...(target.spotBackend ? { spotKey: { sha256: createHash('sha256').update(source).digest('hex'), backend: target.spotBackend } } : {}),
+    ...(target.spotBackends ? { spotKey: { sha256: createHash('sha256').update(source).digest('hex'), backends: target.spotBackends } } : {}),
     ...(target.identity ? { targetIdentity: target.identity } : {}),
     ...(target.wslGuest ? { wslGuest: target.wslGuest } : {}),
   };
@@ -594,13 +691,13 @@ async function writeLease(r: Resolved, checked: { item: StaticLeaseItem; target:
   return { ok: true, action: prior ? 'renewed' : 'issued', record };
 }
 
-export async function issueStaticLease(req: StaticLeaseRequest, deps: StaticLeaseDeps = {}): Promise<StaticLeaseResult> {
+async function issueStaticLeaseUnlocked(req: StaticLeaseRequest, deps: StaticLeaseDeps = {}): Promise<StaticLeaseResult> {
   const r = resolveDeps(deps);
   const checked = await checkBeforeWrite(r, req);
   if ('ok' in checked) return checked;
   const done = await writeLease(r, checked, r.newLeaseId(), r.now());
   // Each of a spot's keys is a different value, and the copy on the spot was just replaced: the lease before it would leave a second key alive.
-  if (done.ok && checked.target.spotBackend) for (const old of readStaticLeaseRecords(r.configDir)) {
+  if (done.ok && checked.target.spotBackends) for (const old of readStaticLeaseRecords(r.configDir)) {
     if (old.leaseId === done.record.leaseId || old.revokedAt || old.id !== done.record.id || old.envName !== done.record.envName || old.target !== done.record.target) continue;
     const { revokePending: _, ...rest } = old;
     writeStaticLeaseRecord(r.configDir, { ...rest, revokedAt: new Date(r.now()).toISOString() });
@@ -608,9 +705,31 @@ export async function issueStaticLease(req: StaticLeaseRequest, deps: StaticLeas
   return done;
 }
 
+async function withLeaseLock<T>(deps: StaticLeaseDeps, action: () => Promise<T>): Promise<T> {
+  const dir = (deps.configDir ?? defaultConfigDir)();
+  mkdirSync(dir, { recursive: true });
+  const lock = await acquireLockAsync(join(dir, `${STATIC_LEASE_POLICY_FILE}.lock`), { breakDeadHolder: true });
+  try { return await action(); } finally { lock.release(); }
+}
+
+export function issueStaticLease(req: StaticLeaseRequest, deps: StaticLeaseDeps = {}): Promise<StaticLeaseResult> {
+  return withLeaseLock(deps, () => issueStaticLeaseUnlocked(req, deps));
+}
+
 /** (서비스, env 슬롯, 대상) 의 가장 최근 원장 줄 — 회수된 줄도 건너뛰지 않는다. */
 function latestFor(r: Resolved, item: StaticLeaseItem, target: string): StaticLeaseRecord | undefined {
   return readStaticLeaseRecords(r.configDir).filter((x) => x.id === item.id && x.envName === item.envName && x.target === target).pop();
+}
+
+const leaseFresh = (current: StaticLeaseRecord, ttlMs: number, own: readonly string[] | undefined, now: number): boolean =>
+  now < Date.parse(current.expiresAt) - ttlMs * (1 - STATIC_LEASE_RENEW_FRACTION) && (!own || String(current.spotKey?.backends) === String(own));
+
+/** The question `--renew` answers «fresh» to, for a spot's own key, from the ledger alone: no tailnet, no login, no other process. */
+export async function spotLeaseFresh(id: string, host: string, deps: StaticLeaseDeps = {}): Promise<boolean> {
+  const r = resolveDeps(deps), item = resolveStaticLeaseItem(id), own = r.spotKey();
+  if ('refused' in item || !own) return false;
+  const current = latestFor(r, item, host.toLowerCase());
+  return !!current && staticLeaseStatus(current, r.now()) === 'active' && leaseFresh(current, own.ttlMs, own.backends, r.now());
 }
 
 /**
@@ -620,7 +739,7 @@ function latestFor(r: Resolved, item: StaticLeaseItem, target: string): StaticLe
  *    `leaseId` 없이: 그 (항목, 대상) 에 원장 줄이 «하나도 없을» 때만 첫 발급을 한다(cred-push 이음매).
  *    최근 줄이 회수됐으면 거절, 자연 만료됐으면 거절한다 — 다시 주려면 명시적인 `eln secret lease <id> --to <대상>`.
  */
-export async function renewStaticLease(req: StaticLeaseRequest & { leaseId?: string }, deps: StaticLeaseDeps = {}): Promise<StaticLeaseResult> {
+async function renewStaticLeaseUnlocked(req: StaticLeaseRequest & { leaseId?: string }, deps: StaticLeaseDeps = {}): Promise<StaticLeaseResult> {
   const r = resolveDeps(deps);
   const checked = await checkBeforeWrite(r, req);
   if ('ok' in checked) return checked;
@@ -645,11 +764,14 @@ export async function renewStaticLease(req: StaticLeaseRequest & { leaseId?: str
     return refuse(r, checked.item.id, target, 'invalid-target', 'WSL lease destination changed; revoke and issue explicitly');
   }
   // A spot's own lease runs for its policy time. A lease from before (the shared key, or another brain's) is replaced now, not at its half life.
-  const own = checked.target.spotBackend;
+  const own = checked.target.spotBackends;
   const ttlMs = own ? checked.ttlMs : req.ttlMs ?? current.ttlMs;
-  const renewAt = Date.parse(current.expiresAt) - ttlMs * (1 - STATIC_LEASE_RENEW_FRACTION);
-  if (r.now() < renewAt && (!own || current.spotKey?.backend === own)) return { ok: true, action: 'fresh', record: current };
+  if (leaseFresh(current, ttlMs, own, r.now())) return { ok: true, action: 'fresh', record: current };
   return writeLease(r, { ...checked, ttlMs }, current.leaseId, Date.parse(current.issuedAt), current);
+}
+
+export function renewStaticLease(req: StaticLeaseRequest & { leaseId?: string }, deps: StaticLeaseDeps = {}): Promise<StaticLeaseResult> {
+  return withLeaseLock(deps, () => renewStaticLeaseUnlocked(req, deps));
 }
 
 /**
@@ -662,9 +784,62 @@ export async function renewAllowedStaticLeases(req: { id: string }, deps: Static
   const item = resolveStaticLeaseItem(req.id);
   if ('refused' in item) return [refuse(r, req.id, '*', item.refused, item.detail)];
   const out: StaticLeaseResult[] = [];
-  for (const host of new Set(r.policy(item.id).allowedHosts)) {
+  // A retirement may have stopped after recording a pending revoke or saving pendingRetiredHosts.
+  // Retry it on the normal renewal tick, and never turn an unreachable or unreadable cleanup into an empty successful result.
+  let policyRaw: Record<string, unknown> | undefined;
+  if (!deps.policy) {
+    const value: unknown = JSON.parse(readFileSync(join(r.configDir, STATIC_LEASE_POLICY_FILE), 'utf8'));
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('invalid lease policy');
+    policyRaw = value as Record<string, unknown>;
+  } else {
+    try {
+      const value: unknown = JSON.parse(readFileSync(join(r.configDir, STATIC_LEASE_POLICY_FILE), 'utf8'));
+      if (value && typeof value === 'object' && !Array.isArray(value)) policyRaw = value as Record<string, unknown>;
+    } catch { /* deps.policy override without policy file */ }
+  }
+  const pendingRetiredHosts = new Set<string>(
+    Array.isArray(policyRaw?.pendingRetiredHosts)
+      ? policyRaw.pendingRetiredHosts.filter((h): h is string => typeof h === 'string').map((h) => h.toLowerCase())
+      : [],
+  );
+  for (const record of strictRetirementRecords(r.configDir)) {
+    if (record.targetType !== 'host' || record.revokedAt) continue;
+    const isThisItem = record.id === item.id && record.envName === item.envName;
+    if (!pendingRetiredHosts.has(record.target.toLowerCase()) && !record.revokePending) continue;
+    const result = await revokeStaticLeases({ leaseId: record.leaseId }, deps);
+    if (Array.isArray(result) && result.length > 0 && result.every(x => x.result !== 'pending')) continue;
+    const current = strictRetirementRecords(r.configDir).find(x => x.leaseId === record.leaseId);
+    if (!current?.revokedAt) out.push(refuse(r, isThisItem ? item.id : record.id, record.target, 'transport-failed', 'pending lease revocation could not be completed'));
+  }
+  const clearedHosts: string[] = [];
+  for (const pendingHost of pendingRetiredHosts) {
+    if (strictRetirementRecords(r.configDir).every(rec => rec.targetType !== 'host' || rec.target.toLowerCase() !== pendingHost || !!rec.revokedAt)) {
+      clearedHosts.push(pendingHost);
+    }
+  }
+  if (clearedHosts.length > 0) {
+    await withLeaseLock(deps, async () => {
+      for (const cleared of clearedHosts) {
+        if (strictRetirementRecords(r.configDir).every(rec => rec.targetType !== 'host' || rec.target.toLowerCase() !== cleared || !!rec.revokedAt)) {
+          clearPendingRetiredHost(r.configDir, cleared);
+        }
+      }
+    });
+  }
+  // An absent, unreadable, or malformed policy is not a measured empty allowlist.
+  let hosts: unknown;
+  if (deps.policy) hosts = r.policy(item.id).allowedHosts;
+  else {
+    const items = policyRaw?.items;
+    if (!items || typeof items !== 'object' || Array.isArray(items)) throw new Error('invalid lease policy items');
+    const entry: unknown = (items as Record<string, unknown>)[item.id];
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) throw new Error('lease item policy missing');
+    hosts = (entry as { allowedHosts?: unknown }).allowedHosts;
+  }
+  if (!Array.isArray(hosts) || !hosts.every((h: unknown) => typeof h === 'string' && h.trim().toLowerCase() !== 'unknown' && parseStaticLeaseTarget(h)?.type === 'host')) throw new Error('invalid allowed hosts');
+  for (const host of new Set((hosts as string[]).map(h => parseStaticLeaseTarget(h)!.value))) {
     const current = latestFor(r, item, host);
-    if (!current || current.revokedAt || current.revokePending) continue;
+    if (!current || current.revokedAt || current.revokePending || pendingRetiredHosts.has(host.toLowerCase())) continue;
     out.push(await renewStaticLease({ id: item.id, to: host, leaseId: current.leaseId }, deps));
   }
   return out;
@@ -700,7 +875,7 @@ export async function runStaticLeaseRenewUntil(req: StaticLeaseRequest & { until
 export type StaticLeaseRevokeResult = { leaseId: string; id: string; target: string; result: 'removed' | 'stale' | 'absent' | 'pending' };
 
 /** `eln secret lease revoke <leaseId>` 또는 `--to X [--id]`. 원격이 닿지 않으면 `revokePending` — 사본은 expiresAt 에 스스로 무효. */
-export async function revokeStaticLeases(sel: { leaseId?: string; to?: string; id?: string }, deps: StaticLeaseDeps = {}): Promise<StaticLeaseRevokeResult[] | { ok: false; reason: 'not-found' | 'invalid-target' }> {
+function revokeStaticLeasesUnlocked(sel: { leaseId?: string; to?: string; id?: string }, deps: StaticLeaseDeps = {}): StaticLeaseRevokeResult[] | { ok: false; reason: 'not-found' | 'invalid-target' } {
   const r = resolveDeps(deps);
   const parsed = sel.to ? parseStaticLeaseTarget(sel.to) : undefined;
   if (sel.to && !parsed) return { ok: false, reason: 'invalid-target' };
@@ -745,6 +920,117 @@ export async function revokeStaticLeases(sel: { leaseId?: string; to?: string; i
 }
 
 // ── cred-push.sh 흡수 이음매 ────────────────────────────────────────────────
+
+export function revokeStaticLeases(sel: { leaseId?: string; to?: string; id?: string }, deps: StaticLeaseDeps = {}): Promise<StaticLeaseRevokeResult[] | { ok: false; reason: 'not-found' | 'invalid-target' }> {
+  return withLeaseLock(deps, async () => revokeStaticLeasesUnlocked(sel, deps));
+}
+
+/** Hold the lease lock across registry retirement and cleanup, so an in-flight issue cannot recreate access. */
+export function lockStaticLeases(deps: StaticLeaseDeps = {}): () => void {
+  const dir = (deps.configDir ?? defaultConfigDir)();
+  mkdirSync(dir, { recursive: true });
+  return acquireLockSync(join(dir, `${STATIC_LEASE_POLICY_FILE}.lock`), { staleMs: Infinity, breakDeadHolder: true });
+}
+
+/** Called under lockStaticLeases before the registry commit. */
+export function removeRetiredHostStaticLeases(host: string, deps: StaticLeaseDeps = {}): void {
+  const dir = (deps.configDir ?? defaultConfigDir)();
+  const policyPath = join(dir, STATIC_LEASE_POLICY_FILE);
+  let raw: { items?: Record<string, { allowedHosts?: unknown }>; pendingRetiredHosts?: unknown } | undefined;
+  try {
+    const st = lstatSync(policyPath);
+    if (!st.isFile() || (process.getuid && st.uid !== process.getuid())) throw new Error('unsafe lease policy');
+    const value: unknown = JSON.parse(readFileSync(policyPath, 'utf8'));
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('invalid lease policy');
+    raw = value as typeof raw;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+  let changed = false;
+  if (raw?.items !== undefined) {
+    if (!raw.items || typeof raw.items !== 'object' || Array.isArray(raw.items)) throw new Error('invalid lease policy items');
+    for (const item of Object.values(raw.items)) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) throw new Error('invalid lease policy item');
+      if (item.allowedHosts === undefined) continue;
+      if (!Array.isArray(item.allowedHosts) || !item.allowedHosts.every(h => typeof h === 'string')) throw new Error('invalid allowed hosts');
+      const kept = item.allowedHosts.filter(h => h.toLowerCase() !== host.toLowerCase());
+      if (kept.length !== item.allowedHosts.length) { item.allowedHosts = kept; changed = true; }
+    }
+  }
+  if (raw?.pendingRetiredHosts !== undefined && (!Array.isArray(raw.pendingRetiredHosts) || !raw.pendingRetiredHosts.every(h => typeof h === 'string'))) {
+    throw new Error('invalid pending retired hosts');
+  }
+  const lowerHost = host.toLowerCase();
+  const pendingList = Array.isArray(raw?.pendingRetiredHosts) ? (raw.pendingRetiredHosts as string[]) : [];
+  if (!pendingList.some(h => h.toLowerCase() === lowerHost)) {
+    if (!raw) raw = {};
+    raw.pendingRetiredHosts = [...pendingList, lowerHost];
+    changed = true;
+  }
+  if (changed && raw) {
+    atomicWrite(policyPath, `${JSON.stringify(raw, null, 2)}\n`);
+    deps.onPolicySaved?.();
+  }
+  for (const r of strictRetirementRecords(dir)) {
+    if (r.targetType !== 'host' || r.target.toLowerCase() !== lowerHost || r.revokedAt || r.revokePending) continue;
+    writeStaticLeaseRecord(dir, { ...r, revokePending: true });
+  }
+}
+
+/** Fail closed on unreadable or malformed records rather than interpreting them as an empty ledger. */
+function strictRetirementRecords(dir: string): StaticLeaseRecord[] {
+  let names: string[];
+  try { names = readdirSync(ledgerDir(dir)).filter(n => n.endsWith('.json')); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []; throw error; }
+  const ledger = ledgerDir(dir);
+  const rows: StaticLeaseRecord[] = [];
+  for (const name of names) {
+    const row: unknown = JSON.parse(readFileSync(join(ledger, name), 'utf8'));
+    if (!row || typeof row !== 'object' || Array.isArray(row)) throw new Error('invalid static lease record');
+    const r = row as Partial<StaticLeaseRecord>;
+    if (r.format !== STATIC_LEASE_RECORD_FORMAT || r.kind !== 'static' || typeof r.target !== 'string' || !r.target ||
+        typeof r.leaseId !== 'string' || `${r.leaseId}.json` !== name ||
+        (r.targetType !== 'host' && r.targetType !== 'config-dir') || typeof r.id !== 'string' || !r.id ||
+        typeof r.envName !== 'string' || !r.envName || typeof r.cacheName !== 'string' || !CACHE_NAME_PATTERN.test(r.cacheName) ||
+        typeof r.ttlMs !== 'number' || !Number.isFinite(r.ttlMs) || r.ttlMs <= 0 || typeof r.fingerprint8 !== 'string' || !r.fingerprint8 ||
+        typeof r.issuedAt !== 'string' || !Number.isFinite(Date.parse(r.issuedAt)) ||
+        typeof r.expiresAt !== 'string' || !Number.isFinite(Date.parse(r.expiresAt)) ||
+        (r.revokedAt !== undefined && (typeof r.revokedAt !== 'string' || !Number.isFinite(Date.parse(r.revokedAt)))) ||
+        (r.revokePending !== undefined && typeof r.revokePending !== 'boolean')) throw new Error('invalid static lease record');
+    rows.push(r as StaticLeaseRecord);
+  }
+  return rows;
+}
+
+function clearPendingRetiredHost(dir: string, host: string): void {
+  const policyPath = join(dir, STATIC_LEASE_POLICY_FILE);
+  try {
+    const value: unknown = JSON.parse(readFileSync(policyPath, 'utf8'));
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return;
+    const raw = value as { pendingRetiredHosts?: unknown };
+    if (!Array.isArray(raw.pendingRetiredHosts)) return;
+    const lowerHost = host.toLowerCase();
+    const kept = raw.pendingRetiredHosts.filter((h): h is string => typeof h === 'string' && h.toLowerCase() !== lowerHost);
+    if (kept.length === raw.pendingRetiredHosts.length) return;
+    if (kept.length === 0) delete raw.pendingRetiredHosts;
+    else raw.pendingRetiredHosts = kept;
+    atomicWrite(policyPath, `${JSON.stringify(raw, null, 2)}\n`);
+  } catch { /* absent or unreadable policy is handled by callers */ }
+}
+
+/** Complete remote revocation after the registry lock is released, while still holding the lease lock. */
+export function finishRetiredHostStaticLeases(host: string, deps: StaticLeaseDeps = {}): boolean {
+  const dir = (deps.configDir ?? defaultConfigDir)();
+  let pending = false;
+  for (const r of strictRetirementRecords(dir)) {
+    if (r.targetType !== 'host' || r.target.toLowerCase() !== host.toLowerCase() || r.revokedAt) continue;
+    const result = revokeStaticLeasesUnlocked({ leaseId: r.leaseId }, deps);
+    if (!Array.isArray(result)) throw new Error(`lease revocation failed for ${host}`);
+    if (result.some(x => x.result === 'pending')) pending = true;
+  }
+  if (!pending) clearPendingRetiredHost(dir, host);
+  return pending;
+}
 
 /**
  * OP `cred-push.sh`(정적 키 export → 키체인 passphrase 파이프 → ssh → 대상 import → check → 감사) 대신 부르는 함수.

@@ -336,3 +336,25 @@ describe('short question daemon turn wiring', () => {
     expect(events.filter((event) => event !== 'feedback')).toEqual(['turn-begin', 'text-delta', 'turn-end']);
   });
 });
+
+// DIR-ROUTE-PIN-COORD r1g — a daemon prompt hands runCoreTurn the origin its input source already says: Automations
+// (`scheduled`) and `llm-tool` are machine turns (registered cell ids are removed before route-pin intent), a person's
+// device is human, an absent source stays unknown.
+test('daemon prompt turn carries the input-source origin into the core turn', async () => {
+  const origins: Array<string | undefined> = [];
+  spyOn(coreTurnModule, 'runCoreTurn').mockImplementation(async (ctx) => {
+    origins.push(ctx.turnOrigin);
+    return { stopReason: 'end_turn', finalText: 'done' };
+  });
+  for (const source of [{ kind: 'scheduled' }, { kind: 'telegram' }, null] as const) {
+    await runDaemonPromptTurn({
+      history: new DaemonSessionHistory(),
+      request: {
+        sessionId: `origin-${source?.kind ?? 'none'}`, userText: '[scheduled] resource optimize — APP-BUILD-TOOLS-IN-DAEMON-TURN 처리',
+        userContent: null, source: source as never, effectiveSystemPrompt: undefined, tools: null,
+      },
+      dispatchToolErrorMessage: 'unused',
+    });
+  }
+  expect(origins).toEqual(['machine', 'human', undefined]);
+});

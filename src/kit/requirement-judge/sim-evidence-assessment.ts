@@ -31,17 +31,7 @@ import { receiptNameBindsPrHead, receiptNameParts } from '../../land-graph/pr-bi
 import type { BoardEvidence } from './index.js';
 import { loadSimEvidencePolicy, type SimEvidencePolicy } from './sim-evidence-policy.js';
 import { mainBaselineHead, type SimSummaryIn } from './sim-evidence-receipts.js';
-import { readFileSync } from 'node:fs';
 import { sceneInjectedResultWhy, sceneModule, SceneHeadUnavailable, scenesNamed, simSceneIndex, type SceneSourceAt } from './sim-evidence-scenes.js';
-
-/** JUDGE-UP-NO-SCENE: the reader when a caller passes no `sourceAt`. The injected-KPI check treats a missing reader as
- *  «has no source reader», and that line matches sign_refusal `no-scene` — so a passing receipt was refused as no-scene.
- *  The checkout file is the fallback the butler port already documented; a path outside the repo or a missing file stays
- *  unreadable (null). Live still passes gitSceneSourceAt, which reads the receipt head, not this checkout. */
-const checkoutSourceAt: SceneSourceAt = (_head, path) => {
-  if (path.includes('..') || path.startsWith('/') || path.startsWith('\\')) return null;
-  try { return readFileSync(new URL(`../../../${path}`, import.meta.url), 'utf8'); } catch { return null; }
-};
 
 /** JUDGE-MAIN-RED-NOT-BLOCKING: a scene red for this PR that main shows red the same way — not this cell's gap. `basis` =
  *  «expect-red» (registered red on main · xfail) or the main baseline commit(s) («main-<head12>»). */
@@ -65,7 +55,10 @@ export type SimEvidenceResult =
   | { readonly need: 'met'; readonly rows: BoardEvidence[]; readonly note: string; /** scenes red on main the same way (no gap · routed to a main-red cell) */ readonly mainRed?: readonly MainRedScene[] }
   | { readonly need: 'missing'; readonly why: string; readonly request: string; readonly passedRows?: readonly BoardEvidence[];
       /** JUDGE-SIM-INFRA-ERROR-NOT-REFUSAL: every gap is a scene short only by runner failures — retry / infra card, never a refusal. */
-      readonly infra?: { readonly scenes: readonly string[]; readonly records: number };
+      readonly infra?: { readonly scenes: readonly string[]; readonly records: number;
+        /** what the runs said, without the paths of one run: the same words on every host are not about the host */ readonly said?: string };
+      /** Confirmed absent at every cited head; do not retry an E4 run until a scene-supply PR lands. */
+      readonly supplyScenes?: readonly string[];
       /** SUPERVISORS-EXECUTE-NOT-PROPOSE: the runs that would close it — scenes (world · scene) bound to the PR head the runIds
        *  must carry · absent = the cell's own E4 run (`request.e4`). */
       readonly runs?: { readonly pr: number; readonly head: string; readonly scenes: ReadonlyArray<{ readonly world: string; readonly scene: string }> } };
@@ -152,8 +145,8 @@ export function assessSimEvidence(input: SimEvidenceInput, deps: { summaries: re
   };
   if (named.length) {
     const gaps: string[] = []; const rows: BoardEvidence[] = []; const notes: string[] = []; const mainRed: MainRedScene[] = [];
-    const infraScenes: string[] = []; let infraRecords = 0;
-    const gapRefs: string[] = []; const offHome: string[] = [];
+    const infraScenes: string[] = [], infraSaid = new Set<string>(); let infraRecords = 0;
+    const gapRefs: string[] = []; const offHome: string[] = []; const supplyRefs: string[] = [];
     const gapAt = (ref: string, t: string): void => { gaps.push(t); gapRefs.push(ref); };
     for (const ref of named) {
       const { world, scene } = sceneScope(ref);
@@ -165,11 +158,25 @@ export function assessSimEvidence(input: SimEvidenceInput, deps: { summaries: re
       // no reader / no module path / an unfetchable head = keep.
       const mod = moduleOf(world, scene);
       const absentAt = new Map<string, boolean>();
+      let readFailure: string | null = null;
       const absent = (h: string, pr: number): boolean => {
         if (!mod || !deps.sourceAt) return false;
-        if (!absentAt.has(h)) { let gone = false; try { gone = deps.sourceAt(h, mod, pr) === null; } catch { gone = false; } absentAt.set(h, gone); }
-        return absentAt.get(h)!;
+        const key = `${pr}\0${h}`;
+        if (!absentAt.has(key)) {
+          try { absentAt.set(key, deps.sourceAt(h, mod, pr) === null); }
+          catch (e) { readFailure = e instanceof Error ? e.message : String(e); absentAt.set(key, false); }
+        }
+        return absentAt.get(key)!;
       };
+      const candidates = input.prs.filter((p): p is SimPrIn & { head: string } => !!p.head);
+      const states = candidates.map(p => absent(p.head, p.pr));
+      if (readFailure !== null) { gapAt(ref, `Scene ${scene} could not be read — not measured (infrastructure) · ${readFailure}`); infraScenes.push(ref); continue; }
+      if (mod && !deps.sourceAt && !deps.injectedWhy) { gapAt(ref, `Scene ${scene} has no source reader — not measured (infrastructure)`); infraScenes.push(ref); continue; }
+      if (mod && deps.sourceAt && candidates.length && candidates.length === input.prs.length && states.every(Boolean)) {
+        supplyRefs.push(ref);
+        gapAt(ref, `Scene ${scene} is missing at all cited PR heads — supply the scene in a PR`);
+        continue;
+      }
       const all = anywhere.filter(x => !absent(x.head, x.pr));
       if (all.length < anywhere.length) offHome.push(`${scene} 장면 없는 head 영수 ${anywhere.length - all.length} 제외(#${[...new Set(anywhere.filter(x => !all.includes(x)).map(x => x.pr))].join('·#')}${homes ? ` · 장면은 #${homes.map(h => h.pr).join('·#')}` : ''})`);
       // JUDGE-RULE-NO-INJECTED-RESULT: a scene that assigns its own KPI result proves nothing — whatever its receipts say.
@@ -182,9 +189,8 @@ export function assessSimEvidence(input: SimEvidenceInput, deps: { summaries: re
       const home = homeOf(ref);
       if (!ats.size && home?.head) ats.set(home.head, { pr: home.pr, head: home.head });
       // r2: no port or no receipt head = a refusal line (sceneInjectedResultWhy never falls back to the judge's checkout)
-      const read = deps.sourceAt ?? checkoutSourceAt;
       const judgeAt = deps.injectedWhy ?? ((w: string | undefined, s: string, at: { readonly pr: number; readonly head: string } | null) =>
-        sceneInjectedResultWhy(w, s, undefined, at ? { ...at, read } : null));
+        sceneInjectedResultWhy(w, s, undefined, at && deps.sourceAt ? { ...at, read: deps.sourceAt } : null));
       let injected: string | null = null; let headGone: string | null = null;
       for (const at of ats.size ? [...ats.values()] : [null]) {
         // JUDGE-RECEIPT-HEAD-FETCH E: the head object could not be fetched — infrastructure (measured nothing), never the cell's refusal
@@ -197,7 +203,8 @@ export function assessSimEvidence(input: SimEvidenceInput, deps: { summaries: re
       const recs = all.filter(x => !policy.infra.verdicts.includes(x.r.verdict));
       const slot = (list: typeof recs, sd: number, e: string): boolean => list.some(x => x.r.seed === sd && x.r.engine === e);
       const infraRecs = all.filter(x => policy.infra.verdicts.includes(x.r.verdict) && !slot(recs, x.r.seed, x.r.engine));
-      const infraGap = (why: string): void => { gapAt(ref, why); infraScenes.push(ref); infraRecords += infraRecs.length; };
+      const infraGap = (why: string): void => { gapAt(ref, why); infraScenes.push(ref); infraRecords += infraRecs.length;
+        for (const x of infraRecs) if (x.r.diffFirstLine) infraSaid.add(x.r.diffFirstLine.replace(/\/(?:var\/)?tmp\/\S+/gu, '<tmp>').slice(0, 200)); }; // not-policy: one quoted line
       if (!recs.length && infraRecs.length) {
         infraGap(`장면 ${scene} 인프라 오류 ${infraRecs.length} (${[...new Set(infraRecs.map(x => `${x.r.verdict}@${x.r.engine}·s${x.r.seed}`))].slice(0, 3).join(' ')}) — 측정 없음 · 회귀 아님${[...new Set(infraRecs.map(x => x.r.diffFirstLine ?? '').filter(d => d.startsWith('tool missing: ')))].map(d => ` · ${d}`).join('')}`);
         continue;
@@ -266,13 +273,15 @@ export function assessSimEvidence(input: SimEvidenceInput, deps: { summaries: re
     }
     const infraOnly = gaps.length > 0 && infraScenes.length === gaps.length;
     // runs: the PR that homes the first gap scene · only the scenes homed there (the rest follow on a later tick)
-    const target = homeOf(gapRefs[0] ?? named[0]!);
+    const runnableRefs = supplyRefs.length ? gapRefs.filter(ref => !supplyRefs.includes(ref)) : (infraOnly ? infraScenes : named);
+    const target = homeOf(runnableRefs[0] ?? gapRefs[0] ?? named[0]!);
     const homedAt = (ref: string): boolean => { const hs = homesOf(ref); return !hs || !target || hs.some(h => h.pr === target.pr); };
     const offNote = offHome.length ? ` · ${offHome.join(' · ')}` : '';
-    if (gaps.length) return { need: 'missing', why: `${infraOnly ? '시뮬 인프라 오류(측정 없음)' : '시뮬 영수 미충족'}${via} — ${gaps.join(' · ')}${offNote}`, request: named.map(s => fill(policy.request.scene, s)).join(' · '),
+    if (gaps.length) return { need: 'missing', why: `${infraOnly ? '시뮬 인프라 오류(측정 없음)' : '시뮬 영수 미충족'}${via} — ${gaps.join(' · ')}${offNote}`, request: supplyRefs.length ? `Supply the missing scene in a PR: ${supplyRefs.join(' · ')}` : named.map(s => fill(policy.request.scene, s)).join(' · '),
       ...(input.requiredScenes ? { passedRows: rows } : {}),
-      ...(infraOnly ? { infra: { scenes: infraScenes.map(ref => sceneScope(ref).scene), records: infraRecords } } : {}),
-      ...(target?.head ? { runs: { pr: target.pr, head: target.head, scenes: (infraOnly ? infraScenes : named).filter(homedAt).map(sceneScope).flatMap(({ world, scene }) => world ? [{ world, scene }] : []) } } : {}) };
+      ...(supplyRefs.length ? { supplyScenes: supplyRefs } : {}),
+      ...(infraOnly ? { infra: { scenes: infraScenes.map(ref => sceneScope(ref).scene), records: infraRecords, ...(infraSaid.size ? { said: [...infraSaid].sort().join(' | ') } : {}) } } : {}),
+      ...(runnableRefs.length && target?.head ? { runs: { pr: target.pr, head: target.head, scenes: runnableRefs.filter(homedAt).map(sceneScope).flatMap(({ world, scene }) => world ? [{ world, scene }] : []) } } : {}) };
     return { need: 'met', rows, note: `sim${via} ${notes.join(' / ')}`, ...(mainRed.length ? { mainRed } : {}) };
   }
   if (marker && !input.e4Line) {

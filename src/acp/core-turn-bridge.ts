@@ -41,8 +41,10 @@ import { debug, redactSecretText } from '../debug/log.js';
 import { CoreTurnAuthRejectedError } from '../core-turn/auth-rejected-notice.js';
 import { globalTaskNotificationQueue, renderTaskNotificationsXml } from '../agent/task-notification.js';
 import {
+  coreTurnOriginOfInputSource,
   runCoreTurn,
 } from '../core-turn/run-core-turn.js';
+import { readInputSourceMeta } from './input-source-meta.js';
 import type { CoreTurnContext } from '../core-turn/types.js';
 import { runGoalLoop } from '../core-turn/run-goal-loop.js';
 import { coreAdvisorForGoalLoop } from '../core-turn/core-advisor-wiring.js';
@@ -363,9 +365,24 @@ export function bridgeCoreTurnToAcp(
       //   no quick-route allowlist, no fact-question budget or instruction — full tools and the seat safety cap below.
       const seatTurn = seat !== null || seatFromEnv(process.env) !== null;
       const quickRoute = !route.goalLoop && route.route !== '코딩·구현' && route.route !== '읽기·분석';
-      const tools = quickRoute && !seatTurn && route.route !== '코딩·구현' && route.route !== '읽기·분석'
+      let tools = quickRoute && !seatTurn && route.route !== '코딩·구현' && route.route !== '읽기·분석'
         ? toolsForTuiRoute(availableTools, route.route) // bridgeCoreTurnToAcp applies route allowlists here.
         : availableTools;
+      // Native non-web ACP and in-process TUI keep their native, seat-addressed MsgPost.
+      // Only web ACP connections (ws-bridge or explicit web audience) are restricted to web mail.
+      const isWebAcp = !deps.tuiRouting && (turnCtx.webClient === true || turnCtx.audience === 'operator' || turnCtx.audience === 'member');
+      if (isWebAcp) {
+        tools = tools.filter(t => t.name !== 'MsgPost');
+        if (turnCtx.audience === 'operator') {
+          const { webSeats } = await import('../skills/tools/ops-ledger.js');
+          tools.push({
+            name: 'MsgPost', description: '사용자가 자리로 전해 달라고 요청한 경우에만 수신자와 본문을 제안한다. 매번 사용자 확인 후 발송된다.',
+            parameters: { type: 'object', properties: {
+              to: { type: 'string', enum: webSeats.map(s => s.id) }, body: { type: 'string' },
+            }, required: ['to', 'body'], additionalProperties: false },
+          });
+        }
+      }
       if (deps.tuiRouting) {
         debug.log('core-turn.route', 'decided', { route: route.route, reason: route.reason, goalLoop: route.goalLoop, seat, seatKnown });
       }
@@ -591,7 +608,21 @@ export function bridgeCoreTurnToAcp(
       } catch {
         // Observability must not prevent the turn from reaching its dispatcher.
       }
-      const approvedDispatch = acpApprovalGatedDispatch(turnCtx, deps.dispatchTool, ctrl.signal);
+      const ordinaryDispatch = acpApprovalGatedDispatch(turnCtx, deps.dispatchTool, ctrl.signal);
+      const approvedDispatch: CoreTurnDispatchTool = async (name, args, ctx) => {
+        if (!isWebAcp || name !== 'MsgPost') return ordinaryDispatch(name, args, ctx);
+        const { requireWebRecipient, webMail } = await import('../skills/tools/ops-ledger.js');
+        const to = requireWebRecipient(turnCtx.audience, args.to);
+        const body = args.body;
+        if (typeof body !== 'string' || !body.trim() || turnCtx.isAborted()) return { error: 'not sent' };
+        // Always ask, even when a previous permission was allow-always.
+        const decision = await turnCtx.requestApproval({
+          toolCallId: ctx?.callId ?? crypto.randomUUID(), toolName: name, toolArgs: { to, body },
+        });
+        if (turnCtx.isAborted() || (decision !== 'allow-once' && decision !== 'allow-always')) return { error: 'not sent' };
+        const { id } = await webMail(turnCtx.audience, turnCtx.sessionId, { recipientId: to, body });
+        return { output: `MsgPost #${id} → ${to}` };
+      };
       const dispatchTool: CoreTurnDispatchTool = factQuestion && maxToolTurns !== undefined && maxToolTurns > 0
         ? async (name, args, dispatchCtx) => {
             if (toolCallCount >= maxToolTurns) {
@@ -617,6 +648,7 @@ export function bridgeCoreTurnToAcp(
         sessionId: turnCtx.sessionId,
         ...(originSessionId ? { originSessionId } : {}),
         ...(turnCtx.userText ? { userText: turnCtx.userText } : {}),
+        ...((origin) => origin ? { turnOrigin: origin } : {})(coreTurnOriginOfInputSource(readInputSourceMeta(turnCtx.promptMeta as Record<string, unknown> | undefined)?.kind)),
         surfaceProfile,
         messages: turnMessages,
         tools,
@@ -880,13 +912,17 @@ export function bridgeCoreTurnToAcp(
       // 신호 발화로 연결한다(Terra mustFix ① — 시험 외 실제 호출처). fail-soft: 스캔 실패가 턴 결과를
       // 무너뜨리지 않는다. 승인 거절·멈춤도 이 지점에서 관측에 추가된다(stopReason 기반).
       try {
-        if (stopReason === 'auth_rejected' || stopReason === 'aborted') {
+        // CHAT-STOP-ENDS-THE-TURN — a person's own Stop is not a stall. Counting it asked a model for a lesson before the turn could
+        // end, so the chat stayed busy 3 to 6 s after Stop and the next message waited.
+        const personStopped = ctrl.signal.aborted || turnCtx.isAborted();
+        if (stopReason === 'auth_rejected' || (stopReason === 'aborted' && !personStopped)) {
           turnObservations.push({ kind: stopReason === 'auth_rejected' ? 'approval-refused' : 'stalled', ref: `turn:${turnCtx.sessionId.slice(0, 18)}` });
         }
         if (turnObservations.length > 0) {
           // r12 — 원장 루트는 deps.lessonStateDir(없으면 운영 기본 elanousStateRoot). 시험은 임시 디렉터리 주입.
           // async 경로 = 값싼 모델 1회 요약(cheapLessonSummarizer · Terra r11 [1]).
-          await scanTurnSignalsAsync(deps.lessonStateDir ? { stateDir: deps.lessonStateDir } : {}, turnObservations);
+          const scan = scanTurnSignalsAsync(deps.lessonStateDir ? { stateDir: deps.lessonStateDir } : {}, turnObservations);
+          if (personStopped) void scan.catch(() => undefined); else await scan;
         }
       } catch { /* lesson scan cannot interrupt a turn */ }
       // ⭐ 인증 거절은 코어 턴이 «던지지 않고» 돌려준다 — 여기서 안 읽으면 서버는 end_turn 을 내고

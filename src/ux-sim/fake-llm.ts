@@ -10,6 +10,20 @@ import { compareLlmCassetteRecording } from './device-fidelity.js';
 import { llmRun } from './llm-child-run.js';
 import { redactSecretText } from '../debug/secret-redaction.js';
 import { debug } from '../debug/log.js';
+import { AsyncLocalStorage } from 'node:async_hooks';
+
+/** A data-only model script. It cannot replace the simulation's provider fence. */
+export interface FakeModelScene {
+  ordinaryTool: string;
+  provisionalTimeoutMs?: number;
+  steps: readonly LLMStreamEvent[];
+  requests: Array<{ tools: string[]; messages: LLMMessage[] }>;
+  resultInterpolation?: { step: number; field: string; marker: string };
+}
+const fakeModelScene = new AsyncLocalStorage<FakeModelScene>();
+export function withFakeModelScene<T>(scene: FakeModelScene, run: () => T): T {
+  return fakeModelScene.run(scene, run);
+}
 
 export const TEST_FAKE_LLM_ENV = 'ELANOUS_TEST_FAKE_LLM';
 export const TEST_FAKE_LLM_RESPONSE_ENV = 'ELANOUS_TEST_FAKE_LLM_RESPONSE';
@@ -56,7 +70,7 @@ export function isTestUniverseFakeProviderName(name: string, env: NodeJS.Process
  *  fence every injection. A bare `ELANOUS_TEST_FAKE_LLM=1` — the gate pod baseline (scripts/lib/gate-test-env.ts) — only
  *  replaces the default provider resolution: an injected fixture provider still owns its turn, the same as outside the pod. */
 export function testFakeLlmFencesInjectedProvider(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env.ELANOUS_LLM_MODE === 'fake'
+  return Boolean(fakeModelScene.getStore()) || env.ELANOUS_LLM_MODE === 'fake'
     || (env[TEST_FAKE_LLM_ENV] === '1' && env.ELANOUS_TEST_FAKE_LLM_AS_PROVIDER === '1')
     || Boolean(env.ELANOUS_UX_SIM_RUN_ID?.trim())
     || env.ELANOUS_SIM_UNIVERSE === '1';
@@ -65,6 +79,7 @@ export function testFakeLlmFencesInjectedProvider(env: NodeJS.ProcessEnv = proce
 /** Test and simulated code default to the fake provider. The CLI adapter pins
  *  isolated launches to fake. */
 export function testFakeLlmDefaultSelected(env: NodeJS.ProcessEnv = process.env): boolean {
+  if (fakeModelScene.getStore()) return true;
   if (env.ELANOUS_LLM_MODE === 'real') return false;
   if (env.ELANOUS_LLM_MODE === 'fake') return true;
   if (env.ELANOUS_TEST_FAKE_LLM === '1') return true;
@@ -373,6 +388,41 @@ export const testFakeLlmProvider: LLMProvider = {
     yield testFakeLlmResponse(messages);
   },
   async *streamChat(messages: LLMMessage[], _opts?: LLMOpts): AsyncGenerator<LLMStreamEvent, void, unknown> {
+    const scene = fakeModelScene.getStore();
+    if (scene) {
+      const tools = (_opts?.tools ?? []).map(tool => tool.name);
+      scene.requests.push({ tools, messages: structuredClone(messages) });
+      if (!tools.includes(scene.ordinaryTool)) {
+        const signal = _opts?.signal;
+        if (!signal) throw new Error('fake scene provisional call requires an abort signal');
+        if (scene.provisionalTimeoutMs === undefined) throw new Error('fake scene provisional call requires a timeout');
+        const timeoutMs = scene.provisionalTimeoutMs;
+        if (!signal.aborted) await new Promise<void>((resolve, reject) => {
+          const onAbort = () => { clearTimeout(timer); resolve(); };
+          const timer = setTimeout(() => { signal.removeEventListener('abort', onAbort); reject(new Error('fake scene provisional call timed out')); }, timeoutMs);
+          signal.addEventListener('abort', onAbort, { once: true });
+        });
+        return;
+      }
+      const count = messages.reduce((total, message) => total + (message.role === 'assistant' && Array.isArray(message.content)
+        ? message.content.filter(block => block.type === 'tool_use').length : 0), 0);
+      const event = scene.steps[count];
+      if (!event) throw new Error(`fake scene missing step ${count}`);
+      if (scene.resultInterpolation?.step === count) {
+        const block = messages.flatMap(message => Array.isArray(message.content) ? message.content : [])
+          .filter(part => part.type === 'tool_result').at(-1);
+        if (!block || block.type !== 'tool_result' || typeof block.content !== 'string') throw new Error('fake scene missing tool result');
+        const parsed: unknown = JSON.parse(block.content);
+        const field = scene.resultInterpolation.field;
+        const value = parsed && typeof parsed === 'object' && Object.hasOwn(parsed, field) ? (parsed as Record<string, unknown>)[field] : undefined;
+        if (typeof value !== 'string' || event.type !== 'tool_call' || typeof event.args.content !== 'string'
+          || !event.args.content.includes(scene.resultInterpolation.marker)) throw new Error('fake scene invalid tool result interpolation');
+        yield { ...event, args: { ...event.args, content: event.args.content.replace(scene.resultInterpolation.marker, value) } };
+        return;
+      }
+      yield event;
+      return;
+    }
     captureRequest(messages);
     const failWhen = process.env[TEST_FAKE_LLM_FAIL_WHEN_ENV];
     if (failWhen && (lastHumanText(messages) ?? '').includes(failWhen)) throw new Error(`fake LLM failure for ${failWhen}`);

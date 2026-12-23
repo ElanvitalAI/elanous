@@ -59,3 +59,19 @@ test('applyCodexCliHome patches the env in place and never throws', () => {
   expect(c.source).toBe('none');
   expect(broken).toEqual({ CODEX_HOME: '/keep' });
 });
+
+// Without a readable pack the CLI would run on the login in ~/.codex, and nobody could say who pays.
+test('no readable account pack → refused · a run pointed at a pack file that does not exist keeps the legacy pick', () => {
+  const ports = { decision: () => ({ revision: null, accounts: [], route: {} }), accounts: () => [], pace: () => ({}), hasLogin: () => false, home: () => '/h' } as unknown as LiveCodexHomePorts;
+  const before = process.env.LLM_ACCOUNT_POLICY_PACK;
+  try {
+    delete process.env.LLM_ACCOUNT_POLICY_PACK;
+    expect(() => applyCodexCliHome({}, {}, ports)).toThrow('account policy unavailable');
+    process.env.LLM_ACCOUNT_POLICY_PACK = import.meta.path;
+    expect(() => applyCodexCliHome({}, {}, ports)).toThrow('account policy unavailable');
+    process.env.LLM_ACCOUNT_POLICY_PACK = '/no/such/pack.yaml';
+    expect(applyCodexCliHome({}, {}, ports).source).toBe('none');
+  } finally {
+    if (before === undefined) delete process.env.LLM_ACCOUNT_POLICY_PACK; else process.env.LLM_ACCOUNT_POLICY_PACK = before;
+  }
+});

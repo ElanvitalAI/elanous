@@ -47,7 +47,7 @@ async function main(): Promise<void> {
     ]);
     const lc = cMod.getUserConfig().logs;
     sMod.setLogInstanceName(lc.instanceName);
-    const off = sMod.registerLogStoreSink((s) => dMod.debug.registerSink(s), 'scheduler', lc.retention);
+    const off = sMod.registerLogStoreSink((s) => dMod.debug.registerSink(s), 'scheduler', sMod.LOG_RETENTION_DEFAULTS);
     if (off) process.on('exit', off);
     // 셸 대상은 해석기와 함께 넘겨 레지스트리 파생 이름(`bash /x/backup.sh` → backup)과 맞춘다.
     name = rMod.scriptName(shell ? `${interpreter} ${target}` : target);

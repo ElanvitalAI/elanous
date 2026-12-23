@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DESIGN-PALETTE-EXTRACT": {
+      "expect": "green",
+      "greenSince": "2026-12-23 DESIGN-PALETTE-EXTRACT",
+      "reason": "The design boards API extracts and maps five fixture colours from a page and a PNG, and refuses insufficient colours."
+    }
+  }
+}

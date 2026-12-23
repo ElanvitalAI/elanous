@@ -14,9 +14,13 @@ import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { contractFromDocument, type GoalProof } from '../kit/goal-contract/index.js';
-import { proofRows } from '../kit/goal-contract/settled.js';
+import { proofRows, sceneRef } from '../kit/goal-contract/settled.js';
+import type { GoalFloor } from '../kit/requirement-judge/sign-decision.js';
 import { repairNoteFromGoal } from '../worker/capsule-repair-target.js';
 import { SIM_WORLD_IDS } from '../ux-sim/sim-world/types.js';
+import { declaredNewFilePaths } from './goal-new-paths.js';
+
+export type { GoalFloor } from '../kit/requirement-judge/sign-decision.js';
 
 export type ElaborationCallLLM = (args: { prompt: string; systemPrompt?: string }) => Promise<string>;
 
@@ -181,6 +185,78 @@ export function extractGoalFixedLayer(goal: string): GoalFixedLayer {
   const constraints = clip(invariants.filter(line => line !== note));
   if (note) constraints.unshift(note);
   return { simProofs, direction: clip(direction), kpi: acceptance, invariants: constraints, protectedPaths: [...protectedPaths], targetPaths: targets };
+}
+
+const FLOOR_NEW_FILES_LINE = /^\s*(?:[-*]\s+)?(?:\*\*)?(?:new\s*files?|신설)\s*(?:\([^)]*\))?\s*[:：]\s*(.*)$/i;
+const FLOOR_FILES_LINE = /^\s*(?:[-*]\s+)?(?:\*\*)?(?:하한\s*파일|필수\s*파일|floor\s*files?|required\s*files?)\s*(?:\([^)]*\))?\s*[:：]\s*(.*)$/i;
+const FLOOR_OPTIONS_LINE = /^\s*(?:[-*]\s+)?(?:\*\*)?(?:필수\s*옵션|하한\s*옵션|required\s*options?|floor\s*options?)\s*(?:\([^)]*\))?\s*[:：]\s*(.*)$/i;
+const FLOOR_SCENES_LINE = /^\s*(?:[-*]\s+)?(?:\*\*)?(?:필수\s*장면|하한\s*장면|장면|required\s*scenes?|floor\s*scenes?|scenes?)\s*(?:\([^)]*\))?\s*[:：]\s*(.*)$/i;
+const FLOOR_GENERAL_LINE = /^\s*(?:[-*]\s+)?(?:\*\*)?(?:완료\s*하한|골\s*하한|하한|completion\s*floor|goal\s*floor|floor)\s*(?:\([^)]*\))?\s*[:：]\s*(.*)$/i;
+const FLOOR_OPTION_TOKEN = /(?:^|[\s`'"(,·:[])(--[a-zA-Z0-9][a-zA-Z0-9-]*)(?=$|[\s`'"),·:;\]])/gu;
+const FLOOR_SCENE_TOKEN = /\b([a-z][a-z0-9-]*\/[A-Z][A-Z0-9-]*)\b/gu;
+
+/** Extract the declared goal floor (newFiles, files, requiredOptions, scenes) from a goal document. */
+export function extractGoalFloor(goal: string): GoalFloor {
+  const newFiles = new Set<string>(declaredNewFilePaths(goal));
+  const files = new Set<string>();
+  const requiredOptions = new Set<string>();
+  const scenes = new Set<string>();
+  const normCandidate = (raw: string) => raw.trim().replace(/^`+|`+$/gu, '').replace(/\\/gu, '/').replace(/^\.\//u, '');
+  const isRepoFile = (p: string) =>
+    p !== '' && !/\s/u.test(p) && !p.startsWith('/') && !p.startsWith('~') && !p.endsWith('/') &&
+    !p.split('/').some(seg => seg === '' || seg === '.' || seg === '..') && /\.[^./]+$/u.test(p.split('/').at(-1)!);
+
+  for (const rawLine of goal.split(/\r?\n/u)) {
+    const line = rawLine.replace(/\*\*/gu, '');
+    const nf = FLOOR_NEW_FILES_LINE.exec(line);
+    if (nf) {
+      for (const part of nf[1]!.split(/[·,]/u)) {
+        const p = normCandidate(part);
+        if (isRepoFile(p)) newFiles.add(p);
+      }
+    }
+    const fl = FLOOR_FILES_LINE.exec(line);
+    if (fl) {
+      for (const part of fl[1]!.split(/[·,]/u)) {
+        const p = normCandidate(part);
+        if (isRepoFile(p)) files.add(p);
+      }
+    }
+    const op = FLOOR_OPTIONS_LINE.exec(line);
+    if (op) {
+      for (const m of op[1]!.matchAll(FLOOR_OPTION_TOKEN)) requiredOptions.add(m[1]!);
+    }
+    const sc = FLOOR_SCENES_LINE.exec(line);
+    if (sc) {
+      for (const m of sc[1]!.matchAll(FLOOR_SCENE_TOKEN)) scenes.add(m[1]!);
+    }
+    const gen = FLOOR_GENERAL_LINE.exec(line);
+    if (gen) {
+      const body = gen[1]!;
+      for (const m of body.matchAll(FLOOR_OPTION_TOKEN)) requiredOptions.add(m[1]!);
+      for (const m of body.matchAll(FLOOR_SCENE_TOKEN)) scenes.add(m[1]!);
+      for (const m of body.matchAll(PATH_TOKEN)) {
+        const p = normCandidate(m[0]);
+        if (isRepoFile(p) && !newFiles.has(p)) files.add(p);
+      }
+    }
+  }
+
+  const contract = contractFromDocument(goal);
+  if ('value' in contract) {
+    for (const row of proofRows(contract.value)) {
+      if (row.proof.status !== 'new') continue;
+      const ref = sceneRef(row.proof);
+      if (ref) scenes.add(ref);
+    }
+  }
+
+  return {
+    newFiles: [...newFiles],
+    files: [...files],
+    requiredOptions: [...requiredOptions],
+    scenes: [...scenes],
+  };
 }
 
 function stringList(value: unknown): string[] | undefined {
@@ -363,7 +439,7 @@ function errorText(error: unknown): string {
 }
 
 /**
- * 카드 쓰기 → 판정(결정론 ⊕ LLM) → 어긋나면 다시 쓰기 1회 → 그래도면 needs-human.
+ * 카드 쓰기 → 판정(결정론 ⊕ LLM) → 어긋나면 다시 쓰기 1회 → 그래도면 needs-human(부르는 쪽이 카드를 버리고 처음 골로 시작할 수 있다 · goalStartsWithoutCard).
  * 공급자 실패·카드 판독 실패는 skipped(런을 막지 않는다 — 카드 없이 오늘처럼 구현한다).
  */
 export async function elaborateGoalOnArrival(
@@ -450,6 +526,16 @@ export function renderElaborationCard(card: ElaborationCard, sha: string): strin
   ].join('\n');
 }
 
+/** A rejected card does not stop the work when the goal's own fixed lines reach the body unchanged. A card that touched a protected
+ *  path or widened the scope still waits for a person, and so does a goal that has no fixed line of its own to hold the body to. */
+function goalStartsWithoutCard(rejected: { violations: readonly string[] }, goal: string, prompt: string): boolean {
+  const cardOnly = rejected.violations.every((violation) =>
+    ['goal-elaboration-fixed-layer-conflict', 'goal-elaboration-ungrounded-path'].includes(failureReason([violation])));
+  const lines = goal.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  return cardOnly && lines.some((line) => INVARIANT_LINE.test(line) && !UNVERIFIABLE_LINE.test(line))
+    && lines.filter((line) => INVARIANT_LINE.test(line) || KPI_LINE.test(line)).every((line) => prompt.includes(line));
+}
+
 /** orchestrator 호출점 한 곳 — 관측(`observe` → 로그 ⊕ 런 원장)까지 여기서 낸다. */
 export async function runArrivalElaboration(input: {
   goal: string;
@@ -491,6 +577,11 @@ export async function runArrivalElaboration(input: {
       ...(outcome.judgeErrors ? { judgeErrors: outcome.judgeErrors } : {}), ...(outcome.fixedLayerEmpty ? { fixedLayerEmpty: true } : {}) },
       outcome.judgeErrors || outcome.fixedLayerEmpty ? { level: 'warn' } : undefined);
     return { prompt: `${input.prompt}\n\n${renderElaborationCard(outcome.card, outcome.cardSha)}`, parked: false };
+  }
+  if (outcome.status === 'needs-human' && goalStartsWithoutCard(outcome, input.goal, input.prompt)) {
+    // The card was wrong, not the goal: drop the card and start from the goal as it came (12-23: 19 of 134 runs waited for a person before any work).
+    input.observe('goal-elaboration-skipped', { outcome: 'skipped', reason: outcome.reason, startedFrom: 'original-goal', attempts: outcome.attempts, violations: outcome.violations, cardSha: outcome.cardSha }, { level: 'warn' });
+    return { prompt: input.prompt, parked: false };
   }
   if (outcome.status === 'needs-human') {
     input.observe('goal-elaboration-needs-human', { outcome: 'needs-human', reason: outcome.reason, attempts: outcome.attempts, violations: outcome.violations, cardSha: outcome.cardSha }, { level: 'warn' });

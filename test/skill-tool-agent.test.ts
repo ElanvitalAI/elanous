@@ -21,6 +21,11 @@ import { globalAgentRegistry } from '../src/agent/registry';
 import type { AgentDefinition } from '../src/agent/types';
 import type { LLMProvider, LLMStreamEvent } from '../src/llm';
 import { debug } from '../src/debug/log';
+import { searchToolkitNames, SEARCH_TOOLKIT_EXTRAS } from '../src/agent/search-toolkit';
+
+// These tools are added after the spawn filter, not part of its allow/deny set.
+const runtimeTools = ['SubagentContext', 'restore_tool_output_chunk'];
+const searchExtras = searchToolkitNames().filter(name => (SEARCH_TOOLKIT_EXTRAS as readonly string[]).includes(name));
 
 // ── Fakes ──
 
@@ -100,7 +105,7 @@ describe('buildAgentTool', () => {
     expect(props.prompt).toBeDefined();
     expect(props.subagent_type).toBeDefined();
     expect(props.max_turns).toBeDefined();
-    expect(spec.parameters.required).toEqual(['description', 'prompt']);
+    expect(spec.parameters.required).toEqual(['description', 'prompt', 'reason']);
   });
 
   test('mentions parallel spawn pattern in description', () => {
@@ -285,10 +290,10 @@ describe('dispatchAgent — tool_filter (Wave 5 E1 · 사람이 좁히기를 켠
   test('allow narrows the child tool set to the listed names', async () => {
     const cap = captureProvider();
     await dispatchAgent(
-      { description: 'd', prompt: 'p', tool_filter: { allow: ['Read'] } },
+      { description: 'd', prompt: 'p', tool_filter: { allow: ['Read'] }, run_in_background: false },
       { provider: cap.provider, hostTools: tools, resolveAgentDef: () => def },
     );
-    expect(cap.names()).toEqual(['Read']);
+    expect(cap.names()).toEqual(['Read', ...runtimeTools]);
   });
 
   test('records available, remaining, and removed tools for a narrow filter', async () => {
@@ -296,14 +301,14 @@ describe('dispatchAgent — tool_filter (Wave 5 E1 · 사람이 좁히기를 켠
     debug.enable();
     debug.clear();
     await dispatchAgent(
-      { description: 'd', prompt: 'p', tool_filter: { allow: ['Read'] } },
+      { description: 'd', prompt: 'p', tool_filter: { allow: ['Read'] }, run_in_background: false },
       { provider: cap.provider, hostTools: tools, resolveAgentDef: () => def },
     );
     const text = debug.tail(20).join('\n');
     expect(text).toContain('[agent.spawn] tool-filter');
-    expect(text).toContain('"available":5');
+    expect(text).toContain(`"available":${tools.length + searchExtras.length}`);
     expect(text).toContain('"remaining":1');
-    expect(text).toContain('"removed":4');
+    expect(text).toContain(`"removed":${tools.length + searchExtras.length - 1}`);
   });
 
   test('deny removes specific tools from the child tool set', async () => {
@@ -312,7 +317,7 @@ describe('dispatchAgent — tool_filter (Wave 5 E1 · 사람이 좁히기를 켠
       { description: 'd', prompt: 'p', tool_filter: { deny: ['Bash', 'WebFetch'] }, run_in_background: false },
       { provider: cap.provider, hostTools: tools, resolveAgentDef: () => def },
     );
-    expect(cap.names().sort()).toEqual(['Agent', 'Edit', 'Read']);
+    expect(cap.names().sort()).toEqual(['Agent', 'Edit', 'Read', ...runtimeTools].sort());
   });
 
   test('allow + deny compose — deny wins the conflict', async () => {
@@ -326,7 +331,7 @@ describe('dispatchAgent — tool_filter (Wave 5 E1 · 사람이 좁히기를 켠
       },
       { provider: cap.provider, hostTools: tools, resolveAgentDef: () => def },
     );
-    expect(cap.names().sort()).toEqual(['Edit', 'Read']);
+    expect(cap.names().sort()).toEqual(['Edit', 'Read', ...runtimeTools].sort());
   });
 
   // SUBAGENT-TOOLS-EMPTY (대표 10-22 «서브에이전트에 제약이 생기지 않게»): 빈 allow 는 «좁히기 없음» = 전부 상속.
@@ -336,7 +341,7 @@ describe('dispatchAgent — tool_filter (Wave 5 E1 · 사람이 좁히기를 켠
       { description: 'd', prompt: 'p', tool_filter: { allow: [] }, run_in_background: false },
       { provider: cap.provider, hostTools: tools, resolveAgentDef: () => def },
     );
-    expect(cap.names().sort()).toEqual(['Agent', 'Bash', 'Edit', 'Read', 'WebFetch']);
+    expect(cap.names().sort()).toEqual(['Agent', 'Bash', 'Edit', 'Read', 'WebFetch', ...runtimeTools].sort());
   });
 
   test('allow with only unknown names (name mismatch) is ignored with a warning — not 49→0', async () => {
@@ -347,7 +352,7 @@ describe('dispatchAgent — tool_filter (Wave 5 E1 · 사람이 좁히기를 켠
       { description: 'd', prompt: 'p', tool_filter: { allow: ['read_file', 'shell', 'grep'] }, run_in_background: false },
       { provider: cap.provider, hostTools: tools, resolveAgentDef: () => def },
     );
-    expect(cap.names().sort()).toEqual(['Agent', 'Bash', 'Edit', 'Read', 'WebFetch']);
+    expect(cap.names().sort()).toEqual(['Agent', 'Bash', 'Edit', 'Read', 'WebFetch', ...runtimeTools].sort());
     const text = debug.tail(20).join('\n');
     expect(text).toContain('"allowIgnored":"no-known-names"');
     expect(text).toContain('"unknownAllow":["read_file","shell","grep"]');
@@ -361,7 +366,7 @@ describe('dispatchAgent — tool_filter (Wave 5 E1 · 사람이 좁히기를 켠
       { description: 'd', prompt: 'p', tool_filter: { deny: ['bash_tool'] }, run_in_background: false },
       { provider: cap.provider, hostTools: tools, resolveAgentDef: () => def },
     );
-    expect(cap.names().sort()).toEqual(['Agent', 'Bash', 'Edit', 'Read', 'WebFetch']);
+    expect(cap.names().sort()).toEqual(['Agent', 'Bash', 'Edit', 'Read', 'WebFetch', ...runtimeTools].sort());
     const row = debug.events().find((e) => e.category === 'agent.spawn' && e.event === 'tool-filter');
     expect(row?.level).toBe('warn');
     expect(JSON.stringify(row?.data)).toContain('"unknownDeny":["bash_tool"]');
@@ -373,7 +378,7 @@ describe('dispatchAgent — tool_filter (Wave 5 E1 · 사람이 좁히기를 켠
       { description: 'd', prompt: 'p', tool_filter: { allow: ['Read', 'read_file'] }, run_in_background: false },
       { provider: cap.provider, hostTools: tools, resolveAgentDef: () => def },
     );
-    expect(cap.names()).toEqual(['Read']);
+    expect(cap.names()).toEqual(['Read', ...runtimeTools]);
   });
 
   test('a filter that would leave 0 tools is refused (NOT SPAWNED · no provider call)', async () => {
@@ -384,13 +389,13 @@ describe('dispatchAgent — tool_filter (Wave 5 E1 · 사람이 좁히기를 켠
       async *chat() {},
     };
     const r = await dispatchAgent(
-      { description: 'd', prompt: 'p', tool_filter: { deny: ['Bash', 'Read', 'Edit', 'WebFetch', 'Agent'] }, run_in_background: false },
+      { description: 'd', prompt: 'p', tool_filter: { deny: ['Bash', 'Read', 'Edit', 'WebFetch', 'Agent', ...searchExtras] }, run_in_background: false },
       { provider, hostTools: tools, resolveAgentDef: () => def },
     );
     expect(called).toBe(false);
     expect(r.taskId).toBe('no-tools-refused');
     expect(r.output).toContain('NOT SPAWNED');
-    expect(r.output).toContain('0 of 5 tools');
+    expect(r.output).toContain(`0 of ${tools.length + searchExtras.length} tools`);
   });
 
   test('default general-purpose spawn keeps Read and the shell tool (반례)', async () => {
@@ -405,7 +410,7 @@ describe('dispatchAgent — tool_filter (Wave 5 E1 · 사람이 좁히기를 켠
       { description: 'd', prompt: 'p', tool_filter: { allow: ['Read', 'Bash'] }, run_in_background: false },
       { provider: cap.provider, hostTools: host, resolveAgentDef: () => ({ ...stubDef, tools: ['Read', 'RunShell', 'Grep', 'Agent'] }) },
     );
-    expect(cap.names()).toEqual(['Read']);
+    expect(cap.names()).toEqual(['Read', ...runtimeTools]);
     await dispatchAgent(
       { description: 'd2', prompt: 'p2', run_in_background: false },
       { provider: cap.provider, hostTools: host, resolveAgentDef: () => ({ ...stubDef, tools: ['Read', 'RunShell', 'Grep', 'Agent'] }) },
@@ -451,7 +456,7 @@ describe('dispatchAgent — tool_filter (Wave 5 E1 · 사람이 좁히기를 켠
         inheritGeneralPurposeToolCatalog: true,
         resolveAgentDef: () => ({
           name: 'general-purpose', systemPrompt: 'default', source: 'builtin',
-          tools: ['Bash', 'Read', 'Edit', 'Grep', 'WebFetch'],
+          tools: ['Bash', 'Read', 'Edit', 'Grep', 'WebFetch', 'Glob', 'ListDir', 'AstGrep', 'DirectiveSearch', 'DocsSearch'],
         }),
         buildChildToolCatalog: cwd => ({
           specs: ['Agent', 'OmniSearch', 'WebFetch', 'skill_exec'].map(name => ({
@@ -499,7 +504,7 @@ describe('dispatchAgent — tool_filter (Wave 5 E1 · 사람이 좁히기를 켠
         inheritGeneralPurposeToolCatalog: true,
         resolveAgentDef: () => ({
           name: 'general-purpose', systemPrompt: 'default', source: 'builtin',
-          tools: ['Bash', 'Read', 'Edit', 'Grep', 'WebFetch'],
+          tools: ['Bash', 'Read', 'Edit', 'Grep', 'WebFetch', 'Glob', 'ListDir', 'AstGrep', 'DirectiveSearch', 'DocsSearch'],
         }),
         buildChildToolCatalog: cwd => ({
           specs: [],
@@ -1015,7 +1020,7 @@ describe('SUBAGENT-NO-NARROWING — 기본은 모델이 넘긴 allow 를 무시�
       { description: 'd', prompt: 'p', tool_filter: { allow: ['Read', 'Bash'] }, run_in_background: false },
       { provider: cap.provider, hostTools: host, resolveAgentDef: () => def },
     );
-    expect(cap.names().sort()).toEqual(host.map((t) => t.name).sort());
+    expect(cap.names().sort()).toEqual([...host.map((t) => t.name), ...runtimeTools].sort());
     const r = applySpawnToolFilter(host, { allow: ['Read', 'Bash'] });
     expect(r.allowIgnored).toBe('model-allow-ignored');
     expect(r.tools.length).toBe(host.length);

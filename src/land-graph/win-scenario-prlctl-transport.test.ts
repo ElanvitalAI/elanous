@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fakePrl } from '../ux-sim/sim-world/desktop/win-scenario-prlctl-transport.js';
-import { guest, prlRun, prlTarget, prlUnstick, vmProbe, withSnapshot } from './win-scenario-prlctl-transport.js';
+import { guest, prlctlTransport, prlRun, prlTarget, prlUnstick, vmProbe, withSnapshot, type PrlRun } from './win-scenario-prlctl-transport.js';
 
 const t = { host: 'local', vm: 'test-vm', snapshot: '{snap-1}' };
 const tmp = () => mkdtempSync(join(tmpdir(), 'prl-'));
@@ -172,4 +172,23 @@ test('stuck VM: exact-PID unstick then switch again · several candidates = no k
     return { status: 0, stdout: '', stderr: '' };
   }) as unknown as typeof import('node:child_process').spawnSync;
   expect(prlUnstick('h', spawn)('test-vm')).toMatchObject({ killed: null, why: '2 prl_vm_app candidates for ec434df1-0000-4000-8000-000000000001' });
+});
+
+test('stop asks the guest only when the run did not come back, and believes only a clean answer', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'prl-stop-'));
+  try {
+    for (const [runner, left, want] of [['back', 'any', true], ['timeout', 'gone', true], ['timeout', 'running', false], ['timeout', 'no-answer', false]] as const) {
+      let looked = 0;
+      const run: PrlRun = args => {
+        const body = args.at(-1) ?? '';
+        if (body.includes('Win32_Process')) { looked++; return { status: left === 'gone' ? 0 : left === 'running' ? 1 : null, stdout: '' }; }
+        if (body.includes('runner.log')) return runner === 'back' ? { status: 0, stdout: '' } : { status: null, stdout: '', timedOut: true };
+        return { status: 1, stdout: '' };
+      };
+      const t = prlctlTransport({ run, vm: 'vm', dir, timeoutMs: 1000, python: 'py', config: () => ({}) });
+      try { for await (const _ of t.run()) { /* no rows */ } } catch { /* the timeout */ }
+      expect([runner, left, await t.stop()]).toEqual([runner, left, want]);
+      expect(looked).toBe(runner === 'back' ? 0 : 1);
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

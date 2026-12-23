@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-50390-1": {
+      "expect": "green",
+      "greenSince": "2026-12-23 COREFIX-50390",
+      "reason": "Vetoing an open card preserves its range end SHA so manual rail install stops before writing."
+    }
+  }
+}

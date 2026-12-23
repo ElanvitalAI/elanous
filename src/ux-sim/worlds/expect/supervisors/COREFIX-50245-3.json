@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/COREFIX-50245-3":{"expect":"green","greenSince":"COREFIX-50245","reason":"Resuming a parked tool turn on a spilled backend preserves movedWhy in both the admitted frame and the audit row."}}}

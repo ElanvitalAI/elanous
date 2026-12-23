@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-50400-1": {
+      "expect": "green",
+      "greenSince": "2026-12-23 COREFIX-50400",
+      "reason": "A symbolic link in desktop-build fails the release before desktop-win-sign selects a host or leases a Windows VM, and desktop-win-sign refuses a failed or link-rejected desktop-build receipt directly."
+    }
+  }
+}

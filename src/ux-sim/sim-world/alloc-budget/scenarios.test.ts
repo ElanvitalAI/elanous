@@ -1,6 +1,6 @@
 // alloc-budget sim world — every scenario green on seeds 1–5 ⊕ pack/expect registration.
 import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
@@ -39,10 +39,15 @@ describe('alloc-budget pack registration', () => {
   test('reserved id · pack yaml lists every scenario · expect fragment has a green row each', () => {
     expect(isReservedSimWorldId('alloc-budget')).toBe(true);
     const repo = join(import.meta.dir, '../../../..');
-    const pack = parseYaml(readFileSync(join(repo, 'src/ux-sim/worlds/sim-world-alloc-budget.yaml'), 'utf8')) as { world: string; scenarios: { id: string }[] };
+    const pack = parseYaml(readFileSync(join(repo, 'src/ux-sim/worlds/sim-world-alloc-budget.yaml'), 'utf8')) as { world: string; scenarios: { id: string; module?: string }[] };
     expect(pack.world).toBe('alloc-budget');
-    expect(pack.scenarios.map(s => s.id)).toEqual(['ALLOC-GATE-LEASE', 'ALLOC-FLOOD', 'ALLOC-NEAR-CAP', 'ALLOC-CUT-RESERVE', 'ALLOC-TTL-RECLAIM', 'ALLOC-UNATTRIBUTED', 'ALLOC-MODE-SHIFT', 'ALLOC-METERING']);
-    expect(simWorldScenarios.map(s => s.id)).toEqual(pack.scenarios.map(s => s.id));
+    // 규칙: 팩은 장면 ID 가 비지 않고 중복 없이 나열된다 — 목록 복사본은 장면이 늘 때마다 낡는다(#41231 이 ALLOC-TRAFFIC-HOST-LIVENESS 추가).
+    const packIds = pack.scenarios.map(s => s.id);
+    expect(packIds.length).toBeGreaterThan(0);
+    expect(new Set(packIds).size).toBe(packIds.length);
+    // 팩의 장면은 module 별로 등록된다(release-traffic-liveness 는 자기 파일) — scenarios.ts 목록은 그 파일 module 장면과 같다.
+    expect(simWorldScenarios.map(s => s.id)).toEqual(pack.scenarios.filter(s => s.module?.endsWith('/alloc-budget/scenarios.ts')).map(s => s.id));
+    for (const s of pack.scenarios) expect(existsSync(join(repo, s.module!))).toBe(true);
     const table = JSON.parse(readFileSync(join(repo, 'src/ux-sim/worlds/expect/alloc-budget.json'), 'utf8')) as { entries: Record<string, { expect: string }> };
     expect(Object.entries(table.entries).map(([k, v]) => `${k}=${v.expect}`)).toEqual(pack.scenarios.map(s => `alloc-budget/${s.id}=green`));
   });

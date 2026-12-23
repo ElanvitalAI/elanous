@@ -133,7 +133,14 @@ const UNSCOPED_BACKGROUND_FANOUT_SESSION: object = Object.freeze({});
  *  `globalAgentRegistry.onTaskDone`. A dispatch that throws before it
  *  registers releases its own reservation (see
  *  `releaseReservedFanoutSlot` inside `dispatchAgent`). */
-const backgroundFanoutSlots = new WeakMap<object, number>();
+let backgroundFanoutSlots = new WeakMap<object, number>();
+let totalReservedBackgroundSlots = 0;
+
+/** Reserve one fan-out slot for `session`. */
+function reserveBackgroundFanoutSlot(session: object): void {
+  backgroundFanoutSlots.set(session, countSessionBackgroundFanout(session) + 1);
+  totalReservedBackgroundSlots += 1;
+}
 
 /** Count this session's live fan-out slots (reserved or running). */
 export function countSessionBackgroundFanout(session: object): number {
@@ -144,8 +151,13 @@ export function countSessionBackgroundFanout(session: object): number {
  *  freed slot to the next waiting launch (see `admitNextBackgroundAdmission`). */
 function releaseBackgroundFanoutSlot(session: object): void {
   const live = backgroundFanoutSlots.get(session);
-  if (live === undefined || live <= 1) backgroundFanoutSlots.delete(session);
-  else backgroundFanoutSlots.set(session, live - 1);
+  if (live === undefined || live <= 0) {
+    backgroundFanoutSlots.delete(session);
+  } else {
+    if (live === 1) backgroundFanoutSlots.delete(session);
+    else backgroundFanoutSlots.set(session, live - 1);
+    totalReservedBackgroundSlots = Math.max(0, totalReservedBackgroundSlots - 1);
+  }
   admitNextBackgroundAdmission(session);
 }
 
@@ -200,8 +212,33 @@ interface QueuedBackgroundAdmission extends BackgroundAdmissionEntry {
  *  Entries live only while the fan-out ceiling is full; waiting is the
  *  default, and only a launch that explicitly passed `wait_for_slot=false`
  *  keeps the immediate `background-fanout-limit` refusal. */
-const backgroundAdmissionQueues = new WeakMap<object, QueuedBackgroundAdmission[]>();
+let backgroundAdmissionQueues = new WeakMap<object, QueuedBackgroundAdmission[]>();
 let backgroundAdmissionSeq = 0;
+const activeBackgroundWaiters = new Set<() => void>();
+
+/** Reset all fan-out slot reservations and waiting queues when the task
+ *  registry is cleared between tests so dropped tasks never leak slots. */
+function resetBackgroundFanoutState(): void {
+  backgroundFanoutSlots = new WeakMap<object, number>();
+  totalReservedBackgroundSlots = 0;
+  backgroundAdmissionQueues = new WeakMap<object, QueuedBackgroundAdmission[]>();
+  const waiters = [...activeBackgroundWaiters];
+  activeBackgroundWaiters.clear();
+  for (const abandon of waiters) {
+    try { abandon(); } catch { /* best-effort abandon */ }
+  }
+}
+
+globalAgentRegistry.onClear(() => {
+  resetBackgroundFanoutState();
+});
+
+const SUBAGENT_SLOT_LEAK_PROBE_KEY = Symbol.for('elanous.subagentSlotLeakProbe');
+(globalThis as Record<symbol, unknown>)[SUBAGENT_SLOT_LEAK_PROBE_KEY] = () => ({
+  slots: totalReservedBackgroundSlots,
+  queued: activeBackgroundWaiters.size,
+  liveTasks: countLiveBackgroundFanout(globalAgentRegistry.list()),
+});
 
 /** Park this launch on the session's shared queue and resolve `true` when it
  *  is admitted — the admitting release has ALREADY reserved the slot for it,
@@ -227,6 +264,7 @@ function waitForBackgroundFanoutSlot(
     function finish(admitted: boolean): void {
       if (settled) return;
       settled = true;
+      activeBackgroundWaiters.delete(entry.abandon);
       signal?.removeEventListener('abort', onAbort);
       const rest = (backgroundAdmissionQueues.get(session) ?? []).filter(e => e !== entry);
       if (rest.length > 0) backgroundAdmissionQueues.set(session, rest);
@@ -237,6 +275,7 @@ function waitForBackgroundFanoutSlot(
     const queue = backgroundAdmissionQueues.get(session) ?? [];
     queue.push(entry);
     backgroundAdmissionQueues.set(session, queue);
+    activeBackgroundWaiters.add(entry.abandon);
     signal?.addEventListener('abort', onAbort, { once: true });
   });
 }
@@ -250,7 +289,7 @@ function admitNextBackgroundAdmission(session: object): void {
   const index = selectNextAdmissionIndex(queue);
   if (index < 0) return;
   const entry = queue[index]!;
-  backgroundFanoutSlots.set(session, countSessionBackgroundFanout(session) + 1);
+  reserveBackgroundFanoutSlot(session);
   entry.admit();
 }
 
@@ -974,7 +1013,7 @@ async function dispatchAgentCore(
     // task terminals (see the onTaskDone subscription at spawn); a
     // dispatch that throws before registering releases it in the finally
     // below, including failures from definition resolution and lazy imports.
-    backgroundFanoutSlots.set(fanoutSession, countSessionBackgroundFanout(fanoutSession) + 1);
+    reserveBackgroundFanoutSlot(fanoutSession);
   }
   const releaseReservedFanoutSlot = (): void => {
     if (fanoutSession === undefined) return;

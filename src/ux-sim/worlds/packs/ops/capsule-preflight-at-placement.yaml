@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: CAPSULE-PREFLIGHT-AT-PLACEMENT
+    module: src/ux-sim/sim-world/ops/capsule-preflight-at-placement.ts

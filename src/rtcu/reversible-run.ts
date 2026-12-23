@@ -13,13 +13,17 @@ import {
   baseSnapshot, carrierSh, guest, prlRun, prlTarget, prlVmLock, type CarrierSh, type PrlRun,
 } from '../land-graph/win-scenario-prlctl-transport.js';
 import type { SelectedVmHost } from './cross-os-one-mac.js';
-import { applyToRealPc, runReversibly, type ReversibleCard } from './reversible-computer.js';
+import { applyToRealPc, runReversibly, type ReversibleCard, type ReversibleDeps, type RiskyTask } from './reversible-computer.js';
 
 export async function runReversibleScript(kind: string, script: string, options: {
   ledgerPath?: string;
   connect?: (host: string) => { run: PrlRun; sh: CarrierSh };
+  fileToOpen?: RiskyTask['fileToOpen'];
+  fileInVm?: ReversibleDeps['fileInVm'];
+  /** Trusted owner verification, not a host tag. File viewing stays closed without it. */
+  verifyFileGuest?: (target: { host: string; vm: string; snapshot: string }) => boolean;
 } = {}) {
-  if (!script.trim()) throw Error('Provide a non-empty PowerShell script on stdin');
+  if (!script.trim() && !options.fileToOpen) throw Error('Provide a non-empty PowerShell script on stdin');
   const policy = runnerPolicy();
   const p = policy.prl;
   const tag = (h: SelectedVmHost, axis: string) => {
@@ -30,12 +34,15 @@ export async function runReversibleScript(kind: string, script: string, options:
   let unlock: (() => void) | undefined;
   let run: PrlRun;
   try {
-    return await runReversibly({ kind, say: 'Try a PowerShell script in a VM' },
+    return await runReversibly({ kind, say: options.fileToOpen ? 'Show what the file contains' : 'Try a PowerShell script in a VM',
+      ...(options.fileToOpen ? { fileToOpen: options.fileToOpen } : {}) },
       { graph: 'rtcu-reversible', run: randomUUID(), node: 'reversible' }, {
         ledgerPath: options.ledgerPath,
+        fileInVm: options.fileInVm,
         eligible: h => !!tag(h, p.vm_tag) && !!tag(h, p.snapshot_tag),
         vmTargetFor(h) {
           const target = prlTarget({ prlHost: h.host, prlVm: tag(h, p.vm_tag), prlSnapshot: tag(h, p.snapshot_tag) });
+          if (options.fileToOpen && options.verifyFileGuest?.(target) !== true) throw Error('Guest ownership unverified');
           const connection = options.connect?.(target.host) ?? { run: prlRun(target.host), sh: carrierSh(target.host) };
           run = connection.run;
           const lock = prlVmLock(target, { run, sh: connection.sh, dir: p.lock_dir, ttlSec: p.lock_ttl_sec });

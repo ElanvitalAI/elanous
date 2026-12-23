@@ -23,7 +23,10 @@ export function registerStageSlotsCommand(pipeline: Command, deps: {
   const slots = pipeline.command('stage-slots').description('Queue depth, median wait in minutes and latest slot changes')
     .option('--window <duration>', 'Lookback in minutes, hours or days (default from stage-slots policy)')
     .option('--state-root <dir>', 'State root (default: this instance)')
-    .action(async opts => console.log((await import('./stage-slots-cli.js')).stageSlotsTable(opts)));
+    .action(async opts => {
+      const nowMs = (deps.now?.() ?? new Date()).getTime();
+      (deps.report ?? console.log)((await import('./stage-slots-cli.js')).stageSlotsTable(opts, nowMs));
+    });
 
   slots.command('override <stage>').description('OP or GUARDIAN only. Replace a stage decision until expiry. Omitted fields use policy defaults.')
     .requiredOption('--why <reason>', 'Reason for the temporary change')

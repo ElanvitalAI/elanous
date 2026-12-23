@@ -217,6 +217,9 @@ export function fill(template: string, vars: Readonly<Record<string, string>>): 
   return template.replace(/\{(\w+)\}/g, (m, k: string) => (k in vars ? vars[k]! : m));
 }
 
+/** `eln fleet hand-seat` answers this when the ledger has no room. */
+export const HAND_SEAT_FULL = 75;
+
 export interface LaunchInput {
   readonly seat: string;
   readonly host: string;
@@ -232,6 +235,8 @@ export interface LaunchInput {
   /** HEAVY-OFFLOAD: the host is the HQ — this shim dir goes first after .hq-bin and ELANOUS_HOST_ROLE=hq is set, so the hand's
    *  heavy commands (bun test · tsc …) run on a remote host (graphs/policies/heavy-offload.yaml · bin/offload-shim). */
   readonly offloadShimDir?: string;
+  /** HOST-MEMORY-LEDGER: what HQ says of the memory seats of this host · absent = the host has none, and the tab starts as before. */
+  readonly bodySeats?: string;
 }
 
 /** codex: the account home on the host (mirror/<default|named>). */
@@ -306,6 +311,12 @@ export function launchScript(input: LaunchInput, policy: HandSpawnPolicy): strin
       '  exit 78',
       'fi',
     );
+  }
+  if (input.bodySeats) {
+    // `exec` keeps this shell's process number, so the seat taken for it lives as long as the agent. Only «full» stops the launch.
+    const ask = `${input.home}/.local/share/elanous/bin/eln fleet hand-seat --kind ${plan.runtime} --mb ${policy.memoryMb[plan.runtime]}`;
+    lines.push(`s=$("\${clean_env[@]}" ${q(`ELANOUS_BODY_SEATS=${input.bodySeats}`)} ${ask} --owner ${q(seat)} --pid $$ 2>/dev/null)`,
+      `if [ $? -eq ${HAND_SEAT_FULL} ]; then printf 'refused no memory seat on this host: %s\\n' "$s" > "$GATE"; exit 78; fi`);
   }
   lines.push(`printf 'ok %s\\n' "$(date +%s)" > "$GATE"`);
   lines.push(`exec "\${clean_env[@]}" ${[...env, ...argv].map(q).join(' ')}`);

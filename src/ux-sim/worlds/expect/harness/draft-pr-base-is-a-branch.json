@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "harness/DRAFT-PR-BASE-IS-A-BRANCH": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Work that started at a commit is saved as a draft against the default branch, and a base that is nowhere is still refused."
+    }
+  }
+}

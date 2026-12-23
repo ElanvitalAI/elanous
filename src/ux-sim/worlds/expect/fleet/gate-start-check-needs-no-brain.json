@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GATE-START-CHECK-NEEDS-NO-BRAIN": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The placement node gives a subagent a goal that ends at the commit, and leaves the goal of a child harness and of a spot as they were."
+    }
+  }
+}

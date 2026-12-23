@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-RAIL-INTERRUPTION-LEDGER-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "An install writes one row after it has settled: placement paused 1 min over the usual, the train 2.2 s, and no run, hand turn or landing check cut. The ledger rows are synthetic."
+    },
+    "supervisors/GOAL-RAIL-INTERRUPTION-LEDGER-CUT": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A cut run, hand turn and landing check and a long placement pause are counted, and RELEASE is told once. The ledger rows are synthetic."
+    },
+    "supervisors/GOAL-RAIL-INTERRUPTION-LEDGER-UNMEASURED": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Without the ledgers every number is unknown, never zero. The ledger rows are synthetic."
+    },
+    "supervisors/GOAL-RAIL-INTERRUPTION-LEDGER-UNCHECKED": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "When the check after an install last measured 13 hours before it, RELEASE and DIRECTOR are told once. The ledger rows are synthetic."
+    }
+  }
+}

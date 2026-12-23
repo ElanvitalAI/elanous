@@ -8,7 +8,7 @@ supervisors:
   - { ref: 'loop:run-doctor@1', role: primary, scope: run, authority: [repair, hitl] }
 loop:
   title: OP 기관 CEO 틱 — 관측 → 인지 → 힐링(위임장) → 다음 틱 검증
-  root: OP
+  root: 조율자  # OP organ belongs to the coordinator root; owner remains OP.
   managed_by: trigger-registry
   description: >-
     Every 15 min the OP organ reads the guardian's diagnosis, the KPI tree and every Elan's report, picks the largest deviation and

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/M5-UNION-ONE-MACHINE-PACK": {
+      "expect": "green",
+      "reason": "The local pack executes, and synthetic mission and quota recovery rows are recorded.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

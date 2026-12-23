@@ -99,7 +99,7 @@ refusals:
     review:      # 리뷰
       r: REVIEW-LOOP
       act: repair
-      codes: [review-required, review-must-fix, review-waiver-repair, train.review-blocked]
+      codes: [review-required, review-must-fix, review-waiver-repair, train.review-blocked, review-wait]
     code:        # 코드 결함(검사기 · 타입 · 래칫)
       r: TC
       act: repair

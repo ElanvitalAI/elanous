@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PWA-HOME-LOADING-NOT-OFFLINE": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Home holds the loading line (\"Loading Elanous…\") while the first /v1/desktop/home request is unresolved for 15s and never shows the red line; a refused connection or broken response shows \"Can't reach Elanous\", and out-of-order late failures do not overwrite newer answers."
+    }
+  }
+}

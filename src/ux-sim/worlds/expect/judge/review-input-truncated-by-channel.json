@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/REVIEW-INPUT-TRUNCATED-BY-CHANNEL": {
+      "expect": "green",
+      "reason": "The real reviewer preserves diff coverage, bounded turns, retry and real findings.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

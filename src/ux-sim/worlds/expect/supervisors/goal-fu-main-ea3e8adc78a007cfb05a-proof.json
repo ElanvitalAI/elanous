@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-EA3E8ADC78A007CFB05A-PROOF": {
+      "expect": "green",
+      "reason": "The E4 dev-bump suite is green again: test 2(b) now expects the post-#43608 behavior — an origin/main stranded on an older -dev line heals forward to the target (0.4.1-dev.0, manifests + bun.lock), while an older STABLE main still refuses fail-closed. Repair landed with the FU-MAIN cell PR.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

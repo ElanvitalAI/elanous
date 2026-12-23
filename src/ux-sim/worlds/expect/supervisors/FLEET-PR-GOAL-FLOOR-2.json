@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FLEET-PR-GOAL-FLOOR-2": {
+      "expect": "green",
+      "greenSince": "FLEET-PR-GOAL-FLOOR-2",
+      "reason": "A goal-floor-miss refusal keeps the PR in draft (unlanded) and relaunches the same goal once with its floor attached."
+    }
+  }
+}

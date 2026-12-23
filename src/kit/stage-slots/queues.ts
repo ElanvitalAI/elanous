@@ -28,7 +28,7 @@ export function queueSignals(root: string, now: number, policy: StageSlotsPolicy
   try {
     const desk = fileDeskStore(deskRoot(root));
     if (existsSync(join(desk.root, 'jobs')))
-      sources.set('desk', desk.list().filter(j => j.status === 'queued' && !j.cancellation).map(j => ({ kind: j.kind, queuedAt: j.queuedAt })));
+      sources.set('desk', desk.open().filter(j => j.status === 'queued' && !j.cancellation).map(j => ({ kind: j.kind, queuedAt: j.queuedAt })));
   } catch { /* no desk sample */ }
   try {
     const kinds = loadRailPolicy().policy?.installKinds;

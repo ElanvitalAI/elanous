@@ -1,5 +1,0 @@
-schema: 1
-world: browser
-scenarios:
-  - id: BROWSER-MAIL-OTP-LADDER
-    module: src/ux-sim/sim-world/browser/BROWSER-MAIL-OTP-LADDER.ts

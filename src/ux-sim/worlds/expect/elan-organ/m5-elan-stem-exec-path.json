@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/M5-ELAN-STEM-EXEC-PATH": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "stemRepair executes live execPath on a warm fleet cell (without cold fallback) and isolates exec-error before succeeding on a replacement cell."
+    }
+  }
+}

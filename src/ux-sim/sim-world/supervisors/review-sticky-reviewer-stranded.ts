@@ -114,15 +114,22 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       for (let n = 0; n < limit; n++) f.result(pr, 'grok', 'model-mismatch', `grok-run-${n}`);
       await place(pr, 'grok');
 
+      const slow = PR + 3;
+      f.request(slow);
+      const slowLimit = f.policy.stickyReassign!.prTimeLimitRuns;
+      for (let n = 0; n < slowLimit; n++) f.result(slow, 'grok', 'failed: time limit 770s', `slow-run-${n}`);
+      await place(slow, 'grok');
+
       const blocked = PR + 2;
       f.request(blocked);
       f.result(blocked, 'grok', null, 'grok-success');
       await place(blocked, 'grok', 'grok');
       return check(ctx, { calls: f.calls, events: f.events() }, {
-        calls: ['terra', 'terra', 'terra'],
+        calls: ['terra', 'terra', 'terra', 'terra'],
         events: [
           'reviewer-reassigned: claude-acp→terra · weight 0',
           `reviewer-reassigned: grok→terra · PR #${pr}: ${limit} consecutive reviewer failures (limit ${limit})`,
+          `reviewer-reassigned: grok→terra · PR #${slow}: ran out of time ${slowLimit}× in a row (limit ${slowLimit})`,
           'reviewer-reassigned: grok→terra · quota blocked',
         ],
       });

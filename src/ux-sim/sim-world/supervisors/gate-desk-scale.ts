@@ -6,7 +6,7 @@
 //   GATE-DESK-S1  surge: 40 queued · room 2 → no request before 3 min · +4 at m3 (two cheapest hosts) · next only after the 10 min
 //                 cooldown (m13 · one host left → partial)
 //   GATE-DESK-S2  budget: the month is at the cap → refused at m3 and m13 · ONE card key · all 40 jobs still queued (유실 0)
-//   GATE-DESK-S3  empty: the queue drains at m6 → scale-down only when empty 20 min AND the leases are 30 min old (m33) · leases stopped
+//   GATE-DESK-S3  empty: the queue drains at m6 → scale-down only when empty for the policy idle window AND the leases are 30 min old · leases stopped
 //   GATE-DESK-S4  flap: the cheapest host fails to come up twice → 30 min cooldown row → the third grant picks the next host
 //   GATE-DESK-S5  blip: over target for 2 minutes only → no request at all
 //   GATE-DESK-S6  silent guardian: a request unanswered past its ttl → the desk asks again after the cooldown · the guardian
@@ -63,7 +63,9 @@ class ScaleWorld {
       if (!l.up) this.failures.push({ host: l.host, at: new Date(this.now).toISOString() });
     }
     const rows = this.rows;
-    const room = this.baseRoom + leasedRoom(latestRoom(rows), LANE, new Set()).reduce((s, h) => s + h.free, 0);
+    // While jobs wait, the dispatcher has already filled every free slot: with free room the desk no longer asks for hosts (GUARDIAN-IDLE-WHILE-QUEUED b3fca31)
+    const filled = this.store.list().some((j) => j.status === 'queued');
+    const room = filled ? 0 : this.baseRoom + leasedRoom(latestRoom(rows), LANE, new Set()).reduce((s, h) => s + h.free, 0);
     const t = Date.now();
     const plan = planScale({ jobs: this.store.list(), kinds, policy, room: { [LANE]: room }, rows, state: this.state, nowMs: this.now });
     this.maxTickMs = Math.max(this.maxTickMs, Date.now() - t);
@@ -117,8 +119,9 @@ async function s3Empty(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOu
   try {
     w.submitN(20); w.run(40, { 6: () => w.drain() });
     const room = latestRoom(w.rows);
-    return same('S3 empty 20 min ⊕ lease 30 min → scale-down once · leases stopped · room empty', { requests: w.requests(), responses: w.responses(), leases: w.leases.map((l) => `${l.id} ${l.state}`), room: room?.lanes[LANE] ?? [] },
-      { requests: ['m3 scale-up 4', 'm33 scale-down 4'], responses: ['m3 approved 4 vm3,vm4', 'm33 approved 4 vm3,vm4'], leases: ['L-vm3-1 stopped', 'L-vm4-1 stopped'], room: [] }) ?? { ok: true };
+    const down = 6 + policy.scaleDownIdleMin; // the queue drains at m6 · the shipped idle window (job-kinds.yaml scale_down_idle_min · 20 → 30 min) is longer than the 30 min lease age
+    return same('S3 empty ⊕ lease 30 min → scale-down once · leases stopped · room empty', { requests: w.requests(), responses: w.responses(), leases: w.leases.map((l) => `${l.id} ${l.state}`), room: room?.lanes[LANE] ?? [] },
+      { requests: ['m3 scale-up 4', `m${down} scale-down 4`], responses: ['m3 approved 4 vm3,vm4', `m${down} approved 4 vm3,vm4`], leases: ['L-vm3-1 stopped', 'L-vm4-1 stopped'], room: [] }) ?? { ok: true };
   } finally { w.cleanup(); }
 }
 
@@ -153,7 +156,7 @@ async function s6Silent(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioO
 export const simWorldScenarios: readonly SimWorldScenario[] = [
   { id: 'GATE-DESK-S1', title: 'gate desk scale: surge 40 · room 2 → +4 after 3 min · next only after the 10 min cooldown (partial)', run: s1Surge },
   { id: 'GATE-DESK-S2', title: 'gate desk scale: month at the budget cap → refused · one card key · no job lost', run: s2Budget },
-  { id: 'GATE-DESK-S3', title: 'gate desk scale: empty 20 min ⊕ lease 30 min → one scale-down · leases stopped', run: s3Empty },
+  { id: 'GATE-DESK-S3', title: 'gate desk scale: empty (policy idle window) ⊕ lease 30 min → one scale-down · leases stopped', run: s3Empty },
   { id: 'GATE-DESK-S4', title: 'gate desk scale: a host that fails to come up twice cools down 30 min → the next grant picks another', run: s4Flap },
   { id: 'GATE-DESK-S5', title: 'gate desk scale: a 2-minute blip over target → no request', run: s5Blip },
   { id: 'GATE-DESK-S6', title: 'gate desk scale: an unanswered request expires → asked again after the cooldown', run: s6Silent },

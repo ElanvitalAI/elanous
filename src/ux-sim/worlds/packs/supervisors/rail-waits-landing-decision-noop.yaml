@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: RAIL-WAITS-LANDING-DECISION-NOOP
+    module: src/ux-sim/sim-world/supervisors/RAIL-WAITS-LANDING-DECISION-NOOP.ts

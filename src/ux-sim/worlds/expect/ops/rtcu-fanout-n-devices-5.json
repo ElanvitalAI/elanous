@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/RTCU-FANOUT-N-DEVICES-5": {
+      "expect": "green",
+      "greenSince": "2026-12-23 RTCU-FANOUT-N-DEVICES-5",
+      "reason": "Five ledger-selected devices return count results in parallel; partial failures preserve healthy results. Sentence delivery is not yet implemented."
+    }
+  }
+}

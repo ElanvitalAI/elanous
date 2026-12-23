@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/WALKS-IN-THE-LEDGER": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "What a body did on its graph stays in the ledger and is counted per reason."
+    }
+  }
+}

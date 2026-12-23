@@ -1,6 +1,7 @@
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { execFileSync, spawnSync } from 'node:child_process';
+import { EVERY_OPEN_PR } from '../git-fs/every-open-pr.js';
 import { readRemoteUrl, remoteUrlVia } from '../git-fs/origin-url.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { loadRunLedger as loadRunLedgerSync, loadRunLedgerWithMetadata, runLedgerDir, resolveFederatedRunLedgerDirectories, type RunLedgerEntry } from '../self-implement/run-ledger.js';
@@ -558,7 +559,9 @@ async function tryRemoteParent(args: string[], cwd: string | undefined, context:
           const installed = mirrors ?? [{ ...mirror, account: mirror.account ?? 'default' }];
           parentHostModule.installRemoteCodexAccessBatch({ ...target, configDir: mirrorDir }, installed, deps.ssh);
           remoteEnv.XDG_CONFIG_HOME = xdgRoot;
-          remoteEnv.CODEX_HOME = `${mirrorDir}/codex-default`;
+          // the first account's own folder: the bare name can hold another account (MIRROR-REAL-ACCOUNT-NAME)
+          const lead = installed[0]!.account;
+          remoteEnv.CODEX_HOME = lead === 'default' ? `${mirrorDir}/codex-default` : `${mirrorDir}/codex-accounts/${lead}`;
           // XDG isolation is for Codex credentials only. gh otherwise loses
           // the remote host's existing login before a Pod can be created.
           remoteEnv.GH_CONFIG_DIR = '$HOME/.config/gh';
@@ -840,7 +843,7 @@ async function currentMapInventory(recipe: MapRecipe, source: 'landed-but-yellow
     mkdirSync(dirname(checklistSnapshotPath), { recursive: true });
     writeFileSync(checklistSnapshotPath, snapshotBody, { flag: 'wx', mode: 0o600 });
   } else {
-    const cap = 1000;
+    const cap = EVERY_OPEN_PR;
     const parsed: unknown = JSON.parse(run('gh', ['pr', 'list', '--repo', repo, '--state', 'open', '--draft', '--limit', String(cap),
       '--json', 'number,title,headRefOid']));
     if (!Array.isArray(parsed) || parsed.length >= cap || parsed.some((entry) => !entry || typeof entry !== 'object'
@@ -1545,7 +1548,7 @@ export function readTaskDoctor(target: string, opts: { traffic?: string } = {}, 
   const version = (deps.doctorVersion ?? boardVersion)();
   const cell = card.checklistId ?? null;
   const run = deps.doctorRun ?? ((command: string, args: string[]) => spawnSync(command, args,
-    { cwd: process.cwd(), encoding: 'utf8', timeout: 20_000, maxBuffer: 4 * 1024 * 1024 }));
+    { cwd: process.cwd(), encoding: 'utf8', timeout: 90_000, maxBuffer: 64 * 1024 * 1024 }));
 
   let yellow: DoctorCondition = doctorCondition('unknown', 'checklist', '카드의 칸을 모른다');
   if (cell) {
@@ -1569,10 +1572,10 @@ export function readTaskDoctor(target: string, opts: { traffic?: string } = {}, 
   }
   let noOtherPr: DoctorCondition = doctorCondition('unknown', 'gh:open-pr-list', '열린 PR 조회 실패');
   try {
-    const result = run('gh', ['pr', 'list', '--state', 'open', '--limit', '500', '--json', 'number,body']);
+    const result = run('gh', ['pr', 'list', '--state', 'open', '--limit', String(EVERY_OPEN_PR), '--json', 'number,body']);
     if (result.status === 0) {
       const rows: unknown = JSON.parse(result.stdout);
-      if (Array.isArray(rows) && rows.length < 500 && rows.every((row) =>
+      if (Array.isArray(rows) && rows.length < EVERY_OPEN_PR && rows.every((row) =>
         Number.isSafeInteger(doctorObject(row)?.number) && typeof doctorObject(row)?.body === 'string')) {
         const conflicts = rows.filter((row) => {
           const pr = doctorObject(row)!;
@@ -1580,7 +1583,7 @@ export function readTaskDoctor(target: string, opts: { traffic?: string } = {}, 
         }).map((row) => doctorObject(row)!.number as number);
         noOtherPr = doctorCondition(conflicts.length === 0, 'gh:open-pr-list:cell-marker',
           conflicts.length ? `다른 열린 PR: ${conflicts.map((id) => `#${id}`).join(',')}` : '같은 칸의 다른 열린 PR 없음');
-      } else noOtherPr = doctorCondition('unknown', 'gh:open-pr-list', 'PR 목록 형식 불명 또는 500건 상한');
+      } else noOtherPr = doctorCondition('unknown', 'gh:open-pr-list', 'PR 목록 형식 불명 또는 다 읽지 못함');
     }
   } catch { /* unknown stays explicit */ }
   const firstParts = [yellow, unheld, noOtherPr];

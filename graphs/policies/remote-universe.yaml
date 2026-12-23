@@ -36,6 +36,7 @@ patch:
 timeouts:
   fetch_s: 180
   install_s: 600
+  push_typecheck_s: 900    # a body's push waits this long for its type check, then goes on unmeasured (the pregate and the check after landing measure it)
 # CHILD-HARNESS-BATCH-REMOTE-SPAWN-6 — the receipt a placed worker batch prints back over ssh (`eln fleet batch --json` stdout,
 # read by src/worker/fleet-batch-remote.ts liveBatchRemote on HQ). Up to inline_max_mb it stays in memory; past it the whole
 # receipt is written byte-exact to <nexus root>/<artifact_dir>/result-*/receipt.json (dir 0700 · file 0600) and the HQ envelope

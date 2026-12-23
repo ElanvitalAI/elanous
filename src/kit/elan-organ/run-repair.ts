@@ -13,6 +13,8 @@ import { security4Hits } from '../../judge-butler/done-when.js';
 import { capsuleRepoContext } from '../../loop-agent/v3/scale-dispatch-capsules.js';
 import type { ActionResult, BodyCtx, PlannedAction, Subject } from '../../loop-agent/runtime.js';
 import type { RedGate, RunDoctorDeps, Diagnosis } from '../../loop-agent/bodies/run-doctor.js';
+import type { Report } from '../failure-inbox/index.js';
+import type { FleetFailure } from '../fleet-conductor/doctor-triage.js';
 import type { HandStall } from '../hand-stall/index.js';
 import type { LoopFault } from '../../loop-agent/bodies/loop-exceptions.js';
 
@@ -35,8 +37,6 @@ interface Repair extends PlannedAction {
   signature: string;
   at: number;
   waiting?: () => boolean;
-  /** the coordinator an escalation card goes to */
-  owner?: string;
   perform(): boolean;
 }
 
@@ -84,7 +84,7 @@ export function repairQueue(root: string, deps: RunDoctorDeps) {
   let doors = new Map<string, ReturnType<typeof loadActDoors>[number]>();
   function select(ctx: BodyCtx, subjects: readonly Subject[], rules: PlannedAction[], reds: ReadonlyMap<string, RedGate> | undefined,
     diagnose: (g: RedGate) => Diagnosis, loops: ReadonlyMap<string, LoopFault>, stalls: ReadonlyMap<string, HandStall>, maxAge: number,
-    cases: readonly Case[], relaunch: (target: string) => boolean) {
+    cases: readonly Case[], relaunch: (target: string) => boolean, fleet: readonly FleetFailure[] = [], waysMax = 0) {
     pending.clear();
     if (!deps.desk) return rules;
     const { store, kinds, prs, authority, workers } = deps.desk();
@@ -93,25 +93,31 @@ export function repairQueue(root: string, deps: RunDoctorDeps) {
     used.clear();
     for (const r of history) if (now - Date.parse(r.at) <= 3_600_000) used.set(r.door, (used.get(r.door) ?? 0) + 1);
     const done = new Map(history.map(r => [JSON.stringify([r.door, r.item, r.version]), Date.parse(r.at)]));
-    const add = (action: string, item: string, signature: string, at: number, perform: () => boolean, target = item, waiting?: () => boolean, owner?: string) => {
+    const add = (action: string, item: string, signature: string, at: number, perform: () => boolean, target = item, waiting?: () => boolean) => {
       if (!Number.isFinite(at) || done.has(JSON.stringify([action, item, signature]))) return;
-      pending.set(target, { action, item, signature, at, target, why: signature, perform, waiting, owner });
+      pending.set(target, { action, item, signature, at, target, why: signature, perform, waiting });
     };
     const marks = ctx.state.marks ??= {};
-    const told = new Set<string>(JSON.parse(marks['doctor:told'] ?? '[]'));
-    const route = (item: string, signature: string, at: number, owner: string, action = 'run-escalate') =>
-      add(action, item, signature, at, () => {
-        const post = deps.handStall?.post;
-        const key = JSON.stringify([action, item, signature]);
-        if (action !== 'run-escalate') return !!post && post(key, owner, `[RUN-DOCTOR] ${action} ${item} — ${signature}`) !== false;
-        if (told.has(key)) return true;
-        // The first card of a tick carries every card waiting for the same owner, so a backlog is one mail per owner.
-        const rows = [...pending.values()].filter(p => p.owner === owner && !told.has(JSON.stringify([p.action, p.item, p.signature])));
-        if (!post || post(key, owner, `[RUN-DOCTOR] ${rows.length} for ${owner}\n${rows.map(p => `${p.action} ${p.item} — ${p.signature}`).join('\n')}`) === false) return false;
-        for (const p of rows) told.add(JSON.stringify([p.action, p.item, p.signature]));
-        marks['doctor:told'] = JSON.stringify([...told]);
-        return true;
-      }, item, undefined, action === 'run-escalate' ? owner : undefined);
+    delete marks['doctor:told'];
+    // A cause that needs a repair becomes one record in the failure inbox, whose sweep opens one goal for it. It was a mail: of 119 in one
+    // day none was answered (12-23).
+    const repair = (item: string, signature: string, at: number, line: string, report: Report, target = item) =>
+      add('run-escalate', item, signature, at, () => { if (!deps.openRepair) return false; deps.openRepair(line, { ...report, evidence: `${item} · ${signature}` }, ctx.now); return true; }, target);
+    // Not the pull request's fault: the server's, and HEAL reads server faults from the same inbox.
+    const hostFault = (item: string, signature: string, g: RedGate) =>
+      repair(item, signature, g.at, `gate host fault: ${signature}`, { kind: 'host', ref: g.host || 'gate', signature });
+    for (const f of [...fleet].sort((a, b) => a.at - b.at)) {
+      const item = `goal:${f.goal}`;
+      // No way = a person decides. A split and a missing earlier cell are the conductor's own moves.
+      if (!f.way || f.way === 'split' || f.way === 'prerequisite') continue;
+      // The same try a third time ends the same way, whoever gave the first two.
+      if ((f.way === 'again' && f.times > 1) || f.before.some(b => b.cause === f.cause) || f.before.length >= waysMax) {
+        repair(item, `${f.cause} again`, f.at, `Fleet goals end twice with the same cause: ${f.cause}`, { kind: 'loop', ref: `fleet-cause:${f.cause}`, signature: f.cause,
+          done: `No fleet goal ends with «${f.cause}» for a fault of the fleet itself: ${f.action}. A regression scene shows it.` });
+        continue;
+      }
+      add(f.way === 'done' ? 'run-cancel-stale' : 'run-relaunch', item, `${f.cause} → ${f.way} @${f.batch}`, f.at, () => { if (!deps.sendGoal || (f.way === 'done' && !deps.claimDone?.(f))) return false; deps.sendGoal(f, ctx.now); return true; });
+    }
     // A stop request can remain pending beyond the reporting window. Only a terminal generation closes it.
     const open: Record<string, number> = JSON.parse(marks['doctor:open'] ?? '{}');
     for (const job of store.list()) {
@@ -162,25 +168,30 @@ export function repairQueue(root: string, deps: RunDoctorDeps) {
       if (g.pr && prs.length && !prs.some(p => p.number === g.pr)) continue;
       const item = `${g.pr ?? 'x'}-${g.head.slice(0, 12)}`;
       const signature = d.cls.split('@')[0]!;
-      if (d.kind === 'unknown') { route(item, signature, g.at, 'BRD'); continue; }
+      if (d.kind === 'unknown') {
+        // A red of a head the pull request has left needs nothing.
+        const head = prs.find(p => p.number === g.pr && g.head.length >= 12 && p.headRefOid.startsWith(g.head))?.headRefOid;
+        if (head) repair(item, signature, g.at, `The gate of #${g.pr} is red: ${signature}`, { kind: 'pr', ref: `#${g.pr}`, head, cls: 'pregate-red' });
+        continue;
+      }
       if (d.kind !== 'infra') continue;
       const key = JSON.stringify(['run-retry-other-host', item, signature]);
       const prior = done.get(key);
       // Only a RED newer than a successful retry proves recurrence.
       if (prior !== undefined && g.at > prior) {
         for (const [id, plan] of pending) if (plan.item === item) pending.delete(id);
-        route(item, signature, g.at, 'GUARDIAN');
+        hostFault(item, signature, g);
         continue;
       }
       if (prior !== undefined || retries.has(item) || scheduled.has(item)) continue;
       scheduled.add(item);
       const pr = prs.find(p => p.number === g.pr && g.head.length >= 12 && p.headRefOid.startsWith(g.head));
       if (!pr?.files.length || security4Hits(pr.files.map(f => f.path)).length) {
-        route(item, signature, g.at, 'REVIEW-LEAD'); continue;
+        hostFault(item, signature, g); continue;
       }
       const previous = store.read(launchKey(kinds.kinds.get('pregate-light')!, { pr: String(pr.number), head: pr.headRefOid }));
       if (!g.host || g.mode !== 'light' || /windows|win32/iu.test([g.host, g.failure, previous?.params.platform].join(' '))) {
-        route(item, signature, g.at, 'GUARDIAN'); continue;
+        hostFault(item, signature, g); continue;
       }
       add('run-retry-other-host', item, signature, g.at, () => {
         if (deps.retries().some(r => r.key === item)) return false;
@@ -203,21 +214,18 @@ export function repairQueue(root: string, deps: RunDoctorDeps) {
         const c = cases.find(c => c.id === rule.target);
         // A registry failure is one attempt. After escalation each deputy note starts the next interval.
         const attempt = c?.state === 'escalated' ? ['deputy', c.history.length] : [f.at, f.runId, f.attempt];
-        if (!sig) route(rule.target, 'Unknown loop failure', f.at, 'GUARDIAN');
+        if (!sig) repair(rule.target, 'Unknown loop failure', f.at, `Loop ${f.graphId} fails without a reason`, { kind: 'loop', ref: f.graphId, signature: 'no-reason' });
         else add('run-relaunch', rule.target, JSON.stringify([sig, c?.detectedAt, ...attempt]), f.at, () => relaunch(rule.target));
       }
       const hand = stalls.get(rule.target);
       if (rule.action === 'escalate-stall' && hand && hand.kind !== 'approval') {
         handled.add(rule.target);
-        route(rule.target, `${hand.kind}:${hand.sinceMs}`, hand.sinceMs, 'DSP', 'run-reassign');
+        add('run-reassign', rule.target, `${hand.kind}:${hand.sinceMs}`, hand.sinceMs, () => !!deps.handStall?.post &&
+          deps.handStall.post(`run-reassign:${rule.target}:${hand.sinceMs}`, 'DSP', `[RUN-DOCTOR] run-reassign ${rule.target} — ${hand.kind}:${hand.sinceMs}`) !== false);
       }
     }
     doors = new Map(loadActDoors(organ, authority).map(d => [d.id, d]));
     const queue = [...pending.values()].sort((a, b) => a.at - b.at);
-    // Keys no longer waiting leave the told list.
-    const waiting = new Set(queue.map(p => JSON.stringify([p.action, p.item, p.signature])));
-    for (const key of told) if (!waiting.has(key)) told.delete(key);
-    marks['doctor:told'] = JSON.stringify([...told]);
     marks['doctor:queue'] = JSON.stringify(queue.map(({ action, target, signature, at }) => ({ action, target, signature, at })));
     // Keep overflow in the checkpoint, without spending the tick re-reading a full ledger per capped plan.
     const room = new Map([...doors].map(([id, door]) => [id, (door.ceiling ?? 0) - (used.get(id) ?? 0)]));

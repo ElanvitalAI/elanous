@@ -1,0 +1,7 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: JUDGE-REFUSAL-CACHE-CHURN
+    module: src/ux-sim/sim-world/supervisors/judge-refusal-cache-churn.ts
+  - id: MAIN-RED-WAVE-658
+    module: src/ux-sim/sim-world/supervisors/judge-refusal-cache-churn.ts

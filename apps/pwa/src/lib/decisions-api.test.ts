@@ -38,8 +38,8 @@ test('notice transport reads CEO notices and replies to their ID without changin
 
 test('list and decide expose status on failed reads/writes', async () => {
   const client = { fetchResponse: async () => json({ error: 'failure' }, 409) };
-  expect(listOpenDecisions(client)).rejects.toThrow('decisions list failed: 409');
-  expect(decide(client, 'id', 'a')).rejects.toThrow('decision failed: 409');
+  await expect(listOpenDecisions(client)).rejects.toThrow('decisions list failed: 409');
+  await expect(decide(client, 'id', 'a')).rejects.toThrow('decision failed: 409');
 });
 
 test('an irreversible card asks once more (428 confirm token): confirm → second POST carries the token · cancel → nothing decided', async () => {

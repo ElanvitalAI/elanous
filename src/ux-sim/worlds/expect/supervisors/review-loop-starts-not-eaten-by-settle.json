@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVIEW-LOOP-STARTS-NOT-EATEN-BY-SETTLE": {
+      "expect": "green",
+      "greenSince": "2026-12-22 REVIEW-LOOP-STARTS-NOT-EATEN-BY-SETTLE",
+      "reason": "Nine starts and six settlements share a wake without sharing the dispatch limit."
+    }
+  }
+}

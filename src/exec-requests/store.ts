@@ -34,6 +34,8 @@ export interface ExecRequest {
   id: string;
   text: string;
   attachments?: ExecAttachment[];
+  /** Where it was said. «watch» only when HQ knew the device; otherwise «phone». A record only: no right or grade reads it. */
+  from?: 'watch' | 'phone';
   createdAt: string;
   status: 'planning' | 'running' | 'done' | 'failed';
   summary: string;
@@ -48,8 +50,8 @@ export class ExecRequestStore {
   readonly dir: string;
   constructor(configDir = getElanousConfigDir()) { this.dir = join(configDir, 'exec-requests'); }
 
-  create(text: string, attachments?: ExecAttachment[]): ExecRequest {
-    const item: ExecRequest = { id: randomUUID(), text, ...(attachments !== undefined ? { attachments } : {}), createdAt: new Date().toISOString(), status: 'planning', summary: '', seats: [], results: [], approvals: [] };
+  create(text: string, attachments?: ExecAttachment[], from?: ExecRequest['from']): ExecRequest {
+    const item: ExecRequest = { id: randomUUID(), text, ...(attachments !== undefined ? { attachments } : {}), ...(from ? { from } : {}), createdAt: new Date().toISOString(), status: 'planning', summary: '', seats: [], results: [], approvals: [] };
     this.save(item);
     return item;
   }

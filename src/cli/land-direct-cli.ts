@@ -11,7 +11,8 @@ type DirectInput = { pr: string; head: string; reason: string; extra?: string; b
 export function directLand(input: DirectInput, deps: {
   lease: () => LeaseView;
   host: () => string;
-  run: (input: Record<string, string>, launchKey: string) => number;
+  /** `stop` = the node that stopped the graph and its own words */
+  run: (input: Record<string, string>, launchKey: string) => number | { rc: number; stop: string };
 }): { ok: boolean; message: string } {
   if (!/^[1-9][0-9]*$/.test(input.pr) || !/^[a-f0-9]{40}$/i.test(input.head) || !input.reason.trim())
     return { ok: false, message: 'land direct: requires PR number, 40-character head, and reason' };
@@ -25,8 +26,8 @@ export function directLand(input: DirectInput, deps: {
   // earlier failed run (rc 1) forever. Without a receipt the PR/head key stays idempotent.
   const receipt = (input.batchReceipt ?? '').split('/').pop()?.replace(/\.json$/, '') ?? '';
   const key = `land-direct:${input.pr}:${input.head.toLowerCase()}${/^[A-Za-z0-9._-]{1,64}$/.test(receipt) ? `:${receipt}` : ''}`;
-  const rc = deps.run(payload, key);
-  return { ok: rc === 0, message: rc === 0 ? `land direct: graph finished for #${input.pr} (${key})` : `land direct: graph stopped (rc=${rc})` };
+  const ran = deps.run(payload, key), { rc, stop } = typeof ran === 'number' ? { rc: ran, stop: '' } : ran;
+  return { ok: rc === 0, message: rc === 0 ? `land direct: graph finished for #${input.pr} (${key})` : `land direct: graph stopped${stop ? ` at ${stop}` : ''} (rc=${rc})` };
 }
 
 /** graph run prints only a path by default. Forward the failed guard's own evidence to the train. */
@@ -34,6 +35,17 @@ export function directGuardOutput(nodes: readonly { nodeId: string; output?: unk
   const result = [...nodes].reverse().map(n => lastJsonObject(n.output)).find(r => r?.outcome === 'fail');
   if (!result?.guard) return '';
   return [result.stdoutTail, result.stderrTail].filter(Boolean).join('\n');
+}
+
+/** `<node>: <why>` of the guard that stopped the run, in one line. */
+export function directStop(nodes: readonly { nodeId: string; output?: unknown }[]): string {
+  for (const n of [...nodes].reverse()) {
+    const r = lastJsonObject(n.output);
+    if (!r || !['fail', 'error', 'denied'].includes(String(r.outcome))) continue;
+    const why = String(r.why || r.stderrTail || r.stdoutTail || `rc ${r.rc ?? '?'}, no words`).trim().split('\n').at(-1)!;
+    return `${n.nodeId}: ${why.slice(0, 300)}`;
+  }
+  return '';
 }
 
 export function registerLandDirectCommand(land: Command): void {
@@ -54,12 +66,14 @@ export function registerLandDirectCommand(land: Command): void {
               { encoding: 'utf8', stdio: ['inherit', 'pipe', 'inherit'] });
             if (child.error) throw child.error;
             const state = lastJsonObject(child.stdout);
+            let stop = '';
             if (Array.isArray(state?.nodes)) {
               console.log(`${state.graphId} ${state.runId}: ${state.status}`);
               const evidence = directGuardOutput(state.nodes);
               if (evidence) console.error(evidence);
+              stop = directStop(state.nodes);
             }
-            return child.status ?? 1;
+            return { rc: child.status ?? 1, stop };
           },
         });
         (result.ok ? console.log : console.error)(result.message);

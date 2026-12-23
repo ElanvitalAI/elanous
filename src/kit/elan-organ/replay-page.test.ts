@@ -41,6 +41,11 @@ test('redacts provider credentials and private key fields in the complete record
   expect(html).not.toContain('$HOME/.config');
   expect(html).not.toContain('${HOME}/.secret');
 });
+test('redacts cookies in fields and in header text', () => {
+  const html = renderReplayPage([{ type: 'signal.sent', say: 'Cookie: sid=text-one; theme=text-two\nnext line stays', headers: { cookie: 'sid=field-one', 'Set-Cookie': ['sid=field-two; Path=/'] } }]);
+  for (const secret of ['text-one', 'text-two', 'field-one', 'field-two']) expect(html).not.toContain(secret);
+  expect(html).toContain('next line stays');
+});
 test('replay without export still sends the recorded events to the daemon', async () => {
   let request: RequestInit | undefined; const output: string[] = [];
   const p = new Command(); p.exitOverride();

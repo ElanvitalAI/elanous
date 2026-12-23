@@ -138,7 +138,9 @@ describe('POD-ANTHROPIC-PROVIDER — one list for the launch gate and the Pod', 
     } finally { log.mockRestore(); }
     expect(applied.filter((m) => m.kind === 'Job')).toHaveLength(1);
     for (const secret of applied.filter((m) => m.kind === 'Secret')) {
-      expect(Object.keys(secret.stringData).filter((k) => k.startsWith('codex-') || k === 'elanous-auth.json' || k === 'codex-auth.json')).toEqual([]);
+      // Rotation candidates (codex-<n>.json) never ride an anthropic child. The single isolated role lease
+      // (elanous-auth.json / codex-auth.json for the review/planning role) is allowed since #38815 "run Pod roles with isolated Codex leases".
+      expect(Object.keys(secret.stringData).filter((k) => /^codex-\d+\.json$/.test(k))).toEqual([]);
       expect(secret.stringData['env-ANTHROPIC_API_KEY']).toBe(key);
     }
   });

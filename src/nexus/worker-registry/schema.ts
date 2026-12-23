@@ -6,7 +6,7 @@
 
 import { Database } from 'bun:sqlite';
 
-export const WORKER_REGISTRY_SCHEMA_VERSION = 6;
+export const WORKER_REGISTRY_SCHEMA_VERSION = 8;
 
 export function workerRegistryDbPath(stateRoot: string): string {
   return `${stateRoot}/nexus/worker-registry.db`;
@@ -91,6 +91,30 @@ export function migrateWorkerRegistry(db: Database): void {
       at        TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS worker_watch_worker_idx ON worker_watch(worker_id);
+    CREATE INDEX IF NOT EXISTS worker_watch_at_idx ON worker_watch(at);
+  `);
+  // Archived watch rows remain queryable and replayable after compaction.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS worker_watch_archive (
+      seq INTEGER PRIMARY KEY, worker_id TEXT NOT NULL, type TEXT NOT NULL,
+      from_state TEXT, to_state TEXT, pane_id TEXT, event_id TEXT, detail TEXT, at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS worker_watch_archive_worker_idx ON worker_watch_archive(worker_id);
+    CREATE VIEW IF NOT EXISTS worker_watch_history AS
+      SELECT seq, worker_id, type, from_state, to_state, pane_id, event_id, detail, at FROM worker_watch
+      UNION ALL SELECT seq, worker_id, type, from_state, to_state, pane_id, event_id, detail, at FROM worker_watch_archive;
+    CREATE TABLE IF NOT EXISTS worker_watch_active_ranges (worker_id TEXT PRIMARY KEY, start_seq INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS worker_watch_finished_ranges (
+      worker_id TEXT NOT NULL, start_seq INTEGER NOT NULL, end_seq INTEGER NOT NULL,
+      PRIMARY KEY (worker_id, start_seq)
+    );
+  `);
+  // WORKER-WATCH-RETENTION: preserves per-worker 'registered' counts across watch pruning so generation remains monotonic.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS worker_registration_counts (
+      worker_id TEXT PRIMARY KEY,
+      count     INTEGER NOT NULL DEFAULT 0
+    );
   `);
   // STALL-DOOR-CROSS-PROCESS-2 — a remote stop is a ledger row the owning process acks.
   db.exec(`

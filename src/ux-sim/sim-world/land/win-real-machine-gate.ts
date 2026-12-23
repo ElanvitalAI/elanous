@@ -14,7 +14,7 @@ import { loadLandTrainPolicyFile, resolveCars } from '../../../land-graph/train/
 import { winPolicy, winStore } from '../../../land-graph/win-real-machine.js';
 import type { SimWorldScenario } from '../types.js';
 
-function intakeFixture(root: string) {
+function intakeFixture(root: string, script = 'setup.ps1') {
   const repo = join(root, 'fixture');
   mkdirSync(repo, { recursive: true });
   const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=sim', '-c', 'user.email=sim@example.invalid',
@@ -23,7 +23,8 @@ function intakeFixture(root: string) {
   git('commit', '-qm', 'base', '--allow-empty');
   const main = git('rev-parse', 'HEAD');
   git('update-ref', 'refs/remotes/origin/main', main);
-  const native = ['setup.ps1'];
+  const native = [script];
+  mkdirSync(dirname(join(repo, script)), { recursive: true });
   // ps1-encoding: not-ps1 ASCII setup fixture for initial Git patch
   writeFileSync(join(repo, native[0]!), 'first\n');
   git('add', '.');
@@ -157,7 +158,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           if (train.length !== 1 || train[0]?.pr !== number || train[0].head !== first) bad.push('same head absent from train');
         } else if (train.length || held[0] !== want) bad.push('missing receipt did not park the queued PR');
         if (pending) {
-          if (!asked) bad.push('pending review was not requested');
+          if (asked) bad.push('fast-lane setup script unexpectedly dispatched a review');
           const review = gate.admission(pr, null, null);
           if (review.admit || review.cls !== 'review-required' || queue.snapshot() !== line) bad.push('pending review hidden or dequeued');
           ctx.recorder.event('land.win-real-machine', { id, got, want, boarded: train.length, queued: queue.snapshot() === line });
@@ -184,8 +185,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const cli = new Command('land');
     const output: string[] = [];
     registerWinReceiptCommands(cli, { root, repo }, json => output.push(json));
-    cli.parse(['win-receipt', 'record', String(number), '--head', first, '--host', 'sim', '--result', 'pass', '--summary', '1 pass · 0 fail'], { from: 'user' });
-    cli.parse(['win-receipt', 'show', String(number)], { from: 'user' });
+    await cli.parseAsync(['win-receipt', 'record', String(number), '--head', first, '--host', 'sim', '--result', 'pass', '--summary', '1 pass · 0 fail'], { from: 'user' });
+    await cli.parseAsync(['win-receipt', 'show', String(number)], { from: 'user' });
     const shown = JSON.parse(output[1]!);
     if (shown.length !== 1 || shown[0].head !== first || shown[0].result !== 'pass' || JSON.stringify(shown[0]) !== output[0]) bad.push('CLI round trip');
     clearReview(number, first);

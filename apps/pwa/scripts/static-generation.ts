@@ -349,8 +349,8 @@ export async function runStaticBuild(appDir = resolve(import.meta.dir, '..'), ho
         env: {
           ...process.env,
           ...(buildSha ? { ELANOUS_PWA_BUILD_SHA: buildSha } : {}),
-          // Installed packages omit the repository's development declarations.
-          ELANOUS_PWA_SKIP_TYPECHECK: installed ? '1' : '0',
+          // Installed packages omit the repository's development declarations. An install takes the screen as it is: main checks the types.
+          ELANOUS_PWA_SKIP_TYPECHECK: installed || process.env.ELANOUS_PWA_INSTALL_BUILD === '1' ? '1' : '0',
         },
       }).status ?? 1;
     if (status !== 0) throw new Error(`next build failed (${status})`);

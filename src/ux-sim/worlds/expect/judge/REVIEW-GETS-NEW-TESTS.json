@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/REVIEW-GETS-NEW-TESTS": {
+      "expect": "green",
+      "greenSince": "REVIEW-GETS-NEW-TESTS",
+      "reason": "A review of a repair sees the PR's own new tests and scenes whole, in every part. On 12-23, 24 reviews failed or stayed open for want of them."
+    }
+  }
+}

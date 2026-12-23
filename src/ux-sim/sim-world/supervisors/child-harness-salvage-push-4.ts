@@ -4,6 +4,8 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { loadSalvagePushPolicy } from '../../../worker/capsule-salvage-push.js';
+import { openWorkspaceStore } from '../../../worker/capsule-workspace-store.js';
+import { sweepWorkspaceGc, workspaceGcPolicy } from '../../../worker/capsule-workspace-gc.js';
 import { createChildHarnessFleetDriver } from '../../../worker/fleet-child-harness.js';
 import { loadWorkerFleetPolicy, workerFleetPolicyPath } from '../../../worker/fleet.js';
 import { resolveElanWorkdirContract, loadElanWorkdirPolicy } from '../../../worker/workdir-contract.js';
@@ -17,7 +19,7 @@ function git(cwd: string, args: readonly string[]) {
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'GOAL-CHILD-HARNESS-SALVAGE-PUSH-4-PROOF',
-  title: 'Salvage survives child failure and the next driver’s expired checkout sweep',
+  title: 'Salvage survives child failure and the expired checkout sweep before the next driver',
   async run(ctx) {
     const repo = join(ctx.universeRoot, 'source');
     const remote = join(ctx.universeRoot, 'remote.git');
@@ -81,8 +83,15 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     equal(marker.worktree, failed.checkout);
     ctx.recorder.event('salvage.exit', { exit: children[0]!.exitCode, state: failed.end.state, retained: existsSync(failed.checkout) });
 
-    // Only the repository and remote survive into the new driver. Its spawn runs the real sweep.
+    // The workspace ledger survives the driver; scheduled GC owns the expiry sweep.
     const expired = new Date(Date.parse(marker.keptAt) + marker.maxAgeH * 3_600_000 + 1);
+    const store = openWorkspaceStore(stateRoot);
+    try {
+      ok(store.port.rows().some(row => row.path === failed.checkout && row.kind === 'autopsy'));
+      const result = sweepWorkspaceGc(store.port, workspaceGcPolicy(stateRoot), expired.getTime());
+      equal(result.refusals, 0);
+      ok(!store.port.rows().some(row => row.path === failed.checkout));
+    } finally { store.close(); }
     const next = await launch(expired, `
       console.log(JSON.stringify({ sessionId: 'next', reply: 'CHILD_HARNESS_END done PR #72 sha 0123456789abcdef receipt artifacts/receipt.json' }));
     `);

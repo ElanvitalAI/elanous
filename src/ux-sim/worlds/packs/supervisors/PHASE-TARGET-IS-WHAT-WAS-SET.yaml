@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: PHASE-TARGET-IS-WHAT-WAS-SET, module: src/ux-sim/sim-world/supervisors/PHASE-TARGET-IS-WHAT-WAS-SET.ts }

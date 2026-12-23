@@ -180,6 +180,8 @@ export async function runStewardCycle(o: { stateRoot: string; now?: Date; policy
   const now = o.now ?? new Date(); const policy = o.policy ?? loadStewardPolicy();
   const rows = o.read?.rows ?? await readRegistryRows(o.stateRoot, policy, now);
   const home = stewardHome(o.stateRoot); mkdirSync(home, { recursive: true });
+  const { repairDeclarationDrift, recoverDriftTreatments } = await import('./repair.js');
+  recoverDriftTreatments(o.stateRoot, home);
   if (rows === null) {   // no registry here → «미측정» fact line · no page/state/rows (never an empty green)
     const line = '트리거 감독: 미측정 — 레지스트리 없음(graph-trigger-registry.db)';
     appendFileSync(join(home, 'facts.jsonl'), JSON.stringify({ at: now.toISOString(), line, kpi: null }) + '\n');
@@ -200,10 +202,11 @@ export async function runStewardCycle(o: { stateRoot: string; now?: Date; policy
   // unmeasured ledger (cut beyond the scan cap) → write nothing this cycle rather than repeat rows
   const fresh = recent === null ? [] : newPrescriptions(cycle.prescriptions, writtenFromLedger(recent), now.getTime(), policy);
   if (fresh.length) appendFileSync(ledger, fresh.map(p => JSON.stringify({ at, by: 'TRIGGER-STEWARD', state: 'open', ...p }) + '\n').join(''));
-  const { repairDeclarationDrift } = await import('./repair.js');
   const treatments = repairDeclarationDrift({ stateRoot: o.stateRoot, packageRoot: o.packageRoot ?? PACKAGE_ROOT,
-    now, drift, prescriptions: fresh, limit: policy.repairMaxPerCycle ?? 0 });
-  if (treatments.length) appendFileSync(join(home, 'treatments.jsonl'), treatments.map(t => JSON.stringify({ at, ...t }) + '\n').join(''));
+    now, drift, prescriptions: recent === null ? [] : cycle.prescriptions.map(p => p.kind === 'reregister'
+      ? { ...p, graphIds: cycle.lanes.find(l => l.owner === p.lane)?.driftStale ?? p.graphIds } : p),
+    limit: policy.repairMaxPerCycle ?? 0, reopenAfterMin: policy.reopenAfterMin });
+  recoverDriftTreatments(o.stateRoot, home);
   const line = stewardLine(cycle);
   appendFileSync(join(home, 'facts.jsonl'), JSON.stringify({ at, line, kpi: cycle.kpi, totals: cycle.totals, rx: fresh.length, treatments }) + '\n');
   const page = join(home, 'latest.md');

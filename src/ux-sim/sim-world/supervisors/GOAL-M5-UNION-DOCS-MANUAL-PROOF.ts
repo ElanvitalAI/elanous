@@ -15,7 +15,7 @@ export function lintUnionManual(text: string, source: string, umbrella: string):
   for (const link of text.matchAll(/\]\(([^)#]+)(?:#[^)]*)?\)/g)) {
     if (!existsSync(resolve(root, dirname(MANUAL), link[1]!))) issues.push(`dead link ${link[1]}`);
   }
-  for (const flag of text.matchAll(/`(--[a-z-]+)[ `\]]/g)) {
+  for (const flag of text.matchAll(/(?:^|[\s`\[])(--[a-z][a-z-]*)(?=[\s`\]]|$)/gm)) {
     if (!['--card', '--json'].includes(flag[1]!) && !source.includes(`'${flag[1]!.slice(2)}'`) && !source.includes(`${flag[1]!.slice(2)}:`)) issues.push(`unknown flag ${flag[1]}`);
   }
   if (!text.includes('union-receipts.jsonl') || !text.includes('graphs/policies/union-live.yaml')) issues.push('receipt or policy pointer missing');
@@ -43,6 +43,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const stale = text.replace('`--dry-run`', '`--rehearse`');
     const issues = lintUnionManual(stale, source, umbrella);
     assert.ok(issues.includes('unknown flag --rehearse'), JSON.stringify(issues));
+    const staleMid = text.replace('union-live.ts --verification-profile', 'union-live.ts --verify-profile');
+    const midIssues = lintUnionManual(staleMid, source, umbrella);
+    assert.ok(midIssues.includes('unknown flag --verify-profile'), JSON.stringify(midIssues));
     ctx.recorder.event('m5.union-manual-rejected', { reason: 'stale-flag' });
     return { ok: true };
   },

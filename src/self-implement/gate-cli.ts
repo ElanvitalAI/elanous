@@ -1029,7 +1029,7 @@ function prepareGateTestSelection(cwd: string, options: GateSelectionOptions, de
   const routeIndex = availableIndex?.testPaths
     ? buildRouteConsumerTestIndex(cwd, availableIndex.testPaths, selection.files.filter((path) => !commentOnlySources.includes(path)), selection.baseRef) : null;
   const scope = resolveGateScope(selection.files, exists, availableIndex,
-    { routeConsumerTestIndex: routeIndex ?? undefined });
+    { routeConsumerTestIndex: routeIndex ?? undefined, allCallers: !options.includeImporterTests });
   return { selection, exists, lookupFailed, availableIndex, commentOnlySources, routeIndex, scope };
 }
 
@@ -1074,7 +1074,7 @@ function finishGateTestSelection(prepared: ReturnType<typeof prepareGateTestSele
     ? importerTestsNotInRunSet(availableIndex, importerSources, testFiles) : scope.importerTestsNotRun;
   const unrunImporterTotal = lookupFailed ? null : (importerTestsNotRun?.total ?? 0);
   // Overflowed callers that ② ran anyway are not «not run».
-  const callerTestsOverflow = scope.callerTestsOverflow.filter(({ file }) => !importerTestsAdded.includes(file) && !scenarioTests.includes(file));
+  const callerTestsOverflow = scope.callerTestsOverflow.filter(({ file }) => !testFiles.includes(file));
   const importerLookupFailed = Boolean(lookupFailed);
   return { ...prepared, alwaysInclude, alwaysIncludeMissing, alwaysIncludeExtra, importerTestsAdded, commentOnlySources, scenarioTests,
     testFiles, skipTestStep, importerTestsNotRun, unrunImporterTotal, callerTestsOverflow, importerLookupFailed };

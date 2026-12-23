@@ -11,13 +11,16 @@ import { getNodeKind } from '../../graph-kinds/registry.js';
 function git(cwd: string, ...args: string[]): string {
   return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 }
+/** the shipped rules without the seven days of waiting: what may go, not when */
+// Source: #50714 — zero days lets this fixture test eligibility without waiting.
+const withoutWait = () => { const p = loadGitHygienePolicy(); return { ...p, deletion: { ...p.deletion, min_age_days: 0 } }; };
 const refList = (repo: string) => git(repo, 'for-each-ref', '--format=%(refname)').split('\n');
 
 test('Guardian converges a wide fetch while protecting open PR heads and recent gate refs', () => {
   const home = mkdtempSync(join(tmpdir(), 'git-hygiene-scene-'));
   const originalPath = process.env.PATH;
   try {
-    const policy = loadGitHygienePolicy();
+    const policy = withoutWait();
     const spec = policy.repos.repo_root!;
     const managed = join(home, spec.paths[0]!);
     const base = policy.fetch.base_refs[0]!;
@@ -54,6 +57,7 @@ test('Guardian converges a wide fetch while protecting open PR heads and recent 
     const expired = new Date(now - (policy.gate_refs.ttl_days + 1) * 86_400_000);
     utimesSync(join(managed, '.git', gateExpired), expired, expired);
 
+    convergeGitHost(policy, now - 1000, home); // the first pass only starts the clock of names git keeps packed
     const [first] = convergeGitHost(policy, now, home);
     expect(first).toMatchObject({ status: 'ok', git_refs_over_budget: 0 });
     expect(first!.fetch_ms).toBeGreaterThanOrEqual(0);
@@ -62,7 +66,7 @@ test('Guardian converges a wide fetch while protecting open PR heads and recent 
     expect(refList(managed)).toEqual(expect.arrayContaining(kept));
     expect(refList(managed)).not.toContain(gateExpired);
     expect(refList(managed)).not.toContain('refs/remotes/origin/closed');
-    expect(refList(managed)).not.toContain('refs/tags/upstream-release');
+    expect(refList(managed)).toContain('refs/tags/upstream-release'); // a tag is a name somebody gave
     expect(git(managed, 'config', 'fetch.prune')).toBe('true');
     expect(git(managed, 'config', 'remote.origin.tagOpt')).toBe('--no-tags');
     expect(git(managed, 'config', '--get-all', 'remote.origin.fetch').split('\n')).toEqual([
@@ -72,11 +76,11 @@ test('Guardian converges a wide fetch while protecting open PR heads and recent 
     git(managed, 'fetch', '--tags', 'origin', '+refs/heads/*:refs/remotes/origin/*');
     expect(refList(managed)).toContain('refs/remotes/origin/closed');
     expect(refList(managed)).toContain('refs/tags/upstream-release');
-    const [second] = convergeGitHost(policy, now + 1, home);
+    const [second] = convergeGitHost(policy, now + 60_000, home);
     expect(second).toMatchObject({ status: 'ok', refs_after: first!.refs_after });
     expect(refList(managed)).toEqual(expect.arrayContaining(kept));
     expect(refList(managed)).not.toContain('refs/remotes/origin/closed');
-    expect(refList(managed)).not.toContain('refs/tags/upstream-release');
+    expect(refList(managed)).toContain('refs/tags/upstream-release'); // a tag is a name somebody gave
     expect(refList(origin)).toEqual(expect.arrayContaining(['refs/heads/closed', 'refs/tags/upstream-release', forkRef]));
 
     const linked = join(home, 'linked');
@@ -92,7 +96,7 @@ test('Guardian converges a wide fetch while protecting open PR heads and recent 
     git(managed, 'update-ref', gateExpired, sha);
     utimesSync(join(managed, '.git', gateExpired), expired, expired);
 
-    expect(convergeGitHost(policy, now + 2, home)[0]).toMatchObject({ status: 'ok' });
+    expect(convergeGitHost(policy, now + 120_000, home)[0]).toMatchObject({ status: 'ok' });
     expect(git(managed, 'rev-parse', 'local-only')).toBe(unpublished);
     expect(git(linked, 'symbolic-ref', 'HEAD')).toBe('refs/heads/checked-out');
     expect(readFileSync(join(linked, 'local'), 'utf8')).toBe('local changes');
@@ -116,7 +120,7 @@ test('Guardian converges a wide fetch while protecting open PR heads and recent 
     entries.sort((a, b) => (a[0]!.split(' ')[1]! < b[0]!.split(' ')[1]! ? -1 : 1));
     writeFileSync(packedPath, `${[...packedLines.filter(l => l.startsWith('#')), ...entries.flat()].join('\n')}\n`);
     expect(refList(managed)).toContain('refs/heads/op/topic');
-    expect(convergeGitHost(policy, now + 3, home)[0]).toMatchObject({ status: 'ok' });
+    expect(convergeGitHost(policy, now + 180_000, home)[0]).toMatchObject({ status: 'ok' });
     expect(refList(managed)).toEqual(expect.arrayContaining(['refs/heads/op/topic', 'refs/heads/OP/topic']));
     expect(git(topic, 'rev-parse', 'HEAD')).toBe(sha);
   } finally {
@@ -157,6 +161,7 @@ test('a bare pregate mirror expires packed refs after their recorded retention w
     const now = Date.now();
     const [measured] = convergeGitHost(policy, now, home);
     expect(measured).toMatchObject({ status: 'ok', refs_before: 2, refs_after: 2, fetch_ms: null });
+    git(mirror, 'config', 'core.bare', 'false'); // the HQ's repo.git: not bare by its word, no checkout in fact
     expect(refList(mirror)).toContain(retained);
     const pastRetention = now + (policy.gate_refs.ttl_days + 1) * 86_400_000;
     expect(convergeGitHost(policy, pastRetention, home)[0]).toMatchObject({ status: 'ok', refs_before: 2, refs_after: 1 });
@@ -189,12 +194,168 @@ test('worktree protection uses one inventory and no per-worktree status commands
     ].join('\n') + '\n', { mode: 0o755 });
     process.env.PATH = `${bin}:${originalPath}`;
 
-    expect(convergeGitHost(policy, Date.now(), home)[0]).toMatchObject({ status: 'ok' });
+    expect(convergeGitHost(policy, Date.now() + 8 * 86_400_000, home)[0]).toMatchObject({ status: 'ok' });
     const commands = readFileSync(trace, 'utf8').trim().split('\n');
     expect(commands.filter(command => command.startsWith('worktree list'))).toHaveLength(1);
     expect(commands.filter(command => command.includes('status --porcelain'))).toEqual([]);
   } finally {
     process.env.PATH = originalPath;
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('GIT-REF-HYGIENE-NARROW: a name goes only after seven days, only when GitHub keeps its commit for good, a few at a time, and it can be put back', () => {
+  const home = mkdtempSync(join(tmpdir(), 'git-hygiene-narrow-'));
+  const originalPath = process.env.PATH;
+  try {
+    const shipped = loadGitHygienePolicy();
+    expect(shipped.deletion).toMatchObject({ min_age_days: 7, max_per_run: 500 });
+    const policy = { ...shipped, deletion: { ...shipped.deletion, max_per_run: 2 }, repos: { repo_root: shipped.repos.repo_root! } };
+    const origin = join(home, 'origin.git'); const managed = join(home, policy.repos.repo_root.paths[0]!); const bin = join(home, 'bin');
+    mkdirSync(bin); writeFileSync(join(bin, 'gh'), "#!/bin/sh\necho '[[]]'\n", { mode: 0o755 }); process.env.PATH = `${bin}:${originalPath}`;
+    git(home, 'init', '--bare', '--initial-branch', 'main', origin);
+    mkdirSync(join(managed, '..'), { recursive: true }); git(home, 'clone', '-q', origin, managed);
+    git(managed, 'config', 'user.name', 'Fixture'); git(managed, 'config', 'user.email', 'fixture@example.com');
+    const commit = (m: string) => { git(managed, 'commit', '--allow-empty', '-m', m); return git(managed, 'rev-parse', 'HEAD'); };
+    git(managed, 'checkout', '-q', '-B', 'main'); const base = commit('Base');
+    git(managed, 'push', '-q', 'origin', 'main');
+    git(managed, 'checkout', '-q', '--detach'); const pulled = commit('In a closed pull request'); git(managed, 'push', '-q', 'origin', 'HEAD:refs/pull/5/head');
+    git(managed, 'checkout', '-q', '--detach', base); const onlyHere = commit('Nowhere else');
+    git(managed, 'checkout', '-q', 'main');
+    const url = `https://${policy.fetch.forge_host}/sample/project.git`;
+    git(managed, 'remote', 'set-url', 'origin', url); git(managed, 'config', `url.${origin}.insteadOf`, url);
+    const old = ['refs/remotes/origin/a', 'refs/remotes/origin/b', 'refs/remotes/origin/pr/5'];
+    git(managed, 'update-ref', old[0]!, base); git(managed, 'update-ref', old[1]!, base); git(managed, 'update-ref', old[2]!, pulled);
+    git(managed, 'update-ref', 'refs/remotes/origin/lost', onlyHere); git(managed, 'update-ref', 'refs/salvage/x', onlyHere); git(managed, 'tag', 'proof', base);
+    git(managed, 'pack-refs', '--all');
+    const stay = ['refs/remotes/origin/lost', 'refs/salvage/x', 'refs/tags/proof', 'refs/heads/main'];
+    const day = 86_400_000; const now = Date.now();
+
+    expect(convergeGitHost(policy, now, home)[0]).toMatchObject({ status: 'ok', deleted: [] });
+    expect(convergeGitHost(policy, now + 6 * day, home)[0]).toMatchObject({ status: 'ok', deleted: [] });
+    expect(convergeGitHost(policy, now + 7 * day, home)[0]).toMatchObject({ status: 'ok', deleted: [] });
+    expect(refList(managed)).toEqual(expect.arrayContaining([...old, ...stay]));
+    // looking says what would go and changes nothing
+    expect(convergeGitHost(policy, now + 8 * day, home, {}, true)[0]).toMatchObject({ deleted: old.slice(0, 2), unconfirmed: 1 });
+    expect(refList(managed)).toEqual(expect.arrayContaining([...old, ...stay]));
+    expect(convergeGitHost(policy, now + 8 * day, home)[0]).toMatchObject({ status: 'ok', deleted: old.slice(0, 2), unconfirmed: 1 });
+    expect(convergeGitHost(policy, now + 8 * day + 1, home)[0]).toMatchObject({ status: 'ok', deleted: old.slice(2) }); // the limit left it for the next pass
+    expect(refList(managed)).toEqual(expect.arrayContaining(stay));
+    for (const ref of old) expect(refList(managed)).not.toContain(ref);
+
+    const list = readFileSync(join(managed, '.git', 'elanous-git-hygiene-deleted.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l) as { name: string; oid: string });
+    expect(list.map(r => r.name)).toEqual(old);
+    git(managed, 'update-ref', list[2]!.name, list[2]!.oid);
+    expect(git(managed, 'rev-parse', old[2]!)).toBe(pulled);
+  } finally {
+    process.env.PATH = originalPath;
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('GIT-REF-HYGIENE-NARROW: without GitHub nothing is confirmed, a remote salvage name stays, and a rewritten branch never drops a commit only this house has', () => {
+  const home = mkdtempSync(join(tmpdir(), 'git-hygiene-forge-'));
+  const originalPath = process.env.PATH;
+  try {
+    const shipped = loadGitHygienePolicy();
+    const day = 86_400_000; const now = Date.now(); const names = ['refs/remotes/origin/old', 'refs/remotes/origin/salvage/topic'];
+    const bin = join(home, 'bin'); mkdirSync(bin); process.env.PATH = `${bin}:${originalPath}`;
+    writeFileSync(join(bin, 'gh'), `#!/bin/sh\necho '${JSON.stringify([[{ number: 9, head: { ref: 'live', repo: { full_name: 'sample/project' } } }]])}'\n`, { mode: 0o755 });
+    const build = (dir: string) => {
+      const origin = join(home, `${dir}-origin.git`); const repo = join(home, dir);
+      git(home, 'init', '--bare', '--initial-branch', 'main', origin); git(home, 'clone', '-q', origin, repo);
+      git(repo, 'config', 'user.name', 'Fixture'); git(repo, 'config', 'user.email', 'fixture@example.com');
+      git(repo, 'checkout', '-q', '-B', 'main'); git(repo, 'commit', '--allow-empty', '-m', 'Base'); git(repo, 'push', '-q', 'origin', 'main');
+      for (const name of names) git(repo, 'update-ref', name, 'HEAD');
+      return { origin, repo };
+    };
+    const only = (path: string, extra: object = {}) => ({ ...shipped, repos: { it: { paths: [path], open_prs: false, ref_budget: 9, ...extra } } });
+
+    // a repository with no remote at all, and one whose remote is another folder: its own main proves nothing
+    const alone = build('alone'); git(alone.repo, 'config', '--remove-section', 'remote.origin');
+    const mirror = build('mirror');
+    for (const policy of [only('alone', { allow_no_remote: true }), only('mirror')]) {
+      convergeGitHost(policy, now, home);
+      expect(convergeGitHost(policy, now + 8 * day, home)[0]).toMatchObject({ status: 'ok', deleted: [] });
+    }
+    for (const { repo } of [alone, mirror]) expect(refList(repo)).toEqual(expect.arrayContaining(names));
+
+    const hub = build('hub'); const url = `https://${shipped.fetch.forge_host}/sample/project.git`;
+    git(hub.repo, 'checkout', '-q', '--detach'); git(hub.repo, 'commit', '--allow-empty', '-m', 'First try'); const first = git(hub.repo, 'rev-parse', 'HEAD');
+    git(hub.repo, 'push', '-q', 'origin', 'HEAD:refs/heads/live');
+    git(hub.repo, 'checkout', '-q', '--detach', 'main'); git(hub.repo, 'commit', '--allow-empty', '-m', 'Rewritten'); const second = git(hub.repo, 'rev-parse', 'HEAD');
+    git(hub.repo, 'push', '-q', '--force', hub.origin, 'HEAD:refs/heads/live'); git(hub.repo, 'checkout', '-q', 'main');
+    git(hub.repo, 'remote', 'set-url', 'origin', url); git(hub.repo, 'config', `url.${hub.origin}.insteadOf`, url);
+    const policy = only('hub', { open_prs: true }); const live = () => git(hub.repo, 'rev-parse', 'refs/remotes/origin/live');
+    expect(live()).toBe(first);
+    expect(convergeGitHost(policy, now, home)[0]).toMatchObject({ status: 'ok', unconfirmed: 1 });
+    expect(live()).toBe(first); // only this house has it
+    git(hub.repo, 'push', '-q', hub.origin, `${first}:refs/pull/9/head`);
+    // tracking-ref-rewrite-before-seven-days: GitHub holds the old commit now, and the name still waits its seven days
+    git(hub.repo, 'pack-refs', '--all');
+    expect(convergeGitHost(policy, now + 6 * day, home)[0]).toMatchObject({ status: 'ok', deleted: [] });
+    expect(live()).toBe(first);
+    expect(convergeGitHost(policy, now + 8 * day, home)[0]).toMatchObject({ status: 'ok', deleted: ['refs/remotes/origin/old'] });
+    expect(live()).toBe(second);
+    expect(refList(hub.repo)).toContain('refs/remotes/origin/salvage/topic');
+    const back = readFileSync(join(hub.repo, '.git', 'elanous-git-hygiene-deleted.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l) as { name: string; oid: string });
+    expect(back.map(({ name, oid }) => ({ name, oid }))).toContainEqual({ name: 'refs/remotes/origin/live', oid: first });
+  } finally {
+    process.env.PATH = originalPath;
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('CUT-TURN-REFS-EXPIRE: lists only expired cut-turn refs, marks unmerged and unreadable ones, and deletes nothing when delete is false', () => {
+  const home = mkdtempSync(join(tmpdir(), 'git-hygiene-cut-turn-'));
+  try {
+    const shipped = loadGitHygienePolicy();
+    expect(shipped.cut_turn_refs).toEqual({ prefix: 'refs/elanous/cut-turn/', ttl_days: 7, delete: false });
+    const repo = join(home, shipped.repos.pregate_mirror!.paths[0]!);
+    mkdirSync(repo, { recursive: true });
+    git(repo, 'init', '-q', '--object-format=sha1', '--initial-branch=main');
+    git(repo, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.com', 'commit', '--allow-empty', '-m', 'Base');
+    const baseSha = git(repo, 'rev-parse', 'HEAD');
+    git(repo, 'checkout', '-q', '--detach', baseSha);
+    git(repo, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.com', 'commit', '--allow-empty', '-m', 'Unmerged');
+    const unmergedSha = git(repo, 'rev-parse', 'HEAD');
+    git(repo, 'checkout', '-q', 'main');
+
+    const now = Date.now();
+    const expired = new Date(now - (shipped.cut_turn_refs.ttl_days + 1) * 86_400_000);
+    const fresh = new Date(now - 86_400_000);
+    const refBroken = `${shipped.cut_turn_refs.prefix}aaa-broken`;
+    const refMerged = `${shipped.cut_turn_refs.prefix}expired-merged`;
+    const refUnmerged = `${shipped.cut_turn_refs.prefix}expired-unmerged`;
+    const refFresh = `${shipped.cut_turn_refs.prefix}fresh-unmerged`;
+
+    mkdirSync(join(repo, '.git', 'refs', 'elanous', 'cut-turn'), { recursive: true });
+    writeFileSync(join(repo, '.git', refBroken), '000000000000000000000000000000000000dead\n');
+    git(repo, 'update-ref', refMerged, baseSha);
+    git(repo, 'update-ref', refUnmerged, unmergedSha);
+    git(repo, 'update-ref', refFresh, unmergedSha);
+    utimesSync(join(repo, '.git', refBroken), expired, expired);
+    utimesSync(join(repo, '.git', refMerged), expired, expired);
+    utimesSync(join(repo, '.git', refUnmerged), expired, expired);
+    utimesSync(join(repo, '.git', refFresh), fresh, fresh);
+
+    const [row1] = convergeGitHost(shipped, now, home);
+    expect(row1).toMatchObject({ status: 'ok', deleted: [] });
+    expect(row1!.expired_cut_turn).toEqual([
+      expect.objectContaining({ name: refBroken, unmerged: 'unknown', error: expect.stringMatching(/^could not read:/u) }),
+      { name: refMerged, oid: baseSha, unmerged: false },
+      { name: refUnmerged, oid: unmergedSha, unmerged: true },
+    ]);
+    expect(refList(repo)).toEqual(expect.arrayContaining([refBroken, refMerged, refUnmerged, refFresh]));
+
+    // With delete enabled, readable expired cut-turn refs are deleted while unreadable ones are kept.
+    const enabled = { ...shipped, cut_turn_refs: { ...shipped.cut_turn_refs, delete: true } };
+    const [row2] = convergeGitHost(enabled, now + 1000, home);
+    expect(row2).toMatchObject({ status: 'ok', deleted: [refMerged, refUnmerged] });
+    expect(refList(repo)).toEqual(expect.arrayContaining([refBroken, refFresh]));
+    expect(refList(repo)).not.toContain(refMerged);
+    expect(refList(repo)).not.toContain(refUnmerged);
+  } finally {
     rmSync(home, { recursive: true, force: true });
   }
 });

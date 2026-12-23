@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/RTCU-SCREEN-OCR-LOCAL": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Local OCR emits ScreenOcrRow rows, reduces vision calls on clear screen text, and reports before/after comparison table with fallback."
+    }
+  }
+}

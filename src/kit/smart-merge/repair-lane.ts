@@ -43,7 +43,8 @@ import { dirname, join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import type { GitRun } from '../../git-fs/smart-run.js';
 import { gitAt, SMART_MERGE_IDENTITY } from '../../git-fs/smart-run.js';
-import type { FileConflict, LadderResult } from './conflict-ladder.js';
+import { resolveFileStructurally, type FileConflict, type LadderResult } from './conflict-ladder.js';
+import { llmCapExceeded, type LlmCap } from './smart-refresh.js';
 import { receiptDeltaFacts } from './delta.js';
 import { mergeValue } from './registry-merge.js';
 import { handBusy, refreshSync, type SmartMergeRequest } from './api.js';
@@ -291,8 +292,10 @@ export interface RepairOutcome {
   newHead?: string; receipt?: Receipt; resolved?: string[]; smart?: string;
 }
 export const REPAIR_TRAILER = 'Repair-Lane: landing-heal';
+/** Where a host leaves the repair of `head` for HQ to fetch and push. */
+export const repairDoneRef = (head: string): string => `refs/heads/repair-done/${head}`;
 
-export function repairPr(req: Pick<SmartMergeRequest, 'repo' | 'pr' | 'head' | 'branch' | 'lockDir' | 'mainRef' | 'stillOpen' | 'gitFor' | 'handBusyCheck' | 'push' | 'onPushAttempt'>,
+export function repairPr(req: Pick<SmartMergeRequest, 'repo' | 'pr' | 'head' | 'branch' | 'lockDir' | 'mainRef' | 'stillOpen' | 'gitFor' | 'handBusyCheck' | 'push' | 'handed' | 'onPushAttempt'>,
   policy: RepairPolicy, d: { exec: Exec; focused: Focused }, fast = false): RepairOutcome {
   const out: { receipt?: Receipt; red?: string; transient?: string } = {}; const touched: string[] = [];
   // REPAIR-DIRTY-WORKTREE-ISOLATE: the hand's tree is only READ (named in the why) — the refresh below never waits on it.
@@ -308,7 +311,7 @@ export function repairPr(req: Pick<SmartMergeRequest, 'repo' | 'pr' | 'head' | '
       return result;
     };
   };
-  const r = refreshSync({ ...req, gitFor, handBusyCheck: () => null, caller: 'repair-lane', trailer: REPAIR_TRAILER, extraResolve: policyResolve(policy, touched), beforePush: beforePush(policy, d, out, touched, fast) });
+  const r = refreshSync({ ...req, ...(req.handed ? { push: false } : {}), gitFor, handBusyCheck: () => null, caller: 'repair-lane', trailer: REPAIR_TRAILER, extraResolve: policyResolve(policy, touched), beforePush: beforePush(policy, d, out, touched, fast) });
   const base = { pr: req.pr, head: req.head, smart: r.result };
   if (r.result === 'error' && timedOut && ((timedOut.operation === 'fetch' && r.why.startsWith('fetch failed:')) || (timedOut.operation === 'worktree' && r.why === 'worktree add failed'))) {
     try { debug.log('repair-lane', 'transient', { pr: req.pr, operation: timedOut.operation, why: timedOut.why, next: 'retry next tick' }); } catch { /* logging must not change repair */ }
@@ -316,6 +319,8 @@ export function repairPr(req: Pick<SmartMergeRequest, 'repo' | 'pr' | 'head' | '
   }
   switch (r.result) {
     case 'merged': case 'rebuilt':
+      // HQ fetches the repaired head by this name and pushes it.
+      if (req.handed && gitFor(req.repo)(['update-ref', repairDoneRef(req.head), r.newHead]).status !== 0) return { ...base, result: 'failed', why: 'the repaired head could not be named for HQ' };
       return { ...base, result: 'repaired', why: `${r.method} main → ${r.newHead.slice(0, 12)}${out.receipt?.kept ? ' · receipt kept (own diff unchanged)' : out.receipt?.fast ? ' · fast lane (mechanical · re-pregate on land)' : ` · focused ${out.receipt?.focused.length ?? 0}${out.receipt?.host ? ` on ${out.receipt.host}` : ''}`}${isolated}`,
         newHead: r.newHead, ...(out.receipt ? { receipt: out.receipt } : {}), resolved: r.resolved.map(x => `${x.path}:${x.rule}`) };
     case 'up-to-date': return { ...base, result: 'up-to-date', why: 'the branch already contains main' };
@@ -563,8 +568,11 @@ export function selectTargets(o: {
  *  clean ⊕ the result equals main ignoring whitespace → vanished (a · e.g. #40922) · clean → mechanical (b) · every conflicted
  *  path is policy-settled (take_main · main_deletion_wins · main_wins_keys · keyed-list registry_files when not already semantic
  *  under the current engineHash) → mechanical (b) · the land graph's smart-merge already said semantic on this head under the
- *  current engineHash and a conflicted path is outside the policy → semantic (c) · else normal (d). */
-export function classifyTarget(git: GitRun, o: { head: string; main: string; policy: RepairPolicy; semanticOnHead: boolean; semanticEngineHash?: string | null }): { cls: TargetClass; why: string } {
+ *  current engineHash and a conflicted path is outside the policy → semantic (c) · more left than the LLM step may read →
+ *  semantic (c) · else normal (d). */
+export function classifyTarget(git: GitRun, o: { head: string; main: string; policy: RepairPolicy; semanticOnHead: boolean; semanticEngineHash?: string | null;
+  /** CONFLICTS-GO-TO-FLEET: the LLM step's bounds · absent = not checked. */
+  llmCap?: LlmCap }): { cls: TargetClass; why: string } {
   // Axis 2: invalidate stale semanticOnHead cache when policy/registry-merge engineHash moved forward.
   const effectiveSemantic = o.semanticOnHead && (
     o.semanticEngineHash === undefined || !o.policy.engineHash || o.semanticEngineHash === o.policy.engineHash
@@ -578,7 +586,7 @@ export function classifyTarget(git: GitRun, o: { head: string; main: string; pol
       }
     }
   }
-  const mt = git(['merge-tree', '--write-tree', '--name-only', '--no-messages', o.main, o.head]);
+  const mt = git(['-c', 'merge.conflictStyle=diff3', 'merge-tree', '--write-tree', '--name-only', '--no-messages', o.main, o.head]);
   if (mt.status !== 0 && mt.status !== 1) return { cls: 'normal', why: `merge-tree rc ${mt.status}: ${mt.stderr.trim().slice(0, 120)}` };
   const [tree = '', ...rest] = mt.stdout.split('\n');
   if (!/^[0-9a-f]{40,64}$/.test(tree.trim())) return { cls: 'normal', why: 'merge-tree printed no tree' };
@@ -597,6 +605,16 @@ export function classifyTarget(git: GitRun, o: { head: string; main: string; pol
   const open = files.filter(f => !settled(f));
   if (!open.length) return { cls: 'mechanical', why: `policy-settled conflicts only: ${files.slice(0, 4).join(', ')}` };
   if (effectiveSemantic) return { cls: 'semantic', why: `smart-merge said semantic on this head · open: ${open.slice(0, 4).join(', ')}` };
+  // CONFLICTS-GO-TO-FLEET: hunks past the LLM step's bounds end as a rework case whatever the lane does, so they skip its slot. Rerere is not read here.
+  if (o.llmCap) {
+    const left = open.flatMap(path => {
+      const r = git(['show', `${tree.trim()}:${path}`]);
+      const hunks = r.status === 0 ? resolveFileStructurally(path, r.stdout)?.left ?? [] : [];
+      return hunks.length ? [{ path, text: '', hunks }] : [];
+    });
+    const over = llmCapExceeded(left, o.llmCap);
+    if (over) return { cls: 'semantic', why: `own-file hunks left: ${left.map(f => f.path).join(', ')} · ${over}` };
+  }
   return { cls: 'normal', why: `conflicts the ladder decides: ${open.slice(0, 4).join(', ')}` };
 }
 
@@ -696,6 +714,15 @@ export function remoteFocused(hosts: readonly string[], run: RemoteFocusedRun): 
     return { ok: false, transient: true, why: hosts.length ? `no remote host ran the focused tests (${tried.join(' · ')})` : 'no remote host under the guardian headroom' };
   };
 }
+type HandTarget = Pick<Target, 'pr' | 'head' | 'branch'>;
+/** `head` = the head cannot be read or moved, so no other host helps now. */
+export type HandGiven = { ok: true; main: string } | { ok: false; detail: string; head?: boolean };
+export interface RepairHand {
+  /** The host's own eln knows a handed head. */
+  on(host: string): boolean;
+  give(host: string, t: HandTarget): HandGiven;
+  take(host: string, t: HandTarget, newHead: string): { ok: true } | { ok: false; detail: string };
+}
 /** One tick owns the available test-run slots. Lease until SSH finishes, even when
  * workers finish out of order. Retire a lost host for this tick and retry the
  * original PR/head on the next free slot. The child's plain push guards retries. */
@@ -704,22 +731,28 @@ export function repairPlacement(hosts: readonly string[], remote: {
   dir: string;
   seat: string;
   run(argv: string[]): Promise<{ status: number | null; stdout: string }>;
+  /** A spot has no GitHub login and its copy of the repository holds an old main only, so HQ gives it the head and main and pushes what it made. */
+  hand?: RepairHand;
 }) {
-  const { capacity, dir, seat, run } = remote;
+  const { capacity, dir, seat, run, hand } = remote;
   const room = [...new Set(hosts)].map(host => ({ host, free: capacity(host) })).filter(h => h.free > 0);
   const parallel = room.reduce((sum, h) => sum + h.free, 0);
   const waiting: Array<() => void> = [];
   async function repair(t: Pick<Target, 'pr' | 'head' | 'branch' | 'cls'>): Promise<RepairOutcome> {
     const transient = (why: string): RepairOutcome => ({ pr: t.pr, head: t.head, result: 'transient', why });
-    const lost: string[] = [];
+    const lost: string[] = [], why: string[] = [];
     while (room.length) {
       const slot = room.find(h => h.free > 0);
       if (!slot) { await new Promise<void>(resolve => waiting.push(resolve)); continue; }
       slot.free--;
       const { host } = slot;
       try {
+        const given = hand?.on(host) ? hand.give(host, t) : null;
+        if (given && !given.ok && given.head) return transient(given.detail);
+        if (given && !given.ok) throw new Error(given.detail);
+        const handed = given?.ok === true;
         const argv = remoteRepairArgv(host, dir, seat, ['land', 'repair', 'one', String(t.pr), '--head', t.head,
-          '--branch', t.branch, '--class', t.cls ?? 'normal', '--hosts', '-', '--here'], 10);
+          '--branch', t.branch, '--class', t.cls ?? 'normal', '--hosts', '-', '--here', ...(given?.ok ? ['--handed', given.main] : [])], 10);
         const out = await run(argv);
         if (out.status === 0) {
           const res = JSON.parse(out.stdout.trim().split('\n').at(-1) ?? '') as RepairOutcome;
@@ -728,9 +761,13 @@ export function repairPlacement(hosts: readonly string[], remote: {
             (res.result === 'repaired' && (!res.receipt || !/^[a-f0-9]{40}$/i.test(res.newHead ?? '')))) {
             return transient(`invalid remote repair receipt @${host}`);
           }
-          return { ...res, why: `${res.why} · @${host}${lost.length ? ' after losing ' + lost.join(', ') : ''}` };
+          if (handed && res.result === 'repaired') {
+            const took = hand!.take(host, t, res.newHead!);
+            if (!took.ok) return transient(`${took.detail} · @${host}`);
+          }
+          return { ...res, why: `${res.why}${handed ? ' · handed over by HQ' : ''} · @${host}${lost.length ? ' after losing ' + lost.join(', ') : ''}` };
         }
-      } catch { /* SSH failed or its final outcome line was lost */ }
+      } catch (e) { why.push(`${host}: ${String(e).slice(0, 160)}`); /* SSH failed, its final outcome line was lost, or the head did not arrive */ }
       finally {
         slot.free++;
         waiting.shift()?.();
@@ -740,7 +777,7 @@ export function repairPlacement(hosts: readonly string[], remote: {
       if (index >= 0) room.splice(index, 1);
       if (!room.length) waiting.splice(0).forEach(wake => wake());
     }
-    return transient(`no remote repair room${lost.length ? ' after losing ' + lost.join(', ') : ''}`);
+    return transient(`no remote repair room${lost.length ? ' after losing ' + lost.join(', ') : ''}${why.length ? ` (${why.join(' · ')})` : ''}`);
   }
   return { parallel, repair };
 }

@@ -111,6 +111,8 @@ export interface TriggerHealthPolicy {
   owners: Record<string, string>;
   /** How many overdue episodes one hour may hand to repair · absent (an older override file) = none is handed over */
   repairsPerHour?: number;
+  /** Loops whose repair cell opens with the first notice, not after the response deadline */
+  repairAtOnce?: readonly string[];
   /** absent (an older override file) = lateness is not judged */
   late?: LatePolicy;
 }
@@ -133,6 +135,7 @@ export function loadTriggerHealthPolicy(): TriggerHealthPolicy {
     responseDeadlineMinutes: positive('response_deadline_minutes'), deliveryLeaseMinutes: positive('delivery_lease_minutes'),
     completionMaxExceptions: positive('completion_max_exceptions'), completionMedianMinutes: positive('completion_median_minutes'),
     responsible: raw.responsible, inform: raw.inform, owners: raw.owners as Record<string, string>,
+    ...(Array.isArray(raw.repair_at_once) ? { repairAtOnce: raw.repair_at_once.map(String) } : {}),
     ...(raw.repairs_per_hour === undefined ? {} : { repairsPerHour: positive('repairs_per_hour') }),
     ...(raw.late_open_at === undefined ? {} : { late: { cadenceFloorMinutes: positive('late_cadence_floor_minutes'), openAt: positive('late_open_at'), clearBelow: positive('late_clear_below'),
       ...(raw.stretch_ratio === undefined ? {} : { stretch: { ratio: positive('stretch_ratio'), hours: positive('stretch_hours'), minWindows: positive('stretch_min_windows'), lastRuns: positive('stretch_last_runs'),
@@ -223,6 +226,9 @@ export async function notifyTriggerHealth(
       enqueue.run(open.id, 'inform', policy.inform);
     }).immediate();
   }
+  // By the count of exceptions alone: a notice that went out earlier (one exception, six hours open) neither opens the repair nor holds it back.
+  if (repair && streak.count >= policy.consecutiveExceptions && policy.repairAtOnce?.includes(graphId))
+    db.query('INSERT OR IGNORE INTO graph_trigger_health_delivery (health_id, role, recipient) VALUES (?, ?, ?)').run(open.id, REPAIR_ROLE, 'RECOVERY');
   const active = getOpen();
   if (!active?.notified_at) return;
   if (now.getTime() > Date.parse(active.deadline_at)) {

@@ -817,19 +817,10 @@ export interface DebugConfig {
 }
 
 // ── Logs (통합 로그 패브릭 · 2026-07-13) ─────────────────────────────
-// 크로스서피스 조회 스토어(~/.elanous/logs/logs.db)의 보존정책 노브.
-// 파일 트레일(debug.file)과 별개 축 — 스토어는 조회면이라 보존이 유한.
+// 크로스서피스 조회 스토어(~/.elanous/logs/logs.db)의 출처 이름.
 // 설계: 내부 문서 `PLAN-unified-log-fabric-2026-07-13` §LF0.
 
 export interface LogsConfig {
-  retention: {
-    /** 보존 일수(기본 7). 0 = age 정리 안 함. */
-    maxAgeDays: number;
-    /** DB 크기 상한 MB(기본 500). 초과 시 오래된 행부터 삭제. 0 = 무제한. */
-    maxDbMb: number;
-    /** 크기 정리 보존 하한 시간(기본 24). 이 시간 안의 행은 크기 정리로 지우지 않는다. 0 = 하한 없음(옛 동작). */
-    minRetainHours: number;
-  };
   /** 로그 출처 이름 오버라이드 (LF7-a). 미설정 시 자동 유도 —
    *  prod(기본) 또는 `test:<repo폴더명>` (ELANOUS_STATE_DIR 기준). */
   instanceName?: string;
@@ -976,7 +967,7 @@ export interface AcpConfig {
   hopCap: AcpHopCapConfig;
   /** ACP client permission response deadline (positive integer milliseconds). */
   toolApproval: { timeoutMs: number };
-  /** ACP PR reviewer and final judge backend. Absent defers to DEFAULT_REVIEW_BACKEND. */
+  /** ACP PR reviewer and final judge backend. Absent defers to the brain door (role review). */
   reviewBackend?: string;
   /** Rework agent backend. Absent defers to the driver default (codex). */
   reworkBackend?: string;
@@ -1742,7 +1733,7 @@ export interface GateRemoteConfig {
   host?: string;
   /** Local 1-min load average above which checks go remote (default: guardian host_load_per_cpu_max × local cores). */
   loadThreshold?: number;
-  /** Legacy default cap for hosts without an entry in hostCaps (1..2, default 2). */
+  /** Default cap for hosts without an entry in hostCaps or a ledger slots knob (1..8, default 2). */
   hostCap?: number;
   /** Per SSH host concurrent heavy-check slots (1..8); overrides hostCap for that host. */
   hostCaps?: Record<string, number>;

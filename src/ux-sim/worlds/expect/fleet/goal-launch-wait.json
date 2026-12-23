@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GOAL-LAUNCH-WAIT-SAYS-WHY": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A held goal says so on its row at once; its event comes after ten minutes, once per wait."
+    },
+    "fleet/GOAL-LAUNCH-WAIT-GOES-FIRST": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "The oldest goal somebody waits for goes first when a host has room again, and its caller reads the reason."
+    },
+    "fleet/GOAL-LAUNCH-WAIT-ON-MAIN": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Only a goal seen merged on main is already-on-main; one closed on its board is closed-elsewhere."
+    },
+    "fleet/GOAL-LAUNCH-WAIT-FIRST-HANDED-BACK": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A goal first in line that now waits for an open PR gives the place to the next one."
+    },
+    "fleet/GOAL-LAUNCH-WAIT-LAUNCH-FAILED": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A goal whose launch failed carries the failure and its host, also when another goal was launched in the same tick."
+    },
+    "fleet/GOAL-HARVEST-CLOSED-IS-NOT-MERGED": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A goal closed on its board while it ran is told as not seen on main, also when main could not be read; only a commit on main ends it done."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESIGN-PALETTE-SAVE-SCOPE": {
+      "expect": "green",
+      "reason": "Exercises the Design API with user and isolated project stores and refuses a tracked destination.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

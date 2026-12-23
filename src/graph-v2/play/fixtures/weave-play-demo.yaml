@@ -14,10 +14,15 @@ nodes:
     with: { ask: "$input.text", prior: "$fetch.result.text", context: { kind: summary, doneWhen: [three-lines], params: { instruction: "Summarize the linked page in three lines" } } }
     contract: { inputs: [ask, context, prior], tools: read-only, outputs: [result, evidence] }
   - { id: worth-posting, type: judge, with: { prior: "$summarize.result" } }
+  # a5a4992a77 (#46058): every path to an external effect needs human approval.
+  - id: approve-post
+    type: hitl
+    hitl: { options: [{ key: y, exit: approved }, { key: N, exit: rejected, default: true }] }
   - { id: notify, type: notify, requires: notify.channel@1, with: { channel: team, text: "$summarize.result.ref" } }
 edges:
   - { from: fetch, on: outcome, map: { ok: summarize, fail: failed } }
   - { from: summarize, on: outcome, map: { done: worth-posting, rework: summarize, needs-human: failed, failed: failed } }
-  - { from: worth-posting, on: outcome, map: { ok: notify, fail: done } }
+  - { from: worth-posting, on: outcome, map: { ok: approve-post, fail: done } }
+  - { from: approve-post, on: outcome, map: { approved: notify, rejected: done } }
   - { from: notify, on: outcome, map: { ok: done, fail: failed } }
 terminal: [done, failed]

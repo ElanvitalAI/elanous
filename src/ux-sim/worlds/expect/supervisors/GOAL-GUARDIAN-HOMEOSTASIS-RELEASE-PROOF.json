@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-GUARDIAN-HOMEOSTASIS-RELEASE-PROOF": {
+      "expect": "green",
+      "reason": "Load, disk (via consume-prescriptions or disk-pressure duty), and host-exclude reach holds auto-release on recovery with hold-release rows retained.",
+      "greenSince": "2026-12-23 GUARDIAN-HOMEOSTASIS-RELEASE"
+    }
+  }
+}

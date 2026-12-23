@@ -370,7 +370,7 @@ export async function runSubagentGraphBody(prompt: string, pick: SubagentBodyPic
     return { text: `${deps.incompleteLine(`graph body error: ${message.slice(0, 160)}`, continues)}\n${lastText}`, status: 'error', terminal: undefined, path: [], runId: undefined };
   } finally {
     if (step) {
-      stoppedStep.abort();
+      stoppedStep.abort(new DOMException('Subagent graph body stopped', 'GraphBodyStopped'));
       if (suspended === 'before-tools') beginTools.reject(stoppedStep.signal.reason);
       if (suspended === 'after-tools') resumeLLM.reject(stoppedStep.signal.reason);
       const ended = await Promise.race([step.then(() => true, () => true), passed(AbortSignal.timeout(policy.stopGraceMs))]);

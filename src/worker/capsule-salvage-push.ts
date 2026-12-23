@@ -74,11 +74,16 @@ export function needsSalvagePush(end: ChildHarnessContinueResult, stopped: boole
   return true;
 }
 
+/** Optional pregate proof for a capsule PR: GREEN opens ready from the outset; absent/not-GREEN opens draft with a reason. */
+export type SalvagePregateProof =
+  | { readonly green: true; readonly status?: string; readonly host?: string }
+  | { readonly green: false; readonly reason: string };
+
 /** The git / PR operations — production: the capsule host's git ⊕ the gh door; a sim fakes them. */
 export interface SalvagePushOps {
   git(args: readonly string[]): string;
-  /** Open a DRAFT PR from `head` into `base` — the PR URL, or throws. */
-  openDraftPr(input: { readonly head: string; readonly base: string; readonly title: string; readonly body: string }): string;
+  /** Open a PR from `head` into `base` (draft unless `draft: false`) — the PR URL, or throws. */
+  openDraftPr(input: { readonly head: string; readonly base: string; readonly title: string; readonly body: string; readonly draft?: boolean }): string;
 }
 
 // CHILD-HARNESS-SALVAGE-PUSH-2 — a remote ref survives a failed or interrupted draft request.
@@ -99,14 +104,43 @@ export interface SalvagePushResult {
 }
 
 /** A draft has no pregate receipt or reviewed contract yet: never fabricate either. Keep its compact card parseable. */
-export function salvageDraftBody(id: string, goal: string, state: ChildHarnessContinueResult['state'], branch: string): string {
+export function salvageDraftBody(id: string, goal: string, state: ChildHarnessContinueResult['state'], branch: string, pregate?: SalvagePregateProof): string {
   const cell = goal.replace(/\s+/g, ' ').slice(0, 80);
-  const card = { card: 'pr-card@1', goal: { id: cell }, train: { s: 'draft' }, next: 'Continue on branch; run pregate before landing.' };
+  const ready = pregate?.green === true;
+  const card = {
+    card: 'pr-card@1',
+    goal: { id: cell },
+    train: { s: ready ? 'ready' : 'draft' },
+    next: ready ? 'Ready for review and landing.' : 'Continue on branch; run pregate before landing.',
+  };
+  const pregateLine = ready
+    ? `Pregate: GREEN (${pregate.status ?? 'PASS'}${pregate.host ? ` on ${pregate.host}` : ''}) — opened ready for review.`
+    : `Draft reason: ${pregate?.reason ?? 'no pregate receipt yet — run pregate before landing.'}`;
   return [
-    `Capsule ${id.slice(0, 80)} ended ${state}; its unfinished work was preserved on \`${branch}\`.`,
-    '', `Goal: ${cell}`, '', '<!-- pr-card@1 -->', '```json', JSON.stringify(card), '```',
+    `Capsule ${id.slice(0, 80)} ended ${state}; its ${ready ? 'verified' : 'unfinished'} work was preserved on \`${branch}\`.`,
+    '', `Goal: ${cell}`, '', pregateLine, '', '<!-- pr-card@1 -->', '```json', JSON.stringify(card), '```',
     '', '## CONTRACT', 'No verified goal contract yet; attach the original contract before review.',
   ].join('\n');
+}
+
+/** Commits of this body. A body told to start from the newest main has main's commits after its base too: those are not its work, and
+ *  neither is a merge of main that changed nothing else. Without main's own ref here nobody can tell the two apart, so it throws. */
+export function ownCommits(git: (args: readonly string[]) => string, baseSha: string, commit = 'HEAD', remote = 'origin'): string {
+  const main = `refs/remotes/${remote}/main`;
+  const all = git(['rev-list', '--count', `${baseSha}..${commit}`]).trim();
+  if (all === '0') return all;
+  try { git(['rev-parse', '--verify', '-q', main]); }
+  catch { throw new Error(`cannot tell this body's commits from main's: ${main} is not known here`); }
+  const own = git(['rev-list', '--count', `${baseSha}..${commit}`, `^${main}`]).trim();
+  if (own === '0' || git(['rev-list', '--count', '--no-merges', `${baseSha}..${commit}`, `^${main}`]).trim() !== '0') return own;
+  // Only merges are left. They are work when they changed something that main and the base did not bring.
+  const met = git(['merge-base', main, commit]).trim(), tree = (of: string) => git(['rev-parse', `${of}^{tree}`]).trim();
+  let untouched: string;
+  try { git(['merge-base', '--is-ancestor', baseSha, met]); untouched = tree(met); }
+  catch { // the body started from a pull request: main merged into that head is what it would have without any work
+    try { untouched = git(['merge-tree', '--write-tree', baseSha, met]).trim(); } catch { return own; }
+  }
+  return untouched && untouched === tree(commit) ? '0' : own;
 }
 
 /** Commit what is left, push it to `<prefix><id>`, open a draft PR. No change after the base → nothing pushed. */
@@ -119,6 +153,7 @@ export function salvagePush(input: {
   readonly end: ChildHarnessContinueResult;
   readonly policy: SalvagePushPolicy;
   readonly ops: SalvagePushOps;
+  readonly pregate?: SalvagePregateProof;
   readonly record?: (receipt: SalvageReceipt) => void;
 }): SalvagePushResult {
   const { ops, policy } = input;
@@ -133,7 +168,7 @@ export function salvagePush(input: {
     }
     const commit = input.commit ?? 'HEAD';
     if (input.commit) { ops.git(['merge-base', '--is-ancestor', input.baseSha, commit]); ops.git(['update-ref', `refs/heads/${branch}`, commit]); }
-    const ahead = ops.git(['rev-list', '--count', `${input.baseSha}..${commit}`]).trim();
+    const ahead = ownCommits(ops.git, input.baseSha, commit, policy.remote);
     if (ahead === '0') return { pushed: false, branch: null, prUrl: null, line: 'nothing to salvage',
       ...(input.goalId ? { noChange: { goal: input.goalId, base: input.baseSha } } : {}) };
     if (!/^[1-9]\d*$/.test(ahead)) throw new Error('Invalid commit count from git');
@@ -151,14 +186,16 @@ export function salvagePush(input: {
     let head = '';
     try { head = ops.git(['symbolic-ref', '--quiet', '--short', `refs/remotes/${policy.remote}/HEAD`]).trim(); } catch { head = ''; }
     const base = head.startsWith(`${policy.remote}/`) ? head.slice(policy.remote.length + 1) : 'main';
+    const draft = input.pregate?.green !== true;
     const prUrl = ops.openDraftPr({
       head: branch, base, title: `${policy.titlePrefix} ${firstLine}${cell ? ` (${cell})` : ''}`,
-      body: salvageDraftBody(input.id, firstLine, input.end.state, branch)
+      draft,
+      body: salvageDraftBody(input.id, firstLine, input.end.state, branch, input.pregate)
         + (cell ? `\n\nCell: ${cell}\nProof scenes and expectations:\n${proofs.length ? proofs.map(p => `- ${p}`).join('\n') : 'Unmeasured: no proof scenes in this patch.'}` : ''),
     });
     if (!prUrl.trim()) throw new Error('Missing draft PR URL');
     input.record?.({ stage: 'draft', branch, prUrl });
-    return { pushed: true, branch, prUrl, line: `salvaged to ${prUrl} (draft · ${branch})` };
+    return { pushed: true, branch, prUrl, line: `salvaged to ${prUrl} (${draft ? 'draft' : 'ready'} · ${branch})` };
   } catch (error) {
     const detail = (error instanceof Error ? error.message : String(error)).split('\n')[0]!.slice(0, 200);
     input.record?.({ stage: 'autopsy', branch, pushed, reason: detail });

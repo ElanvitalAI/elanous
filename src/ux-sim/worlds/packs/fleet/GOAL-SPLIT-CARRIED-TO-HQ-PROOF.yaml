@@ -9,3 +9,5 @@ scenarios:
     module: src/ux-sim/sim-world/fleet/GOAL-SPLIT-CARRIED-TO-HQ-PROOF.ts
   - id: GOAL-SPLIT-CARRIED-TO-HQ-PROOF-SPLIT-ALREADY-IN
     module: src/ux-sim/sim-world/fleet/GOAL-SPLIT-CARRIED-TO-HQ-PROOF.ts
+  - id: GOAL-SPLIT-CARRIED-TO-HQ-PROOF-CONDUCTOR
+    module: src/ux-sim/sim-world/fleet/GOAL-SPLIT-CARRIED-TO-HQ-PROOF.ts

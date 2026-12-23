@@ -63,10 +63,12 @@ export const WEBCLONE_IMPORT_ACTION = 'import-webclone';
 
 type ImportBoardIdentity = Pick<CreateDesignBoardInput, 'id' | 'projectId' | 'updatedAt'>;
 
-export function importWebcloneBoard(store: DesignStore, identity: ImportBoardIdentity, pack: unknown) {
+export function importWebcloneBoard(store: DesignStore, identity: ImportBoardIdentity, pack: unknown, inheritedTokens?: Record<string, string>) {
   let board;
   try {
-    board = createDesignBoard({ ...identity, ...canvasFromWebclone(pack) });
+    const canvas = canvasFromWebclone(pack);
+    // A locked space adds its enterprise tokens; it never drops the tokens the site analysis extracted.
+    board = createDesignBoard({ ...identity, ...canvas, ...(inheritedTokens ? { themeTokens: { ...canvas.themeTokens, ...inheritedTokens } } : {}) });
   } catch (error) {
     return { status: 'rejected' as const, reason: error instanceof Error ? error.message : String(error), layerCount: 0 };
   }

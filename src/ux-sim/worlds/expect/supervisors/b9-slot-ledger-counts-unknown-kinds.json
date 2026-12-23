@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/B9-SLOT-LEDGER-COUNTS-UNKNOWN-KINDS-1": {
+      "expect": "green",
+      "reason": "Unknown live reservations count towards memory and survive ledger writes; dead reservations are reclaimed.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

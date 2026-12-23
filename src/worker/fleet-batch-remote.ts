@@ -10,6 +10,7 @@ import { capsuleLaunchEnv, liveCapsulePin, batchHostFromFact, loadFleetConductor
 import { hostsByTag, newWorkHold, resourceFacts, type ResourceFacts } from '../kit/resource-facts/index.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
 import { BatchCheckoutError, batchSlots, type BatchEnvelope, type BatchRemoteDispatch, type BatchRemoteRoom, type FleetBatchPolicy } from './fleet-batch.js';
+import type { HostProbe } from '../guardian-agent/hosts.js';
 import { liveFleetIdentity } from './fleet-hq.js';
 import { loadFleetPoolPolicy } from './fleet-pool.js';
 import { loadRemoteUniversePolicy } from './remote-universe.js';
@@ -25,7 +26,10 @@ import { isSpotHost } from '../kit/resource-facts/spot-host.js';
 import { isSpotFact } from '../kit/resource-facts/spot-fact.js';
 import { finishSpotImplementation, finishSpotRepair, sendRepairBundle, type ReadPr } from './spot-repair.js';
 import { realChildHarnessHost } from './fleet-child-harness.js';
+import { workLimitsEnv } from './work-limits.js';
+import { bodySeatsEnv } from './body-seat.js';
 import { debug } from '../debug/log.js';
+import { gitAt } from '../git-fs/smart-run.js';
 
 const capsuleCommand = 'run-capsule';
 
@@ -68,6 +72,23 @@ export function avoidRoom(room: BatchRemoteRoom, avoid: readonly string[]): Batc
     skipped: [...room.skipped, ...Object.keys(room.slots).filter((h) => !keep.includes(h)).map((h) => `${h}: avoided (its worker lease was lost under an earlier launch)`)] };
 }
 
+type LoadReading = Pick<HostProbe, 'load1' | 'ncpu' | 'memAvailGb'>;
+const readAgain = new Map<string, { atMs: number; seen: LoadReading | null }>();
+/** The fact with a load of now, when its own is older than the policy allows. One read per host in that time · the read failed = the fact as it is. */
+export function freshLoad<F extends { host: string; ncpu?: number | null; load1?: number | null; loadAt?: string | null; memAvailGb?: number | null }>(fact: F, nowMs: number, maxAgeMin: number,
+  measure: (host: string) => LoadReading, kept: Map<string, { atMs: number; seen: LoadReading | null }> = readAgain): F {
+  const age = nowMs - Date.parse(fact.loadAt ?? '');
+  if (!(maxAgeMin > 0) || !(age > maxAgeMin * 60_000)) return fact;
+  let last = kept.get(fact.host);
+  if (!last || nowMs - last.atMs > maxAgeMin * 60_000) {
+    let seen: LoadReading | null = null;
+    try { seen = measure(fact.host); } catch { /* unread: the ledger's number stands */ }
+    kept.set(fact.host, last = { atMs: nowMs, seen: seen && typeof seen.load1 === 'number' && Number.isFinite(seen.load1) && seen.ncpu ? seen : null });
+  }
+  return last.seen ? { ...fact, load1: last.seen.load1, ncpu: last.seen.ncpu, loadAt: new Date(last.atMs).toISOString(),
+    ...(typeof last.seen.memAvailGb === 'number' ? { memAvailGb: last.seen.memAvailGb } : {}) } : fact;
+}
+
 /** Size remote room with the same CPU/RAM policy used by the batch on the worker. */
 export function batchRemoteRoom(local: string, policy: FleetBatchPolicy, options: {
   readonly facts?: ResourceFacts;
@@ -82,12 +103,14 @@ export function batchRemoteRoom(local: string, policy: FleetBatchPolicy, options
   readonly prefer?: string;
   /** ③: hosts to leave out while another has room (avoidRoom). */
   readonly avoid?: readonly string[];
+  /** Reads one host now, before an old load refuses it. Absent: the ledger's number decides. */
+  readonly measure?: (host: string) => LoadReading;
 } = {}): BatchRemoteRoom {
   const now = options.now ?? new Date();
   const facts = options.facts ?? resourceFacts({ fresh: true, now });
   const root = options.stateRoot ?? process.env.ELANOUS_STATE_DIR ?? effectiveInstanceRoot();
   const holds = readLedger({ dir: join(root, 'loop-agents', 'fleet-conductor') }).hostHolds ?? {};
-  const cap = loadCapacityPolicy().maxLoadPerCpu;
+  const { maxLoadPerCpu: cap, remeasureAfterMin = 0 } = loadCapacityPolicy();
   const hands = new Set(hostsByTag('role:hand', { facts }));
   const slots: Record<string, number> = Object.create(null);
   const skipped: string[] = [];
@@ -102,7 +125,8 @@ export function batchRemoteRoom(local: string, policy: FleetBatchPolicy, options
     const hold = holds[host];
     const unavailable = hold && Date.parse(hold.until) > now.getTime() ? `quarantined (${hold.why})`
       : newWorkHold(host, facts) ?? (fact.health !== 'healthy' ? `health ${fact.health}` : null);
-    const capacity = batchHostFromFact(fact);
+    let capacity = batchHostFromFact(fact);
+    if (!unavailable && capacity && options.measure && capacity.load1! / capacity.cpus >= cap) capacity = batchHostFromFact(freshLoad(fact, now.getTime(), remeasureAfterMin, options.measure));
     const reason = unavailable ?? (!capacity ? 'CPU/RAM measurements unavailable'
       : capacity.load1! / capacity.cpus >= cap ? `load per core at or above ${cap}` : null);
     if (reason || !capacity) { skipped.push(`${host}: ${reason}`); continue; }
@@ -271,7 +295,7 @@ export function stderrReason(stderr: string): string {
 /** `dispatch.runId` = the HQ batch run id (fleet-cli `contract.run`) — carried to the worker with a fresh attempt id per run;
  *  the worker runs a dispatched batch here only with both signal and run id (FLEET-BATCH-REMOTE-PLACEMENT r2). */
 export function liveBatchRemote(origin: string, timeoutMs: number, seams: LiveBatchRemoteSeams = {},
-  dispatch: { readonly shipSpots?: boolean; readonly bodyKinds?: BatchBodyKinds | null; readonly implementBase?: string; readonly harvestAtHq?: boolean; readonly runId?: string; readonly repo?: string; readonly facts?: ResourceFacts } = {}): BatchRemoteDispatch {
+  dispatch: { readonly shipSpots?: boolean; readonly bodyKinds?: BatchBodyKinds | null; readonly implementBase?: string; readonly harvestAtHq?: boolean; readonly runId?: string; readonly repo?: string; readonly facts?: ResourceFacts; readonly onProgress?: (line: string) => void } = {}): BatchRemoteDispatch {
   const { leaseTtlS, tickS } = loadFleetPoolPolicy();
   const { repoDir, meshProbeTimeoutS, batchResult } = loadRemoteUniversePolicy();
   const inlineMaxBytes = seams.inlineMaxBytes ?? batchResult.inlineMaxMb * MIB;
@@ -337,17 +361,19 @@ git checkout -q --detach HEAD`;
     return true;
   }
 
+  // Parallel goals on the same host must not race worktree add / clone.
+  const checkOnce = (host: string, signal?: AbortSignal): Promise<boolean> => {
+    const pending = checking.get(host) ?? check(host, signal).finally(() => checking.delete(host));
+    checking.set(host, pending);
+    return pending;
+  };
+
   return {
     shipsSpot,
     harvestAtHq: dispatch.harvestAtHq,
     leaseMs,
     notReadyReason: host => notReady.get(host),
-    ready(host, signal) {
-      // Parallel goals on the same host must not race worktree add / clone.
-      const pending = checking.get(host) ?? check(host, signal).finally(() => checking.delete(host));
-      checking.set(host, pending);
-      return pending;
-    },
+    ready: checkOnce,
     async run(host, goal, signal, renewClaim) {
       // HQ owns the cell claim. The worker gets the goal without a second cell claim.
       const { cellId: _cellId, body: asked, ...payload } = goal;
@@ -358,8 +384,9 @@ git checkout -q --detach HEAD`;
       const publish = preemptible && dispatch.shipSpots && body.ok && body.code && !dispatch.harvestAtHq;
       const policy = dispatch.harvestAtHq || preemptible ? seams.policy ?? loadFleetConductorPolicy() : null;
       const read = seams.readPr ?? realChildHarnessHost.prHead!;
-      const env: Record<string, string> = {};
+      const env: Record<string, string> = { ...workLimitsEnv(), ...bodySeatsEnv(host) };
       let target: Awaited<ReturnType<typeof sendRepairBundle>> | undefined;
+      let mainBase: string | undefined;
       try {
         if (asked) {
           kind = ` --kind ${codeSliceBody(loadHeteroBodyContract(), asked)}`;
@@ -369,14 +396,18 @@ git checkout -q --detach HEAD`;
         const base = (goal.verb ? goal.base : undefined) ?? dispatch.implementBase ?? (preemptible && dispatch.shipSpots && !goal.pr && body.ok && body.code
           ? spotBase(dispatch.repo!, goal.base) : undefined);
         if (base) {
-          if (!/^[a-f0-9]{40}$/.test(base)) throw Error('invalid implement base');
-          if (preemptible && workerHeads.get(host) !== base) {
-            const source = await readSpotBase(dispatch.repo!, origin, base, workerHeads.get(host),
+          // The commit the body starts on brings its base with it.
+          const tip = goal.start ?? base;
+          if (![base, tip].every(c => /^[a-f0-9]{40}$/.test(c))) throw Error('invalid implement base');
+          // A union asks the shared view for readiness, not this transport: then the commit the spot stands on is not read yet.
+          if (preemptible && !workerHeads.has(host) && !await checkOnce(host, signal)) throw Error(notReady.get(host) ?? 'host/unreachable');
+          if (preemptible && workerHeads.get(host) !== tip) {
+            const source = await readSpotBase(dispatch.repo!, origin, tip, workerHeads.get(host),
               script => ssh(host, `${enterRepo} || exit 43\n${script}`, signal),
               policy!.placement.launchTimeoutSec * 1000, seams.spotApp);
-            debug.log('fleet-batch', 'spot-source', { host, base, source });
-          } else if (workerHeads.get(host) !== base) {
-            const script = `${enterRepo} || exit 43\ngit fetch -q --no-tags --no-write-fetch-head origin ${base} || exit 84`;
+            debug.log('fleet-batch', 'spot-source', { host, base: tip, source });
+          } else if (workerHeads.get(host) !== tip) {
+            const script = `${enterRepo} || exit 43\ngit fetch -q --no-tags --no-write-fetch-head origin ${tip} || exit 84`;
             const fetch = await collectChild(ssh(host, script, signal), null, {
               timeoutMs: (policy ?? loadFleetConductorPolicy()).placement.launchTimeoutSec * 1000, capBytes: 64 * 1024,
             });
@@ -387,11 +418,14 @@ git checkout -q --detach HEAD`;
           }
           // The child harness adds its own detached worktree at goal.base. Never move the shared HEAD.
           payload.base = base;
+          if (gitAt(dispatch.repo!)(['merge-base', '--is-ancestor', base, 'refs/remotes/origin/main']).status === 0) mainBase = base;
         }
         // Only these two launches hand out HQ's session. Elsewhere the name needs a receipt that already carries it.
         if (!policy && parseHqRelayRef(goal.brain) && goal.selectedBrain?.model !== goal.brain) throw Error(`${goal.brain} is not handed to this host by a plain batch`);
         if (policy) {
-          const pin = (seams.namedPin ?? namedRelayPin)(policy, host, preemptible, goal.brain) ?? (seams.pin ?? liveCapsulePin)(policy, host, preemptible);
+          // The third argument of liveCapsulePin means a gateway worker, and no SSH host is one. A rented host told as one was offered every
+          // HQ brain, also those its own key does not open (12-23 18:33: a canary was refused `spot-scope` on its first turn).
+          const pin = (seams.namedPin ?? namedRelayPin)(policy, host, preemptible, goal.brain) ?? (seams.pin ?? liveCapsulePin)(policy, host);
           if (!pin.env && (preemptible || !pin.account)) throw new Error(pin.why);
           delete payload.brainEnv;
           delete payload.brainReceipt;
@@ -420,6 +454,14 @@ git checkout -q --detach HEAD`;
       const script = [
         `${enterRepo} || exit 1`,
         ...(preemptible ? ['unset "${!GH_@}" "${!GITHUB_@}"'] : []),
+        // WORKER-MAIN-NOT-BEHIND-BASE: the body's checks compare with origin/main. Left behind the commit it starts from (12-23: by 109
+        // commits), a one-file canary was judged as 598 changed files: 120 test files, 15 minutes a round, red. Forward only.
+        // A spot's origin is a copy on its own disk whose main nobody moved: the body's next fetch put origin/main back (12-23 15:50: 490 test
+        // files for one probe file). So the copy goes first, then the ref. Each only forward, and neither stops the goal.
+        ...(mainBase ? [`main_forward() { prior=$(git --git-dir="$1" rev-parse -q --verify "$2" || true); { [ -z "$prior" ] || git --git-dir="$1" merge-base --is-ancestor "$prior" ${mainBase}; } && git --git-dir="$1" update-ref "$2" ${mainBase} "$prior"; }
+own=$(cd "$(git rev-parse --git-common-dir)" && pwd); copy=$(git ls-remote --get-url origin); copy=\${copy#file://}
+if [ -d "$copy/objects" ]; then git --git-dir="$copy" cat-file -e ${mainBase} 2>/dev/null || git --git-dir="$copy" fetch -q --no-write-fetch-head "$own" ${mainBase} 2>/dev/null; main_forward "$copy" refs/heads/main 2>/dev/null; fi
+main_forward "$own" refs/remotes/origin/main 2>/dev/null || true`] : []),
         `IFS= read -r -t ${leaseTtlS} goal || exit 255`,
         'set -m',
         // This worker owns the attempt even if its measured room disappears after placement.
@@ -436,6 +478,17 @@ git checkout -q --detach HEAD`;
       ].join('\n');
 
       const child = ssh(host, script, signal);
+      if (dispatch.onProgress) {
+        let stderrBuf = '';
+        child.stderr.on('data', (chunk: Buffer | string) => {
+          stderrBuf += String(chunk);
+          for (let nl = stderrBuf.indexOf('\n'); nl !== -1; nl = stderrBuf.indexOf('\n')) {
+            const line = stderrBuf.slice(0, nl).trim();
+            stderrBuf = stderrBuf.slice(nl + 1);
+            if (line.startsWith('[waiting]') || line.startsWith('[started]') || line.startsWith('slot wait on ')) dispatch.onProgress!(line);
+          }
+        });
+      }
       // CHILD-HARNESS-BATCH-REMOTE-SPAWN-6: a receipt past the inline limit is kept whole as an HQ artifact, never truncated.
       const spill = createResultSpill({ inlineMaxBytes, artifactMaxBytes, artifactKeepMs: batchResult.artifactKeepH * HOUR_MS,
         artifactRoot: seams.artifactRoot ?? defaultArtifactRoot(batchResult.artifactDir) });
@@ -465,7 +518,11 @@ git checkout -q --detach HEAD`;
       try {
         if (result.code === null || result.code === 255) return { state: 'lost', detail: 'worker connection closed' };
         const envelope = (JSON.parse(spill.text()) as { envelopes?: BatchEnvelope[] }).envelopes?.[0];
-        if (envelope && envelope.id === goal.id && typeof envelope.summary === 'string' && Array.isArray(envelope.left)) {
+        if (envelope && envelope.id === goal.id && typeof envelope.summary === 'string' && Array.isArray(envelope.left)
+          && ['done', 'failed', 'refused', 'stopped', 'timeout', 'placed', 'planned'].includes(envelope.state)) {
+          // A batch may print its JSON and then fail cleanup; its completed child is not a successful batch.
+          if (result.code !== 0 && envelope.state === 'done')
+            return failed(`worker batch exited ${result.code} after reporting done`);
           if ((target || publish) && (signal?.aborted || (renewClaim && !renewClaim()))) return failed('HQ delivery cancelled or claim lost');
           const completed = target && policy && !dispatch.harvestAtHq
             ? finishSpotRepair(dispatch.repo!, host, target, read, policy, envelope)

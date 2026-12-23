@@ -167,7 +167,10 @@ def acct(name, d):
         r['consumerIssue'] = 'unreadable'
     return r
 out = {'accounts': [], 'leases': []}
-if os.path.isdir(os.path.join(root, 'codex-default')): out['accounts'].append(acct('default', os.path.join(root, 'codex-default')))
+bare = (providers or {}).get('openai-codex') or {}
+# not ‹default›: the entry repeats a named account, or it is gone and only its folder is left
+alias = bare.get('aliasOf') or (not bare and any(k.startswith('openai-codex:') for k in providers or {}))
+if not alias and os.path.isdir(os.path.join(root, 'codex-default')): out['accounts'].append(acct('default', os.path.join(root, 'codex-default')))
 for d in sorted(glob.glob(os.path.join(root, 'codex-accounts', '*'))):
     if os.path.isdir(d): out['accounts'].append(acct(os.path.basename(d), d))
 import datetime

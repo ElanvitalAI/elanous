@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: MULTIOS-ONE-DESIGN-THREE-SCREENS-WIN
+    module: src/ux-sim/sim-world/desktop/multios-one-design-three-screens-win.ts

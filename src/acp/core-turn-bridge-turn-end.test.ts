@@ -10,20 +10,27 @@ import type { AcpTurnContext } from './server.js';
 import { bridgeCoreTurnToAcp, extractLastAssistantText } from './core-turn-bridge.js';
 import { AUTH_REJECTED_NOTICE, CoreTurnAuthRejectedError } from '../core-turn/auth-rejected-notice.js';
 
+const realStream = llm.streamLLMWithTools;
+
 // CHAT-GOAL-LOOP-DEFAULT-OFF — the bridge goal loop is armed only for the harness executor (explicit goal), so a
 // goal-loop setup drives that role instead of the deleted `llm.goalLoop.enabled` switch.
 const savedHarnessRole = process.env.ELANOUS_HARNESS_ROLE;
+const savedLlmMode = process.env.ELANOUS_LLM_MODE;
 afterEach(() => {
   mock.restore();
   if (savedHarnessRole === undefined) delete process.env.ELANOUS_HARNESS_ROLE;
   else process.env.ELANOUS_HARNESS_ROLE = savedHarnessRole;
+  if (savedLlmMode === undefined) delete process.env.ELANOUS_LLM_MODE;
+  else process.env.ELANOUS_LLM_MODE = savedLlmMode;
 });
 
 const SUPPLEMENT = '변경 파일: /tmp/a.ts\n검증 최신성 상태: 미지 — 재검증이 필요합니다.\n루프 마감 상태: 최근 수정 이후 재검증이 아직 필요하므로 close-out보다 검증 재실행이 맞습니다.';
 
-function setup(opts: { goalLoop?: boolean } = {}) {
+function setup(opts: { goalLoop?: boolean; promptMeta?: Record<string, unknown> } = {}) {
+  process.env.ELANOUS_LLM_MODE = 'real';
   if (opts.goalLoop === true) process.env.ELANOUS_HARNESS_ROLE = 'executor';
   const pushes: string[] = [];
+  const metaPushes: Array<{ text: string; meta: Record<string, unknown> }> = [];
   const persisted: LLMMessage[][] = [];
   const events: Array<{ category: string; event: string; data: Record<string, unknown> }> = [];
   // 호출을 엿보되 실제 log 경로(저장 전 다듬기·ring)는 그대로 돈다.
@@ -52,13 +59,14 @@ function setup(opts: { goalLoop?: boolean } = {}) {
   });
   const turn = {
     sessionId: 'turn-end', cwd: '/tmp', userText: 'fix it', promptBlocks: [{ type: 'text', text: 'fix it' }],
+    ...(opts.promptMeta ? { promptMeta: opts.promptMeta } : {}),
     isAborted: () => false,
     push: async (delta: string) => { pushes.push(delta); },
-    pushWithMeta: async () => {}, pushSessionUpdate: async () => {},
+    pushWithMeta: async (delta: string, meta: Record<string, unknown>) => { metaPushes.push({ text: delta, meta }); }, pushSessionUpdate: async () => {},
     pushToolCall: async () => {}, pushToolResult: async () => {}, pushUsage: async () => {},
     requestApproval: async () => 'allow-once' as const,
   } as unknown as AcpTurnContext;
-  return { run: () => runTurn(turn), pushes, persisted, events };
+  return { run: () => runTurn(turn), pushes, metaPushes, persisted, events };
 }
 
 function assistant(text: string): LLMMessage[] {
@@ -134,7 +142,8 @@ test('#25 보충이 없는 강제 종합 교체는 종전대로 다시 낸다', 
     return { stopReason: 'end_turn', finalText: '종합 답' };
   });
   await f.run();
-  expect(f.pushes).toEqual(['탐색 중…', '', '', '종합 답']);
+  expect(f.pushes).toEqual(['탐색 중…', '']);
+  expect(f.metaPushes).toEqual([{ text: '종합 답', meta: { elanous: { textOperation: 'replace' } } }]);
 });
 
 test('#25 실물 코어 턴(편집→검증→답) — ACP 로는 모델 답만 한 번, 내부 판정 문구 0', async () => {
@@ -150,7 +159,9 @@ test('#25 실물 코어 턴(편집→검증→답) — ACP 로는 모델 답만 
     chat: async function* () {},
     streamChat: async function* () { for (const ev of turns[call++] ?? []) yield ev; },
   };
-  spyOn(llm, 'resolveDefaultProvider').mockReturnValue(provider);
+  spyOn(llm, 'streamLLMWithTools').mockImplementation(async (messages, handlers, opts = {}) =>
+    realStream(messages, handlers, { ...opts, provider }),
+  );
   await f.run();
   const shown = f.pushes.join('');
   expect(shown.split('대조 완료').length - 1).toBe(1);
@@ -186,7 +197,9 @@ test('#22 goal loop 아밍 상태의 실물 401 도 처방 오류로 끝난다(�
     // eslint-disable-next-line require-yield
     streamChat: async function* () { throw Object.assign(new Error('LLM API 401: invalid or expired credential'), { status: 401 }); },
   };
-  spyOn(llm, 'resolveDefaultProvider').mockReturnValue(provider);
+  spyOn(llm, 'streamLLMWithTools').mockImplementation(async (messages, handlers, opts = {}) =>
+    realStream(messages, handlers, { ...opts, provider }),
+  );
   const error = await f.run().then(() => null, (err: unknown) => err);
   expect(error).toBeInstanceOf(CoreTurnAuthRejectedError);
   expect((error as Error).message).toStartWith(AUTH_REJECTED_NOTICE);
@@ -209,4 +222,19 @@ test('#22 처방 줄은 원문의 단독 CR·ESC 제어 문자로 깨지지 않�
   const esc = new CoreTurnAuthRejectedError('LLM API 401: \u001b[2Jbad\u0007 key').message;
   expect(esc).not.toMatch(/[\u0000-\u001f\u007f-\u009f]/);
   expect(esc).toContain('[2Jbad');
+});
+
+// DIR-ROUTE-PIN-COORD r1g — the ACP prompt's input source (`_meta.input_source`) becomes the core turn's origin.
+test('ACP bridge hands runCoreTurn the input-source origin: scheduled = machine · telegram = human · none = unknown', async () => {
+  const origins: Array<string | undefined> = [];
+  for (const promptMeta of [{ input_source: { kind: 'scheduled' } }, { input_source: { kind: 'telegram' } }, undefined]) {
+    const f = setup(promptMeta ? { promptMeta } : {});
+    spyOn(core, 'runCoreTurn').mockImplementation(async (ctx: CoreTurnContext) => {
+      origins.push(ctx.turnOrigin);
+      return { stopReason: 'end_turn', finalText: 'ok' };
+    });
+    await f.run();
+    mock.restore();
+  }
+  expect(origins).toEqual(['machine', 'human', undefined]);
 });

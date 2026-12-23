@@ -5,9 +5,10 @@
 //   under multi-process reclamation races.
 // - Compaction and concurrent cross-process appends lose zero messages.
 
-import { expect, test } from 'bun:test';
+import { expect, spyOn, test } from 'bun:test';
 import { spawn, type ChildProcess } from 'node:child_process';
 import {
+  chmodSync,
   existsSync,
   mkdtempSync,
   readdirSync,
@@ -20,6 +21,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { CHAT_DEFAULTS } from '../user-config/chat.js';
 import type { CompactProvider } from '../compact/provider.js';
+import { debug } from '../debug/log.js';
 import { compactSessionHistory } from './compact-session.js';
 import {
   appendMessage,
@@ -33,6 +35,7 @@ import {
   withSessionLock,
   withSessionLockDefaults,
 } from './index.js';
+import { acquireSessionLock } from './session-lock.js';
 
 const indexModuleUrl = resolve(import.meta.dir, 'index.ts');
 const lockModuleUrl = resolve(import.meta.dir, 'session-lock.ts');
@@ -385,4 +388,109 @@ test('structural guard: session-lock and session index code have no proceedWhenB
       .filter((line) => !line.trimStart().startsWith('//') && !line.trimStart().startsWith('*'));
     expect(codeLines.join('\n')).not.toMatch(/\bproceedWhenBusy\b/);
   }
+});
+
+// SESSION-LOCK-OWN-LEAK: a removal that fails once (here: the folder refuses deletes) must not block this process for good.
+test.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('a lock whose removal failed is freed by the next acquire, and only by its own token', () => {
+  const root = mkdtempSync(join(tmpdir(), 'session-lock-own-leak-'));
+  const warned: unknown[] = [];
+  const spy = spyOn(debug, 'log').mockImplementation((...args: unknown[]) => { if (args[0] === 'session.lock') warned.push(args); });
+  try {
+    const session = createSession({ title: 'own-leak' }, root);
+    const lockFile = sessionLockPath(session.id, root);
+    const handle = acquireSessionLock(session.id, root);
+    chmodSync(root, 0o500);
+    handle.release();
+    chmodSync(root, 0o700);
+    expect(existsSync(lockFile)).toBe(true); // the leak is real: our own live pid stays in the file
+
+    withSessionLockDefaults({ timeoutMs: 200, retryMs: 10 }, () =>
+      appendMessage(session.id, { role: 'assistant', content: 'saved', ts: new Date().toISOString() }, root));
+    expect(loadSession(session.id, root)!.messages.map((m) => m.content)).toEqual(['saved']);
+    expect(existsSync(lockFile)).toBe(false);
+
+    expect(warned).toEqual([['session.lock', 'remove-failed', { path: lockFile, stage: 'release', code: 'EACCES' }, { level: 'warn' }]]);
+
+    // The same pid with a token we did not abandon is another holder (a worker thread): never taken, also while a leaked token of
+    // ours is still on record.
+    const again = acquireSessionLock(session.id, root);
+    chmodSync(root, 0o500);
+    again.release();
+    chmodSync(root, 0o700);
+    expect(existsSync(lockFile)).toBe(true);
+    writeFileSync(lockFile, `${process.pid}:someone-else\n`, 'utf-8');
+    expect(() => acquireSessionLock(session.id, root, { timeoutMs: 60, retryMs: 10 })).toThrow('timed out after 60ms');
+    expect(readFileSync(lockFile, 'utf-8')).toBe(`${process.pid}:someone-else\n`);
+  } finally {
+    chmodSync(root, 0o700);
+    spy.mockRestore();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('a reclaim guard whose removal failed is freed by the next acquire, and only by its own token', () => {
+  const root = mkdtempSync(join(tmpdir(), 'session-lock-guard-leak-'));
+  const warned: unknown[] = [];
+  const spy = spyOn(debug, 'log').mockImplementation((...args: unknown[]) => { if (args[0] === 'session.lock') warned.push(args[2]); });
+  const deadPid = Bun.spawnSync(['true']).pid;
+  const kill = process.kill.bind(process);
+  let looks = 0;
+  // The second look at the dead holder comes after our guard is published: from there the folder refuses both removals.
+  const look = spyOn(process, 'kill').mockImplementation((pid, signal) => {
+    if (pid === deadPid && ++looks === 2) chmodSync(root, 0o500);
+    return kill(pid, signal as number);
+  });
+  try {
+    const lockFile = sessionLockPath('guard-leak', root);
+    const guard = `${lockFile}.reclaim.tok-gone`;
+    writeFileSync(lockFile, `${deadPid}:gone\n`, 'utf-8');
+    expect(() => acquireSessionLock('guard-leak', root, { timeoutMs: 0, retryMs: 10 })).toThrow();
+    chmodSync(root, 0o700);
+    expect(readFileSync(lockFile, 'utf-8')).toBe(`${deadPid}:gone\n`);
+    const leaked = readFileSync(guard, 'utf-8');
+    expect(leaked.startsWith(`${process.pid}:`)).toBe(true); // both removals failed: the guard names our own live pid
+    expect(warned).toEqual([
+      { path: lockFile, stage: 'dead-holder', code: 'EACCES' },
+      { path: guard, stage: 'release', code: 'EACCES' },
+    ]);
+
+    // Another holder's guard under the same pid is kept.
+    writeFileSync(guard, `${process.pid}:someone-else\n`, 'utf-8');
+    expect(() => acquireSessionLock('guard-leak', root, { timeoutMs: 60, retryMs: 10 })).toThrow('timed out after 60ms');
+    expect(readFileSync(guard, 'utf-8')).toBe(`${process.pid}:someone-else\n`);
+
+    writeFileSync(guard, leaked, 'utf-8');
+    const handle = acquireSessionLock('guard-leak', root, { timeoutMs: 200, retryMs: 10 });
+    expect(readFileSync(lockFile, 'utf-8').startsWith(`${process.pid}:`)).toBe(true);
+    expect(existsSync(guard)).toBe(false);
+    handle.release();
+    expect(existsSync(lockFile)).toBe(false);
+  } finally {
+    chmodSync(root, 0o700);
+    look.mockRestore();
+    spy.mockRestore();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a program replaced in place (execve, same pid) frees the lock its earlier image held; a lock of this image stays', () => {
+  const root = mkdtempSync(join(tmpdir(), 'session-lock-image-')), lock = join(root, 's.jsonl.lock');
+  try {
+    const script = join(root, 'image.ts');
+    writeFileSync(script, `
+      import { readFileSync, writeFileSync } from 'node:fs';
+      import { acquireSessionLock } from ${JSON.stringify(resolve(import.meta.dir, 'session-lock.ts'))};
+      const SHORT = { timeoutMs: Number(process.argv[2]) }; // a free lock takes one try: this is only how long the refusal takes
+      if (!process.env.IMAGE_2) {
+        acquireSessionLock('s', ${JSON.stringify(root)});
+        process.execve(process.execPath, [process.execPath, ...process.argv.slice(1)], { ...process.env, IMAGE_2: String(process.pid) });
+      }
+      const before = readFileSync(${JSON.stringify(lock)}, 'utf8').split(':')[0], h = acquireSessionLock('s', ${JSON.stringify(root)}, SHORT);
+      h.release();
+      writeFileSync(${JSON.stringify(lock)}, process.pid + ':of-this-image\\n');
+      let busy = false; try { acquireSessionLock('s', ${JSON.stringify(root)}, SHORT); } catch { busy = true; }
+      console.log(JSON.stringify({ same: before === process.env.IMAGE_2 && before === String(process.pid), busy }));`);
+    const ran = Bun.spawnSync([process.execPath, script, '300']);
+    expect(JSON.parse(ran.stdout.toString() || ran.stderr.toString())).toEqual({ same: true, busy: true });
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

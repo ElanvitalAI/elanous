@@ -53,7 +53,8 @@ export function offerTick(pinned: string, stateRoot: string, row: LaunchRow) {
 }
 
 export async function serveTicks(db: Database, stateRoot: string, first: string,
-  report: (runId: string, result: { status: string; error?: string }, count: number) => void) {
+  report: (runId: string, result: { status: string; error?: string }, count: number) => void,
+  closeBrains = async (): Promise<void> => (await import('../llm/acp-llm/route.js')).disposeAcpBrainPools()) {
   const row = readLaunch(db, first);
   const pinned = resolve(import.meta.dir, '../..');
   const rev = row && revision(pinned, row);
@@ -67,6 +68,9 @@ export async function serveTicks(db: Database, stateRoot: string, first: string,
   let runId = first;
   for (let count = 1; ; count++) {
     const result = await runLaunchChild(db, runId, stateRoot);
+    // TRIGGER-SLOT-REFILL: an ACP brain this run asked stays warm for ten minutes, and the finished run kept its slot as long (brain-supply,
+    // 12-23: done 02:13, slot free 02:23). Nothing here asks it again.
+    await closeBrains().catch(error => console.warn('brain pool not closed', error));
     report(runId, result, count);
     if (!row || !rev || !config || count >= config.runs || result.status !== 'done' || process.exitCode) return;
     const launch = readLaunch(db, runId);

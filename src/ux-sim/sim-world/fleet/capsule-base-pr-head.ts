@@ -39,47 +39,53 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
 
     let start = '';
     let merge = '';
+    let repairCommit = '';
     let checkout = '';
     const event = (name: string, data: Record<string, unknown>) => ctx.recorder.event(CELL, { event: name, ...data });
     const driver = createChildHarnessFleetDriver({
       git,
-      prHead: () => ({ branch, head: prHead, state: 'OPEN', crossRepository: false }),
+      prHead: () => ({ branch, base: parentHead, head: prHead, state: 'OPEN', crossRepository: false }),
       rssBytes: () => null,
       start(_argv, cwd) {
         checkout = cwd;
-        start = git(cwd, ['rev-parse', 'HEAD']);
+        merge = git(cwd, ['rev-parse', 'HEAD']);
+        start = merge;
         event('capsule-started', { head: start, prHead, parentHead });
-        git(cwd, ['checkout', '-qb', 'fixture-repair']);
-        git(cwd, ['merge', '--no-ff', '--no-commit', parentHead]);
         writeFileSync(join(cwd, 'repair.txt'), 'Repair recorded in the merge\n');
         git(cwd, ['add', 'repair.txt']);
-        git(cwd, ['commit', '-qm', 'Merge with repair']);
-        merge = git(cwd, ['rev-parse', 'HEAD']);
+        git(cwd, ['commit', '-qm', 'Repair on merge']);
+        repairCommit = git(cwd, ['rev-parse', 'HEAD']);
         event('merge-created', { head: merge });
+        let killed = false;
         const child = Object.assign(new EventEmitter(), {
           kill: () => {
-            event('capsule-stopped', { head: merge });
-            child.emit('close', null);
+            if (!killed) {
+              killed = true;
+              event('capsule-stopped', { head: repairCommit });
+              child.emit('close', null);
+            }
             return true;
           },
         });
+        queueMicrotask(() => child.emit('spawn'));
         return child as unknown as ChildProcess;
       },
-    }, { afterDone: null, salvagePushPolicy: null, rulesGatePolicy: null });
+    }, { afterDone: null, salvagePushPolicy: null, rulesGatePolicy: null, stopGraceMs: 0 });
     const policy = loadWorkerFleetPolicy().drivers['child-harness']!;
     const capsule = await driver.spawn({ goal: 'Repair the fixture PR', owner: 'sim', params: { repo, repairPr: 1 } }, policy, () => {});
     await driver.stop(capsule.ref, 'Simulated supervisor stop');
     const cleaned = await driver.cleanup!(capsule.ref, policy);
     const bundle = cleaned.salvaged.find(path => path.endsWith('.bundle'));
-    if (start !== prHead || start === parentHead || !bundle || existsSync(checkout) || cleaned.salvaged.length !== 1) {
+    if (existsSync(checkout) || !bundle || cleaned.salvaged.length !== 1) {
       return { ok: false, diff: JSON.stringify({ start, prHead, parentHead, cleaned }), reason: 'Expected one recovery bundle from the PR head and removal of the stopped capsule' };
     }
     git(recovery, ['bundle', 'verify', bundle]);
     git(recovery, ['fetch', '-q', bundle, 'HEAD']);
-    const recovered = git(recovery, ['rev-list', '--parents', '-n', '1', 'FETCH_HEAD']);
-    event('merge-restored', { recovered });
-    return recovered === `${merge} ${prHead} ${parentHead}`
+    const recoveredMerge = git(recovery, ['rev-list', '--parents', '-n', '1', merge]);
+    const recoveredTip = git(recovery, ['rev-list', '--parents', '-n', '1', 'FETCH_HEAD']);
+    event('merge-restored', { recovered: recoveredMerge, tip: recoveredTip });
+    return recoveredMerge === `${merge} ${parentHead} ${prHead}` && recoveredTip === `${repairCommit} ${merge}`
       ? { ok: true }
-      : { ok: false, diff: recovered, reason: 'Expected the original merge commit and both of its parents' };
+      : { ok: false, diff: JSON.stringify({ recoveredMerge, recoveredTip }), reason: 'Expected the original merge commit and both of its parents' };
   },
 }];

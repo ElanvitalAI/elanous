@@ -35,6 +35,16 @@
       "expect": "green",
       "greenSince": "2026-12-22",
       "reason": "Two agy timeouts do not block the new version. It is tried with another brain, and only the same result blocks it. The host answers are synthetic."
+    },
+    "supervisors/GOAL-RAIL-PLACE-ON-LAST-GOOD-VERSION-GRAPH-GOAL": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A goal named for the graph stays in the queue on a host that missed the last install, the goal behind it is placed there, and the goal is the first work of the new version. The host answers are synthetic."
+    },
+    "supervisors/GOAL-RAIL-PLACE-ON-LAST-GOOD-VERSION-GRAPH-GOAL-FLOOR": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "With hosts on three versions, a goal that names the oldest version it needs runs on that one and on later ones, and waits on an older one and on a host whose version cannot be read. The host answers are synthetic."
     }
   }
 }

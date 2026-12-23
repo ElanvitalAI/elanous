@@ -24,6 +24,8 @@ export const REPAIR_PHASE_READ_ONLY_OPS_TOOLS = ['MsgList', 'ChecklistList'] as 
  *    Deliberately NOT here: `schedule_manage` (create/update/delete mutate crontab) and
  *    `se_build` (`stop` SIGTERMs a mission) — the allow list is by name, so a tool with any
  *    write action stays phase-governed.
+ *  - `SubagentContext` (12-23): the subagent's own notes and archive. After a compaction the body is told to read its archive
+ *    with it; a phase that refused it left the body with nothing, and it read the same files 20 times. It touches no file or host.
  *  Source edits stay governed by each phase's own Edit/Write entries — nothing here edits files. */
 export const ACTION_PHASE_OPS_TOOLS = [
   'MsgList',
@@ -38,4 +40,5 @@ export const ACTION_PHASE_OPS_TOOLS = [
   'AgentList',
   'logs_query',
   'PtyShellPoll',
+  'SubagentContext',
 ] as const;

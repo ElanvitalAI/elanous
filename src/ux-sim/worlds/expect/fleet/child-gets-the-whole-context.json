@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/CHILD-GETS-THE-WHOLE-CONTEXT": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A body sees the last line of a long context: whole in its prompt when its brain has room, else in a file the prompt names and the body's own tools read."
+    }
+  }
+}

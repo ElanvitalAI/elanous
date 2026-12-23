@@ -20,7 +20,7 @@ const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v =
 const DOC_KEYS = new Set(['apiVersion', 'graph', 'default', 'sets']);
 const SET_KEYS = new Set(['name', 'seed', 'clock', 'trigger', 'stubs', 'failFirst', 'llm', 'grid', 'budgetUsd', 'vars']);
 const STUB_KEYS = new Set(['ok', 'outcome', 'result', 'delayMs']);
-const GRID_KEYS = new Set(['state', 'latencyMs']);
+const GRID_KEYS = new Set(['state', 'latencyMs', 'kind', 'preset']);
 const GRID_STATES = new Set(['up', 'down', 'slow', 'reclaimed']);
 /** Assumption sets are shared and stored in plain text: a value shaped like a credential is refused (a sim never needs one). */
 const SECRET_SHAPES: readonly RegExp[] = [
@@ -67,7 +67,11 @@ function checkSet(value: unknown, path: string, errors: string[]): void {
     else for (const [key, device] of Object.entries(value.grid)) {
       if (isRecord(device)) unknownKeys(device, GRID_KEYS, `${path}.grid.${key}`, errors);
       if (!isRecord(device) || !GRID_STATES.has(String(device.state))) errors.push(`${path}.grid.${key}.state: must be up, down, slow or reclaimed`);
-      else if (device.latencyMs !== undefined && !nonNegInt(device.latencyMs)) errors.push(`${path}.grid.${key}.latencyMs: must be an integer ≥ 0`);
+      else {
+        if (device.latencyMs !== undefined && !nonNegInt(device.latencyMs)) errors.push(`${path}.grid.${key}.latencyMs: must be an integer ≥ 0`);
+        if (device.kind !== undefined && !['vm', 'pod', 'spot'].includes(String(device.kind))) errors.push(`${path}.grid.${key}.kind: must be vm, pod or spot`);
+        if (device.preset !== undefined && (typeof device.preset !== 'string' || !device.preset.trim())) errors.push(`${path}.grid.${key}.preset: must be a non-empty string`);
+      }
     }
   }
   if (value.budgetUsd !== undefined && !(typeof value.budgetUsd === 'number' && Number.isFinite(value.budgetUsd) && value.budgetUsd >= 0)) errors.push(`${path}.budgetUsd: must be a number ≥ 0`);

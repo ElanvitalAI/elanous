@@ -16,13 +16,13 @@ import { releasePathHold, releasePathHoldShouldPost, releasePathHoldComment, rel
 import { resolveBackend } from './backends.js';
 import type { AgentMissionResult, EvidenceMode } from './driver-types.js';
 import { runAgentMissionSeam, type RunAgentMissionFn } from './mission-seam.js';
-import { judgeWithAcp, prepareJudgeDiff } from './acp-judge.js';
+import { judgeWithAcp, prepareJudgeDiff, type AcpJudgeResult } from './acp-judge.js';
 import { verifyMergeAndMaybeRevert } from './merge-safety.js';
 import { assessReviewDepth, parseReviewDepthFromFilesJson, type ReviewDepth, type ReviewDepthConfig } from './review-depth.js';
 import { openReviewOutcomeDb, recordMerge, updateOutcome, queryReviewStats } from './review-outcomes.js';
 import { isBotSignal } from './pr-review-watch.js';
 import { budgetReviewerContext } from '../agent-substrate/pr-reviewer.js';
-import { DEFAULT_REVIEW_BACKEND } from '../agent-substrate/acp-reviewer.js';
+import { defaultJudge, type Reviewer } from '../agent-substrate/acp-reviewer.js';
 import { loadReviewerContext } from '../agent-substrate/self-review-cli.js';
 import { createRepositoryReferencedFileReader, type ReferencedFileReader } from '../self-implement/goal-file-reader.js';
 import { expandRecords, parse as parsePrCommentMeta } from '../agent-substrate/pr-comment-meta.js';
@@ -54,8 +54,10 @@ export interface ReviewLoopOpts {
   autoMerge?: boolean;
   /** 심판 rework 최대 라운드(finalJudge 루프). 기본 3. */
   judgeRounds?: number;
-  /** 심판 백엔드. Absent defers to DEFAULT_REVIEW_BACKEND. */
+  /** 심판 백엔드. Absent defers to defaultJudge (the brain door). */
   judgeBackend?: string;
+  /** Test seam: the judge when neither the caller nor the config names one. Throws when no brain is left. */
+  defaultJudge?: () => Reviewer;
   /** Configured ACP review backend, used when the CLI did not select one. */
   configuredJudgeBackend?: string;
   /** ⭐ rework 에이전트 백엔드(codex|claude|agy|grok). `judgeBackend` 의 짝 — 안 주면 지금까지와 같은
@@ -229,10 +231,10 @@ export interface BackendChoice { backend: string; source: BackendChoiceSource; }
 /** 인자 → 설정 → 기본값 순으로 백엔드를 고르고 «그 출처»를 같이 돌려준다.
  *  ⛔ 심판(judgeBackend)과 rework(reworkBackend)가 각자 이 순서를 재구현하면 한쪽만 바뀌어도
  *     로그가 조용히 어긋난다 — 「같은 결」을 코드 한 곳으로 못 박는다. */
-function resolveBackendChoice(cli: string | undefined, configured: string | undefined, fallback: string): BackendChoice {
+function resolveBackendChoice(cli: string | undefined, configured: string | undefined, fallback: () => string): BackendChoice {
   if (cli) return { backend: cli, source: 'cli' };
   if (configured) return { backend: configured, source: 'config' };
-  return { backend: fallback, source: 'default' };
+  return { backend: fallback(), source: 'default' };
 }
 
 /** rework 백엔드 기본값 — driver 의 「미지정」 해석과 «같은 값»을 쓴다(이름 하드코딩 재발명 금지). */
@@ -240,7 +242,7 @@ function defaultReworkBackend(): string { return resolveBackend().name; }
 
 /** 기존 CLI > config > default 선택 규칙으로 watch 사이클의 rework 관측도 결정한다. */
 export function resolveReworkBackendChoice(opts: Pick<ReviewLoopOpts, 'reworkBackend' | 'configuredReworkBackend'>): BackendChoice {
-  return resolveBackendChoice(opts.reworkBackend, opts.configuredReworkBackend, defaultReworkBackend());
+  return resolveBackendChoice(opts.reworkBackend, opts.configuredReworkBackend, defaultReworkBackend);
 }
 
 /** rework 미션 한 라운드 — 고른 backend 로 외부 에이전트를 띄워 리뷰 지적을 반영시킨다.
@@ -272,11 +274,17 @@ export async function judgeAndFinalize(
   const runGh = opts.runGh ?? gh;
   let diff = '';
   try { diff = runGh(['pr', 'diff', pr]); } catch { /* noop */ }
-  const judgeBackendResolution = resolveBackendChoice(opts.judgeBackend, opts.configuredJudgeBackend, DEFAULT_REVIEW_BACKEND);
+  // No brain left for the judge is a result to park on, not a crash of the loop.
+  let judgeBackendResolution: BackendChoice | null = null, account: string | undefined, noBrain = '';
+  const chosen = () => { const judge = (opts.defaultJudge ?? defaultJudge)(); account = judge.account; return judge.backend; };
+  try { judgeBackendResolution = resolveBackendChoice(opts.judgeBackend, opts.configuredJudgeBackend, chosen); }
+  catch (e) { noBrain = `no-review-brain: ${(e as Error).message}`; debug.log('review-loop', 'no-review-brain', { pr, round, reason: noBrain }, { level: 'warn' }); }
   const preparedDiff = prepareJudgeDiff(diff);
-  debug.log('review-loop', 'judge-start', { pr, round, diffChars: preparedDiff.totalChars, judgeBackend: judgeBackendResolution.backend, judgeBackendSource: judgeBackendResolution.source });
+  debug.log('review-loop', 'judge-start', { pr, round, diffChars: preparedDiff.totalChars, judgeBackend: judgeBackendResolution?.backend ?? null, judgeBackendSource: judgeBackendResolution?.source ?? null });
   const judge = opts.judge ?? judgeWithAcp;
-  const j = await judge({ diff, context: `반영한 지적:\n${asks.join('\n')}${reviewerContext}`, gatePassed: true, cwd, backend: judgeBackendResolution.backend, ...(opts.judgeModel ? { model: opts.judgeModel } : {}) });
+  const j: AcpJudgeResult = judgeBackendResolution
+    ? await judge({ diff, context: `반영한 지적:\n${asks.join('\n')}${reviewerContext}`, gatePassed: true, cwd, backend: judgeBackendResolution.backend, ...(account ? { account } : {}), ...(opts.judgeModel ? { model: opts.judgeModel } : {}) })
+    : { verdict: 'ambiguous', asks: [], reason: noBrain, raw: '' };
   debug.log('review-loop', 'judge-verdict', { pr, round, verdict: j.verdict, asks: Array.isArray(j.asks) ? j.asks.length : null });
   const diffScope = `심판 diff 범위: 본 ${preparedDiff.judgeChars}자 / 전체 ${preparedDiff.totalChars}자`;
 

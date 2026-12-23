@@ -5,6 +5,12 @@ import { parse as parseYaml } from 'yaml';
 
 // ---------- policy (graphs/policies/fleet-decompose.yaml) ----------
 
+/** The files a goal's size is measured on: its product files. A goal of proof files alone is measured on those. */
+export function productFiles(policy: FleetDecomposePolicy, files: readonly string[]): string[] {
+  const product = files.filter((f) => !policy.size.proofFiles.some((p) => p.test(f)));
+  return product.length ? product : [...files];
+}
+
 export interface FleetDecomposePolicy {
   readonly size: {
     readonly rootPrefixes: readonly string[];
@@ -12,6 +18,8 @@ export interface FleetDecomposePolicy {
     readonly bigAt: { readonly pastFailures: number; readonly namedFiles: number; readonly radiusFiles: number; readonly doneWhenClauses: number; readonly titleScopeItems: number };
     /** A goal listing 1..this many files (goals-file `files:`) is launched as is — never sized big, never split. */
     readonly asIsMaxListedFiles: number;
+    /** Files that prove a change (scenes, expected values, tests): one product file with its proof is one piece of work. */
+    readonly proofFiles: readonly RegExp[];
     readonly titleSeparators: readonly string[];
     readonly doneWhenHeaders: readonly string[];
     readonly openQuestionHeaders: readonly string[];
@@ -66,6 +74,7 @@ export function parseFleetDecomposePolicy(text: string): FleetDecomposePolicy {
         titleScopeItems: int(b.title_scope_items, 'size.big_at.title_scope_items'),
       },
       asIsMaxListedFiles: int(s.as_is_max_listed_files, 'size.as_is_max_listed_files', 0),
+      proofFiles: strs(s.proof_files, 'size.proof_files').map((p) => new RegExp(p, 'u')),
       titleSeparators: strs(s.title_separators, 'size.title_separators'),
       doneWhenHeaders: strs(s.done_when_headers, 'size.done_when_headers'),
       openQuestionHeaders: strs(s.open_question_headers, 'size.open_question_headers'),

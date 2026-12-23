@@ -1,6 +1,20 @@
 import type { SiteCredential } from '../browser-shared/site-credentials.js';
-import type { BrowserAuditEvent, EnterprisePrincipal, EnterpriseSettings, SiteOutcome } from './contract.js';
-import { evaluateSite, parseSitePolicy } from './policy.js';
+import type {
+  ActionOutcome,
+  BrowserAuditEvent,
+  EnterprisePrincipal,
+  EnterpriseSettings,
+  ExtensionOutcome,
+  SiteOutcome,
+} from './contract.js';
+import {
+  evaluateAction,
+  evaluateExtension,
+  evaluateSite,
+  parseApprovedExtensions,
+  parseEnterprisePolicyPack,
+  parseSitePolicy,
+} from './policy.js';
 
 /** These ports run in the trusted workspace service. Neither the agent nor a task pack supplies them. */
 export interface EnterprisePorts {
@@ -10,9 +24,11 @@ export interface EnterprisePorts {
   audit(spaceId: string, event: BrowserAuditEvent): Promise<void>;
   sharedLogin(spaceId: string, origin: string): Promise<SiteCredential>;
   approveSite(member: EnterprisePrincipal, origin: string): Promise<boolean>;
+  approveAction?(member: EnterprisePrincipal, action: string, origin: string): Promise<boolean>;
 }
 
-type Refusal = Extract<SiteOutcome, { card: unknown }>;
+type SiteRefusal = Extract<SiteOutcome, { card: unknown }>;
+type ActionRefusal = Extract<ActionOutcome, { card: unknown }>;
 
 export class BrowserEnterprise {
   constructor(private readonly ports: EnterprisePorts, private readonly now = () => new Date()) {}
@@ -23,21 +39,42 @@ export class BrowserEnterprise {
     return member;
   }
 
-  async publish(session: string, rawPolicy: unknown, extensions: readonly string[]): Promise<void> {
+  private async admin(session: string): Promise<EnterprisePrincipal> {
     const member = await this.member(session);
     if (member.role !== 'admin') throw new Error('Only a space administrator can change browser settings.');
-    if (!Array.isArray(extensions) || extensions.some(id => typeof id !== 'string' || !/^[a-p]{32}$/.test(id))) {
-      throw new Error('Use valid Chromium extension IDs.');
-    }
+    return member;
+  }
+
+  async publish(session: string, rawPolicy: unknown, extensions: readonly string[]): Promise<void> {
+    const member = await this.admin(session);
     await this.ports.publish(member.spaceId, {
       policy: parseSitePolicy(rawPolicy),
-      approvedExtensions: [...new Set(extensions)],
+      approvedExtensions: parseApprovedExtensions(extensions),
     });
+  }
+
+  async publishPack(session: string, rawPack: string | unknown): Promise<void> {
+    const member = await this.admin(session);
+    await this.ports.publish(member.spaceId, parseEnterprisePolicyPack(rawPack));
   }
 
   async syncDesktop(session: string, apply: (extensions: readonly string[]) => Promise<void>): Promise<void> {
     const member = await this.member(session);
     await apply([...(await this.ports.settings(member.spaceId)).approvedExtensions]);
+  }
+
+  async verifyExtension(session: string, extensionId: string): Promise<ExtensionOutcome> {
+    const member = await this.member(session);
+    const settings = await this.ports.settings(member.spaceId);
+    const outcome = evaluateExtension(settings.approvedExtensions, extensionId);
+    await this.ports.audit(member.spaceId, {
+      at: this.now().toISOString(),
+      memberId: member.memberId,
+      action: 'extension',
+      origin: null,
+      status: outcome.status,
+    });
+    return outcome;
   }
 
   async run<T>(session: string, address: string, action: string, perform: (origin: string) => Promise<T>) {
@@ -58,21 +95,35 @@ export class BrowserEnterprise {
     address: string,
     action: string,
     perform: (member: EnterprisePrincipal, origin: string) => Promise<T>,
-  ): Promise<Refusal | { status: 'allowed'; result: T }> {
+  ): Promise<SiteRefusal | ActionRefusal | { status: 'allowed'; result: T }> {
     const member = await this.member(session);
-    const evaluate = async () => evaluateSite((await this.ports.settings(member.spaceId)).policy, address);
-    let outcome = await evaluate();
+    const evaluateCurrentSite = async () => evaluateSite((await this.ports.settings(member.spaceId)).policy, address);
+    let outcome = await evaluateCurrentSite();
     const record = (status: BrowserAuditEvent['status']) => this.ports.audit(member.spaceId, {
       at: this.now().toISOString(), memberId: member.memberId, action, origin: outcome.origin, status,
     });
     if (outcome.status === 'approval-required' && outcome.origin && await this.ports.approveSite(member, outcome.origin)) {
-      const checked = await evaluate();
+      const checked = await evaluateCurrentSite();
       outcome = checked.status !== 'refused' && checked.origin
         ? { status: 'allowed', origin: checked.origin } : checked;
     }
     if (outcome.status !== 'allowed') {
       await record(outcome.status);
       return outcome;
+    }
+    const evaluateCurrentAction = async () => evaluateAction((await this.ports.settings(member.spaceId)).policy, action);
+    let actionOutcome = await evaluateCurrentAction();
+    if (
+      actionOutcome.status === 'approval-required'
+      && this.ports.approveAction
+      && await this.ports.approveAction(member, actionOutcome.action, outcome.origin)
+    ) {
+      const checked = await evaluateCurrentAction();
+      actionOutcome = checked.status !== 'refused' ? { status: 'allowed', action: checked.action } : checked;
+    }
+    if (actionOutcome.status !== 'allowed') {
+      await record(actionOutcome.status);
+      return actionOutcome;
     }
     await record('started');
     let result: T;

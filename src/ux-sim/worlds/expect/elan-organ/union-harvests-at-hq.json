@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/UNION-HARVESTS-AT-HQ": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "UNION-HARVESTS-AT-HQ: three makers on servers without a login end with a commit; HQ takes each branch once and the union branch holds each slice once. A server that is gone before its slice was taken lets another server make that slice again, and only that one. When HQ's push refuses a slice, only that slice is made again and its server stays in the union."
+    }
+  }
+}

@@ -20,7 +20,7 @@ import { resolveChannelBotToken } from '../channel-bot-token.js';
 import { explainReportRoute, isOperationalKind, kindRouteTarget, logKindRouteFallback, mainHomeTarget } from './telegram-kind-route.js';
 import { debug, redactSecretText } from '../debug/log.js';
 import type { AddBriefItem } from '../briefing/brief-items.js';
-import { registerLogStoreSink, setLogInstanceName } from '../mss/logging/log-store.js';
+import { LOG_RETENTION_DEFAULTS, registerLogStoreSink, setLogInstanceName } from '../mss/logging/log-store.js';
 import type { LogSink } from '../mss/logging/sink.js';
 import { resolveDaemonEndpoint } from '../nexus/daemon-endpoint.js';
 import { effectiveInstanceRoot, prodInstanceRoot } from '../instance/resolve.js';
@@ -52,7 +52,7 @@ function ensureOutboundLogSink(): void {
   try {
     const logs = getUserConfig().logs;
     setLogInstanceName(logs.instanceName);
-    outboundLogSink = registerLogStoreSink((s: LogSink) => debug.registerSink(s), 'outbound', logs.retention);
+    outboundLogSink = registerLogStoreSink((s: LogSink) => debug.registerSink(s), 'outbound', LOG_RETENTION_DEFAULTS);
     if (outboundLogSink) process.once('exit', outboundLogSink);
   } catch { /* observations must not prevent delivery */ }
 }

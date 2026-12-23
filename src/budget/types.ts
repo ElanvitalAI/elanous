@@ -150,13 +150,14 @@ export type CreditAxis =
   | { readonly status: 'error'; readonly detail: string };
 
 /** 통합 조회 한 행 — 계정 · 크레딧 · 구독이 각각 칸이다. */
+/** `tickets` = how many can be used now, said when it is more than one. `expiresAt` = the first of them to expire. */
 export type ResetCreditExpiryAxis =
   | { readonly status: 'not-applicable' }
   | { readonly status: 'unavailable'; readonly detail: string }
   | { readonly status: 'none' }
-  | { readonly status: 'unknown-expiry' }
-  | { readonly status: 'available'; readonly expiresAt: string; readonly hasUnknownExpiry: boolean }
-  | { readonly status: 'expiring-soon'; readonly expiresAt: string; readonly hasUnknownExpiry: boolean }
+  | { readonly status: 'unknown-expiry'; readonly tickets?: number }
+  | { readonly status: 'available'; readonly expiresAt: string; readonly hasUnknownExpiry: boolean; readonly tickets?: number }
+  | { readonly status: 'expiring-soon'; readonly expiresAt: string; readonly hasUnknownExpiry: boolean; readonly tickets?: number }
   | { readonly status: 'expired'; readonly expiresAt: string; readonly hasUnknownExpiry: boolean };
 
 /** ACP quota samples as reported by the login's status query. A null pool/window is a query-level failure. */

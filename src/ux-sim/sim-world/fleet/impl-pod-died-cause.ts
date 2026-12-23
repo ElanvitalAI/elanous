@@ -1,6 +1,6 @@
 // FLEET-IMPL-POD-DIED-EARLY — pod-died records termination cause (signal · rc · memory/time limit) in the run ledger
 // and routes each cause through distinct recovery handling.
-import type { ChildProcess } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -74,7 +74,7 @@ async function runDeathCase(universeRoot: string, spec: DeathCaseSpec) {
   const repo = join(universeRoot, `repo-${spec.label}`);
   mkdirSync(repo, { recursive: true });
   mkdirSync(join(repo, '.git'), { recursive: true });
-  let childHandle: (EventEmitter & { stdout: EventEmitter; stderr: EventEmitter; kill: (sig?: string) => boolean; pid: number }) | null = null;
+  let childHandle: ChildProcess | null = null;
   let observedStateDir = '';
   const host: ChildHarnessHost = {
     git: (_cwd, args) => {
@@ -92,10 +92,18 @@ async function runDeathCase(universeRoot: string, spec: DeathCaseSpec) {
         event: 'run-origin',
         data: { launch: { entrance: 'self-implement', actor: env.ELANOUS_LOOP_NAME, viaQueue: false } },
       })}\n`);
-      const emitter = new EventEmitter() as EventEmitter & { stdout: EventEmitter; stderr: EventEmitter; kill: (sig?: string) => boolean; pid: number };
+      if (spec.stopReason && spec.rssBytes !== undefined) {
+        // Real detached process so terminateTree probes child.pid, honors SIGTERM trap, and escalates to SIGKILL.
+        const real = spawn(process.execPath, ['-e', "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000);"], {
+          detached: true,
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        childHandle = real;
+        return real;
+      }
+      const emitter = new EventEmitter() as EventEmitter & { stdout: EventEmitter; stderr: EventEmitter; kill: (sig?: string) => boolean; pid?: number };
       emitter.stdout = new EventEmitter();
       emitter.stderr = new EventEmitter();
-      emitter.pid = 424242;
       emitter.kill = () => {
         setTimeout(() => {
           emitter.stdout.emit('data', Buffer.from('codex turn screen output without terminal\n'));
@@ -103,10 +111,12 @@ async function runDeathCase(universeRoot: string, spec: DeathCaseSpec) {
         }, 2);
         return true;
       };
-      childHandle = emitter;
+      childHandle = emitter as unknown as ChildProcess;
+      queueMicrotask(() => emitter.emit('spawn'));
       if (!spec.stopReason) {
         setTimeout(() => {
           emitter.stdout.emit('data', Buffer.from('codex turn screen output without terminal\n'));
+          if (spec.label === 'signal-sigterm') emitter.stderr.emit('data', Buffer.from(`first line\nerror: no graph for ${TOKEN}\n`));
           emitter.emit('close', spec.exitCode, spec.exitSignal);
         }, 2);
       }
@@ -123,6 +133,7 @@ async function runDeathCase(universeRoot: string, spec: DeathCaseSpec) {
     salvagePushPolicy: null,
     rulesGatePolicy: null,
     afterDone: null,
+    stopGraceMs: spec.stopReason && spec.rssBytes !== undefined ? 20 : 0,
   });
   const spawned = await driver.spawn({
     goal: `reproduce ${spec.label}`,
@@ -140,6 +151,8 @@ async function runDeathCase(universeRoot: string, spec: DeathCaseSpec) {
   const handling = terminationCause ? handlePodDiedByCause(terminationCause) : undefined;
   return { end: driver.end(spawned.ref), stopRecord, terminationCause, handling, ledgerCount: entries.length };
 }
+
+const TOKEN = `ghp_${'a1B2'.repeat(9)}`; // a made-up token: only its shape matters
 
 export const implPodDiedCauseScene: SimWorldScenario = {
   id: 'FLEET-IMPL-POD-DIED-EARLY',
@@ -170,8 +183,8 @@ export const implPodDiedCauseScene: SimWorldScenario = {
         || outcome.handling.requeueWithoutAttempt !== spec.expectedRequeueWithoutAttempt) {
         return { ok: false, diff: `${spec.label}: expected action=${spec.expectedAction}, got ${JSON.stringify(outcome.handling)}`, reason: 'wrong per-cause handling' };
       }
-      if (spec.label === 'signal-sigterm' && outcome.end?.reason !== 'graph run printed no terminal (exit SIGTERM)') {
-        return { ok: false, diff: `${spec.label}: expected explicit signal in end.reason, got ${outcome.end?.reason}`, reason: 'signal dropped from end.reason' };
+      if (spec.label === 'signal-sigterm' && !/^graph run printed no terminal \(exit SIGTERM\) · last error line: error: no graph for ghp_\*+$/.test(outcome.end?.reason ?? '')) {
+        return { ok: false, diff: `${spec.label}: expected the signal and the last error line, without its secret, in end.reason, got ${outcome.end?.reason}`, reason: 'why the child died is dropped from end.reason' };
       }
     }
 

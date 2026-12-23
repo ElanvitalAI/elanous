@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-47000-2": {
+      "expect": "green",
+      "greenSince": "COREFIX-47000",
+      "reason": "Provider-billed amounts for failed and successful attempts are both included in the cost ledger."
+    }
+  }
+}

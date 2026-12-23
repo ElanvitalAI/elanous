@@ -7,5 +7,9 @@ scenarios:
     module: src/ux-sim/sim-world/supervisors/subagent-context-compaction.ts
   - id: SUBAGENT-CONTEXT-OUTPUT-RECOVERY
     module: src/ux-sim/sim-world/supervisors/subagent-context-compaction.ts
+  - id: SUBAGENT-CONTEXT-RECALL-IN-REPAIR
+    module: src/ux-sim/sim-world/supervisors/subagent-context-recall.ts
+  - id: SUBAGENT-CONTEXT-ONE-COPY
+    module: src/ux-sim/sim-world/supervisors/subagent-context-recall.ts
   - id: SUBAGENT-CONTEXT-ABORT-AFTER-COMPACT
     module: src/ux-sim/sim-world/supervisors/subagent-context-compaction.ts

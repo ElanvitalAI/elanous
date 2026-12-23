@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/UNION-RECEIPT-NAMES-ANSWERED-MODEL": {
+      "expect": "green",
+      "reason": "The actual response model reaches the written union receipt; mismatched and missing models are refused.",
+      "greenSince": "LAND-REPAIR-51533"
+    }
+  }
+}

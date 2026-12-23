@@ -215,6 +215,9 @@ export function runFinisher(book: FinishBook, cands: FinishCand[], d: FinishDeps
     const legacy = (kind === 'refresh' || kind === 'rebuild') ? book.jobs[jobKey(pr.number, pr.head)] : undefined;
     let prev: FinishJob | undefined = book.jobs[key] ?? (legacy && (legacy.kind === 'refresh' || legacy.kind === 'rebuild') ? legacy : undefined);
     if (prev && (staleRefreshJob(prev, d.now().getTime()) || staleAutofixJob(prev))) prev = undefined;
+    // A past pass is not a receipt: the decision explicitly requires a missing receipt now.
+    // Keep other terminal outcomes (especially a measured failure) as the retry fence.
+    if (prev?.kind === 'pregate' && prev.state === 'pass' && kind === 'pregate' && need === 'receipt' && !d.hasReceipt(pr.number, pr.head)) prev = undefined;
     // LAND-REFUSAL-SELF-HEAL ①: «retry» relaunches (bound checked at settle) · a «failed» pregate booked before this heal whose
     // log shows a launcher refusal is the same never-measured run → relaunched too, under the same bound.
     const neverMeasured = prev?.state === 'retry' || (!!prev && prev.state === 'failed' && (prev.kind === 'pregate' || prev.kind === 'pregate-retry')

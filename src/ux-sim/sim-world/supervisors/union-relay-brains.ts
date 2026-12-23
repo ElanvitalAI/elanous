@@ -36,11 +36,11 @@ const ports = (shut: string | null) => ({ hqHost: 'hq', ready: (host: string) =>
 
 async function launch(): Promise<void> {
   const policy = loadFleetConductorPolicy(), pick = () => ({ verdict: 'ok', provider: 'openrouter', model: 'fallback-model', why: 'synthetic' });
-  const named = (brain: string | undefined, r: Partial<typeof reach> & { only?: string } = {}) => namedRelayPin(policy, 'far', false, brain, () => ({ ...reach, ...r }), pick);
+  const named = (brain: string | undefined, r: Partial<typeof reach> & { only?: string[] } = {}) => namedRelayPin(policy, 'far', false, brain, () => ({ ...reach, ...r }), pick);
   assert.equal(named('terra-default'), null); assert.equal(named(undefined), null);
   const pin = named('hq:agy')!;
   assert.equal(pin.env!.ELANOUS_LLM_MODEL, 'hq:agy'); assert.equal(pin.env!.ELANOUS_BRAIN_RELAY_URL, url);
-  assert.match(named('hq:agy', { only: 'codex' })!.why, /opens hq:codex only/); assert.match(named('hq:agy', { known: false })!.why, /not an HQ relay brain/);
+  assert.match(named('hq:agy', { only: ['codex'] })!.why, /opens hq:codex only/); assert.match(named('hq:agy', { known: false })!.why, /not an HQ relay brain/);
   assert.match(relayShut('agy', { ...reach, facts: { url: null, backend: null, why: 'no key' } })!, /no key/);
   // The launch line carries the asked session, not the one the host would get by itself.
   const lines: string[] = [];

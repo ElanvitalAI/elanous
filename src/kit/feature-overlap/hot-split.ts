@@ -75,10 +75,13 @@ export function fileHeat(map: Pick<OverlapMap, 'nodes' | 'edges'>, levels: HotFi
 /** The heat rows this tick adds — a file's row is skipped when the same day already holds a row at least as heavy with every pair. */
 export function heatRows(rows: readonly HotSplitRow[], map: Pick<OverlapMap, 'nodes' | 'edges'>, policy: HotFileSplitPolicy, now: Date): HotSplitRow[] {
   const at = now.toISOString(); const day = dayOf(at);
+  const today = byFile(rows.filter(r => r.kind === 'heat' && dayOf(r.at) === day));
   const out: HotSplitRow[] = [];
   for (const [file, h] of [...fileHeat(map, policy.levels)].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
-    const seen = rows.some(r => r.kind === 'heat' && r.file === file && dayOf(r.at) === day && r.weight >= h.weight && h.pairs.every(p => r.pairs.includes(p)));
-    if (!seen) out.push({ kind: 'heat', at, file, weight: h.weight, pairs: h.pairs });
+    // Pull requests sort before batches, so the pairs kept are the ones a reader can open.
+    const pairs = h.pairs.slice(0, policy.maxPairs);
+    const seen = today.get(file)?.some(r => r.kind === 'heat' && r.weight >= h.weight && pairs.every(p => r.pairs.includes(p)));
+    if (!seen) out.push({ kind: 'heat', at, file, weight: h.weight, pairs });
   }
   return out;
 }
@@ -98,19 +101,28 @@ export function windowHeat(rows: readonly HotSplitRow[], file: string, fromMs: n
   return { weight: round3(Object.values(byDay).reduce((s, w) => s + w, 0)), days: Object.keys(byDay).length, pairs: [...pairs].sort(), byDay };
 }
 
+/** The rows of each file. On 12-23 the ledger held 140,000 rows of thousands of files, and walking all of them once per file took 51 s: the flow
+ *  council never finished its reading, and every train manager tick paid the same. */
+function byFile(rows: readonly HotSplitRow[]): Map<string, HotSplitRow[]> {
+  const out = new Map<string, HotSplitRow[]>();
+  for (const r of rows) { const { file } = r; const of = out.get(file); if (of) of.push(r); else out.set(file, [r]); }
+  return out;
+}
+
 const lastSplitMs = (rows: readonly HotSplitRow[], file: string): number =>
   rows.reduce((m, r) => (r.kind === 'split' && r.file === file ? Math.max(m, Date.parse(r.at)) : m), Number.NEGATIVE_INFINITY);
 /** The open registrations: registered after the file's last split (one open split cell per file). */
 export function openRegistrations(rows: readonly HotSplitRow[]): Array<Extract<HotSplitRow, { kind: 'registered' }>> {
-  return rows.filter((r): r is Extract<HotSplitRow, { kind: 'registered' }> => r.kind === 'registered' && Date.parse(r.at) > lastSplitMs(rows, r.file));
+  const splits = byFile(rows.filter(r => r.kind === 'split'));
+  return rows.filter((r): r is Extract<HotSplitRow, { kind: 'registered' }> => r.kind === 'registered' && Date.parse(r.at) > lastSplitMs(splits.get(r.file) ?? [], r.file));
 }
 
 export interface HotSplitCandidate { readonly file: string; readonly heat: WindowHeat }
 /** Files over the policy bounds now, heaviest first (at most max_cells_per_tick) · a file with an open registration is left out. */
 export function hotSplitCandidates(rows: readonly HotSplitRow[], policy: HotFileSplitPolicy, nowMs: number): HotSplitCandidate[] {
   const open = new Set(openRegistrations(rows).map(r => r.file));
-  const files = [...new Set(rows.flatMap(r => (r.kind === 'heat' ? [r.file] : [])))].filter(f => !open.has(f));
-  return files.map(file => ({ file, heat: windowHeat(rows, file, Math.max(nowMs - policy.windowDays * DAY_MS, lastSplitMs(rows, file)), nowMs) }))
+  return [...byFile(rows)].filter(([file, own]) => !open.has(file) && own.some(r => r.kind === 'heat'))
+    .map(([file, own]) => ({ file, heat: windowHeat(own, file, Math.max(nowMs - policy.windowDays * DAY_MS, lastSplitMs(own, file)), nowMs) }))
     .filter(c => c.heat.weight >= policy.minWeightSum && c.heat.days >= policy.minDays && c.heat.pairs.length >= policy.minPairs)
     .sort((a, b) => b.heat.weight - a.heat.weight || (a.file < b.file ? -1 : 1))
     .slice(0, policy.maxCellsPerTick);

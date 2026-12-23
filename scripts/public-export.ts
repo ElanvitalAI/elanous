@@ -226,9 +226,51 @@ function matches(path: string, patterns: readonly string[]): boolean {
 }
 
 /** 추적 파일 중 include 에 걸리고 exclude 에 안 걸리는 것. replace 의 «대상» 경로는 원본판을 빼고 공개판으로 바꾼다. */
-export function selectExportFiles(tracked: readonly string[], config: ExportConfig): string[] {
+export function selectExportFiles(tracked: readonly string[], config: ExportConfig, root?: string): string[] {
   const replaced = new Set(Object.keys(config.replace));
-  return tracked.filter((path) => matches(path, config.include) && !matches(path, config.exclude) && !replaced.has(path));
+  const selected = new Set(tracked.filter((path) => matches(path, config.include) && !matches(path, config.exclude) && !replaced.has(path)));
+  if (!root) return [...selected];
+  const all = new Set(tracked);
+  const explicit = new Set(config.include.filter((path) => !/[?*\[\]{}]/.test(path)));
+  const checking = (path: string): boolean => /\.(?:test|spec)\.[cm]?[jt]sx?$/.test(path)
+    || /^src\/ux-sim\/sim-world\/.*\.[cm]?[jt]sx?$/.test(path)
+    || /(?:^|\/)(?:fixtures|__fixtures__|__tests__)\/.*\.[cm]?[jt]sx?$/.test(path)
+    || /\.fixture\.[cm]?[jt]sx?$/.test(path);
+  const dependencies = new Map<string, string[]>();
+  for (const file of selected) {
+    if (!checking(file) || explicit.has(file)) continue;
+    const text = readFileSync(join(root, file), 'utf8');
+    const targets: string[] = [];
+    for (const imported of ts.preProcessFile(text, true, true).importedFiles) {
+      const specifier = imported.fileName;
+      if (!specifier.startsWith('.')) continue;
+      const path = posix.normalize(posix.join(posix.dirname(file), specifier));
+      if (path.startsWith('../')) continue;
+      const ext = posix.extname(path);
+      const base = /\.[cm]?jsx?$/.test(ext) ? path.slice(0, -ext.length) : path;
+      const candidates = ext ? (base === path ? [path] : [`${base}.ts`, `${base}.tsx`, path])
+        : [path, `${path}.ts`, `${path}.tsx`, `${path}.js`, `${path}.mjs`, `${path}/index.ts`, `${path}/index.tsx`, `${path}/index.js`];
+      const target = candidates.find((candidate) => all.has(candidate) || replaced.has(candidate));
+      if (target) targets.push(target);
+    }
+    dependencies.set(file, targets);
+  }
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const [file, targets] of dependencies) {
+      if (!selected.has(file) || !targets.some((target) => !selected.has(target) && !replaced.has(target))) continue;
+      selected.delete(file);
+      const scene = /\.test\.[cm]?[jt]sx?$/.test(file) ? null : /^src\/ux-sim\/sim-world\/([^/]+)\/(.+?)\.[cm]?[jt]sx?$/.exec(file);
+      if (scene) {
+        for (const companion of [`src/ux-sim/worlds/packs/${scene[1]}/${scene[2]}.yaml`, `src/ux-sim/worlds/expect/${scene[1]}/${scene[2]}.json`, `src/ux-sim/sim-world/${scene[1]}/${scene[2]}.sim.test.ts`]) {
+          if (!explicit.has(companion)) selected.delete(companion);
+        }
+      }
+      changed = true;
+    }
+  }
+  return tracked.filter((path) => selected.has(path));
 }
 
 function commentRanges(file: string, text: string): Array<[number, number]> {
@@ -557,7 +599,7 @@ export function run(argv: readonly string[], root = resolve(import.meta.dir, '..
   if (!existsSync(join(root, configFile!))) { console.error(`⛔ export manifest missing: ${configFile}`); return 2; }
   const config = loadExportConfig(root, configFile);
   const tracked = trackedFiles(root);
-  let files = selectExportFiles(tracked, config);
+  let files = selectExportFiles(tracked, config, root);
   if (config.skills) {
     // ⛔ 판정하지 못한 스킬이 있으면 «코어로 흘리지 않고» 멈춘다.
     const boundary = computeSkillBoundaries(root);

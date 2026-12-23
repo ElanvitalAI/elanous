@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FAIL-STRUCT-7D43B2BBC5B81B8B8A60-1345-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23 FAIL-STRUCT-7D43B2BBC5B81B8B8A60-1345",
+      "reason": "265 frozen-outage ticks via requestHostHeal collapse to 1 routed Host transport failure row (count 1, 1 HEAL mail), unknown downSince stays pinned, and pre-fence recordFailure reproduces count 265 (E1)."
+    }
+  }
+}

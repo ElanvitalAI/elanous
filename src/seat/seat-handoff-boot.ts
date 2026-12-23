@@ -16,7 +16,7 @@ export function readSeatHandoffBootPrompt(seat: string, home: string, now: Date,
 const OP_ROLE_PACK_PATH = join(import.meta.dir, '..', '..', 'seats', 'OP-ELN', 'ROLE-PACK.md');
 const rolePackByteLimit = 32 * 1024;
 const opsRulesByteLimit = 512 * 1024;
-const opsRulesSectionCharLimit = 8 * 1024;
+const opsRulesSectionCharLimit = 16 * 1024;
 
 /** Test seams: another pack/rules path, and the reader (so a read failure can be injected and every boot read observed). */
 export interface OpBootRulesDeps {
@@ -43,7 +43,8 @@ export function readOpRolePackBootPrompt(seat: string, deps: OpBootRulesDeps = {
   }
 }
 
-const OPS_RULES_SECTION = /^(#{1,6})\s+.*OP 지휘자 규칙/u;
+// The heading itself, with at most one suffix in parentheses: «OP 지휘자 규칙과 무관한 기록» is another section.
+const OPS_RULES_SECTION = /^(#{1,6})\s+OP 지휘자 규칙(?:\s*\([^()\n]*\))?\s*$/u;
 
 /** The «OP 지휘자 규칙» section of the host's OPS-RULES.md (heading to the next heading of the same or a higher level). */
 export function readOpOpsRulesBootPrompt(seat: string, home: string, deps: OpBootRulesDeps = {}): string | null {
@@ -62,7 +63,10 @@ export function readOpOpsRulesBootPrompt(seat: string, home: string, deps: OpBoo
       const m = lines[i]!.match(/^(#{1,6})\s/u);
       if (m && m[1]!.length <= level) { end = i; break; }
     }
-    return lines.slice(start, end).join('\n').trim().slice(0, opsRulesSectionCharLimit);
+    const section = lines.slice(start, end).join('\n').trim();
+    if (section.length <= opsRulesSectionCharLimit) return section;
+    // A rule that was cut off is a rule nobody knows is missing: cut at a line and say so.
+    return `${section.slice(0, opsRulesSectionCharLimit).replace(/\n[^\n]*$/u, '')}\n⚠ OPS-RULES «OP 지휘자 규칙» 잘림: ${section.length}자 중 앞부분만 실음. 나머지는 ${path} 를 직접 읽어라.`;
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     return fail(code === 'ENOENT' ? '파일 없음' : '읽기 오류');

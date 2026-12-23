@@ -1,0 +1,5 @@
+schema: 1
+world: enterprise
+scenarios:
+  - id: SUBAGENT-WRITES-STAY-IN-CAPSULE
+    module: src/ux-sim/sim-world/enterprise/subagent-writes-stay-in-capsule.ts

@@ -101,7 +101,7 @@ describe('CHILD-HARNESS-PREGATE-FROM-HOST-2: host receipt and failure assertions
       const ssh = obs.sshFailure;
       const ledger = obs.ledgerWriteFailure;
       expect(ssh).toMatchObject({
-        kind: 'ssh-failure', pr: basePr + 8, host: workers[1], exitCode: 255, sshInvoked: true,
+        kind: 'ssh-failure', pr: basePr + 8, host: workers[1], exitCode: 255, sshInvoked: true, workerInvoked: true,
       });
       expect(ledger).toMatchObject({
         kind: 'ledger-write-failure', pr: basePr + 9, host: workers[0], exitCode: 4, sshInvoked: false,

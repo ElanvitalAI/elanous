@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: LECTURE-STAGE-RUNNER
+    module: src/ux-sim/sim-world/ops/lecture-stage-runner.ts

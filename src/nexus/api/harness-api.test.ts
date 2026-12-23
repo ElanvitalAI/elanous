@@ -872,6 +872,36 @@ describe('harness API handlers', () => {
     expect((await nullBody.json() as { error: string }).error).toContain('usage: POST /v1/harness/stop');
   });
 
+  test('ended runs are not stoppable, even if their screen is reused; unreadable logs fail open', async () => {
+    const screens = [{ spaceId: 'space-a', path: '/tmp/a.screen', mtimeMs: 1, bytes: 1 }];
+    const stopped: string[] = [];
+    const deps: NonNullable<Parameters<typeof handleHarnessRunScreenGet>[2]> = {
+      listHarnessScreens: () => screens,
+      enqueueSoftStop: (id: string) => { stopped.push(id); },
+      queryRunScreenKey: () => ({ screenKey: 'space-a', logStoreStatus: 'read', lastEvent: null }),
+      readHarnessScreenTail: () => ({ text: 'screen', outcome: null, path: '/tmp/a.screen' }),
+      logStore: { queryByDataKeys: (query) => (query.runIds?.includes('new') ? [] : [{ event: 'run-terminal', data: null, ts_ms: 2 },
+        ...(query.runIds?.includes('again') ? [{ event: 'headless.spawn', data: null, ts_ms: 3 }] : [])]) as never },
+    };
+    const screen = (id: string, overrides = {}) => handleHarnessRunScreenGet(new Request(`http://nexus.test/v1/harness/run-screen?runId=${id}`), {}, { ...deps, ...overrides });
+    expect(await screen('old').json()).toMatchObject({ stoppable: false, ended: true, reason: 'run-ended' });
+    expect(await screen('new').json()).toMatchObject({ stoppable: true });
+    expect(await screen('again').json()).toMatchObject({ stoppable: true });
+    const ended = await handleHarnessStopPost(request('/v1/harness/stop', { spaceId: 'space-a', runId: 'old' }), {}, deps);
+    expect(ended.status).toBe(200);
+    expect(await ended.json()).toEqual({ ended: true });
+    expect(stopped).toEqual([]);
+    const live = await handleHarnessStopPost(request('/v1/harness/stop', { spaceId: 'space-a', runId: 'new' }), {}, deps);
+    expect(await live.json()).toEqual({ stopped: 'space-a' });
+    const broken = { logStore: { queryByDataKeys: () => { throw new Error('unreadable'); } } };
+    expect(await screen('old', broken).json()).toMatchObject({ stoppable: true });
+    const fallback = await handleHarnessStopPost(request('/v1/harness/stop', { spaceId: 'space-a', runId: 'old' }), {}, { ...deps, ...broken });
+    expect(await fallback.json()).toEqual({ stopped: 'space-a' });
+    const legacy = await handleHarnessStopPost(request('/v1/harness/stop', { spaceId: 'space-a' }), {}, deps);
+    expect(await legacy.json()).toEqual({ stopped: 'space-a' });
+    expect(stopped).toEqual(['space-a', 'space-a', 'space-a']);
+  });
+
   test('run-screen: runId → screen key → redacted tail · reasons as values · stoppable only for a live screen', async () => {
     const screens = [{ spaceId: 'space-a', path: '/tmp/a.screen', mtimeMs: 1, bytes: 1 }];
     const secret = 'sk-or-v1-this-is-a-secret-value-with-long-random-chars';

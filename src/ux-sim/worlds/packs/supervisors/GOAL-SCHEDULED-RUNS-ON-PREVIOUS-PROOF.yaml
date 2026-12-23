@@ -1,0 +1,13 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-SCHEDULED-RUNS-ON-PREVIOUS-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-SCHEDULED-RUNS-ON-PREVIOUS-PROOF.ts
+  - id: GOAL-SCHEDULED-RUNS-ON-PREVIOUS-SWITCH-OFF
+    module: src/ux-sim/sim-world/supervisors/GOAL-SCHEDULED-RUNS-ON-PREVIOUS-PROOF.ts
+  - id: GOAL-SCHEDULED-RUNS-ON-PREVIOUS-PREVIOUS-GONE
+    module: src/ux-sim/sim-world/supervisors/GOAL-SCHEDULED-RUNS-ON-PREVIOUS-PROOF.ts
+  - id: GOAL-SCHEDULED-RUNS-ON-PREVIOUS-FIXED-BUILD
+    module: src/ux-sim/sim-world/supervisors/GOAL-SCHEDULED-RUNS-ON-PREVIOUS-PROOF.ts
+  - id: GOAL-SCHEDULED-RUNS-ON-PREVIOUS-UNREADABLE-LEDGER
+    module: src/ux-sim/sim-world/supervisors/GOAL-SCHEDULED-RUNS-ON-PREVIOUS-PROOF.ts

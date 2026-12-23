@@ -62,7 +62,7 @@ test('an outage across midnight retains the original board and blocks concurrent
     });
     expect(runs).toBe(2);
     expect(result.verdict).toBe('missing');
-    expect(boards).toEqual([...Array(16).fill('9.9.9'), ...Array(16).fill('9.9.10')]);
-    expect(result.cells).toHaveLength(16);
+    expect(boards).toEqual([...Array(20).fill('9.9.9'), ...Array(20).fill('9.9.10')]);
+    expect(result.cells).toHaveLength(20);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

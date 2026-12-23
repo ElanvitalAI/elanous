@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: APP-BUILD-SELF-ACCEPTANCE-CHECKLIST
+    module: src/ux-sim/sim-world/ops/app-build-self-acceptance-checklist.ts

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUPERVISORS-VERB-VERIFY-REWORK-BUDGET": {
+      "expect": "green",
+      "reason": "The same missing fact survives two repairs and the real verb-verify@1 graph exits normally as rework with the finding returned to the maker. Live verb-verify@1 run ccf161d0-7e92-4eba-a71e-8c5e35152e2c finished done via prepare > gate > rework (no handoff).",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

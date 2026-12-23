@@ -1,12 +1,15 @@
 import { selfBreachTick, type FlowRead, type SelfLever } from '../../../kit/elan-organ/self-breach-act.js';
 import type { SimWorldScenario } from '../types.js';
+import { trainFlow } from '../supervisors/goal-tm-levers-suppress-when-main-red.js';
+import { join } from 'node:path';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'TM-LEVERS-SUPPRESS-WHEN-MAIN-RED',
   title: 'S5 holds order pin and stack rebind while main is red and resumes after recovery',
   async run(ctx) {
-    const flow: FlowRead = { kpi: 'train_throughput', dir: 'at_least', value: 4, target: 30 };
-    const red = { ...flow, held: 'upstream:land', value: null };
+    const red = trainFlow(join(ctx.universeRoot, 'red')).flow;
+    const flow = trainFlow(join(ctx.universeRoot, 'train'), 4).flow;
+    if (!red || !flow) return { ok: false, diff: 'stage flow missing' };
     function tick(at: string, reading: FlowRead) {
       const calls: string[] = [];
       const device = (name: string, ok: boolean): SelfLever => ({

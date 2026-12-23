@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FU-RECOVERY-332D5C4357B7E9E429A7-265": {
+      "expect": "green",
+      "reason": "Already fixed on main by #50598 (FAIL-STRUCT-332D5C4357B7E9E429A7-265): shard verdicts are scoped by main, mode, and non-infra failures.",
+      "greenSince": "2026-12-23 FU-RECOVERY-332D5C4357B7E9E429A7-265"
+    }
+  }
+}

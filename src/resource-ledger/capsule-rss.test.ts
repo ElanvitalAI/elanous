@@ -11,7 +11,7 @@ describe('capsule RSS estimate', () => {
     const shipped = loadCapsuleRssPolicy();
     expect(shipped).toEqual({ recent_count: 100, default_mb: 450, min_mb: 100, max_mb: 4096 });
     expect(estimateCapsuleRssMb([], shipped)).toBe(450);
-    expect(loadGitReadCachePolicy()).toEqual({ waitMs: 20000, staleLockMs: 60000, pollMs: 50, ttlMs: { merge_log: 60000, pr_refs: 60000, author_tree: 60000, churn_top: 600000, commit_time_flight: 60000 } });
+    expect(loadGitReadCachePolicy()).toEqual({ waitMs: 20000, staleLockMs: 60000, pollMs: 50, ttlMs: { merge_log: 60000, pr_refs: 60000, author_tree: 60000, churn_top: 600000, commit_time_flight: 60000, receipts: 30000, cell_lanes: 60000, pure_git: 172800000, pr_head_files: 21600000 } });
   });
   test('uses the latest valid ten, and nearest-rank p90', () => {
     expect(estimateCapsuleRssMb([row(1, 999), row(2, 100), row(3, 200), row(4, 300), row(5, 400), row(6, 500), row(7, 600), row(8, 700), row(9, 800), row(10, 900), row(11, 950), row(12, null), row(13, -1), { at: 'bad', rss_mb: 999 }], policy)).toBe(900);

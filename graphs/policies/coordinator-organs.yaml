@@ -41,6 +41,9 @@ mail_route:
     # The store merges judge mail into REVIEW-LOOP. Only evidence returns inherit this lane there.
     - { sender: JUDGE-BUTLER, lane: cell-owner, canonical_ref_prefix: "evidence-command-missing:" }                 # 판정 반송 = 그 칸의 주인(판정 원장)
     - { sender: RUN-DOCTOR, lane: RUN-DOCTOR }                 # 멈춘 손 = 런 닥터
+    # FAILURE-MAIL-NOT-A-SECOND-CELL (12-23): the failure inbox opens the cell before it escalates (617 of 619 letters named a failure
+    # that had one), so its letter to TC was filed as a second cell — 121 of the 134 mail cells of a day. The failure row keeps the step.
+    - { sender: RECOVERY, lane: RUN-DOCTOR, canonical_ref_prefix: "failure:" }
     - { sender: GUARDIAN, lane: GUARDIAN }                           # 몸·호스트 = 수호자
   # TC-MAIL-MACHINE-SENDERS-FROM-REGISTRY (OP 12-17): the rows above are lane overrides only — every liaison-map actor of these kinds
   # is a machine sender on its own lane (DSP · BRD · COS · …), minus the coordinator organs (TC · MK · UX super elans) and no-reader addresses.
@@ -251,6 +254,7 @@ mail_route:
     proof_cli: eln
     proof_command: 'sim run {world}/{cell} --cell {cell}'
     timeout_sec: 60
+    budget_sec: 120      # one tick starts no new filing after this much time spent on filing (one filing took 40-70 s on 12-23; the whole tick has 600 s)
   # an organ row climbs its own address → OP and stops (escalated): DIRECTOR (Claude OP) is not a reader of the organ ledgers.
   succession_tail: [OP]
 # A task slot the organ split with no body bound (the coordinator body passes no assignment door) is closed at once with one COS card

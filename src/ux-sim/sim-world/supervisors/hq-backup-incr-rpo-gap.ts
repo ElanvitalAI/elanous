@@ -7,18 +7,22 @@ import type { SimWorldScenario } from '../types.js';
 
 const repo = join(import.meta.dir, '../../../..');
 
-const cronMin = (cron: string): number[] => {
-  const [m, h] = cron.trim().split(/\s+/);
-  return h.split(',').map((x) => Number(x) * 60 + Number(m)).sort((a, b) => a - b);
+export const cronMin = (cron: string): number[] => {
+  const fields = cron.trim().split(/\s+/);
+  if (fields.length !== 5 || fields.slice(2).some((field) => field !== '*') || !/^\d+$/.test(fields[0]) || !/^\d+(,\d+)*$/.test(fields[1])) throw new Error(`Unsupported daily cron: ${cron}`);
+  const minute = Number(fields[0]);
+  const hours = fields[1].split(',').map(Number);
+  if (minute > 59 || hours.some((hour) => hour > 23) || new Set(hours).size !== hours.length) throw new Error(`Invalid daily cron: ${cron}`);
+  return hours.map((hour) => hour * 60 + minute).sort((a, b) => a - b);
 };
 
-export const simWorldScenarios: readonly SimWorldScenario[] = [{
+export const backupRpoScenario = (root: string): SimWorldScenario => ({
   id: 'HQ-BACKUP-INCR-SCHEDULE-RPO-GAP',
   title: 'Every backup incr gap — full→first incr · incr-to-incr · last incr→next full — stays under incr_min',
   async run(ctx) {
-    const policy = parse(readFileSync(join(repo, 'graphs/policies/hq-backup-chain.yaml'), 'utf8')) as any;
-    const trigger = parse(readFileSync(join(repo, 'graphs/triggers/hq-backup-chain-incr.yaml'), 'utf8')) as any;
-    const fullTrigger = parse(readFileSync(join(repo, 'graphs/triggers/hq-backup-chain-full.yaml'), 'utf8')) as any;
+    const policy = parse(readFileSync(join(root, 'graphs/policies/hq-backup-chain.yaml'), 'utf8')) as any;
+    const trigger = parse(readFileSync(join(root, 'graphs/triggers/hq-backup-chain-incr.yaml'), 'utf8')) as any;
+    const fullTrigger = parse(readFileSync(join(root, 'graphs/triggers/hq-backup-chain-full.yaml'), 'utf8')) as any;
 
     const fullCron: string = policy.schedule.full_cron;
     const incrCron: string = policy.schedule.incr_cron;
@@ -41,4 +45,6 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       ? { ok: true }
       : { ok: false, diff: `max gap ${maxGap}min ≥ incr_min ${incrMin}min (gaps=${JSON.stringify(gaps)}${oneSource ? '' : ' · trigger/policy cron mismatch'})` };
   },
-}];
+});
+
+export const simWorldScenarios: readonly SimWorldScenario[] = [backupRpoScenario(repo)];

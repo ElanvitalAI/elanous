@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GOAL-ONE-GRAPH-BEFORE-THE-WALK-OK-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "ONE-GRAPH-BEFORE-THE-WALK-OK: self-checked bodies mentioning an existing PR push their commit and open their own PR; recoverable refusals repair; unrecoverable/unreadable errors surface; batch isolation holds."
+    }
+  }
+}

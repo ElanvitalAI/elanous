@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REPAIR-GATE-SCENE-ONLY-PR": {
+      "expect": "green",
+      "greenSince": "2026-12-22 REPAIR-GATE-SCENE-ONLY-PR",
+      "reason": "A registered scene-only repair is executed and uncovered or failing changes fail closed."
+    }
+  }
+}

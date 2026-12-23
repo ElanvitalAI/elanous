@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: CLAUDE-ACCOUNT-SWITCH-IDENTITY-ISOLATION
+    module: src/ux-sim/sim-world/supervisors/claude-account-switch-identity-isolation.ts

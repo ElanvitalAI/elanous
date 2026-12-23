@@ -9,15 +9,14 @@ export interface HostPathViolation { file: string; line: number; text: string }
 type FileImages = Record<string, { before: string; after: string }>;
 
 function literals(file: string, source: string) {
-  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true,
-    file.endsWith('.tsx') || file.endsWith('.jsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+  const lineAt = (position: number) => source.slice(0, position).split('\n').length;
   const found: { key: string; line: number; text: string; start: number; end: number }[] = [];
   const scan = (text: string, offset: number) => {
     for (const match of text.matchAll(/(?:^|[\s"'\x60=:(\[,])((?:~|\$HOME)\/[\w.-]+(?:\/[^\s"'\x60,;)\]}]*)?)/gm)) {
       const path = match[1]!;
       const start = offset + match.index! + match[0].length - path.length;
       found.push({ key: path, text: path, start, end: start + path.length,
-        line: tree.getLineAndCharacterOfPosition(start).line + 1 });
+        line: lineAt(start) });
     }
   };
   if (!/\.[cm]?[jt]sx?$/i.test(file)) {
@@ -28,10 +27,13 @@ function literals(file: string, source: string) {
       const start = match.index!;
       const end = start + match[0].length;
       found.push({ key: match[2]!, text: match[2]!, start, end,
-        line: tree.getLineAndCharacterOfPosition(end - 1).line + 1 });
+        line: lineAt(end - 1) });
     }
     return found;
   }
+  // Parsed only here: the TypeScript parser throws on valid text of other languages (Swift «{ @MainActor in await f() }»).
+  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true,
+    file.endsWith('.tsx') || file.endsWith('.jsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
   const visit = (node: ts.Node) => {
     if (ts.isStringLiteralLike(node) || ts.isTemplateLiteralToken(node)) scan(node.getText(tree), node.getStart(tree));
     if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) &&
@@ -42,7 +44,7 @@ function literals(file: string, source: string) {
            (ts.isPropertyAccessExpression(home.expression) && ts.isIdentifier(home.expression.expression) &&
             home.expression.expression.text === 'os' && home.expression.name.text === 'homedir')) &&
           (ts.isStringLiteral(path) || ts.isNoSubstitutionTemplateLiteral(path))) {
-        found.push({ key: path.text, line: tree.getLineAndCharacterOfPosition(path.getStart(tree)).line + 1,
+        found.push({ key: path.text, line: lineAt(path.getStart(tree)),
           text: path.getText(tree), start: node.getStart(tree), end: path.getEnd() });
       }
     }

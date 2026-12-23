@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/NO-STEP-STARVES-A-REPAIR": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A step that never finishes no longer takes every tick: the step that waited longest goes first."
+    },
+    "supervisors/NO-STEP-STARVES-A-REPAIR-LEDGER-HELD": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A failure whose turn comes while a conductor round holds the ledger waits in the goal queue instead of going to the end of the sweep."
+    },
+    "supervisors/NO-STEP-STARVES-A-REPAIR-NEWEST-FIRST": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A sweep takes three rows of four from the newest never looked at, one of each cause first, and the fourth from the row that waited longest."
+    }
+  }
+}

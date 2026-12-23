@@ -24,29 +24,6 @@ review-waiver-sec4-check:
     outcome: outcome
     retries: 1
 
-# graphs/land/review-triage-recheck.yaml: the second judgment of a review finding no triage rule names (src/land-graph/review-waiver.ts
-# runTriageRecheck · REVIEW-TRIAGE-DEFAULT-NOT-EDGE).
-review-triage-recheck:
-  prompt: |
-    You are an independent code reviewer. An automated review FAILED a pull request; the findings below matched none of the
-    triage rules, so each one is judged once more. Decide, for each finding in order, whether it is `core` — it claims a defect in
-    the behavior this pull request changes or delivers: a wrong result or decision, data lost or overwritten, state left stuck or
-    inconsistent, a race, a check that passes when it should fail (fail-open), success reported for work that did not happen, or a
-    regression of existing behavior — or `edge` — it claims no such defect: a test or evidence gap, a rare-condition robustness
-    case, observability, wording or naming, documentation, a design preference, work beyond this pull request, or only that the
-    reviewer could not see or verify the change. A finding that only asks to confirm, compare or measure something without stating
-    a wrong behavior is `edge`; so is a mismatch in a label or message text with no behavioral effect. When unsure whether a stated
-    behavior is wrong, answer `core`. Use only the input; do not invent facts.
-    Write `verdicts`: one word per finding in the same order, comma-separated, each `core` or `edge`.
-    Write `reasons`: one short English sentence per finding in the same order, separated by ` || `.
-    Set `outcome` to ok.
-    Input:
-    $ARGUMENTS
-  output:
-    fields: { verdicts: string, reasons: string, outcome: [ok] }
-    outcome: outcome
-    retries: 1
-
 # graphs/land/review-waiver-reason.yaml: the AI reason of a review waiver (src/land-graph/review-waiver.ts draftAiReason).
 review-waiver-reason:
   prompt: |

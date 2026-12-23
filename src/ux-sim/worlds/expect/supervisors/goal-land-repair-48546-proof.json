@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-48546-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-20",
+      "reason": "GOAL-LAND-REPAIR-48546-PROOF-1: Duplicate GREEN intake stays idempotent and only a clean same-head receipt lands PR #48546."
+    }
+  }
+}

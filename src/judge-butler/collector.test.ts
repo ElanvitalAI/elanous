@@ -88,3 +88,23 @@ test('a PR’s reads share the hard deadline and expiry stops later reads in tha
     expect(facts.has(44562)).toBe(false);
   } finally { rmSync(s.cacheDir, { recursive: true, force: true }); }
 });
+
+test('covers reaches the original review only from a merged supplier with a measured own scene', () => {
+  const { deps, cacheDir } = setup({});
+  try {
+    const original = 44561;
+    const supplier = 44562;
+    const run = (own: string | null) => collectPrFacts([original, supplier], {
+      ...deps, cacheDir: undefined, merged: new Map([...deps.merged, [original, 'a'.repeat(40)] as const]),
+      landedHead: pr => pr === supplier ? H : 'a'.repeat(40),
+      prMeta: pr => ({ ...deps.prMeta(), head: pr === supplier ? H : 'a'.repeat(40),
+        body: pr === supplier ? `covers #${original} r1 core ① scene=${SCENE}` : '' }),
+      ownChange: () => own,
+      contractReview: (pr, head, supplies) => ({ reviewCoreClear: supplies?.some(s => s.target === pr && s.pr === supplier && s.head === H && s.scene === SCENE) ?? false, securityClear: false }),
+    }).get(original)?.reviewCoreClear;
+    expect(run(diff)).toBe(true);
+    expect(run(null)).toBe(false);
+    expect(run('')).toBe(false);
+    expect(run(diff.replaceAll('src/ux-sim/worlds/packs', 'docs'))).toBe(false);
+  } finally { rmSync(cacheDir, { recursive: true, force: true }); }
+});

@@ -8,7 +8,9 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { startupScript, type ServiceCloud, type ServiceTarget } from './service-host.js';
+import { resourceLedgerPath } from '../resource-ledger/resource-ledger.js';
+import { fakeServiceCloudFromEnv } from './service-host-fake.js';
+import { loadServicePolicy, type ReconcileDeps, startupScript, type ServiceCloud, type ServiceTarget } from './service-host.js';
 
 export interface GcloudResult { status: number | null; stdout: string; stderr: string }
 export type GcloudRunner = (args: readonly string[], opts?: { input?: string; timeoutMs?: number }) => GcloudResult;
@@ -236,4 +238,19 @@ export function gcpServiceCloud(run: GcloudRunner = gcloudRunner, tailnet: Gclou
       return left;
     },
   };
+}
+
+/** CLI and lease graph share the same cloud, ledger and secret selection. */
+export function serviceReconcileDeps(stateRoot?: string): ReconcileDeps {
+  const policy = loadServicePolicy();
+  const fake = process.env.ELANOUS_SERVICE_CLOUD_FAKE;
+  return { policy, stateRoot, ledgerPath: resourceLedgerPath(stateRoot),
+    cloud: fake ? fakeServiceCloudFromEnv(fake) : gcpServiceCloud(),
+    tailnetKey: () => {
+      const id = policy.gcp.tailnetAuthkeySecret;
+      if (!id) return null;
+      if (fake) return 'fake-tailnet-key-not-real';
+      const { getSecret } = require('../nexus/config/secrets/index.js') as typeof import('../nexus/config/secrets/index.js');
+      return getSecret(id) ?? null;
+    } };
 }

@@ -140,6 +140,14 @@ describe('hq-golden-bake.sh', () => {
     expect(r.calls).not.toContain('images create');
   });
 
+  test('a guest build without the els hand prep bakes no image', () => {
+    const r = run(['--apply'], { FAKE_ELS_PREP_MISSING: '1' });
+    expect(r.rc).toBe(1);
+    expect(r.last.outcome).toBe('fail');
+    expect(r.calls).not.toContain('images create');
+    expect(readFileSync(ledger, 'utf8')).toContain('els hand prep missing');
+  });
+
   test('a failed guest build step bakes no image even when eln already reports the sha', () => {
     const r = run(['--apply'], { FAKE_BUILD_FAIL: '1' });
     expect(r.rc).toBe(1);

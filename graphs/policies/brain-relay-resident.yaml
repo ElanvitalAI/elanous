@@ -1,7 +1,12 @@
-# Within the guardian host baseline's per-command budget.
-max_age_hours: 24
-drain_ms: 4000
-bootstrap_attempts: 3
+# RELAY-SWAP-WAITS (12-23): 4 s of drain and three starts within 1 s cut five answers and left HQ without a relay for 54 s.
+# The guardian host baseline has 20 s for a command, so it starts the swap in the background (`install --drain --background`).
+# RELAY-RESTART-WAIT: a busy relay of an older build is replaced after this. Its bodies ask again for 150 s, so a replacement loses no work.
+# At 24 h a relay under steady load kept running a build from two installs before (12-23).
+# 12 since 12-23 23:55: at 1 h each hourly install was followed by a swap, and bodies still running older code ended in it (26 turns, six hosts).
+# Back to a short time when a swap no longer refuses new questions (RELAY-OVERLAP-HANDOVER). An idle relay is still replaced at once.
+max_age_hours: 12
+drain_ms: 90000            # at 30 s the 22:12 swap still cut 7 answers (12-23) · a body asks again for 150 s (client.ts), longer than drain plus start
+bootstrap_wait_ms: 30000   # launchd refuses a start (error 5) until the old process is gone; ask again for this long
 poll_ms: 250
 verify_ms: 6000
 probe_ms: 500

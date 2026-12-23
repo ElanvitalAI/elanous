@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/M5-ZERO-BASE-CODEX-REAL-TEST": {
+      "expect": "green",
+      "greenSince": "2026-12-23 M5-ZERO-BASE-CODEX-REAL-TEST",
+      "reason": "Zero-base codex real-run receipt validation, hint-free daily canary (hint invalidates canary, no shadow mode), and union subscription quota reset/resume."
+    }
+  }
+}

@@ -1,0 +1,8 @@
+# LAND-HOLDS-LAST-GOOD (DIRECTOR 12-23 13:29): when land/holds.json and its last-good copy are both unreadable, only PRs touching these
+# paths wait (plus the security-4 table: auth · secret · remote-exec · destroy). Everything else keeps landing — one error never stops the line.
+# Reader: src/land-graph/land-graph.ts holdsSensitiveHits (built-in fallback when this file is missing or malformed). Rules only; no values.
+paths:
+  - cls: money
+    re: '(^|/)(billing|budget|spend|cost|price|pricing)[^/]*$|^src/res-graphs/|^scripts/res/|^graphs/policies/guardian-spot-workers|^src/kit/brain-supply/'
+  - cls: customer
+    re: '^apps/desktop/.*(update|installer|setup)|(^|/)feed/|class-code|win-install'

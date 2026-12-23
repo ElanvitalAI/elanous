@@ -136,6 +136,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       { name: 'manifest-forged-entry', answer: line(VALID, { manifest: MANIFEST.replace('"size":8', '"size":9') }), reasons: ['manifest-forged'] },
       { name: 'manifest-folder-missing', answer: line(VALID, { manifest: '{"kind":"manifest","status":"missing","files":0,"bytes":0,"reparsePoints":0,"digest":null}' }), reasons: ['manifest:missing'] },
       { name: 'summary-forged', answer: line({ ...VALID, status: 'revoked' }, { summary: 'valid' }), reasons: ['signature:revoked', 'summary-inconsistent'] },
+      { name: 'icon-mismatch', answer: line(VALID, { uninstall: harness('uninstall:icon-mismatch') }), reasons: ['install-location-mismatch'] },
       { name: 'legacy-line', answer: `{"sha256":"${SHA}","signature":"valid","timestamped":true}`, reasons: ['engine-missing'] },
       { name: 'parse-failed', answer: '{"engine":"Elanous.Win.Verify",', reasons: ['parse-failed'] },
       { name: 'two-lines', answer: 'WARNING: module loaded\n' + line(VALID), reasons: ['not-one-line'] },

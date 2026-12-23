@@ -5,6 +5,8 @@
 #    so one hand with several pending mails ate the whole tick's budget and the backlog never drained.
 # A: the cap bounds BUNDLED REPLIES (senders) per tick, not mails — every unanswered mail from ONE sender takes ONE voice
 #    turn and ONE reply that lists each item (reply_to the sender's oldest). The fetch window is the whole pending window
+#    TM-VOICE-REPLY-THREADED: every OTHER bundled mail also gets a one-line pointer reply on its own thread (info · no ack)
+#    so the reply debt (a reply row whose reply_to is the request) clears for each answered mail, not only the oldest.
 #    the door groups per sender (the SQL LIMIT) — a 38-mail backlog drains in one tick.
 #    Missing / unreadable / malformed file = the fail-closed row in the door (the same values as below), never a crash.
 version: 1

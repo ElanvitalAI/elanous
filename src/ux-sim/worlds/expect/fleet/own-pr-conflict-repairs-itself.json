@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/OWN-PR-CONFLICT-REPAIRS-ITSELF": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "OWN-PR-CONFLICT-REPAIRS-ITSELF: a pull request of the fleet that conflicts with main as it opens gets its repair goal in the same write, with no gate and no board; the repair starts before new work and its pushed head goes back to the gate; a conflict that comes later is found by the gate and also becomes a goal here; a pull request of a seat keeps the way over its board."
+    }
+  }
+}

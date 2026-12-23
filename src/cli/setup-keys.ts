@@ -1,3 +1,4 @@
+import { SOLAR_DEMO_CHAT_MODEL } from '../onboarding/openrouter-model-picker.js';
 import { SERVICE_KEY_CATALOG } from '../setup/llm-env-detect.js';
 import { isCodexDeviceCodeExpired, openCodePageOnWsl, withNewCodeOnExpiry } from '../oauth/codex-login-assist.js';
 import { defaultAttached, isWsl, loadSubscriptionSignInPolicy, openInWindowsBrowser, vendorBinary, wslBrowserCommand } from '../onboarding/subscription-sign-in.js';
@@ -488,7 +489,7 @@ export async function runFirstRunProviderSetup(io: SetupKeysIO, options: FirstRu
     const model = await pickOpenRouterModel(io.ask);
     if (!model) { io.print('No OpenRouter model picked — nothing saved. Run `elanous onboarding sign-in openrouter` to pick one.'); return { kind: 'needs-llm' }; }
     return { provider: 'openrouter',
-      model: model.id === SOLAR_DEMO_PRESET_ID ? 'openrouter/upstage/solar-pro4' : `openrouter/${model.id}`,
+      model: model.id === SOLAR_DEMO_PRESET_ID ? SOLAR_DEMO_CHAT_MODEL : `openrouter/${model.id}`,
       solar: model.id === SOLAR_DEMO_PRESET_ID };
   }
   // Keep the exact environment object through storage and rediscovery: storeServiceKeys

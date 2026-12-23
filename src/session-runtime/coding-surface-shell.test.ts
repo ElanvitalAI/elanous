@@ -383,14 +383,22 @@ describe('coding surface — shell 실행 tool 노출', () => {
   it('runtime 없는 Agent 폴백은 부모 도구가 없을 때만 빈손 강등을 관측한다', async () => {
     debug.clear();
 
-    await dispatchSessionRuntimeTool('Agent', { description: 'no inherited tools', prompt: 'report an empty host catalog', reason: 'fixture', run_in_background: true }, runtimeDispatchDeps());
+    const result = await dispatchSessionRuntimeTool('Agent', { description: 'no inherited tools', prompt: 'report an empty host catalog', reason: 'fixture', run_in_background: true }, runtimeDispatchDeps()) as { taskId?: string };
 
-    expect(agentSpawnEvents()).toEqual([expect.objectContaining({ data: expect.objectContaining({ tools: [], noTools: true }) })]);
-    expect(debug.events()).toContainEqual(expect.objectContaining({
-      category: 'session-runtime.dispatch',
-      event: 'agent-runtime-fallback-no-tools',
-      data: expect.objectContaining({ toolName: 'Agent', runtimeAvailable: false, hostToolCount: 0 }),
-    }));
+    try {
+      expect(agentSpawnEvents()).toEqual([expect.objectContaining({ data: expect.objectContaining({ tools: [], noTools: true }) })]);
+      expect(debug.events()).toContainEqual(expect.objectContaining({
+        category: 'session-runtime.dispatch',
+        event: 'agent-runtime-fallback-no-tools',
+        data: expect.objectContaining({ toolName: 'Agent', runtimeAvailable: false, hostToolCount: 0 }),
+      }));
+    } finally {
+      if (result?.taskId) globalAgentRegistry.abort(result.taskId);
+      await waitForAbortProbe(
+        () => globalAgentRegistry.list().every(task => task.state !== 'pending' && task.state !== 'running'),
+        'fallback agent child to stop',
+      );
+    }
   });
 
   it('runtime path와 native dispatcher는 inline Agent 폴백 관측 없이 기존 dispatch paths를 유지한다', async () => {

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVIEW-MIX-GEMINI-ACP": {
+      "expect": "green",
+      "greenSince": "REVIEW-NO-HARDCODED-REVIEWERS",
+      "reason": "A gemini-acp usage or login failure blocks it until its reset; other failures do not; the live decision moves its PRs."
+    }
+  }
+}

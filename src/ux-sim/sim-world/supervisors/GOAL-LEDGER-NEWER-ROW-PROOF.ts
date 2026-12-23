@@ -2,13 +2,14 @@
 // The old build threw on the first one, so it knew only the hosts of the policy file and refused finished work of the others as a
 // «mismatch». Here the relay's own shipper reads its hosts through the product's `resourceFacts` from a real ledger file.
 import assert from 'node:assert/strict';
-import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { resetResourceFactsCache, resourceFacts } from '../../../kit/resource-facts/index.js';
 import { policiesDir } from '../../../kit/ops-values/reader.js';
 import { makeMissionShipper } from '../../../llm/brain-relay/mission-shipping.js';
-import { parseResourceLedgerEvents, recordWorldEvents } from '../../../resource-ledger/resource-ledger.js';
+import { recordResourceObservations, recordWorldEvents } from '../../../resource-ledger/resource-ledger.js';
+import type { ResourceObservationEvent } from '../../../resource-ledger/resource-observation.js';
 import { resetRoomViewMemory } from '../../../resource-ledger/room-view.js';
 import { loadShipToHqPolicy } from '../../../worker/capsule-ship-to-hq.js';
 import type { SimWorldScenario } from '../types.js';
@@ -41,7 +42,13 @@ export async function newerRowScene(scene: Scene): Promise<void> {
     const ships = scene !== 'broken-world-row';
     assert.deepEqual([answer.ok, opened], [ships, ships ? 1 : 0], JSON.stringify(answer));
     if (!ships) assert.equal(resourceFacts().registryRead, false, 'a broken world row may hide a retired host, so the ledger still reads as unread');
-    assert.throws(() => parseResourceLedgerEvents(NEWER), /invalid resource observation/u, 'a writer still cannot append a row this build does not know');
+    const before = readFileSync(ledger, 'utf8');
+    assert.throws(() => recordResourceObservations([JSON.parse(NEWER) as ResourceObservationEvent], ledger), /invalid resource observation/u, 'a writer cannot append a row its build does not know');
+    assert.equal(readFileSync(ledger, 'utf8'), before, 'nothing was appended');
+    // A row this build does know is appended behind the unknown one, which stays as it was, byte for byte.
+    const known: ResourceObservationEvent = { event: 'brain-observed', at: '2026-12-22T05:13:00.000Z', by: 'brain-door', host: 'msb1', provider: 'agy', fact: 'ok' };
+    recordResourceObservations([known], ledger);
+    assert.equal(readFileSync(ledger, 'utf8'), `${before}${JSON.stringify(known)}\n`, 'the known row is added and no earlier byte changed');
   } finally {
     keys.forEach((k, i) => { if (saved[i] === undefined) delete process.env[k]; else process.env[k] = saved[i]; });
     resetRoomViewMemory(); resetResourceFactsCache();

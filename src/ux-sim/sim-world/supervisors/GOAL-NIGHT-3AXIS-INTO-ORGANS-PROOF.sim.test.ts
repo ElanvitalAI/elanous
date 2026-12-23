@@ -91,7 +91,7 @@ test('strict majority pauses the wave, equality resumes with the stale cell firs
 test('idle boundary, changed heads and partial canary are reported independently',()=>{
   const {tick,calls} = world();
   writeJsonAtomic(join(root,'loop-agents/fleet-lead/last-tick.json'),{at:now,canary_pass_ratio:2/3});
-  writeJsonAtomic(join(root,'land-graph/pr-triage.jsonl'),{at,pr:1,head});
+  writeJsonAtomic(join(root,'land-graph/pr-triage.jsonl'),{at,pr:1,head,state:'readied'});
   const prs = [1,2].map(number=>({number,headRefOid:head,updatedAt:new Date(now-2*hour+number-1).toISOString()}));
   expect(tick(now,2,prs).numbers).toMatchObject({idle_2h_prs:1,new_untriaged_prs:1,canary_pass_ratio:2/3});
   expect(calls.some(a=>a[6]==='fleet-canary')).toBe(true);

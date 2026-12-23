@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: FAILURE-SWEEP-FOLD-IN-BUDGET, module: src/ux-sim/sim-world/supervisors/FAILURE-SWEEP-FOLD-IN-BUDGET.ts }

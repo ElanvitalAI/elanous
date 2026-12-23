@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: SECURITY-POST-LAND-METRIC-ALIGN
+    module: src/ux-sim/sim-world/supervisors/security-post-land-metric-align.ts

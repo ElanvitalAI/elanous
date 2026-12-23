@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/M5-RUN-ORGAN-WORK-LIVE-WIRE": {
+      "expect": "green",
+      "reason": "One live organ run executes through runOrganWork outside the board lock with zero organ work inside a tick; shadow organs fail lint and repeated empty generations escalate.",
+      "greenSince": "M5-RUN-ORGAN-WORK-LIVE-WIRE"
+    }
+  }
+}

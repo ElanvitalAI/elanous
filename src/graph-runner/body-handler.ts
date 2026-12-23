@@ -551,11 +551,12 @@ export function graphSubagentDoor(dispatch: AgentDispatch, grok: import('../llm/
       const useGrok = picked === 'grok' && payerCurve('grok') > 0 && grok.available();
       // Verification keeps its immutable-handoff capability; ordinary work inherits
       // the CLI coding catalog, bound to this node's assigned worktree (never process.cwd()).
-      const { buildCliAgentTools } = await import('../cli/agent-cli.js');
+      const { buildBodyToolCatalog, prepareBodyTools } = await import('../cli/body-tool-catalog.js');
       const { getUserConfig } = await import('../user-config.js');
       // The verifier can only run the
       // fixed focused-test graph on the immutable handoff, never a supplied shell command.
       const focused = req.focusedTest && req.handoffRef;
+      if (!focused) await prepareBodyTools();
       let execution: Promise<string> | undefined;
       const verify = async () => {
         const { runGraph } = await import('./runner.js');
@@ -605,7 +606,7 @@ export function graphSubagentDoor(dispatch: AgentDispatch, grok: import('../llm/
             },
           } : {
             inheritGeneralPurposeToolCatalog: true,
-            buildChildToolCatalog: (cwd: string) => buildCliAgentTools(getUserConfig(), undefined, cwd),
+            buildChildToolCatalog: (cwd: string) => buildBodyToolCatalog(getUserConfig(), cwd, { signal: req.signal }),
           }),
           ...(useGrok ? { provider: grok } : {}), signal: controller.signal })]);
       controller.signal.throwIfAborted();

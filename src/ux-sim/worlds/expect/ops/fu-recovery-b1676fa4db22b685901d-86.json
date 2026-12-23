@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FU-RECOVERY-B1676FA4DB22B685901D-86": {
+      "expect": "green",
+      "reason": "A tsc red that other hosts measure green counts once against the red spot host; the second strike benches it and the next car avoids it.",
+      "greenSince": "2026-12-21 FU-RECOVERY-B1676FA4DB22B685901D-86"
+    }
+  }
+}

@@ -37,13 +37,18 @@ loop:
   trigger:
     condition:
       when:
-        event: { ledger: '{stateRoot}/loops/trigger-events.jsonl', match: { topic: rail.now }, inputs: [why, actor, hosts, expected_sha, urgent_sha, recovery_key] }
+        event: { ledger: '{stateRoot}/loops/trigger-events.jsonl', match: { topic: rail.now }, inputs: [why, actor, hosts, expected_sha, urgent_sha, recovery_key], named_first: { inputs: [hosts, expected_sha], min: 60 } }
       max_wait_min: 120
       on_max_wait: fire
-      cooldown_min: 10
+      # RAIL-NO-SECOND-REST: how often HQ installs is one value, rail-on-landing.yaml#spacing_min, counted from the last install.
+      # This rest counts from the end of the tidy-up behind it. At 10 it was a second wait nobody had asked for: on 12-23 an
+      # approved request of 16:58 stood until 17:10 after servers that were ready at 16:48.
+      cooldown_min: 1
       cooldown_exempt_input: urgent_sha
       cooldown_file: '{stateRoot}/ops-graphs/rail.done'
       coalesce_pending: true
+      # Only a decision answers these, and the decision sends its own rail.now.
+      refused_as: ['missing landing decision', 'the next build needs a card']
   goal:
     kind: file-mtime
     path: '{stateRoot}/ops-graphs/rail.checked'

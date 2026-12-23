@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/KILLED-CHECK-IS-UNMEASURED": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A check killed by the server (exit 137/143 or signal) is unmeasured and retried on another host; two >=16GB kills turn RED."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUPERVISOR-DESKTOP-UPDATE-PUSH-HINT": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "The real desktop update/whats-new scene proves the push hint popup, skipped-release replay, offline cache and silent retry."
+    }
+  }
+}

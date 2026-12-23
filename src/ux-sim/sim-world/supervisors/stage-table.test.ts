@@ -47,3 +47,27 @@ test('windowed duration median, newest depth, aliases and missing observations',
     expect(() => stageSlotsTable({ stateRoot, window: '0d' })).toThrow('--window');
   } finally { rmSync(stateRoot, { recursive: true, force: true }); }
 });
+
+test('weekly table marks M4 completion baseline and tracks table completeness', () => {
+  const stateRoot = mkdtempSync('/tmp/stage-baseline-');
+  try {
+    const now = Date.UTC(2026, 11, 22, 0, 0);
+    const partial = stageSlotsTable({ stateRoot }, now);
+    expect(partial).toContain('M4 completion baseline (0.4.23): 0/8 stages with p50 (pending) · weekly table: 0/13 stages observed (incomplete)');
+    expect(partial).toMatch(/^land\s+-\s+-\s+.*M4\(0\.4\.23\)$/mu);
+    expect(partial).toMatch(/^fleet-impl\s+-\s+-\s+.*-$/mu);
+
+    const stages: Array<[string, number, number[]]> = [
+      ['land', 1, [4, 6]], ['test', 2, [3, 5]], ['impl', 3, [8, 12]], ['review', 4, [10, 14]],
+      ['release', 1, [2, 4]], ['author', 2, [6, 10]], ['fleet-impl', 5, [9, 11]], ['judge', 1, [7, 9]],
+      ['repair', 2, [11, 13]], ['cheap-check', 1, [1, 3]], ['cleanup', 1, [2, 6]], ['gate', 3, [5, 7]], ['rail', 1, [4, 8]],
+    ];
+    for (const [stage, waiting, waitMinutes] of stages) {
+      appendSignal(stageSignalsPath(stateRoot), { stage, at: new Date(now - 60_000).toISOString(), cap: 1, waiting, waitMinutes });
+    }
+    const complete = stageSlotsTable({ stateRoot }, now);
+    expect(complete).toContain('M4 completion baseline (0.4.23): 8/8 stages with p50 (complete) · weekly table: 13/13 stages observed (complete)');
+    expect(complete).toMatch(/^authoring\s+2\s+8\s+.*M4\(0\.4\.23\)$/mu);
+    expect(complete).toMatch(/^judge\s+1\s+8\s+.*-$/mu);
+  } finally { rmSync(stateRoot, { recursive: true, force: true }); }
+});

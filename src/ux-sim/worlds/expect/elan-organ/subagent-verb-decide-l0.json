@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/GOAL-SUBAGENT-VERB-DECIDE-L0-HAPPY": {
+      "expect": "green", "greenSince": "2026-12-21",
+      "reason": "One structured decision and standard fleet receipt, without workspace or tools. Runtime binding remains a predecessor port."
+    },
+    "elan-organ/GOAL-SUBAGENT-VERB-DECIDE-L0-WRITE-REQUEST": {
+      "expect": "green", "greenSince": "2026-12-21",
+      "reason": "An unsolicited Write is refused in one line, records over-reach, and does not fail the verb."
+    },
+    "elan-organ/GOAL-SUBAGENT-VERB-DECIDE-L0-QUOTA": {
+      "expect": "green", "greenSince": "2026-12-21",
+      "reason": "Quota exhaustion rotates to the next brain with positive pace under the same task ID and one receipt."
+    }
+  }
+}

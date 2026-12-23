@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-47000-5": {
+      "expect": "green",
+      "greenSince": "COREFIX-47000",
+      "reason": "Export rejects missing or malformed prompt hashes and blank provider or source before creating output."
+    }
+  }
+}

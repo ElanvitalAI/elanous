@@ -42,6 +42,7 @@ function scene() {
         return { pid: ++pid, pidStartedAt: now.toISOString() };
       },
     } }, repo, root);
+  deps.tickShort = undefined; // these loops stand for long runs: one queue
   deps.vars.seatState = root;
   deps.probes = { ...deps.probes!, now: () => now, idleSeats: async () => [], mtimeMs: () => null };
   async function fire(graphId: string) {

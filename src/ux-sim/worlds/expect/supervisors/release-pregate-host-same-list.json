@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RELEASE-PREGATE-HOST-SAME-LIST": {
+      "expect": "green",
+      "reason": "The release executor retries an accepted host and reports start failures.",
+      "greenSince": "2026-12-23"
+    },
+    "supervisors/GOAL-LAND-REPAIR-51534-PROOF": {
+      "expect": "green",
+      "reason": "The real release entry uses the world list, refuses unknown placement, and reports a pre-start refusal.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

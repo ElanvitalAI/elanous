@@ -13,7 +13,7 @@
 //          assumption set only (no wall clock · no randomness) / 수복과 인계 = an unknown handler or contract answers with an
 //          echo stub and is listed in `stubbedHandlers` — never a live call.
 import { createHash } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import {
   emptyGraphCapabilityRegistry,
   registerGraphCapabilityContract,
@@ -26,8 +26,12 @@ import type { GraphRunOptions } from '../../graph-runner/runner-types.js';
 import { createTaDecideHandler, createTaMakeHandler, type MakeRequest } from '../../graph-runner/ta-decide-make-handlers.js';
 import { replayLlmCassette } from '../../ux-sim/sim-llm-record.js';
 import { stubFor } from '../../ux-sim/simkit/assumptions.js';
-import type { PlayAssumptionSet, PlayOutput, PlayStub } from '../../nexus/api/weave-play-wire.js';
-import type { WeavePlayPolicy } from './policy.js';
+import type { PlayAssumptionSet, PlayOutput, PlayStub, SimGridEvent, SimGridSnapshot } from '../../nexus/api/weave-play-wire.js';
+import { parse as parseYaml } from 'yaml';
+import { createFakeCloudVm } from '../../ux-sim/fake-cloud-vm.js';
+import { simPodDeath } from '../../ux-sim/fault-pod-death.js';
+import { createGridLedger } from '../../ux-sim/grid-ledger.js';
+import { WEAVE_PLAY_POLICY_FILE, type WeavePlayPolicy } from './policy.js';
 import { SCREEN_ACTION_CONTRACT, screenActionProvider, type ScreenRecording } from './screen-recording.js';
 
 type Obj = Record<string, unknown>;
@@ -70,6 +74,7 @@ export interface SimWorld {
   readonly deps: NonNullable<GraphRunOptions['deps']>;
   /** The Play tells the world which top-level node is running (cmd recipes inside units answer as that node). */
   enterNode(nodeId: string): void;
+  readonly grid?: { snapshot(): SimGridSnapshot };
   /** RTCU-WEAVE-PLAY-NODE — `freefall_act` calls that reached a recorded screen brain (input injection · must be 0). */
   screenInputs(): number;
 }
@@ -83,6 +88,9 @@ export interface SimWorldInput {
   readonly contracts: readonly string[];
   /** llm: replay — the recorded cassette (absent or missing file → every LLM-shaped call is a deterministic stub). */
   readonly cassettePath?: string;
+  readonly devices?: ReadonlyMap<string, string>;
+  readonly priorGrid?: SimGridSnapshot;
+  readonly podNodes?: ReadonlySet<string>;
   /** RTCU-WEAVE-PLAY-NODE — recorded brains for `computer-use.run@1` nodes (absent = every such node is «녹화 없음»). */
   readonly screenRecordings?: readonly ScreenRecording[];
 }
@@ -149,8 +157,104 @@ export function classifyPlayOutput(node: string, contract: string | undefined, p
   return { ...base, kind: 'json', body: clip(JSON.stringify(payload ?? null, null, 2)) };
 }
 
+function createSimGrid({ set, clock, devices, priorGrid, podNodes }: SimWorldInput) {
+  const entries = Object.entries(set.grid ?? {});
+  if (!entries.length) return undefined;
+  const raw: unknown = parseYaml(readFileSync(WEAVE_PLAY_POLICY_FILE, 'utf8'));
+  const policy = isObj(raw) ? raw.grid : undefined;
+  if (!isObj(policy) || !isObj(policy.presets)) throw new Error('grid policy is missing');
+  const { capacity, heartbeat_ttl_ms: heartbeatTtlMs, notice_ms: noticeMs, presets } = policy;
+  if (typeof capacity !== 'number' || !Number.isSafeInteger(capacity) || capacity <= 0
+    || typeof heartbeatTtlMs !== 'number' || !Number.isSafeInteger(heartbeatTtlMs) || heartbeatTtlMs < 0
+    || typeof noticeMs !== 'number' || !Number.isSafeInteger(noticeMs) || noticeMs < 0) {
+    throw new Error('invalid grid policy capacity or timing');
+  }
+  const events = [...(priorGrid?.events ?? [])];
+  const lost = new Set(events.filter(e => e.phase === 'reclaimed' || e.phase === 'pod-death').map(e => e.device));
+  const ledger = createGridLedger({ now: clock.nowMs, heartbeatTtlMs });
+  const vm = createFakeCloudVm();
+  const inventory = new Map(entries.map(([name, device]) => {
+    const kind = device.kind ?? (device.preset || device.state === 'reclaimed' ? 'spot' : 'vm');
+    const preset = device.preset === undefined ? undefined : Object.hasOwn(presets, device.preset) ? presets[device.preset] : null;
+    if (device.preset !== undefined && (kind !== 'spot' || !['notice', 'reclaim', 'available', 'down'].includes(String(preset)))) {
+      throw new Error(`invalid spot preset: ${device.preset}`);
+    }
+    if (kind !== 'pod') vm.createFromImage({ id: name, imageDigest: kind, hourlyCost: 0 });
+    return [name, { ...device, kind, preset }] as const;
+  }));
+  for (const [node, name] of devices ?? []) {
+    if (!inventory.has(name)) throw new Error(`unknown-grid-device: ${node} requests ${name.replace(/\s+/g, ' ')}`);
+  }
+  const grid = set.name;
+  ledger.registerGrid({
+    id: grid, hosts: entries.map(([host]) => ({ host, capacity })),
+    caps: { trainShards: capacity, gatePods: capacity, taPods: capacity, taParents: capacity, remoteGateSlots: capacity },
+  });
+  let sequence = 0;
+  return {
+    snapshot: (): SimGridSnapshot => ({
+      events: [...events],
+      activeLeases: entries.reduce((sum, [host]) => sum + ledger.who({ host }).leases.filter(row => row.state !== 'ended').length, 0),
+      costUsd: vm.statusAll().reduce((sum, device) => sum + device.estimatedCost, 0),
+    }),
+    async run<T>(node: string, execute: () => T | Promise<T>, unavailable: (outcome: 'rework' | 'fail') => T): Promise<T> {
+      const preferred = devices?.get(node);
+      const usable = (name: string) => {
+        const device = inventory.get(name)!;
+        return (!podNodes?.has(node) || device.kind === 'pod')
+          && !lost.has(name) && device.state !== 'down' && device.preset !== 'down'
+          && ledger.who({ host: name }).leases.filter(row => row.state !== 'ended').length < capacity;
+      };
+      const name = preferred !== undefined && usable(preferred) ? preferred : [...inventory.keys()].find(usable);
+      if (name === undefined) return unavailable('fail');
+      const device = inventory.get(name)!;
+      const fp = String(++sequence);
+      const record = (phase: SimGridEvent['phase'], evidence?: string) => events.push({
+        node, device: name, kind: device.kind, phase, at: clock.now().toISOString(), ...(evidence ? { evidence } : {}),
+      });
+      ledger.createLease({ fp, grid, host: name, lane: 'dedicated', mission: {} });
+      let vmLease = false;
+      try {
+        if (device.kind !== 'pod') {
+          vm.openLease(name);
+          vmLease = true;
+        }
+        record('leased');
+        if (device.state === 'slow') clock.advance(device.latencyMs ?? 0);
+        if (device.state === 'reclaimed' || device.preset === 'notice' || device.preset === 'reclaim') {
+          if (device.kind === 'spot' && device.preset !== 'reclaim') {
+            record('warning');
+            clock.advance(noticeMs);
+          }
+          if (device.kind === 'pod') {
+            const pod = simPodDeath({ job: name, runId: fp, logs: '', exit: { state: 'failed', containerReason: 'Error' } });
+            record('pod-death', pod.source);
+          } else {
+            vm.disappear(name);
+            record('reclaimed');
+          }
+          lost.add(name);
+          return unavailable('rework');
+        }
+        return await execute();
+      } finally {
+        if (vmLease && !lost.has(name)) vm.closeLease(name);
+        ledger.endLease(fp);
+        record('released');
+      }
+    },
+  };
+}
+
 export function createSimWorld(input: SimWorldInput): SimWorld {
   const { set, policy, clock } = input;
+  const grid = createSimGrid(input);
+  let currentNode = '';
+  const onDevice = <T>(node: string, execute: () => T | Promise<T>, unavailable: (outcome: 'rework' | 'fail') => T) =>
+    grid ? grid.run(currentNode || node, execute, unavailable) : execute();
+  const deviceFailure = (outcome: 'rework' | 'fail'): InProcessHandlerResult => ({
+    ok: outcome === 'rework', outcome, result: {}, evidence: { reason: 'grid-device-unavailable' },
+  });
   const calls: SimBoundaryCall[] = [];
   const outputs: PlayOutput[] = [];
   const llm = { replayed: 0, stubbed: 0 };
@@ -229,7 +333,7 @@ export function createSimWorld(input: SimWorldInput): SimWorld {
     registry = registerGraphCapabilityContract(registry, { id: contract as GraphContractId, input: { type: 'object' }, output: {} });
     registry = registerGraphCapabilityProviderDeclaration(registry, {
       id: `sim-${contract.replace(/[.@]/g, '-')}`, provides: [contract as GraphContractId], tier: 'free',
-      invoke: async (c: InProcessHandlerContext) => contract === SCREEN_ACTION_CONTRACT ? screenAnswer(c) : answer('capability', c, contract, 'ok'),
+      invoke: async (c: InProcessHandlerContext) => onDevice(c.nodeId, () => (contract === SCREEN_ACTION_CONTRACT ? screenAnswer(c) : answer('capability', c, contract, 'ok')), deviceFailure),
     });
   }
 
@@ -254,7 +358,7 @@ export function createSimWorld(input: SimWorldInput): SimWorld {
     'ta-make': createTaMakeHandler({ makers, now: () => clock.now().toISOString() }),
     'ta-decide': createTaDecideHandler({ now: () => clock.now().toISOString() }),
   };
-  const handlerFor = (name: string): InProcessHandler => {
+  const unplacedHandler = (name: string): InProcessHandler => {
     if (Object.hasOwn(known, name)) {
       const handler = known[name]!;
       if (!PURE_HANDLERS.has(name)) return handler;
@@ -268,6 +372,10 @@ export function createSimWorld(input: SimWorldInput): SimWorld {
       return answer('handler', c, `handler:${name}`, 'done');
     };
   };
+  const handlerFor = (name: string): InProcessHandler => {
+    const handler = unplacedHandler(name);
+    return async (c) => onDevice(c.nodeId, () => handler(c), deviceFailure);
+  };
   // Every name resolves (the registry is consulted before the runner's own builtins): nothing real runs in sim.
   const inProcessHandlers = new Proxy({} as Record<string, InProcessHandler>, {
     get: (_t, k) => typeof k === 'string' ? handlerFor(k) : undefined,
@@ -277,7 +385,6 @@ export function createSimWorld(input: SimWorldInput): SimWorld {
 
   // cmd:/bash recipe nodes (inside units) never spawn a process in sim. The node they run under is the top-level node the
   // Play last entered (`enterNode`): its stub · failFirst · delay apply exactly as for a capability or handler.
-  let currentNode = '';
   const runBash = async (body: string): Promise<{ stdout: string; stderr: string; exitCode: number }> => {
     const row = { kind: 'bash' as const, key: `bash:${sha(body).slice(0, 12)}`, nodeId: currentNode };
     if (failFirst(currentNode, row.key)) {
@@ -304,6 +411,9 @@ export function createSimWorld(input: SimWorldInput): SimWorld {
   };
   const resolveGraphSecret = async (): Promise<string | undefined> => undefined;
 
-  return { clock, calls, outputs, llm, stubbedHandlers, enterNode: (nodeId) => { currentNode = nodeId; }, screenInputs: screen.inputs,
-    deps: { capabilityProviders: registry, inProcessHandlers, runBash, callLLM, resolveGraphSecret } };
+  return { clock, calls, outputs, llm, stubbedHandlers, grid, enterNode: (nodeId) => { currentNode = nodeId; }, screenInputs: screen.inputs,
+    deps: { capabilityProviders: registry, inProcessHandlers, callLLM, resolveGraphSecret,
+      runBash: async (body) => onDevice(currentNode, () => runBash(body), outcome => ({
+        stdout: JSON.stringify({ outcome }), stderr: 'grid device unavailable', exitCode: outcome === 'rework' ? 0 : 1,
+      })) } };
 }

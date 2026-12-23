@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FAIL-STRUCT-796EE5FD597F26AFE0F9-689-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23 FAIL-STRUCT-796EE5FD597F26AFE0F9-689",
+      "reason": "PRs in train.intake-skip with state MERGED or state CLOSED are already terminal on GitHub and are not refusals."
+    }
+  }
+}

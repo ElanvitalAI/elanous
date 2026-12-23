@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: PROVEN-SPOTS-OPEN-IN-ONE-ROUND, module: src/ux-sim/sim-world/supervisors/SPOT-FACTS-IN-A-MINUTE.ts }

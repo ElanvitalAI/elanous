@@ -58,7 +58,9 @@ export function desktopCommand(run: CommandRunner, program: string, args: string
   if (result.status !== 0) {
     const windows = args.includes('dist:win');
     const detail = result.stderr.trim() || (windows ? result.stdout.trim() : '');
-    throw new Error(`${windows ? 'dist:win' : program} exited ${result.status}: ${detail.slice(-2000)}`);
+    // The gates of dist.ts say why on stdout, after pages of codesign lines on stderr: without this line the reason was lost (12-23 22:13).
+    const refused = result.stdout.split('\n').filter(line => /^\[[\w-]+\] FAIL\b/.test(line)).join(' · ').slice(0, 1500);
+    throw new Error(`${windows ? 'dist:win' : program} exited ${result.status}: ${refused && `${refused} · `}${detail.slice(-2000)}`);
   }
   return result.stdout.trim();
 }
@@ -98,10 +100,24 @@ export async function stageMacUpdate(output: string, assetsDir: string, version:
   return { zip, sha512, blockmapSha256: await desktopDigest(zipPath + '.blockmap', 'sha256', 'hex') };
 }
 
+export class SourceLinkPreflightError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'SourceLinkPreflightError';
+  }
+}
+
+export function desktopBuildErrorResult(error: unknown) {
+  if (error instanceof SourceLinkPreflightError) {
+    return { outcome: 'fail' as const, verdict: 'fail' as const, causeKind: 'source-links' as const, summary: error.message };
+  }
+  return errorResult(error);
+}
+
 /** Seconds, before any build or lease: a link in the build's source fails on the Windows signing host only after the VM is paid for. */
 export function refuseSourceLinks(listing: string): void {
   const links = packedLinks(listing);
-  if (links.length) throw new Error(`The release source holds ${links.length} symbolic link(s) the Windows build cannot copy: ${links.slice(0, 20).join(', ')}. Commit real files instead.`);
+  if (links.length) throw new SourceLinkPreflightError(`The release source holds ${links.length} symbolic link(s) the Windows build cannot copy: ${links.slice(0, 20).join(', ')}. Commit real files instead.`);
 }
 
 export async function runDesktopBuild(context: GraphContext, run = runCommand, deps: DesktopBuildDeps = {}) {
@@ -185,6 +201,6 @@ if (import.meta.main && process.argv[2] === '--daily') {
     await publishMacFeed(context, build);
     process.exitCode = finishNode('desktop-build', context.input.version, build);
   } catch (error) {
-    process.exitCode = finishNode('desktop-build', '', errorResult(error));
+    process.exitCode = finishNode('desktop-build', '', desktopBuildErrorResult(error));
   }
 }

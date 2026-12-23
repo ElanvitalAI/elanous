@@ -8,9 +8,9 @@ loop:
   managed_by: trigger-registry
   description: Reconcile GUARDIAN targets with fresh onboarding and capability evidence. The spot graph executes reservations under its budget and drain guards.
   owner: HEAL
-  trigger: { cron: '*/5 * * * *' }
+  trigger: { cron: '*/3 * * * *' }
   goal: { kind: file-mtime, path: '{seatState}/RES/graph-state/spot-workers/warm.json' }
-  failure: { goal_deadline_min: 10, max_attempts: 1, backoff_sec: [60] }
+  failure: { goal_deadline_min: 20, max_attempts: 1, backoff_sec: [60] }
   legacy: { kind: marker, path: '{seatState}/OP/tools/.graph-cutover/warm-pool-keeper' }
   cutover_after: 0
 entry_node: reconcile

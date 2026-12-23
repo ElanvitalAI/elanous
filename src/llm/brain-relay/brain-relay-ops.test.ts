@@ -1,12 +1,15 @@
 // HQ-ACP-RELAY ops slice — resident agent (install) · usage fold · onboarding relay lease (best effort, in the spot sim).
 import { relayBuild } from './resident';
-import { describe, expect, test } from 'bun:test';
+import { afterAll, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BRAIN_RELAY_LABEL, installRelayAgent, plistStateDir, relayAgentResident, relayAgentSpec, renderRelayAgentPlist, uninstallRelayAgent } from './install';
 import { relayUsageLines, summarizeRelayAudit } from './usage';
 import type { RelayAuditRow } from './server';
+
+const HOME = mkdtempSync(join(tmpdir(), 'relay-home-'));   // an install locks under its home
+afterAll(() => rmSync(HOME, { recursive: true, force: true }));
 
 describe('resident relay agent', () => {
   test('the plist serves `brain relay serve` under the pinned state dir · resident · throttled · logs under the state', () => {
@@ -21,11 +24,11 @@ describe('resident relay agent', () => {
   });
   test('install writes the plist and bootstraps it (bootout first) · not on Linux', () => {
     const writes: string[] = []; const calls: string[][] = [];
-    const r = installRelayAgent({ stateDir: '/tmp/x-relay-state', home: '/Users/h', execPath: '/b/bun', cliPath: '/i/e.mjs' },
+    const r = installRelayAgent({ stateDir: '/tmp/x-relay-state', home: HOME, execPath: '/b/bun', cliPath: '/i/e.mjs' },
       { platform: 'darwin', probe: () => ({ ...relayBuild(), pid: calls.length, busy: false, startedAt: new Date().toISOString() }), read: () => null, write: (p) => writes.push(p), launchctl: (a) => { calls.push(a); return { status: 0, stderr: '' }; }, uid: () => 501 });
     expect(r.ok).toBe(true);
-    expect(writes).toEqual([`/Users/h/Library/LaunchAgents/${BRAIN_RELAY_LABEL}.plist`]);
-    expect(calls).toEqual([['bootout', `gui/501/${BRAIN_RELAY_LABEL}`], ['bootstrap', 'gui/501', `/Users/h/Library/LaunchAgents/${BRAIN_RELAY_LABEL}.plist`]]);
+    expect(writes).toEqual([`${HOME}/Library/LaunchAgents/${BRAIN_RELAY_LABEL}.plist`]);
+    expect(calls).toEqual([['bootout', `gui/501/${BRAIN_RELAY_LABEL}`], ['bootstrap', 'gui/501', `${HOME}/Library/LaunchAgents/${BRAIN_RELAY_LABEL}.plist`]]);
     expect(installRelayAgent({ stateDir: '/s' }, { platform: 'linux' }).ok).toBe(false);
   });
 });
@@ -33,13 +36,14 @@ describe('resident relay agent', () => {
 describe('resident relay agent — failures stay retryable and visible (review must-fix)', () => {
   test('a failed bootstrap restores the previous plist (reboot still starts it) and fails · resident = loaded in launchd, not a file', () => {
     const stateDir = mkdtempSync(join(tmpdir(), 'relay-failed-'));
-    const disk = new Map<string, string>([[`/Users/h/Library/LaunchAgents/${BRAIN_RELAY_LABEL}.plist`, 'OLD-PLIST']]);
-    const r = installRelayAgent({ stateDir, home: '/Users/h', execPath: '/b/bun', cliPath: '/i/e.mjs' },
-      { platform: 'darwin', breach: () => {}, sleep: () => {}, read: (p) => disk.get(p) ?? null, write: (p, t) => disk.set(p, t), remove: (p) => disk.delete(p),
+    const disk = new Map<string, string>([[`${HOME}/Library/LaunchAgents/${BRAIN_RELAY_LABEL}.plist`, 'OLD-PLIST']]);
+    let clock = 1_000_000;
+    const r = installRelayAgent({ stateDir, home: HOME, execPath: '/b/bun', cliPath: '/i/e.mjs' },
+      { platform: 'darwin', breach: () => {}, now: () => clock, sleep: ms => { clock += ms; }, read: (p) => disk.get(p) ?? null, write: (p, t) => disk.set(p, t), remove: (p) => disk.delete(p),
         launchctl: (a) => (a[0] === 'bootstrap' ? { status: 5, stderr: 'Bootstrap failed: 5: Input/output error' } : { status: 0, stderr: '' }), uid: () => 501 });
     rmSync(stateDir, { recursive: true });
     expect(r.ok).toBe(false);
-    expect(disk.get(`/Users/h/Library/LaunchAgents/${BRAIN_RELAY_LABEL}.plist`)).toBe('OLD-PLIST');
+    expect(disk.get(`${HOME}/Library/LaunchAgents/${BRAIN_RELAY_LABEL}.plist`)).toBe('OLD-PLIST');
     expect(relayAgentResident({ platform: 'darwin', uid: () => 501, read: () => 'P', launchctl: () => ({ status: 113, stderr: 'Could not find service' }) }).resident).toBe(false);
     expect(relayAgentResident({ platform: 'darwin', uid: () => 501, read: () => 'P', launchctl: () => ({ status: 0, stderr: '', stdout: 'state = running' }) })).toEqual({ resident: true, detail: 'loaded · state running' });
     // loaded but its plist is gone → not resident (a reboot would not start it) → the baseline reinstalls
@@ -62,7 +66,7 @@ describe('resident relay agent — failures stay retryable and visible (review m
   });
   test('install: a running relay that will not stop is left as it is (no plist written or removed)', () => {
     const writes: string[] = []; const removed: string[] = [];
-    const r = installRelayAgent({ stateDir: '/s', home: '/Users/h', execPath: '/b/bun', cliPath: '/i/e.mjs' },
+    const r = installRelayAgent({ stateDir: mkdtempSync(join(tmpdir(), 'relay-stuck-')), home: HOME, execPath: '/b/bun', cliPath: '/i/e.mjs' },
       { platform: 'darwin', probe: () => ({ ...relayBuild(), pid: process.pid, busy: false, startedAt: new Date().toISOString() }), read: () => null, write: (p) => writes.push(p), remove: (p) => removed.push(p), launchctl: (a) => (a[0] === 'bootout' ? { status: 5, stderr: 'Boot-out failed: 5: Input/output error' } : { status: 0, stderr: '' }), uid: () => 501 });
     expect(r.ok).toBe(false);
     expect([writes, removed]).toEqual([[], []]);

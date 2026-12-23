@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FAILURE-SWEEP-FOLD-IN-BUDGET": {
+      "expect": "green",
+      "greenSince": "FAILURE-SWEEP-FOLD-IN-BUDGET",
+      "reason": "The real doctor sweep respects the tick budget and resumes pending folds."
+    }
+  }
+}

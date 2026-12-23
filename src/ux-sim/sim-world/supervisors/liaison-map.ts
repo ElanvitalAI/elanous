@@ -20,10 +20,10 @@
 // Seeds vary numbers and order. Expectations are literals (rule 11).
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { parse as parseYaml } from 'yaml';
 import { Command } from 'commander';
 import { loadIncidentPolicy, raise, readIncidents, resolve, type IncidentIo, type IncidentNotice } from '../../../kit/incident/index.js';
 import { liaisonBusFanout } from '../../../kit/incident/live.js';
-import { parse as parseYaml } from 'yaml';
 import { gapLine, LIAISON_MAP_PATH, lintLiaisonMap, parseLiaisonMap, readLoopAgentFacts, REPO_ROOT, situationBlock, situationFrom, SITUATION_FILE } from '../../../kit/liaison/index.js';
 import { writeSituation } from '../../../kit/liaison/live.js';
 import { writeHostFacts } from '../../../guardian-agent/hosts.js';
@@ -257,7 +257,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         const pool = resolveFacts({ actors: [], policy: null, now }).hosts.filter(f => f.roles.includes('gate') && !f.paid && !f.hq).map(f => f.host);
         const target = pool.at(-1);
         if (!target || pool.length < 2) return fail('fixture', `seed ${seed}: gate hosts ${pool}`);
-        const probe = (when: Date) => writeHostFacts(pool.map(h => ({ host: h, reachable: true, load1: 2, ncpu: 16 })), when, ledger);
+        const probe = (when: Date) => writeHostFacts(pool.map(h => ({ host: h, reachable: true, load1: 2, ncpu: 16, diskFreeMb: 50_000 })), when, ledger);
+        const hostProbe = (h: string) => ({ host: h, reachable: true, load1: 2, ncpu: 16, diskFreeMb: 50_000 });
         const factsAt = (when: Date) => resolveFacts({ actors: foldWorld(readResourceLedger(ledger), when).actors, policy: null, now: when });
         const laneRoom = (when: Date, prevOpen: readonly string[]) => planRemoteLane({ hosts: factsAt(when).hosts.filter(f => f.roles.includes('gate'))
           .map(f => { const e = eligibility(f, 'tsc'); return { host: f.host, ok: e.ok, why: e.why, capacity: null, active: 0 }; }),
@@ -278,7 +279,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         const world = renderWorldBlock({ release: null, board: null, graph: null, org: null, rate: null, handsOpen: null, coach: null, situation: readSituation(dir) }, inside, 0);
         if (!world.includes(segment)) return fail('world-context', `seed ${seed}: ${world}`);
         // pregate placement: the waiting pregates of the tick go to the freest routable host — never the target
-        const pregateHosts = hostsFor('pregate', { facts: factsAt(inside) });
+        const pregateHosts = hostsFor('pregate', { facts: factsAt(inside), probe: hostProbe });
         // loaded on use: importing throughput-controller first enters main's pr-binding ↔ judge-butler/cards import cycle (TDZ)
         const { freestHost } = require('../../../loops/throughput-controller.js') as typeof import('../../../loops/throughput-controller.js');
         const receipts: TpReceipt[] = []; const placed: string[] = [];
@@ -292,7 +293,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         const after = new Date(end.getTime() + 60_000);
         saveMaintState(target, { phase: 'pool', defers: 0, lastDoneAt: after.toISOString() }, after.toISOString(), ledger); probe(new Date(after.getTime() + 60_000));
         const back = writeSituation(root, { ...input, now: new Date(after.getTime() + 120_000).toISOString() }, dir, { reviewCap: () => 2, resourceLedger: ledger });
-        if (!same(back?.maintenance, { hosts: [] }) || situationBlock(dir).includes('정비 ') || !hostsFor('pregate', { facts: factsAt(new Date(after.getTime() + 120_000)) }).includes(target))
+        if (!same(back?.maintenance, { hosts: [] }) || situationBlock(dir).includes('정비 ') || !hostsFor('pregate', { facts: factsAt(new Date(after.getTime() + 120_000)), probe: hostProbe }).includes(target))
           return fail('back-in-pool', `seed ${seed}: ${JSON.stringify(back?.maintenance)}`);
         ctx.recorder.event('sup:liaison:maint-on-board-observed', { seed, engine: ctx.engine, segment, placed, roomBefore: before.room, roomDuring: during.room });
       }

@@ -25,6 +25,14 @@ test('an interim reply (tool cap, mid-report) is not an end', () => {
   expect(childHarnessReplyIsInterim('PR opened and tests passed')).toBe(false);
 });
 
+test('a stop during a turn ends it before asking about rows', async () => {
+  let stopped = false, turns = 0, checked = 0;
+  const result = await continueChildHarness({ goal: 'goal', policy: { continueCap: 3, argv: ['{goal}'] }, stopped: () => stopped ? 'wall clock' : null,
+    run: async () => { turns++; stopped = true; return { out: JSON.stringify({ sessionId: 's', result: 'CHILD_HARNESS_END done' }), exitCode: 0 }; },
+    rejectDone: () => { checked++; return 'C1 red'; } });
+  expect(result.state).toBe('blocked'); expect(result.reason).toContain('wall clock'); expect(turns).toBe(1); expect(checked).toBe(0);
+});
+
 test('the end line is explicit: done, blocked, or budget', () => {
   expect(childHarnessEndState('work\nCHILD_HARNESS_END done PR 1')).toBe('done');
   expect(childHarnessEndState('CHILD_HARNESS_END blocked waiting on JUD')).toBe('blocked');
@@ -43,6 +51,31 @@ test('later turns pin --session so it is the same session', () => {
   expect(childHarnessArgv(POLICY.argv, 'continue', 'abc')).toEqual([
     'eln', 'agent', '--session', 'abc', '--json', 'continue',
   ]);
+});
+
+test('asynchronous done check is awaited before continuing the same session', async () => {
+  const calls: string[][] = [];
+  let checks = 0;
+  const result = await continueChildHarness({ goal: 'cell', policy: POLICY,
+    rejectDone: async () => ++checks === 1 ? 'C1 is red' : null,
+    run: async argv => { calls.push([...argv]); return { exitCode: 0, out: JSON.stringify({ sessionId: 's', reply: 'CHILD_HARNESS_END done' }) }; },
+  });
+  expect(result.state).toBe('done');
+  expect(calls).toHaveLength(2);
+  expect(calls[1]).toContain('s');
+});
+
+test('an implicit done is checked for open rows before accepting it', async () => {
+  const calls: string[][] = [];
+  let checks = 0;
+  const result = await continueChildHarness({ goal: 'cell', policy: POLICY,
+    rejectDone: async () => ++checks === 1 ? 'C1 red' : null,
+    run: async argv => { calls.push([...argv]); return { exitCode: 0, out: JSON.stringify({ sessionId: 's', reply: 'work finished' }) }; },
+  });
+  expect(result.state).toBe('done');
+  expect(checks).toBe(2);
+  expect(calls).toHaveLength(2);
+  expect(calls[1]).toContain('s');
 });
 
 test('CH-2 shape: first turn is an interim report, the same session continues to done', async () => {
@@ -82,6 +115,19 @@ test('tool budget exhaustion followed by blocked continues the same session', as
   expect(result.turns).toBe(2);
   expect(calls[1]).toEqual(['eln', 'agent', '--session', 'toolcap-session', '--json',
     'finish the cell\n\ndone-when is not met. Continue the SAME session. When you finish, end with exactly one line: CHILD_HARNESS_END done <one line>. If you are blocked, end with: CHILD_HARNESS_END blocked <one line>. Do not end with an interim report.']);
+});
+
+test('the words two bodies used for a spent tool allowance on 12-23 continue the session, and a missing file does not', async () => {
+  const turnsFor = async (reason: string) => {
+    let calls = 0;
+    await continueChildHarness({ goal: 'finish the cell', policy: POLICY, run: async () => ({ exitCode: 0,
+      out: JSON.stringify({ sessionId: 's', reply: ++calls === 1 ? `CHILD_HARNESS_END blocked ${reason}` : 'CHILD_HARNESS_END done tests passed' }) }) });
+    return calls;
+  };
+  expect(await turnsFor('도구 호출 한도로 필수 게이트 재실행·최종 5-seed 증거·커밋을 완료하지 못했습니다.')).toBe(2);
+  expect(await turnsFor('핵심 테스트는 통과했지만, 도구 호출 한도에 도달해 code-deliverable.json을 작성하지 못했습니다.')).toBe(2);
+  expect(await turnsFor('I ran out of tool calls before the commit')).toBe(2);
+  expect(await turnsFor('the table lives on another machine, and no tool here can read it')).toBe(1);
 });
 
 test('a reached tool limit in the blocked reason continues the same session', async () => {
@@ -211,6 +257,8 @@ test('cap = min(policy, budget wall / per-turn wall, budget turns - 1)', () => {
   expect(childHarnessContinueCap(settings, null).cap).toBe(4);
   expect(childHarnessContinueCap(settings, { wallClockMs: 1_500_000 }).cap).toBe(1);
   expect(childHarnessContinueCap(settings, { wallClockMs: 60_000 }).cap).toBe(0);
+  const both = { ...settings, maxTotal: 12 };
+  expect([null, { turns: 6 }, { turns: 3 }, { wallClockMs: 60_000 }].map(b => childHarnessContinueCap(both, b).most)).toEqual([12, 5, 2, 0]);
   expect(childHarnessContinueCap(settings, { wallClockMs: 36_000_000, turns: 3 }).cap).toBe(2);
   expect(parseChildHarnessBudget('{"wallClockMs":1500000,"turns":3}')).toEqual({ wallClockMs: 1500000, turns: 3 });
   expect(parseChildHarnessBudget('not json')).toBeNull();
@@ -227,6 +275,8 @@ test('the policy continue block is read from YAML; a missing number is an error,
 
 test('a result without a PR ends the work only when nothing is left to do', () => {
   expect(childResultWithoutPr('CHILD_RESULT C pr=none already true')).toBe(true);
+  expect(childResultWithoutPr('도구 한도에 닿았다.\nCHILD_RESULT C pr=none already true')).toBe(true);
+  expect(childResultWithoutPr('도구 한도에 닿았다.\nCHILD_RESULT C pr=none interim: still checking')).toBe(false);
   expect(childResultWithoutPr('Tool budget exhausted.\nCHILD_RESULT C pr=none needs-decompose two areas')).toBe(true);
   expect(childResultWithoutPr('CHILD_RESULT C pr=none head=abc interim: cause found, but the tool budget ran out')).toBe(false);
   expect(childResultWithoutPr('Tool budget exhausted before any change.\nCHILD_RESULT C pr=none head=abc')).toBe(false);

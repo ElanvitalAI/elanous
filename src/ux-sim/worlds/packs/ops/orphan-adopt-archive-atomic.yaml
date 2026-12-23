@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: ORPHAN-ADOPT-ARCHIVE-ATOMIC
+    module: src/ux-sim/sim-world/ops/orphan-adopt-archive-atomic.ts

@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: RED-REPAIR-STARTS-NOW
+    module: src/ux-sim/sim-world/fleet/RED-REPAIR-STARTS-NOW.ts

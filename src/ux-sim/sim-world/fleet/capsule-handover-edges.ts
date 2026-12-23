@@ -1,5 +1,6 @@
 // CAPSULE-HANDOVER-EDGES: a goal changes hosts while its work is in flight. The conductor's place, harvest, checkpoint and ship nodes,
 // the checkpoint snapshot, HQ's store and every git repository are real; hosts, silence and the clock are synthetic.
+import { nodeShipRound } from '../../../kit/fleet-conductor/ship-round.js';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -27,7 +28,7 @@ function world(root: string, preemptible: boolean) {
     done: '', why: '', route: 'goal', status: 'verified', attempts: 0, at: new Date(T0).toISOString(), triedHosts: [], goal: `${GOAL}: make the parts.` } } }));
   const launches: Array<{ host: string; batch: string; goal: string }> = [], shippedFrom: string[] = [];
   const dead = new Set<string>(), finished = new Map<string, string>();
-  let up = ['a'], minute = 0, forged = false;
+  let up = ['a'], minute = 0, waited = 0, forged = false;
   const ports = {
     boards: () => ['sim'], throughput: () => ({ lands: 5, target: 20 }), boardList: () => [], boardSet: () => true, brain: async () => null,
     hosts: (purpose: string) => purpose === 'ta-launch' ? up : [], accountPin: () => ({ account: null, why: 'sim' }),
@@ -39,10 +40,10 @@ function world(root: string, preemptible: boolean) {
     fetchCheckpoints: (h: string) => dead.has(h) ? { ok: false as const, detail: 'timed out' } : liveFetchCheckpoints(h, { ...live, objectsFromAbs: repo('hq') }),
     seedResume: (h: string, row: Parameters<NonNullable<ConductorPorts['seedResume']>>[1]) => liveSeedResume(h, forged ? { ...row, head: 'f'.repeat(40) } : row, live),
   } as unknown as ConductorPorts;
-  const deps = (): ConductorDeps => ({ now: new Date(T0 + minute * 60_000), dir, runId: 'sim', policy: loadFleetConductorPolicy(), ports, checkpoint });
+  const deps = (): ConductorDeps => ({ now: new Date(T0 + (minute + waited) * 60_000), dir, runId: 'sim', policy: loadFleetConductorPolicy(), ports, checkpoint });
   return { launches, shippedFrom,
-    at(m: number, hosts = up) { minute = m; up = hosts; }, die: (h: string) => dead.add(h), revive: (h: string) => dead.delete(h), forge: () => { forged = true; },
-    place: () => nodePlace(deps()), harvest: () => nodeHarvest(deps()), pull: () => nodeCheckpoint(deps()),
+    wait(m: number) { waited += m; }, at(m: number, hosts = up) { minute = m; up = hosts; }, die: (h: string) => dead.add(h), revive: (h: string) => dead.delete(h), forge: () => { forged = true; },
+    place: () => nodePlace(deps()), harvest: async () => { nodeHarvest(deps()); await nodeShipRound(deps()); }, pull: () => nodeCheckpoint(deps()),
     goal: () => readLedger(deps()).goals[GOAL]!, checkpointHost: () => readCheckpointState({ dir }).goals[GOAL]?.host,
     events: () => existsSync(join(dir, 'events.jsonl')) ? readFileSync(join(dir, 'events.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l) as { kind: string }).map(e => e.kind) : [],
     /** The body of the newest launch on `h` starts as its goal text says, writes one part, and names it in a checkpoint. */
@@ -64,57 +65,58 @@ function world(root: string, preemptible: boolean) {
     } };
 }
 type World = ReturnType<typeof world>;
-/** `h` goes silent without a notice, long enough for the conductor to call its batch lost. */
-function lose(w: World, h: string, from: number) { w.die(h); for (let i = 0; i < 4; i++) { w.at(from + i * 10); w.harvest(); } }
+/** `h` goes silent without a notice, long enough for the conductor to call its batch lost: nobody confirms that the old body stopped, so
+ *  a new one waits as long as a body of an old build may run (BODY-LEASE). */
+async function lose(w: World, h: string, from: number) { w.die(h); w.wait(loadFleetConductorPolicy().placement.bodyLease!.oldBuildMin); for (let i = 0; i < 4; i++) { w.at(from + i * 10); await w.harvest(); } }
 const count = (w: World, kind: string) => w.events().filter(k => k === kind).length;
 
-const scenes: ReadonlyArray<{ id: string; title: string; run: (root: string) => { got: unknown; want: unknown } }> = [{
+const scenes: ReadonlyArray<{ id: string; title: string; run: (root: string) => Promise<{ got: unknown; want: unknown }> }> = [{
   id: 'CAPSULE-HANDOVER-NO-NOTICE', title: 'A host dies without a notice and the next host continues from the last checkpoint',
-  run(root) {
+  async run(root) {
     const w = world(root, true); w.place(); w.work('a', 'one'); w.at(3); w.pull();
-    lose(w, 'a', 10); w.at(50, ['b']); w.place(); const files = w.work('b', 'two');
+    await lose(w, 'a', 10); w.at(50, ['b']); w.place(); const files = w.work('b', 'two');
     return { got: { files, launches: w.launches.map(l => l.host), attempts: w.goal().attempts, why: [count(w, 'batch-lost'), count(w, 'resume-seeded')] },
       want: { files: ['one', 'two'], launches: ['a', 'b'], attempts: 0, why: [1, 1] } };
   },
 }, {
   id: 'CAPSULE-HANDOVER-TWICE', title: 'Two handovers in a row keep the work of both earlier bodies',
-  run(root) {
+  async run(root) {
     const w = world(root, true); w.place(); w.work('a', 'one'); w.at(3); w.pull();
-    lose(w, 'a', 10); w.at(50, ['b']); w.place(); w.work('b', 'two'); w.at(53); w.pull();
-    lose(w, 'b', 60); w.at(100, ['c']); w.place(); const files = w.work('c', 'three'); w.finish('c'); w.at(110); w.harvest();
+    await lose(w, 'a', 10); w.at(50, ['b']); w.place(); w.work('b', 'two'); w.at(53); w.pull();
+    await lose(w, 'b', 60); w.at(100, ['c']); w.place(); const files = w.work('c', 'three'); w.finish('c'); w.at(110); await w.harvest();
     return { got: { files, launches: w.launches.map(l => l.host), shipped: w.shippedFrom, attempts: w.goal().attempts },
       want: { files: ['one', 'three', 'two'], launches: ['a', 'b', 'c'], shipped: ['c'], attempts: 0 } };
   },
 }, {
   id: 'CAPSULE-HANDOVER-OLD-BODY-RETURNS', title: 'The first host comes back and finishes after the goal moved: one body delivers, one pull request',
-  run(root) {
+  async run(root) {
     const w = world(root, true); w.place(); w.work('a', 'one'); w.at(3); w.pull();
-    lose(w, 'a', 10); w.at(50, ['b']); w.place(); w.work('b', 'two');
-    w.revive('a'); w.finish('a'); w.at(60, ['a', 'b']); w.harvest(); w.pull(); w.place();
+    await lose(w, 'a', 10); w.at(50, ['b']); w.place(); w.work('b', 'two');
+    w.revive('a'); w.finish('a'); w.at(60, ['a', 'b']); await w.harvest(); w.pull(); w.place();
     const during = { host: w.goal().host, status: w.goal().status, checkpoint: w.checkpointHost() };
-    w.finish('b'); w.at(70); w.harvest(); w.place();
+    w.finish('b'); w.at(70); await w.harvest(); w.place();
     return { got: { during, shipped: w.shippedFrom, launches: w.launches.map(l => l.host) },
       want: { during: { host: 'b', status: 'placed', checkpoint: 'b' }, shipped: ['b'], launches: ['a', 'b'] } };
   },
 }, {
   id: 'CAPSULE-HANDOVER-BROKEN-CHECKPOINT', title: 'A checkpoint HQ cannot hand over does not hold its goal forever',
-  run(root) {
+  async run(root) {
     const w = world(root, true); w.place(); w.work('a', 'one'); w.at(3); w.pull(); w.forge();
-    lose(w, 'a', 10); for (let i = 0; i < 6; i++) { w.at(50 + i * 10, ['b']); w.place(); }
+    await lose(w, 'a', 10); for (let i = 0; i < 6; i++) { w.at(50 + i * 10, ['b']); w.place(); }
     const text = w.launches.at(-1)!.goal;
     return { got: { launches: w.launches.map(l => l.host), resumes: text.includes('RESUME FROM CHECKPOINT'), gaveUp: count(w, 'resume-abandoned') },
       want: { launches: ['a', 'b'], resumes: false, gaveUp: 1 } };
   },
 }, {
   id: 'CAPSULE-HANDOVER-FIXED-HOST', title: 'A host nobody may take back can still die: its work is on HQ too',
-  run(root) {
+  async run(root) {
     const w = world(root, false); w.place(); w.work('a', 'one'); w.at(3); w.pull();
-    lose(w, 'a', 10); w.at(50, ['b']); w.place(); const files = w.work('b', 'two');
+    await lose(w, 'a', 10); w.at(50, ['b']); w.place(); const files = w.work('b', 'two');
     return { got: { files, launches: w.launches.map(l => l.host) }, want: { files: ['one', 'two'], launches: ['a', 'b'] } };
   },
 }];
 
 export const simWorldScenarios: readonly SimWorldScenario[] = scenes.map(s => ({ id: s.id, title: s.title, async run(ctx) {
-  const { got, want } = s.run(ctx.universeRoot); ctx.recorder.event('capsule.handover', { got });
+  const { got, want } = await s.run(ctx.universeRoot); ctx.recorder.event('capsule.handover', { got });
   return JSON.stringify(got) === JSON.stringify(want) ? { ok: true as const } : { ok: false as const, reason: s.title, diff: JSON.stringify({ got, want }) };
 } }));

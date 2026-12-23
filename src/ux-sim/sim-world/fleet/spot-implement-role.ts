@@ -129,15 +129,15 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const r = await runSpotImplementScene(ctx.universeRoot);
     const checks = [
       { ok: eq(r.ask, { written: [3], file: 3 }), reason: 'the conductor did not ask the spot path for capacity' },
-      { ok: eq(r.first.path, ['facts', 'guard', 'decide', 'launch', 'join', 'onboard', 'report', 'done']), reason: 'the guardian did not launch a spot worker for the ask' },
+      { ok: eq(r.first.path, ['facts', 'guard', 'decide', 'launch', 'report', 'done', 'prepare', 'done']), reason: 'the guardian did not launch a spot worker for the ask' },
       { ok: eq([r.first.roles, r.first.preemptible, r.first.leases], [['gate', 'test'], true, []]), reason: 'a spot worker got hand (or a key) before its capsule proof, or lacks the preemptible fact' },
       { ok: r.first.handHeld === 'no fleet capsule PASS yet on image golden-aws (spot-workers hand-proof)', reason: 'the held hand role did not say why' },
       { ok: eq(r.beforeProof, { outcome: 'none', why: 'no free host for ta-launch' }), reason: 'the conductor placed on a spot worker without the hand role' },
-      { ok: eq(r.proof, { outcome: 'ok', roles: ['gate', 'test', 'hand'], family: 'golden-aws', prs: [777], leases: ['spot-aws-sim-1:openrouter', 'spot-aws-sim-1:brain-relay'] }), reason: 'the capsule PASS did not write the proof, lease the key (⊕ the HQ relay token) and add hand' },
+      { ok: eq(r.proof, { outcome: 'ok', roles: ['gate', 'test', 'hand'], family: 'golden-aws', prs: [777], leases: ['spot-aws-sim-1:brain-relay'] }), reason: 'the capsule PASS did not write the proof, lease the key (⊕ the HQ relay token) and add hand' },
       { ok: r.place.launches.length === 1 && r.place.launches[0]!.host === 'spot-aws-sim-1' && eq(r.place.launches[0]!.env, { ELANOUS_LLM_PROVIDER: 'openrouter', ELANOUS_LLM_MODEL: 'vendor/sim-or-model' }), reason: 'the spot capsule was not launched with the OpenRouter brain env (or carried a codex pin)' },
       { ok: eq(r.place.permanentPin, { account: 'sim-codex-acct' }), reason: 'a permanent hand host lost its codex pin' },
       { ok: eq(r.harvest, { goal: 'done', pregate: 'queued' }), reason: 'the spot capsule result was not harvested into a pregate' },
-      { ok: r.second.host === 'spot-aws-sim-2' && eq(r.second.roles, ['gate', 'test', 'hand']) && eq(r.second.leases, ['spot-aws-sim-2:openrouter', 'spot-aws-sim-2:brain-relay']), reason: 'the next worker of a proven image did not get hand (with its own key lease) at onboarding' },
+      { ok: r.second.host === 'spot-aws-sim-2' && eq(r.second.roles, ['gate', 'test', 'hand']) && eq(r.second.leases, ['spot-aws-sim-2:brain-relay']), reason: 'the next worker of a proven image did not get hand (with its own key lease) at onboarding' },
     ];
     for (const check of checks) ctx.recorder.event('spot-implement.check', check);
     const failed = checks.find(c => !c.ok);

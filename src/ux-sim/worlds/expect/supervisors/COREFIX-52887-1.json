@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-52887-1": {
+      "expect": "green",
+      "greenSince": "2026-12-23 COREFIX-52887",
+      "reason": "checkMainTypes reports a new structural object type error in the same file and TS code instead of treating it as same."
+    }
+  }
+}

@@ -48,10 +48,14 @@ export function capabilityGaps(h: HostFact, now: number, policy: GapPolicy): Cap
 export async function handoffGaps(root: string, host: string, gaps: CapabilityGap[], restored: string[], now: number) {
   const { recordFailure, failures, closeFailure } = await import('../failure-inbox/index.js');
   const message = (bundle: string) => `Capability gap ${host}/${bundle}: restore granted abilities and remeasure.`;
-  for (const gap of gaps) recordFailure(message(gap.bundle),
-    { kind: 'host', ref: 'fleet-capacity', by: 'HEAL', evidence: JSON.stringify(gap) }, root, now, 'observe');
-  for (const row of failures(root)) {
-    if (row.closed !== undefined || row.by !== 'HEAL' || row.ref !== 'fleet-capacity') continue;
+  const open = failures(root).filter(row => row.closed === undefined && row.by === 'HEAL' && row.ref === 'fleet-capacity');
+  for (const gap of gaps) {
+    const line = message(gap.bundle);
+    const evidence = JSON.stringify(gap);
+    // Record every observation in 'observe' mode: count stays 1, while observationRevision advances.
+    recordFailure(line, { kind: 'host', ref: 'fleet-capacity', by: 'HEAL', evidence }, root, now, 'observe');
+  }
+  for (const row of open) {
     const bundle = restored.find(id => row.line === message(id));
     if (bundle) await closeFailure(row.id, `host ready ${host}/${bundle} measured ${new Date(now).toISOString()}`, root, now);
   }

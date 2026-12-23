@@ -1,5 +1,0 @@
-schema: 1
-world: desktop
-scenarios:
-  - id: DESKTOP-MAIN-BOOT-NODE-SAFE
-    module: src/ux-sim/sim-world/desktop/DESKTOP-MAIN-BOOT-NODE-SAFE.ts

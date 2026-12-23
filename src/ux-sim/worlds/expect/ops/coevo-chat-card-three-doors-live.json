@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/COEVO-CHAT-CARD-THREE-DOORS-LIVE": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "One chat result card opens live Recipe, Weave, and Video destinations with their persisted draft content."
+    }
+  }
+}

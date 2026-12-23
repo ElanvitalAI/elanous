@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "enterprise/M5-SUBAGENT-BODY-DOOR": {
+      "expect": "green",
+      "reason": "One subagent run leases one body and harvests one commit; a zero-commit failure moves to another body.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}
